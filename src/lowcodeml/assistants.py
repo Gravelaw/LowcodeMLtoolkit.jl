@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import json
 import re
+import shlex
 import sys
 import uuid
 from collections.abc import Iterable
@@ -317,7 +318,15 @@ def _about(store: Store, asks: dict[str, dict[str, bool]]) -> list[dict]:
             }
             for c in sorted(there, key=lambda c: not columns[c])
         ]
-        out.append({"table": table, "open": table in asks, "columns": lines, "names": list(schema)})
+        out.append(
+            {
+                "table": table,
+                "open": table in asks,
+                "columns": lines,
+                "names": list(schema),
+                "new": counted.new_names(store, table),
+            }
+        )
     return sorted(out, key=lambda one: not one["open"])
 
 
@@ -355,6 +364,11 @@ def in_words(found: dict) -> str:
     if found["question"]:
         lines += [f"Columns of {t['table']}: {', '.join(t['names'])}." for t in found["about"] if t["open"]]
         lines.append(found["question"])
+    for one in (t for t in found["about"] if t["new"]):
+        lines.append(
+            f"New columns of {one['table']}: {', '.join(one['new'])}. An assistant gets their places, not their names. "
+            f"If these are names and no data, confirm them: ithax-ml assistants --people {shlex.quote(one['table'])}"
+        )
     if held := [t for t in found["unsure"] if t not in found["allowed"]]:
         lines.append(
             f"No numbers are sent about {listed(held)}: nobody can tell how many people are behind them. "

@@ -58,6 +58,7 @@ from . import (
     holds,
     library,
     locked,
+    look,
     made_up,
     notes,
     origin,
@@ -475,8 +476,9 @@ Answered = ElicitationResult[Approval]
 ALREADY = Approval(approve=True)  # nothing would be lost, so nothing is asked
 
 
-def ask(ctx: Context, question: str, instead: str) -> Elicit[Approval]:
-    """Put a question to the user. `instead` is what they can do when their app cannot show it."""
+def ask(ctx: Context, question: str, instead: str, shown: str = "") -> Elicit[Approval]:
+    """Put a question to the user. `instead` is what they can do when their app cannot show it. `shown` is for their
+    eyes alone, so it is left out where the assistant would read the question to them."""
     able = ctx.client_capabilities
     if able is None or able.elicitation is None:
         _outcome("refused")
@@ -484,7 +486,7 @@ def ask(ctx: Context, question: str, instead: str) -> Elicit[Approval]:
             f"This needs the user's own yes, and this app cannot ask them. Nothing was changed. "
             f"Tell the user what would happen: {question} To do it, they can {instead}"
         )
-    return Elicit(question, Approval)
+    return Elicit(f"{question} {shown}".strip(), Approval)
 
 
 def approved(answer: Any) -> str:
@@ -755,7 +757,9 @@ NameRows = Annotated[
 ]
 FileTypes = Annotated[
     dict[str, str] | None,
-    Field(description="Types for columns, by their names in the file, or by place, such as column 3; leave_out keeps a column out of use"),
+    Field(
+        description="Types for columns, by their names in the file, or by place, such as column 3; leave_out keeps a column out of use"
+    ),
 ]
 Accept = Annotated[
     list[str] | None,
@@ -781,6 +785,7 @@ class Call:
     def __init__(self, tool: str, asked: dict, gate: Gate | None):
         self.tool, self.asked, self.gate = tool, asked, gate
         self.outcome, self.rows, self.passed, self.made = "done", 0, False, []
+        self.shown: list[str] = []  # names of columns that the person reads in the question
 
 
 CALL: contextvars.ContextVar[Call | None] = contextvars.ContextVar("CALL", default=None)
@@ -1193,6 +1198,20 @@ class Server:
         if assistants.settings(store)["send"] != "rows" and self.unclear(project, path, *how, new=False):
             raise self.not_a_heading(path)
         return path
+
+    def names_to_confirm(self, project: str, table: str, folder: str, file: str) -> list[str]:
+        """What a newer file calls columns that the table does not have, for the person who is asked about it. So many
+        that somebody reads them: others are told by place until a person sees them."""
+        store = self.store(project)
+        if assistants.settings(store)["send"] == "rows" or table not in store.manifest()["tables"]:
+            return []
+        try:
+            path = self.file(project, folder, file)
+            found = look.columns_of(path, data.settings_like(store, table, path))
+        except PipelineError:
+            return []  # the work itself says what is wrong with the file
+        there = {*data.table_meta(store, table)["types"], *data.table_types(store, table)}
+        return [n for n in found if n not in there][:30]
 
     def sources(self, project: str, folder: str, path: str, files: str | None) -> dict:
         """The files that become one table: those in a subfolder, or the one that holds several tables."""
@@ -4187,6 +4206,7 @@ def _operations(app: Server) -> None:
     def may_renew(
         project: str,
         table: str,
+        folder: str | None,
         file: str | None,
         runs: bool,
         same_report: bool,
@@ -4225,7 +4245,14 @@ def _operations(app: Server) -> None:
             f" --new-columns {new_columns}" if new_columns else ""
         )
         command = f'run: ithax-ml again {table}{" FILE" if file else ""}{also} -p "{store.path}"'
-        return ask(ctx, question, command)
+        names = app.names_to_confirm(project, table, folder or "", file) if file else []
+        if call := CALL.get():
+            call.shown = names
+        shown = (
+            f"New columns in this file: {', '.join(names)}. With your yes the assistant also gets these names. If they "
+            "are data and not names, say no."
+        )
+        return ask(ctx, question, command, shown if names else "")
 
     @app.tool("Look at a new file for a table", reads=True)
     async def look_at_new_file(
@@ -4279,6 +4306,8 @@ def _operations(app: Server) -> None:
         of those `beside`, `fixed` and `left`."""
         approved(answer)
         path = str(app.next_file(project, folder or "", file, table)) if file else None
+        if path and (call := CALL.get()):
+            counted.confirm_names(app.store(project), table, call.shown)
         fits = {"accept_blanks": accept_blanks, "own_types": own_types}
         asked = {
             "runs": runs,
