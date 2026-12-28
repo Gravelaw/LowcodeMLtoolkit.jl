@@ -594,9 +594,36 @@ def waits(store: Store, table: str) -> dict[str, dict[str, bool]]:
     return {t: open_ for t in _first(store, table) if (open_ := unsaid(store, t)) is not None}
 
 
+def new_names(store: Store, table: str) -> list[str]:
+    """Columns that came to a table after a person said which ones name people, by a newer file. Nobody confirmed their
+    names. Projects from before these were kept have none."""
+    entry = store.manifest()["tables"][table]
+    if not is_imported(store, table) or unsaid(store, table) is not None or NAMES_SEEN not in entry:
+        return []
+    meta, now = data.table_meta(store, table), data.names_now(store, table)
+    seen = {*entry[NAMES_SEEN], *entry.get(ASKED, ()), meta["source"].get("part_column")}
+    return [now.get(c, c) for c in meta["types"] if c not in seen]
+
+
+def confirm_names(store: Store, table: str, names: Iterable[str]) -> None:
+    """Keep that a person saw these names of columns, before a file brings them to a table. Whether they name people is
+    still asked."""
+    names = [*names]
+    if not names or not is_imported(store, table) or _answered(store, table) is None:
+        return
+    there = [*data.table_meta(store, table)["types"]]
+
+    def change(manifest: dict) -> None:
+        entry = manifest["tables"][table]
+        entry[NAMES_SEEN] = list(dict.fromkeys([*entry.get(NAMES_SEEN, there), *names]))
+
+    store.update(change)
+
+
 def by_place(store: Store) -> dict[str, dict[str, str]]:
     """The columns of each table that an assistant hears only by place, such as "column 3": those of an imported table
-    that no person has seen yet when they said who names people, also in what was made from it."""
+    that no person has seen yet when they said who names people, also in what was made from it. A newer file can bring
+    such columns to a table that was answered long ago."""
     if (store.manifest().get("assistants") or {}).get("send") == "rows":
         return {}
     shut: dict[str, list[str]] = {}
@@ -608,7 +635,10 @@ def by_place(store: Store) -> dict[str, dict[str, str]]:
         meta, now = data.table_meta(store, table), data.names_now(store, table)
         called = [now.get(c, c) for c in meta["types"]]
         if unsaid(store, table) is None:
-            known |= {*meta["types"], *called}
+            later = {*new_names(store, table)}
+            known |= {n for c, n in zip(meta["types"], called, strict=True) if n not in later for n in (c, n)}
+            if later:
+                shut[table] = called
             continue
         seen = {*tables[table].get(NAMES_SEEN, ()), *tables[table].get(ASKED, ())}
         seen |= {c for c in [meta["source"].get("part_column")] if c}  # the program called it so
