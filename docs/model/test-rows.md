@@ -39,7 +39,7 @@ A very large group, such as a school with 15% of all rows when 10% are set aside
 
 If test rows are the same as rows to learn from, the split says how many. Remove repeated rows on **Data** and split again. But two people can have the same answers too: where the table can't tell, you get the number and decide.
 
-With a Group, the split also looks for rows that were added again under new numbers, such as a second patient number. Compare repeated rows without the number columns to remove them.
+With a **Group** or an **Identifier**, the split also looks for rows that were added again under new numbers, such as a second patient number. Compare repeated rows without the number columns to remove them.
 
 ## Is a column known before the outcome?
 

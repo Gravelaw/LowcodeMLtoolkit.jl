@@ -18,14 +18,14 @@ A project made with one version opens in every later one. It may not open in an 
 - Months whose numbers start again at 1 no longer hide rows of each other, and a table with few different values can be updated while its old rows are all there.
 - When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".
 - The app asks about columns that together give the target also when the target was cut, such as the days left but never more than 130. It asks on the Data page already, not only after training.
-- When rows are kept together by a group and the same rows were added again under new numbers, such as a new patient number, the split tells how many test rows have a twin among the rows to learn from.
+- When the same rows were added again under a new number, such as a new patient number, the split tells how many test rows have a twin among the rows to learn from.
 - The note on the word "none" says how many real blanks the column has beside it, because filling the blanks gives them the same word.
 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
 
 If your table has a column with row numbers and you removed its repeated rows with "Fix…", look at the Data page once more: they may still be there. Remove them, set test rows aside again and train again.
 
-If your target was cut at a highest or lowest value, or your rows are kept together by a group, look at the notes on the Data page and set test rows aside again. If a new note is there, follow it and train again.
+If your target was cut at a highest or lowest value, or a row can be there twice under different numbers, look at the notes on the Data page and set test rows aside again. If a new note is there, follow it and train again.
 
 ## 0.2.0b1
 

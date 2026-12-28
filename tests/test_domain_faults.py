@@ -711,6 +711,19 @@ def test_rows_added_again_under_new_numbers_are_told(tmp_path, names):
     assert not [w for w in alone.split("t")["warnings"] if "test rows are the same" in w]
 
 
+@pytest.mark.parametrize("text", [False, True])
+def test_rows_added_again_under_a_new_id_are_told_in_a_random_split(tmp_path, text):
+    df = _rows(400).with_row_index("number").with_columns(number=pl.col("number").cast(pl.Int64) * 7 + 90)
+    df = pl.concat([df, df.head(80).with_columns(pl.col("number") + 9000)])
+    if text:
+        df = df.with_columns(number="P-" + pl.col("number").cast(pl.String))
+    p = _project(tmp_path, df, y="target", number="id")
+    [said] = [w for w in p.split("t")["warnings"] if "test rows are the same" in w]
+    assert "apart from number" in said and "If they are the same things" in said
+    alone = _project(tmp_path / "alone", df.head(400), y="target", number="id")
+    assert not [w for w in alone.split("t")["warnings"] if "test rows are the same" in w]
+
+
 def test_different_people_with_the_same_answers_are_no_copies_under_new_numbers(tmp_path):
     rng = np.random.default_rng(2)
     df = pl.DataFrame({f"q{i}": rng.integers(0, 3, 900) for i in range(3)})

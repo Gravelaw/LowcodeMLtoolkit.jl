@@ -848,6 +848,7 @@ class Gate:
         if not self.on:
             return result
         self.held += sum(one["left_out"] for one in counted.COUNTS.get() or ())
+        result = self._without_twins(result)
         self._as_made = (
             result  # `result` loses what a person typed, and a filter without its values finds no rows
         )
@@ -875,6 +876,19 @@ class Gate:
                 f"{self.judge.smallest}. {ALLOW}"
             )
         return out
+
+    def _without_twins(self, node: Any) -> Any:
+        """An answer without the number of test rows that are the same as a row to learn from, wherever it is said:
+        after a split, beside a run or in the card of a model."""
+        if isinstance(node, dict):
+            return {k: self._without_twins(v) for k, v in node.items()}
+        if isinstance(node, list | tuple):
+            return [self._without_twins(v) for v in node]
+        if not isinstance(node, str):
+            return node
+        said, times = _TWINS.subn(lambda m: f"{'some' if m['start'] is None else 'Some'} test rows", node)
+        self.held += times
+        return said
 
     def _places(self) -> dict[str, str]:
         """The names that nobody has confirmed, and the place of each: of tables that wait for a person's answer, and
@@ -1181,7 +1195,7 @@ class Gate:
         )  # the engine may name a value
         # A day that the assistant did not name can be that of one row, such as the latest in a table.
         text = _DAY.sub(lambda d: d[0] if set(d[0].split("-")) <= self.said else "YYYY-MM-DD", text)
-        said = self._caught(self._sentences(_OF_ONE_ROW.sub("", text)))
+        said = self._caught(self._sentences(_OF_ONE_ROW.sub("", self._without_twins(text))))
         return (
             said or f"This did not work. The reason names a value from a table, and it is not sent. {ALLOW}"
         )
@@ -1759,7 +1773,9 @@ _FEW_ROWS = re.compile(
     r"(?<='none' in )[\d,]+ rows\b|(?<=real blanks there, in )[\d,]+ rows\b|(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
 )
 # With rows kept together by a person, their number can be that of the rows of one person.
-_TWINS = re.compile(r"^[\d,]+ of [\d,]+ test rows(?= are the same as a row that models learn from)")
+_TWINS = re.compile(
+    r"(?P<start>^|(?<=[.!?:] ))?\b[\d,]+ of [\d,]+ test rows(?= are the same as a row that models learn from)"
+)
 _LONG_NUMBER = re.compile(r"(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{4,}")
 # What an error about a file shows of its rows, and what stands there instead.
 _OF_FILE: dict[str, list[tuple[re.Pattern, str]]] = {
@@ -1955,7 +1971,7 @@ def _to_save(gate: Gate, asked: dict, result: dict) -> dict:
 
 
 def _few_classes(gate: Gate, asked: dict, result: Any) -> Any:
-    """How many rows have each outcome in a part of a split, unless they are few, and no number of copies."""
+    """How many rows have each outcome in a part of a split, unless they are few."""
     least = gate.judge.smallest
 
     def counts(node: Any) -> Any:
@@ -1970,11 +1986,7 @@ def _few_classes(gate: Gate, asked: dict, result: Any) -> Any:
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
             return {k: counts(v) if k in ("outcomes", "outcome_rows") else walk(v) for k, v in node.items()}
-        if not isinstance(node, str):
-            return [walk(v) for v in node] if isinstance(node, list | tuple) else node
-        said, times = _TWINS.subn("Some test rows", node)
-        gate.held += times
-        return said
+        return [walk(v) for v in node] if isinstance(node, list | tuple) else node
 
     return walk(result)
 

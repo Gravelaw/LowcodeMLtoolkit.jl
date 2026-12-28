@@ -411,6 +411,17 @@ async def test_the_rows_of_one_person_under_a_new_number_are_not_counted_out(tmp
     )
     [said] = [w for w in p.split("staff", seed=1)["warnings"] if "new numbers" in w]
     assert re.match(r"\d+ of \d+ test rows", said), "a person sees the number"
+    run = p.train("logistic")["id"]
+    p.register(run, "leaver")
+    assert re.search(r"\d+ of \d+ test rows are the same", str(p.model_card("leaver@1")))
+    calls = [
+        ("model_card", {**P, "model": "leaver@1"}),
+        ("get_run", {**P, "run": run}),
+        ("describe_project", P),
+    ]
+    for tool, error, text in await ask(server(tmp_path), calls):
+        assert not error and not re.search(r"\d test rows are the same", text), (tool, text)
+        assert tool != "model_card" or "ome test rows are the same" in text, text
 
 
 async def test_blanks_of_a_few_people_are_not_counted_out(tmp_path):

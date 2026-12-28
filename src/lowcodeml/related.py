@@ -185,21 +185,28 @@ def copied_tests(
     return int(sums.filter(held).is_in(sums.filter(~held).unique().implode()).sum())
 
 
-def under_new_numbers(store: Store, table: str, used: pl.Series, test: np.ndarray, group: str) -> str | None:
-    """What to say when rows were added once more under new numbers, such as another patient number. Rows are kept
-    together by that number, so nothing else shows that a test row has a twin among the rows to learn from."""
+def under_new_numbers(
+    store: Store, table: str, used: pl.Series, test: np.ndarray, group: str | None
+) -> str | None:
+    """What to say when rows were added once more under new numbers, such as another patient number. The number makes
+    them different, so nothing else shows that a test row has a twin among the rows to learn from. It is the `group`
+    that keeps rows together, or the Id."""
     lf = store_files.scan(tables.view_path(store, table))
     there, beside = lf.collect_schema().names(), tables.beside_rows(store, table)
     ids = [c for c, role in store.table_entry(table)["roles"].items() if role == "id"]
-    apart = [c for c in there if c not in beside and (c == group or c in ids or tables.names_rows(c))]
+    apart = [
+        c for c in there if c not in beside and (c == group or c in ids or (group and tables.names_rows(c)))
+    ]
+    if not apart:
+        return None
     columns = [c for c in there if c != ROW and c not in beside and c not in apart]
     tested = int(test.sum())
     if not columns or not tested or not (copied := copied_tests(store, table, used, test, apart)):
         return None
     if copied < COPIED * tested:
         return None
-    # The same values again in one group, such as two visits without a change, are no copies.
-    lf = lf.unique([group, *columns], keep="first", maintain_order=True)
+    # The same values again under one number, such as two visits without a change, are no copies.
+    lf = lf.unique([*([group] if group else apart), *columns], keep="first", maintain_order=True)
     rows, kinds = lf.select(pl.len(), pl.struct(columns).n_unique().alias("__kinds")).collect().row(0)
     if _times_chance(lf, columns, rows - kinds) < PERHAPS:
         return None
