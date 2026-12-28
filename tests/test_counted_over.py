@@ -13,7 +13,8 @@ from sklearn.linear_model import PoissonRegressor
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import networks, registry, store_files, watch
+from lowcodeml import data, networks, registry, store_files, training, watch
+from lowcodeml.actions import run_action
 from lowcodeml.data import counted_over
 from lowcodeml.portable import PipelineError
 from lowcodeml.scoring import Scorer, score_file
@@ -67,6 +68,37 @@ def test_no_range_is_promised_for_a_rate_and_a_newer_file_keeps_it(clinic, tmp_p
     clinic.add(tmp_path / "copy.csv")
     assert clinic.store.table_entry("copy")["locked"]["rows"] == 120
     assert counted_over(entry)["over"] == "days" and entry["roles"]["days"] == "weight"
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_it_learns_again_from_counts_that_came_later(tmp_path, weighted):
+    table = pl.read_csv(visits(tmp_path)).with_row_index("id")
+    table = table.with_columns(w=pl.lit(2.0) + pl.col("id") % 3) if weighted else table
+    table.write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "again", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", visits="target", id="id", **({"w": "weight"} if weighted else {}))
+    p.count_over("t", "days")
+    p.split("t", folds=3)
+    p.register(p.train("glm"), "visits")
+    new = table.head(40).with_columns(pl.col("id") + 5000, age=pl.col("age") + 0.01)
+    new = new.with_columns(days=pl.when(pl.col("id") == 5000).then(0).otherwise("days"))
+    new.drop("visits").write_csv(tmp_path / "new.csv")
+    new.select("id", "visits", "days").write_csv(tmp_path / "happened.csv")
+    p.promote("visits", 1, waive=True, reason="first", by="Ada")
+    p.add(tmp_path / "new.csv")
+    run_action(p.store, "score", {"model": "visits@1", "source": "new", "name": "out.csv", "live": True})
+    assert p.add_outcomes("visits@1", tmp_path / "happened.csv")["added"] == 39
+    # What is known for one day becomes the count again, which is what the table of the model holds.
+    made = p.renew("visits@1", tmp_path / "new.csv", save="more")
+    assert made["added"] == 39
+    rows = store_files.read(data.view_path(p.store, "more"))
+    assert rows.tail(39)["visits"].to_list() == new["visits"].to_list()[1:]
+    run = training.get_run(p.store, made["run"])
+    assert run["spec"]["counted"]["over"] == "days" and not run["spec"].get("range")
+    # The same from a file that holds the counts itself, named or not.
+    new.with_columns(pl.col("id") + 1000).write_csv(tmp_path / "with.csv")
+    assert p.renew("visits@1", tmp_path / "with.csv", actual="visits")["added"] == 39
 
 
 def test_it_is_the_same_as_an_offset(tmp_path):

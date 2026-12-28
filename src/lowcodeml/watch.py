@@ -373,6 +373,9 @@ def outcome_rows(
     """The rows that say what happened: `key` with their ids and `a` with the outcome in the form of the answers. When
     ids are not needed, `key` can be blank."""
     spec = scorer.spec
+    if (per := spec.get("counted")) and actual:
+        before = core.names_before(spec["steps"], lf.collect_schema())
+        actual = None if actual in (per["count"], before.get(per["count"])) else actual
     if not actual:
         lf = core.with_counts(lf, spec)  # a file can hold the count itself, as the training file did
     key, actual = key or spec.get("id") or "prediction_id", actual or spec["target"]
