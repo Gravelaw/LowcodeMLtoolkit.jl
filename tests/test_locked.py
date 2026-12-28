@@ -1531,7 +1531,7 @@ def test_rows_with_a_clock_are_found_again_since_it_is_a_time(tmp_path, monkeypa
     rows = [
         f"{1 + i % 28:02}/03/2024,{h:02}:{m:02}:07,{y:.3f}"
         for i, (h, m, y) in enumerate(
-            zip(draw.integers(0, 24, 300), draw.integers(0, 60, 300), draw.random(300))
+            zip(draw.integers(0, 24, 300), draw.integers(0, 60, 300), draw.random(300), strict=True)
         )
     ]
     (tmp_path / "old.csv").write_text("\n".join(["day,clock,y", *rows]))
