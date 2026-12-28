@@ -6,7 +6,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import actions, data, locked, store_files
+from lowcodeml import actions, data, locked, portable, store_files
 from lowcodeml.portable import PipelineError
 
 ROWS = 600
@@ -181,3 +181,10 @@ def test_a_file_without_what_is_predicted(tmp_path):
 )
 def test_the_columns_of_the_file_behind_a_column(steps, found):
     assert locked.in_file(steps, ["age", "days", "visits"], ["rate"]) == found
+
+
+def test_every_kind_of_step_is_followed():
+    """`locked.in_file` follows the steps that make a column or give one a new name. A new kind of step belongs in this
+    list if it does neither. Otherwise `in_file` has to follow it, or test rows are shown in other files."""
+    others = {"filter", "replace", "fill", "blank", "tidy", "drop_missing", "dedupe"}
+    assert {"derive", "rename", "python"} | others == portable.STEPS
