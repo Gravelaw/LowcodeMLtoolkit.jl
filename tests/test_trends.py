@@ -252,7 +252,7 @@ def test_rows_in_groups_as_in_r(tmp_path):
     assert told(found, "se") == wanted(names, 0.113893, 0.043855, 0.177747)
     assert found["alike"] == pytest.approx(0.3543, abs=2e-3) and found["clusters"] == 537
     with pytest.raises(PipelineError, match="needs 20 or more"):
-        p.regression("t", "wheezes", ["age"], cluster="child", alike=True, where="child < 15")
+        p.regression("t", "wheezes", ["age"], cluster="child", alike=True, where="child > 522")
     few = p.regression("t", "age", ["wheezes"], cluster="child", alike=True, where="child > 500")
     assert "corrected for few groups" in few["method"]
 
