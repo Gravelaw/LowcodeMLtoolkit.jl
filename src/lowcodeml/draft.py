@@ -48,6 +48,10 @@ class Draft(Store):
             self.note(self.made)
         return self.manifest()
 
+    def coming(self, snapshot: str) -> None:
+        if self.note:
+            self.note({snapshot})
+
     def audit(self, event: str, **detail: Any) -> dict:
         self.events.append((event, detail))
         return {}
