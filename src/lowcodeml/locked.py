@@ -757,7 +757,7 @@ def _nearly(store: Store, rows: pl.LazyFrame, split: dict) -> tuple[str, int] | 
         some = some.sample(min(some.height, SOME), seed=0)
         without = {}
         for out in gone or [c for c in common if c != variant.target]:
-            each = [pl.col(c).hash(seed=0) for c in common if c != out]
+            each = [pl.col(c).hash(seed=i) for i, c in enumerate(common) if c != out]
             without[out] = functools.reduce(operator.add, each)
         kinds = some.select(e.alias(c) for c, e in without.items())
         told = {c: e for c, e in without.items() if kinds[c].n_unique() >= APART * some.height}
@@ -787,7 +787,10 @@ def _by_numbers(
     number are then as alike as any two rows of the first table. The most that any such column gives."""
     mine, rest = (t.select(columns).collect(engine="streaming") for t in (test, others))
     mine, rest = mine.sample(min(len(mine), SOME), seed=0), rest.sample(min(len(rest), 10 * SOME), seed=0)
-    a, b = (np.column_stack([t[c].hash(seed=0).to_numpy() for c in columns]) for t in (mine, rest))
+    # Each column has a seed of its own, so that yes and no is not the same as no and yes in the sum.
+    a, b = (
+        np.column_stack([t[c].hash(seed=i).to_numpy() for i, c in enumerate(columns)]) for t in (mine, rest)
+    )
     place = {c: i for i, c in enumerate(columns)}
 
     def alike(by: list[str]) -> float:
