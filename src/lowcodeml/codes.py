@@ -11,6 +11,7 @@ from typing import Any
 
 import polars as pl
 
+from . import by_place
 from . import data as tables
 from .portable import ROW, PipelineError
 from .project import Store
@@ -358,6 +359,7 @@ def read_names(path: str | Path) -> dict[str, dict]:
             df = pl.read_csv(path, infer_schema=False, separator="\t" if tab else ",", encoding="utf8-lossy")
     except pl.exceptions.PolarsError as error:
         raise PipelineError(f"{path.name} cannot be read as a table with names.") from error
+    by_place.note(df.columns)
     heads = {c.strip().strip("\ufeff").lower(): c for c in df.columns}
 
     def head(wanted: tuple[str, ...]) -> str | None:

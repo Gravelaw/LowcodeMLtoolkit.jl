@@ -16,7 +16,7 @@ from typing import Any
 import polars as pl
 
 from . import counted, data, doors, holds, report
-from .portable import PipelineError
+from .portable import ROW, PipelineError
 from .project import Store, append_line, file_lock, now, read_lines, write_atomic
 from .words import listed, plural
 
@@ -306,7 +306,7 @@ def _about(store: Store, asks: dict[str, dict[str, bool]]) -> list[dict]:
     out = []
     for table, columns in counted.named(store).items():
         lf, _ = data.scoped_scan(store, table)
-        schema = lf.collect_schema()
+        schema = {c: kind for c, kind in lf.collect_schema().items() if c != ROW}
         there = [c for c in columns if c in schema]
         looked = lf.select(pl.col(there)).head(1000).collect(engine="streaming") if there else None
         lines = [
@@ -317,7 +317,7 @@ def _about(store: Store, asks: dict[str, dict[str, bool]]) -> list[dict]:
             }
             for c in sorted(there, key=lambda c: not columns[c])
         ]
-        out.append({"table": table, "open": table in asks, "columns": lines})
+        out.append({"table": table, "open": table in asks, "columns": lines, "names": list(schema)})
     return sorted(out, key=lambda one: not one["open"])
 
 
@@ -353,6 +353,7 @@ def in_words(found: dict) -> str:
     if found["people"]:
         lines.append(f"People: {', '.join(found['people'])}. They are counted, and never named.")
     if found["question"]:
+        lines += [f"Columns of {t['table']}: {', '.join(t['names'])}." for t in found["about"] if t["open"]]
         lines.append(found["question"])
     if held := [t for t in found["unsure"] if t not in found["allowed"]]:
         lines.append(
