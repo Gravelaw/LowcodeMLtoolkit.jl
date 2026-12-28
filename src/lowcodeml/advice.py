@@ -38,7 +38,9 @@ def columns(store: Store, table: str | None = None) -> list[str]:
     found = dict.fromkeys(
         c for t in names for c in [*data.table_types(store, t), *data.derived_columns(store, t)]
     )
-    closed = counted.closed(store) if ACTOR.get() else []
+    closed = counted.closed(store) if ACTOR.get() else set()
+    if ACTOR.get():
+        closed = closed.union(*counted.by_place(store).values())
     return [c for c in found if c not in closed]
 
 

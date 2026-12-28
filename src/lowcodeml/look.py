@@ -14,7 +14,7 @@ from pathlib import Path
 
 import polars as pl
 
-from . import data, reading
+from . import by_place, data, reading
 from . import portable as core
 from .parts import PACKED, contents
 from .portable import ROW, PipelineError
@@ -115,7 +115,7 @@ def _shown(
         ) from error
     if "header_row" not in settings and meta.get("header") and data._header_is_data(meta["header"], found):
         raise data._ask_names(meta["header"])
-    types = {**(before(found) if before else {}), **types}
+    types = {**(before(found) if before else {}), **by_place.meant(types, names)}
     settled = {d["note"] for d in doubts if d["column"] in types}
     notes = [n for n in notes if n not in settled]
     chosen, unused = data._chosen_types({c: t for c, t in types.items() if c in found}, found)

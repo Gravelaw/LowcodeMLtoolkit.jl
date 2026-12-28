@@ -993,7 +993,7 @@ Counts and amounts with many zeros do better with the goals `poisson` and `tweed
 
 On tables, boosted trees are often as good as a neural network or better, and quicker. Train one first, so you know what a network has to beat.
 
-**Install PyTorch.** Only training needs it: `uv tool install --torch-backend auto "ithax-ml[networks] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"`. Name your other extras again, such as `[gpu,mcp,networks]`. `--torch-backend auto` chooses the build that fits your graphics card; without it, Windows gets the build for the processor only. `ithax-ml gpu` then says if networks can use your card. A network learns on the processor unless you change "Runs on".
+**Install PyTorch.** Only training needs it: `uv tool install --torch-backend auto "ithax-ml[networks]"`. Name your other extras again, such as `[gpu,mcp,networks]`. `--torch-backend auto` chooses the build that fits your graphics card; without it, Windows gets the build for the processor only. `ithax-ml gpu` then says if networks can use your card. A network learns on the processor unless you change "Runs on".
 
 **Draw it.** On the Model page, choose "Build a neural network".
 
@@ -1806,7 +1806,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 
 `ithax-ml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
 
-**Connect it.** The page **Project settings and log** shows three steps for Claude Desktop and Claude Code, with the text to copy. Install the extra first with `uv tool install "ithax-ml[mcp] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"`. If you already use the GPU extra, write `[gpu,mcp]`. The same steps in the terminal:
+**Connect it.** The page **Project settings and log** shows three steps for Claude Desktop and Claude Code, with the text to copy. Install the extra first with `uv tool install "ithax-ml[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. The same steps in the terminal:
 
 ```
 ithax-ml mcp my-projects --root path/to/data --setup
@@ -1854,7 +1854,7 @@ This matters, because "Results only", the questions below and the list of what a
 | Take the use Group or ID away from a column, or count people by one more | It no longer knows who a number is about |
 | Change the use or the name of a column that looks like it names people | The same. The form also says how you can tell it that the column stands for things |
 | Turn free text into labels | Values that several rows share would be sent |
-| Take the names of columns from a row you name | A row of data would be sent as names |
+| Take the names of columns from a row you name | A row of data would become names |
 | Import a file in which every column holds text, if no column of the project has such a name | The app cannot tell whether the first row holds names or data. If it is data, say no, and the assistant can import the file without names |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself. Without the connection there is no form and no refusal: see "Check that the chat is connected".
@@ -1866,18 +1866,19 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 | | Results only | Results and rows |
 | --- | --- | --- |
 | Totals, averages, tests, scores | Yes, for groups of at least 5 with a value in the column | Yes |
-| Names of tables and columns | Yes | Yes |
+| Names of tables | Yes | Yes |
+| Names of columns | Once you said which columns name people. Until then "column 3" | Yes |
 | Labels, such as a city | If at least 5 rows or people share them | Yes |
 | Single rows, free text, ids, names of people | No | Yes |
 | Smallest and largest value | No. The 5% and 95% points stand in for them, where at least 5 people lie on each side | Yes |
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
-- **You say once for each imported table which columns name people.** Until then an assistant gets its columns and its number of rows, and no other number. Under **Project settings and log**, look at the ticks, change what is wrong, and save: one button answers for all tables. Listed are the columns whose values come back in several rows and are no measured numbers. The ticks from the start are only a guess, by the use Group, by words for people in some twenty languages, and by what the values look like. In the terminal: `ithax-ml assistants --people staff.emp_no shops`. A table without a column behind it has none that names people. If a column of people has no tick, an assistant can get numbers of a single person. No assistant can answer for you, but its question tells you the command.
+- **You say once for each imported table which columns name people.** Until then an assistant gets the place and the type of each column, such as "column 3", and the number of rows. It gets no names of columns and no other number. Under **Project settings and log**, look at the ticks, change what is wrong, and save: one button answers for all tables. Listed are the columns whose values come back in several rows and are no measured numbers. The ticks from the start are only a guess, by the use Group, by words for people in some twenty languages, and by what the values look like. In the terminal: `ithax-ml assistants --people staff.emp_no shops`. A table without a column behind it has none that names people. If a column of people has no tick, an assistant can get numbers of a single person. No assistant can answer for you, but it tells you where to do it. `ithax-ml assistants` shows the names of the columns and what to type.
 - An answer holds for the tables made from that one, for a newer file, and after "Do everything again with a new file". Only a new column is asked about. If the column of people is gone, the question comes back. The practice project is answered already.
 - At the end every answer is looked up once more in the columns that name people. A name, a code with a letter or a number of four or more digits that is found there is replaced by "(not sent)", and the record says so.
 - Every number and every date about an imported table, and about a table made from it that you did not allow, passes one more look, for the lowest and highest values of each column. These are the values that fewer than 5 people reach. If one has four or more digits, or is a day, it is taken out of the answer, whichever tool gave it. Now and then an average that is equal to such a value goes along with it.
-- The first row of a file that is not imported yet can be a row of data. If it does not look like the names of columns, it is not sent, and you are asked before such a file is imported. A table whose file came back without the names of its columns is not updated by an assistant; do it yourself on the table, under File.
+- The first row of a file can be a row of data, so an assistant hears no name from it before your answer. The form shows the names of all columns, and by saving it you confirm them too. If they are values, import the file again and set the row with the column names to 0. If the first row does not look like names, you are asked already before the import. An assistant can say "column 2" to give a type. If the files for one table have different columns, match them yourself. A table whose file came back without the names of its columns is not updated by an assistant; do it yourself on the table, under File.
 - A file that is not in the project yet is counted by people too. If it has a column that nobody answered for, import it first.
 - People are then counted, not rows: a patient with 20 visits is one.
 - If a column names things, such as shops or machines, leave it without a tick, or take the tick away later. In the terminal: `ithax-ml assistants --things sales.shop`, which adds to your earlier answers. Its values are then sent like any label, an assistant may forecast each shop, and a report counts rows instead of shops. The answer belongs to that column of that table. It stays when the column is renamed or copied, and another table with a column of the same name needs its own.
