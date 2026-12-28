@@ -2,6 +2,7 @@
 
 import datetime as dt
 import random
+import re
 import time
 
 import openpyxl
@@ -9,7 +10,8 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, reading
+from lowcodeml import PipelineError, data, reading
+from lowcodeml import portable as core
 from lowcodeml.look import look
 
 ROWS = "".join(f"{i},Town {i % 7},{i * 1.5}\n" for i in range(1, 41))
@@ -172,12 +174,31 @@ def test_ordinary_files_raise_no_question(tmp_path):
         frame = pl.DataFrame(
             {f"col_{i}": [str(make()) for _ in range(rows)] for i, make in enumerate(chosen)}
         )
-        path = tmp_path / f"{number}.csv"
-        frame.write_csv(path, separator=rng.choice(",;\t|"))
+        path, separator = tmp_path / f"{number}.csv", rng.choice(",;\t|")
+        frame.write_csv(path, separator=separator)
         if not any(any(row) for row in frame.rows()):
             continue
         seen = look(path)
-        assert asked(seen) == [], (path.read_text()[:300], seen["questions"])
+        # Numbers of 3 decimals between semicolons can be thousands, unless another column has a clear decimal.
+        numbers = [
+            [v for v in frame[c] if "." in v]
+            for c in frame.columns
+            if frame[c].str.contains(r"^-?\d+(\.\d+)?$").all()
+            and frame[c].str.contains(".", literal=True).any()
+        ]
+        both = [all(re.fullmatch(r"-?[1-9]\d*\.\d{3}", v) for v in values) for values in numbers]
+        doubt = separator == ";" and bool(both) and all(both)
+        # So can a few dates in which no day is above 12.
+        days = [
+            [v.split("/") for v in frame[c]]
+            for c in frame.columns
+            if frame[c].str.contains(r"^\d+/\d+/2024$").all()
+        ]
+        unclear = any(all(int(day) <= 12 for day, _, _ in values) for values in days)
+        assert asked(seen) == ["day_or_month"] * unclear + ["thousands"] * doubt, (
+            path.read_text()[:300],
+            seen["questions"],
+        )
         assert [c["name"] for c in seen["columns"]] == frame.columns
 
 
@@ -324,3 +345,108 @@ def test_two_rows_of_names_are_only_seen_where_they_are():
     assert not reading.two_name_rows([["Report:", "May 2024", "", ""], ["town", "x", "y", "z"], *data], 0)
     assert not reading.two_name_rows([["town", "x", "y", ""], ["a", "1", "2", "3"], *data], 0)
     assert reading.two_name_rows([["town", "2023", "", "2024"], ["", "Q1", "Q2", "Q1"], *data], 0)
+
+
+DOUBTS = "day;due;price;w\n" + "".join(f"0{i}/03/2024;04/0{i}/2024;1.00{i};{i}\n" for i in range(1, 8))
+
+
+def test_a_doubt_about_dates_or_thousands_is_an_open_question(tmp_path):
+    path = tmp_path / "t.csv"
+    path.write_text(DOUBTS, encoding="utf-8")
+    seen = look(path)
+    days, thousands = seen["questions"]
+    assert days["code"] == "day_or_month" and [d["column"] for d in days["details"]] == ["day", "due"]
+    assert days["setting"] == {"types": {"day": "date_dmy", "due": "date_dmy"}}
+    assert "01/03/2024" in days["text"] and "written day first, 31/12/2024" in days["text"]
+    assert thousands["code"] == "thousands" and thousands["setting"] == {"types": {"price": "number"}}
+    # Nobody is stopped: until there is an answer, dates stay text and the dot is the decimal mark.
+    p = lc.create(tmp_path / "p")
+    assert p.add(path)["types"]["day"] == "category"
+    answered = {"day": "date_dmy", "due": "date_mdy", "price": "amount_comma"}
+    assert look(path, types={"day": "date_dmy"})["questions"][0]["details"][0]["column"] == "due"
+    assert not look(path, types=answered)["questions"]
+    assert (
+        p.add(path, "again", types=answered)["types"] | answered
+        == p.add(path, "third", like="again")["types"] | answered
+    )
+    assert p.frame("third")["price"].to_list()[:2] == [1001.0, 1002.0]
+    # Another number shows what the dot is in this file.
+    path.write_text(DOUBTS.replace(";1\n", ";0.25\n").replace("w\n", "w\n", 1), encoding="utf-8")
+    assert asked(look(path)) == ["day_or_month"]
+
+
+def test_a_wide_file_is_soon_there(tmp_path):
+    rows = [",".join(f"c{i}" for i in range(400))]
+    rows += [
+        ",".join(["a", "7", "1.5", f"{r % 28 + 1}/03/2024", "2024-01-05 10:00"] * 80) for r in range(300)
+    ]
+    (tmp_path / "wide.csv").write_text("\n".join(rows), encoding="utf-8")
+    asked_for: list[str] = []
+    real = core.cast_expr
+
+    def cast(name, kind, dtype):
+        asked_for.append(kind)
+        return real(name, kind, dtype)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(core, "cast_expr", cast)
+        seen = look(tmp_path / "wide.csv")
+    assert [c["type"] for c in seen["columns"][:5]] == [
+        "category",
+        "integer",
+        "number",
+        "date_dmy",
+        "datetime",
+    ]
+    # Reading dates is the slow part, so it is only tried where values look like one.
+    assert sum(kind.startswith("date") for kind in asked_for) <= 6 * 80
+
+
+def test_norway_is_not_a_no(tmp_path):
+    rows = zip(
+        ["NO", "NA", "NO", "NA"], ["Null", "Berg", "O’Neil", "Å. Li"], ["no", "no", "no", "no"], ["yes", "no", "", "yes"],
+        ["true"] * 4, ["1'234.50", "2'000", "3", "15"], ["\u22123", "4", "5", "6"], strict=True,
+    )  # fmt: skip
+    text = "land,name,flag,both,sure,swiss,minus\n" + "".join(",".join(r) + "\n" for r in rows)
+    (tmp_path / "t.csv").write_text(text, encoding="utf-8")
+    seen = look(tmp_path / "t.csv")
+    kinds = {c["name"]: c["type"] for c in seen["columns"]}
+    assert kinds == dict.fromkeys(("land", "name", "flag", "swiss", "minus"), "category") | dict.fromkeys(
+        ("both", "sure"), "boolean"
+    )
+    assert [r["land"] for r in seen["rows"]] == ["NO", None, "NO", None]
+    said = {n.split("'")[1]: n for n in seen["notes"]}
+    assert "NA is read as blank, in 2 rows" in said["land"] and "Namibia" in said["land"]
+    assert "Null or Na is read as blank, in 1 row." in said["name"]
+    assert "a sign that is not read" in said["swiss"] and "a sign that is not read" in said["minus"]
+    assert said.keys() == {"land", "name", "swiss", "minus"}
+
+
+def test_a_large_table_is_read_in_the_same_way(tmp_path, monkeypatch):
+    n = 6000
+    columns = {
+        "land": ["NO"] * n,
+        "late": ["yes"] * (n - 1) + ["no"],
+        "swiss": ["1'234.50"] * n,
+        "word": ["a", "b"] * (n // 2),
+    }
+    lf = pl.DataFrame({"__row": range(n), **columns}).lazy()
+    monkeypatch.setattr(data, "LARGE", 5000)
+    kinds, notes = data.infer_types(lf, n)
+    assert kinds == {"land": "category", "late": "boolean", "swiss": "category", "word": "category"}
+    assert len(notes) == 1 and notes[0].startswith("'swiss'")
+
+
+@pytest.mark.parametrize(
+    "values", [["250", "1.234", "12.500", "980", "3.750", "15"], ["1.001"], ["1.001", "2.500"]]
+)
+def test_whole_amounts_with_dots_are_a_question(tmp_path, values):
+    path = tmp_path / "t.csv"
+    path.write_text("k;umsatz\n" + "".join(f"a{i};{v}\n" for i, v in enumerate(values)), encoding="utf-8")
+    seen = look(path)
+    assert asked(seen) == ["thousands"] and "." in seen["questions"][0]["details"][0]["value"]
+    right = look(path, types={"umsatz": "amount_comma"})
+    assert [r["umsatz"] for r in right["rows"]] == [float(v.replace(".", "")) for v in values]
+    assert not right["questions"] and not right["misfits"]
+    path.write_text(path.read_text(encoding="utf-8").replace("1.", "1.5"), encoding="utf-8")
+    assert asked(look(path)) == []
