@@ -1751,7 +1751,7 @@ def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
 # How many people have two rows of the same moment, see `portable_sources.same_moment`.
 _AT_ONE_MOMENT = re.compile(r"\b\d[\d,]* (value|moment)s?((?: of .{1,200}?)?) (?:has|have) several rows in")
 _FEW_ROWS = re.compile(
-    r"(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
+    r"(?<='none' in )[\d,]+ rows\b|(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
 )
 _LONG_NUMBER = re.compile(r"(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{4,}")
 # What an error about a file shows of its rows, and what stands there instead.

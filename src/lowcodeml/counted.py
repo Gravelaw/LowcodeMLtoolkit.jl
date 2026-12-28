@@ -664,7 +664,7 @@ def question(store: Store, asks: dict[str, dict[str, bool]]) -> str:
         )
     return " ".join(
         [
-            f"Nobody said yet which columns of {listed([*asks])} name people, so only the columns and the number of "
+            f"Nobody said yet which columns of {listed([*asks])} name people, so only the types of the columns and the number of "
             f"rows are sent. Ask the user, only they can answer. It looks like: {'; '.join(guess)}.",
             *([f"These come back in several rows too: {', '.join(others[:_SAID])}{more}."] if others else []),
             *([APART.format(listed([*apart]))] if apart else []),

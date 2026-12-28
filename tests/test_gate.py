@@ -1974,9 +1974,11 @@ async def test_do_again_trains_the_models_for_an_assistant(p, tmp_path):
     counted.as_it_looks(p.store)
     frame = pl.read_csv(tmp_path / "shared" / "staff.csv")
     first = pl.int_range(pl.len()) == 3
-    frame.with_columns(pl.when(first).then(None).otherwise(pl.col("age")).alias("age")).write_csv(
-        tmp_path / "shared" / "next.csv"
-    )
+    few = pl.int_range(pl.len()).is_in([5, 6, 7])
+    frame.with_columns(
+        pl.when(first).then(None).otherwise(pl.col("age")).alias("age"),
+        pl.when(few).then(pl.lit("none")).otherwise(pl.col("city")).alias("city"),
+    ).write_csv(tmp_path / "shared" / "next.csv")
     client, _ = connect(server(tmp_path).mcp, YES)
     asked = {**T, "folder": "shared", "file": "next.csv"}
     async with client:
@@ -1986,6 +1988,7 @@ async def test_do_again_trains_the_models_for_an_assistant(p, tmp_path):
     assert len(p.runs()) == 2
     for one in (looked, said):
         text = str(one.structured_content or one.content[0].text)
+        assert not re.search(r"'none' in \d", text)
         assert "is blank in some rows" in text and "blank in 1 of" not in text
 
 

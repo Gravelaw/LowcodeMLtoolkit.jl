@@ -126,6 +126,8 @@ check of the chosen model, and the user has to approve it.
 what was left out. Work with totals. Only the user can allow rows, in the project settings. \
 This prevents sending rows by accident. It does not stop an assistant that tries to work them out, so do not try: never \
 single out one person by filters, formulas or repeated questions.
+- A new table has columns called "column 3" until the user has said which columns name people. Then you get the names. \
+Types can be given by such a place.
 
 Formulas (`where`, `before`, `after`, table steps): age > 30 and city in ["Oslo", "Rome"]; day >= "2024-03-01"; \
 [Column with spaces] > 0; is_missing(x); if_else(test, a, b); year(day), month(day); contains(x, "text"); log(x)."""
@@ -753,7 +755,7 @@ NameRows = Annotated[
 ]
 FileTypes = Annotated[
     dict[str, str] | None,
-    Field(description="Types for columns, by their names in the file; leave_out keeps a column out of use"),
+    Field(description="Types for columns, by their names in the file, or by place, such as column 3; leave_out keeps a column out of use"),
 ]
 Accept = Annotated[
     list[str] | None,

@@ -16,6 +16,7 @@ from .data import MAX_CLASSES
 from .folds import at_once, free_memory
 from .portable import ROW, PipelineError
 from .project import Progress, Store, Threads, digest, read_json, silent, write_json
+from .words import listed
 
 SAMPLE = 200_000  # rows used for relationships between columns; column facts always use every row
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
@@ -389,15 +390,68 @@ def _for_each(targets: list[str], df: pl.DataFrame, names: list[str], roles: dic
     return list(found.values())
 
 
-def suspects(df: pl.DataFrame, targets: list[str], names: list[str]) -> list[dict]:
-    """The inputs of a model that may give the answer away, with the evidence, from the rows it learns from."""
+def suspects(df: pl.DataFrame, targets: list[str], names: list[str], within: str | None = None) -> list[dict]:
+    """The inputs of a model that may give the answer away, with the evidence, from the rows it learns from. `within`
+    is the column that says which rows belong together."""
     if df.height > SAMPLE:
         df = df.gather_every(df.height // SAMPLE)
     df = df.drop_nulls(targets)
     if df.height < 30:
         return []
     found = {w["column"]: w["evidence"] for w in _for_each(targets, df, names, {}) if w["kind"] == "answer"}
+    if len(targets) == 1:
+        found |= {c: e for c, e in _add_up(df, targets[0], names, within).items() if c not in found}
     return [{"column": c, "evidence": e} for c, e in found.items()]
+
+
+def _add_up(df: pl.DataFrame, target: str, names: list[str], within: str | None) -> dict[str, str]:
+    """Numbers that give the target exactly when they are added or subtracted, though none does alone: the last day
+    less today is the time that is left. Then today is known, and only the last day, one value for the whole
+    series, is asked about."""
+    if not df[target].dtype.is_numeric() or df[target].n_unique() <= MOST_OUTCOMES:
+        return {}
+    numbers = [c for c in names if df[c].dtype.is_numeric() and df[c].null_count() <= 0.5 * df.height][:60]
+    rows = df.select(target, *numbers).drop_nulls().head(2000)
+    if len(numbers) < 2 or rows.height < max(50, 3 * len(numbers)):
+        return {}
+    y = core._as_float(rows[target])
+    x = np.column_stack([core._as_float(rows[c]) for c in numbers])
+    spread = x.std(axis=0)
+    if not np.isfinite(x).all() or not np.isfinite(y).all() or not y.std():
+        return {}
+    x = (x - x.mean(axis=0)) / np.where(spread > 0, spread, 1.0)
+    goal = (y - y.mean()) / y.std()
+
+    def exact(kept: list[int]) -> bool:
+        part = x[:, kept]
+        return bool(np.abs(goal - part @ np.linalg.lstsq(part, goal)[0]).max() < 2e-3)
+
+    kept = [i for i in range(len(numbers)) if spread[i] > 0]
+    if not kept or not exact(kept):
+        return {}
+    for i in [*reversed(kept)]:
+        if len(kept) > 1 and exact(rest := [k for k in kept if k != i]):
+            kept = rest
+    if len(kept) < 2:
+        return {}
+    called = asked = [numbers[i] for i in kept]
+    if within in df.columns:
+        steady = df.group_by(within).agg(pl.col(called).drop_nulls().n_unique()).select(called).max().row(0)
+        asked = [c for c, n in zip(called, steady, strict=True) if n <= 1] or called
+    else:  # without a group: one that holds still over many rows while another one moves on
+        moves = df.select((pl.col(c) != pl.col(c).shift()).mean() for c in called).row(0)
+        asked = [c for c, m in zip(called, moves, strict=True) if m <= 0.5 * max(moves)] or called
+    said = {
+        c: f"Together with {listed([o for o in called if o != c])} it gives {target} exactly, by adding and subtracting."
+        for c in asked
+    }
+    for i in set(range(len(numbers))) - set(
+        kept
+    ):  # the same numbers once more, such as the days and the last day
+        for k in [k for k in kept if numbers[k] in asked and spread[i] > 0]:
+            if min(np.abs(x[:, i] - x[:, k]).max(), np.abs(x[:, i] + x[:, k]).max()) < 1e-6:
+                said[numbers[i]] = said[numbers[k]]
+    return said
 
 
 def answer_warnings(df: pl.DataFrame, target: str, names: list[str], roles: dict) -> list[dict]:

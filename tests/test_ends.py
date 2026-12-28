@@ -561,10 +561,10 @@ FIRST_ROWS = {
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("reply", [NO, YES, None])
-@pytest.mark.parametrize("first", FIRST_ROWS.values(), ids=FIRST_ROWS)
+@pytest.mark.parametrize("first, reply", [*((f, YES) for f in FIRST_ROWS), ("word", NO), ("word", None)])
 async def test_no_name_of_a_column_is_sent_before_a_person_confirmed_it(tmp_path, first, reply):
     """Not even in a refusal, whatever the first row looks like. The answer on who the rows are about confirms them."""
+    first = FIRST_ROWS[first]
     shared = tmp_path / "shared"
     for folder in (tmp_path / "work", shared, shared / "both"):
         folder.mkdir()

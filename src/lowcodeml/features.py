@@ -414,8 +414,13 @@ def _words_for(s: dict, spec: dict) -> str:
         parts.append("blanks left as they are, for the trees to place")
     elif s.get("how"):
         parts.append(_filled(s))
-    if how := {"robust": "middle and quartiles", "minmax": "lowest to highest value"}.get(s.get("scale")):
+    if how := {
+        "robust": "middle and quartiles",
+        "minmax": "lowest to highest value",
+    }.get(s.get("scale")):
         parts.append(f"scaled by {how}")
+    elif s.get("spread", 1.0) != 1.0:
+        parts.append("centred and scaled")
     if s.get("hidden"):
         parts.append("mixed into the components")
     return (", ".join(parts) or "used as it is") + held
