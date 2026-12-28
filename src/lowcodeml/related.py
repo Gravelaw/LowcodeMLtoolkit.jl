@@ -74,7 +74,7 @@ def related_rows(store: Store, table: str, progress=lambda stage, share=None: No
 
 def _checksums(store: Store, table: str) -> pl.Series | None:
     """One number per row, the same for rows that are copies."""
-    lf = store_files.scan(tables.view_path(store, table))
+    lf = store_files.scan(tables.view_path(store, table), exact=True)  # an hour apart in autumn is no copy
     beside = tables.beside_rows(store, table)
     columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
     if not columns:
@@ -99,7 +99,7 @@ def _times_chance(store: Store, table: str, repeated: int) -> float:
     Columns go together, such as age and year of birth, or two marks and their total. So each column counts with its
     highest chance of being the same in two rows that are the same in some columns before it. Only the different rows
     are looked at: copies would make their own values look usual."""
-    lf = store_files.scan(tables.view_path(store, table))
+    lf = store_files.scan(tables.view_path(store, table), exact=True)
     beside = tables.beside_rows(store, table)
     columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
     rows = lf.select(pl.len()).collect().item()

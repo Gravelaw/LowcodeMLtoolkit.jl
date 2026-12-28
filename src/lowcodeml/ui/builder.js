@@ -11,10 +11,12 @@ const CONDITIONS = {
   "yes/no": { yes: "is yes", no: "is no", blank: "is blank", filled: "is not blank" },
 };
 CONDITIONS.datetime = CONDITIONS.date;
+CONDITIONS.time = { ...CONDITIONS.date, is: "is at", least: "is at or after", most: "is at or before", not: "is not at" };
 const SUMMARY_CONDITIONS = { more: "is more than", least: "is at least", less: "is less than", most: "is at most", between: "is between", is: "is" };
 const PER = { "": "each date", day: "day", week: "week", month: "month", quarter: "quarter", year: "year" };
 const DOWN = { number: ["lowest first", "highest first"], text: ["A to Z", "Z to A"], date: ["oldest first", "newest first"], "yes/no": ["no first", "yes first"] };
 DOWN.datetime = DOWN.date;
+DOWN.time = ["earliest first", "latest first"];
 
 export const fresh = (table, more = {}) => ({ table, joins: [], show: "rows", columns: null, distinct: false, match: "all", filters: [], groups: [], measures: [], having: [], sort: [], limit: null, ...more });
 const key = (pair) => JSON.stringify(pair ?? "");
@@ -213,8 +215,8 @@ export function builder(app, on) {
       test.values = Object.assign([...test.values], { [i]: v.trim() });
       change(false);
     };
-    const date = ["date", "datetime"].includes(kind);
-    const box = (i, label) => input(test.values[i] ?? "", { type: date ? "date" : "text", inputmode: kind === "number" ? "decimal" : null, placeholder: date ? null : label, "aria-label": label, oninput: (e) => set(i, e.target.value) });
+    const picked = { date: "date", datetime: "date", time: "time" }[kind];
+    const box = (i, label) => input(test.values[i] ?? "", { type: picked ?? "text", inputmode: kind === "number" ? "decimal" : null, placeholder: picked ? null : label, "aria-label": label, oninput: (e) => set(i, e.target.value) });
     if (["blank", "filled", "yes", "no"].includes(test.is) || kind === "yes/no") return null;
     if (test.is === "between") return h("div", { class: "match" }, box(0, "From"), h("span", null, "and"), box(1, "To"));
     if (["in", "none"].includes(test.is)) {

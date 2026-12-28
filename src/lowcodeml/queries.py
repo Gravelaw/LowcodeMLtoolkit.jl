@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 
 import duckdb
@@ -37,6 +37,7 @@ FITS = {
     "yes/no": ["average", "different", "most_common"],
     "date": ["lowest", "highest", "different", "most_common"],
     "datetime": ["lowest", "highest", "different", "most_common"],
+    "time": ["lowest", "highest", "different", "most_common"],
     "text": ["different", "most_common", "lowest", "highest"],
 }
 MOST_VALUES = 50
@@ -336,7 +337,7 @@ def _test(test: dict, value: str, kind: str) -> str:
     values = [_constant(v, kind) for v in values]
     if how == "between":
         return f"{value} BETWEEN {values[0]} AND {values[1]}"
-    if how in COMPARE and (how == "is" or kind in ("number", "date", "datetime")):
+    if how in COMPARE and (how == "is" or kind in ("number", "date", "datetime", "time")):
         return f"{value} {COMPARE[how]} {values[0]}"
     if how == "not":
         return f"{value} IS DISTINCT FROM {values[0]}"
@@ -357,6 +358,11 @@ def _constant(value: str, kind: str) -> str:
             return f"DATE '{date.fromisoformat(value.strip())}'"
         except ValueError:
             raise PipelineError(f"'{value}' is not a date. Write it as 2024-12-31.", "no_value") from None
+    if kind == "time":
+        try:
+            return f"TIME '{time.fromisoformat(value.strip())}'"
+        except ValueError:
+            raise PipelineError(f"'{value}' is not a time of day. Write it as 16:30.", "no_value") from None
     if kind == "yes/no":
         return "true" if value.lower() in ("yes", "true") else "false"
     return _quoted(value)
@@ -367,12 +373,13 @@ def _quoted(value: str) -> str:
 
 
 def _kinds(store: Store, names: list[str]) -> Kinds:
-    """What each column holds, as SQL sees it. Numbers are one kind, and dates with a time are their own."""
+    """What each column holds, as SQL sees it. Numbers are one kind, and dates with a time are their own, and so are
+    times of day."""
     out = {}
     for name in names:
         store.table_entry(name)
         path, hidden, _ = data.scoped_file(store, name)
-        schema = store_files.scan(path).collect_schema()
+        schema = store_files.schema(path, exact=True)
         out[name] = {c: _word(t) for c, t in schema.items() if c not in hidden}
     return out
 
@@ -382,6 +389,8 @@ def _word(kind: pl.DataType) -> str:
         return "number"
     if kind == pl.Date:
         return "date"
+    if kind == pl.Time:
+        return "time"
     return "datetime" if kind == pl.Datetime else "yes/no" if kind == pl.Boolean else "text"
 
 

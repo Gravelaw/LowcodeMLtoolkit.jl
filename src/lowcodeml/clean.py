@@ -91,9 +91,9 @@ SLICES = 100  # how many pieces the picture of the blanks cuts the rows into
 MOST_LINES = 12  # and how many groups of columns it shows
 
 
-def _rows(store: Store, table: str) -> tuple[pl.LazyFrame, str]:
+def _rows(store: Store, table: str, exact: bool = False) -> tuple[pl.LazyFrame, str]:
     """The rows to look at. Locked test rows stay out."""
-    lf, scope = tables.scoped_scan(store, table)
+    lf, scope = tables.scoped_scan(store, table, exact=exact)
     return lf, scope["note"]
 
 
@@ -124,7 +124,8 @@ def suggest(
     needed, beside = _needed_for(about, names, facts) if about else (set(names), set(names))
     apart = [c for c in tables.beside_rows(store, table) if c in schema]
     compared = [c for c in names if c not in apart]
-    repeated = _copies(lf, compared, facts, total) if compared and not about else 0
+    exact = _rows(store, table, True)[0]  # an hour apart in autumn is no copy
+    repeated = _copies(exact, compared, facts, total) if compared and not about else 0
     kind = equal_rows(store, table, repeated) if repeated else None
     if kind == "unsure":  # no `steps`: only somebody who knows the rows can say what they are
         found.append(
@@ -1187,7 +1188,7 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
         if at is not None:
             raise PipelineError("Undo the old name first, then give the new one.", "usage")
         return renames.plan(store, table, step["names"])
-    lf, note = _rows(store, table) if at is None else tables.rows_at(store, table, at)
+    lf, note = _rows(store, table, True) if at is None else tables.rows_at(store, table, at, exact=True)
     names = [c for c in lf.collect_schema() if c != ROW]
     reads = core.step_columns(step) if step.get("op") in core.STEPS else set()
     if absent := sorted(c for c in [step.get("column"), *step.get("columns", [])] if c and c not in names):
@@ -1197,10 +1198,11 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
     before = lf.select(ROW, *(used if reads or step.get("op") != "dedupe" else names)).collect()
     try:
         if step["op"] in ("derive", "filter"):
-            core.check_kinds(step["formula"], before.schema)
-        after, _ = core.apply_steps(before, [step])
+            core.check_kinds(step["formula"], core.widened(before).schema)
+        after, _ = core.steps_done(before, [step], tables.table_types(store, table))
     except PipelineError as error:
         raise PipelineError(str(error).removeprefix("Step 1: "), error.code, error.details) from error
+    lf, before, after = core.widened(lf), core.widened(before), core.widened(after)
     out = {"note": note, "rows_before": before.height, "rows_after": after.height, "changed": []}
     if step["op"] in core.ROW_REMOVING:
         gone = before.select(ROW).join(after.select(ROW), on=ROW, how="anti")[ROW].sort().head(EXAMPLES)

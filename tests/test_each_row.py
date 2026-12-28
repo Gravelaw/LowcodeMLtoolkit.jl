@@ -260,6 +260,7 @@ def test_rows_that_break_a_rule_are_named_and_the_others_answered(tmp_path):
         "row": 1,
         "column": "income",
         "message": "breaks the rule income: -1 to 1000",
+        "code": "rule_broken",
     }
     assert done.errors[-1]["message"] == "does not fit type integer"  # said once
     assert len(calls) < 5  # not row by row

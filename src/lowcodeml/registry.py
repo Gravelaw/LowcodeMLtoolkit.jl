@@ -274,7 +274,7 @@ def _golden(scorer: Scorer, raw: pl.DataFrame, dev: pl.DataFrame | None) -> dict
             ]
     else:
         mixed = [raw[c][rng.integers(0, raw.height, GOLDEN_ROWS)].alias(c) for c in raw.columns if c != ROW]
-    rows = tables.json_rows(pl.DataFrame(mixed))
+    rows = tables.json_rows(core.as_clocks(pl.DataFrame(mixed), core.read_inputs(scorer.spec)))
     frame, _ = _records(scorer, rows)
     return {"rows": rows, "predicted": scorer.values(frame).tolist()}
 

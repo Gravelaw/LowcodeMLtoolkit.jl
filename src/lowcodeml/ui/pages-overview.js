@@ -3,7 +3,7 @@
 import { button, empty, fold, h, input, more, notice, num, plural, room, problem, progress, s, section, select, table, tell, toast } from "./core.js";
 import { blankBar, valuesOf } from "./column-list.js";
 import { short } from "./chart-plot.js";
-import { mayName, namesOf, openNames, saidOf, titleOf } from "./pages-codes.js";
+import { mayName, meaningOf, namesOf, openNames, saidOf, titleOf } from "./pages-codes.js";
 import { kindOf } from "./pages-data.js";
 import { openClean } from "./pages-quality.js";
 import { targetDialog } from "./pages-target.js";
@@ -148,7 +148,7 @@ function columnsPart(app, name, find) {
     holder.replaceChildren(table([
       { key: "name", label: "Column", sort: true, head: true, render: (f) => h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(types[f.name])), h("a", { href: app.address("explore", { table: name, q: "chart", across: f.name }), title: f.name.length > 24 ? f.name : null }, f.name), roles[f.name] === "target" && h("span", { class: "tag gold" }, "target"), saidOf(app, name, f.name)) },
       // On a phone the other columns would push the table out of the screen, so blanks and a link stand below the values.
-      { key: "values", label: "Values", render: known((f) => [roles[f.name] === "id" ? h("i", null, "names the row") : [namesOf(app, name, f.name) ? h("span", null, Object.values(namesOf(app, name, f.name)).slice(0, 4).join(", ")) : valuesOf(f), codes.has(f.name) && mayName(app, name, f) && !namesOf(app, name, f.name) && button("Name the codes", () => openNames(app, name, f.name), "text", { "aria-label": `Name the codes of ${f.name}` })], narrow && f.missing > 0 && h("small", null, `${f.missing_pct.toFixed(1)}% blank`), narrow && link.has(f.name) && h("small", null, `Goes with ${r.understand}: ${goes(f)}`)].filter(Boolean)) },
+      { key: "values", label: "Values", render: known((f) => [roles[f.name] === "id" ? h("i", null, "names the row") : [namesOf(app, name, f.name) ? h("span", null, Object.values(namesOf(app, name, f.name)).slice(0, 4).join(", ")) : valuesOf(f), codes.has(f.name) && mayName(app, name, f) && !namesOf(app, name, f.name) && button("Name the codes", () => openNames(app, name, f.name), "text", { "aria-label": `Name the codes of ${f.name}` }), meaningOf(app, name, f.name) && h("small", null, meaningOf(app, name, f.name))], narrow && f.missing > 0 && h("small", null, `${f.missing_pct.toFixed(1)}% blank`), narrow && link.has(f.name) && h("small", null, `Goes with ${r.understand}: ${goes(f)}`)].filter(Boolean)) },
       !narrow && { key: "missing_pct", label: "Blank", num: true, sort: true, render: known((f) => blankBar(f.missing_pct, f.missing ? `${f.missing_pct.toFixed(1)}%` : "0")) },
       !narrow && { key: "unique", label: "Different", num: true, sort: true, render: known((f) => num(f.unique)) },
       !narrow && r?.understand && { key: "link", label: `Goes with ${r.understand}`, sort: (f) => link.get(f.name)?.low ?? null, render: goes },

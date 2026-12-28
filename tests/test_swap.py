@@ -47,6 +47,12 @@ KEPT = {
     "version": 2,
     "checksum": "0123456789abcdef",
 }  # a saved thing that is no longer in the library
+MEANT = {
+    "columns": {
+        "city": {"meaning": "labels"},
+        "plan": {"meaning": "steps", "order": ["free", "pro"], "steps": "columns"},
+    }
+}
 COSTS = {"missed": 5, "false_alarm": 1}  # of the score "Cost 5:1"
 STEPS = [
     {"op": "tidy", "columns": ["city"], "case": "upper"},
@@ -78,13 +84,22 @@ SETUPS = {
     "blanks estimated, components": ("two", {"prep": {"numeric_missing": "estimate", "pca": 3}}, "random"),
     "numbers in groups": ("two", {"prep": {"bins": 5}}, "random"),
     "columns with new names, units and rules": ("two", {}, "cleaned"),
+    "what columns mean": ("two", {"prep": {"rare_from": 5}}, "meant"),
+    "steps as one number": ("three", {"meanings": {"plan": "place"}}, "meant"),
+    "meanings of the run itself": ("numbers", {"prep": MEANT}, "random"),
+    "steps of the run as one number": (
+        "numbers",
+        {"prep": {"columns": {"plan": {**MEANT["columns"]["plan"], "steps": "place"}}}},
+        "random",
+    ),
     "scaled by quartiles": (
         "two",
         {"prep": {"scale": "robust", "categories": "target", "interactions": 2}},
         "random",
     ),
     "scaled from 0 to 1": ("numbers", {"prep": {"scale": "minmax", "unusual": True}}, "random"),
-    "not scaled": ("three", {"prep": {"scale": "off"}}, "random"),
+    "not scaled": ("three", {"prep": {"scale": "off", "new_labels": "average"}}, "random"),
+    "a new label is refused": ("two", {"prep": {"new_labels": "refuse"}}, "random"),
     "rare outcomes count more": ("two", {"params": {"class_weight": "balanced"}}, "random"),
     "as many as can be handled": ("two", {"handle": "300/1000"}, "random"),
     "made-up rows": ("two", {"smote": True, "prep": {"categories": "target", "groups": 3}}, "group"),
@@ -264,6 +279,9 @@ def project(folder, kind, strategy, steps=None, arrive=None, network="simple"):
         ]
     if steps:
         shop.steps("orders", steps)
+    if strategy == "meant":
+        order = {"kind": "steps", "order": ["free", "pro"]}
+        shop.names("orders", plan=order, city={"kind": "labels"})
     if strategy == "cleaned":  # the file keeps its names, and new rows come with those
         shop.rename("orders", {"a": "Score a", "client": "Client no", target: f"Is {target}"})
         shop.rules("orders", [{"formula": "income > 0", "level": "stop"}, {"formula": "[Score a] < 2"}])
@@ -274,7 +292,7 @@ def project(folder, kind, strategy, steps=None, arrive=None, network="simple"):
     shop.split(
         "orders",
         None
-        if strategy in ("random", "counted", "weight", "once", "copies", "names", "cleaned")
+        if strategy in ("random", "counted", "weight", "once", "copies", "names", "cleaned", "meant")
         else strategy,
         folds=3,
     )
@@ -427,7 +445,8 @@ def walk(shop, run, folder, model, options):
     )
     for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)
-    if "columns" in options.get("prep", {}) and not options["prep"].get("text"):
+    own = options["prep"]["columns"] if "columns" in options.get("prep", {}) else {}
+    if own.get("city", {}).get("text") == "pieces" and not options["prep"].get("text"):
         fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text())
         assert {s["name"] for s in fitted["prep"] if s["kind"] == "pieces"} == {"city"}
     seen["out of fold"] = shop.out_of_fold(run).columns

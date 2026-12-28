@@ -74,7 +74,10 @@ def test_bad_values_stop_the_file_and_leave_no_output(split, tmp_path):
     (tmp_path / "bad.csv").write_text("id,age,income,city\n1,30,40,Rome\n2,old,40,Rome\n")
     with pytest.raises(PipelineError) as refused:
         split.predict(1, tmp_path / "bad.csv", tmp_path / "out.csv")
-    assert refused.value.details[0] == {"row": 2, "column": "age", "message": "does not fit type number"}
+    assert refused.value.details[0] == {
+        **{"row": 2, "column": "age", "message": "does not fit type number"},
+        **{"code": "wrong_type", "expected": "decimal numbers"},
+    }
     (tmp_path / "bad.csv").write_text("id,age\n1,30\n")
     with pytest.raises(PipelineError, match="Missing columns: income, city"):
         split.predict(1, tmp_path / "bad.csv", tmp_path / "out.csv")
@@ -167,7 +170,8 @@ def test_service_limits_and_key(model, new_rows):
         client.headers["Authorization"] = "Bearer secret"
         incomplete = client.post("/v1/predict", json={"rows": [{"age": 3}]})
         assert incomplete.status_code == 422
-        assert {"row": 1, "column": "income", "message": "column is missing"} in incomplete.json()["errors"]
+        told = {"row": 1, "column": "income", "message": "column is missing"}
+        assert told | {"code": "missing_column", "expected": "decimal numbers"} in incomplete.json()["errors"]
         assert client.post("/v1/predict", json={"rows": new_rows[1], "strict": True}).status_code == 422
         too_many = [{"age": 1}] * 10_001
         assert client.post("/v1/predict", json={"rows": too_many}).status_code == 413
