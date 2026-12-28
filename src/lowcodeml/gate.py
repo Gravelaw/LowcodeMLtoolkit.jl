@@ -1486,6 +1486,8 @@ class Gate:
 
     def _enough_behind(self, asked: dict) -> bool:
         """Whether every table that a question is about holds enough people."""
+        if self._from_elsewhere(asked):
+            return False  # nobody here can count the people that such a model learned from
         tables = self._named_tables(asked) or self._split_table()
         if not tables or not all(self.judge.few(t) is None for t in tables):
             return False
@@ -1495,6 +1497,20 @@ class Gate:
         one = [asked[k] for k in _OF_ONE if isinstance(asked.get(k), str)]
         known = [pl.col(c).is_not_null() for c in one if c in lf.collect_schema()]
         return not known or counted.is_enough(self.judge.store, table, lf, pl.all_horizontal(known))
+
+    def _from_elsewhere(self, asked: dict) -> bool:
+        """Whether a question names a version of a model that was added from a file."""
+        store = self.judge.store
+        named = [str(asked[k]) for k in ("model", "first", "second") if asked.get(k) is not None]
+        if asked.get("name") is not None and asked.get("version") is not None:
+            named.append(f"{asked['name']}@{asked['version']}")
+        for one in named:
+            with contextlib.suppress(PipelineError, OSError):
+                folder = registry.resolve(store, one)
+                manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
+                if not registry.trained_here(store, folder, manifest):
+                    return True
+        return False
 
     # ---- words
 

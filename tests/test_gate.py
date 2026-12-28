@@ -411,6 +411,14 @@ async def _answers(p, home):
 
 
 @pytest.mark.together("answers")
+async def test_a_model_from_another_project_sends_no_number_that_nobody_can_count(answers):
+    """The people it learned from are not here, and a table of this project can have the same name."""
+    _, right, _ = answers
+    own, moved = [json.loads(text) for tool, error, text in right if tool == "check_model" and not error]
+    assert re.search(r"\d\.\d", json.dumps(own)) and not re.search(r"\d\.\d", json.dumps(moved)), moved
+
+
+@pytest.mark.together("answers")
 async def test_no_answer_holds_a_planted_text(answers):
     _, right, wrong = answers
     assert [t for t, _, text in right + wrong if PLANTED.search(text)] == []
