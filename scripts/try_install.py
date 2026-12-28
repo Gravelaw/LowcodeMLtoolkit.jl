@@ -1,4 +1,4 @@
-"""Try an installed app as a new user would: practice project, target, split, a boosted model, and the browser page.
+"""Try an installed app as a new user would: practice project, target, split, two boosted models, and the browser page.
 
     python scripts/try_install.py            # the command `ithax-ml` must be on the path
 
@@ -53,6 +53,7 @@ if __name__ == "__main__":
         project = work / "practice"
         run("roles", "customers", "left=target", "customer_id=id", "closing_fee=ignore", folder=project)
         run("split", "customers", folder=project)
-        print(run("train", "lightgbm", folder=project))
+        for model in ("lightgbm", "xgboost"):
+            print(run("train", model, folder=project))
         open_page(work)
     print("The installed app works.")
