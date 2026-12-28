@@ -37,6 +37,7 @@ _COUNTS = {
         "groups": ("size",),
         "compare_groups": ("n",),
         "compare_shares": ("n", "count"),
+        "compare_ab": ("n", "count"),
         "survival_curves": ("rows",),
         "survival_table": ("rows",),
     },
@@ -44,7 +45,7 @@ _COUNTS = {
     "gaps": ("n0", "n1"),
     "lollipop": ("n0",),
 }
-_SEVERAL = {"explain_change", "gaps", "compare_shares"}  # a line stands for two groups
+_SEVERAL = {"explain_change", "gaps", "compare_shares", "compare_ab"}  # a line stands for two groups
 # Answers whose lines are about columns, terms or runs. There is no group of rows behind a single line.
 _NO_GROUPS = {
     *("relate_numbers", "relate_columns", "regression", "survival_factors", "together", "clustermap"),
@@ -788,6 +789,7 @@ _COUNTED = {
     *("relate_columns", "relate_numbers", "relate_categories", "regression", "survival_factors"),
     *("survival_curves", "survival_table", "describe_groups", "compare_visits", "explain_change"),
     "compare_shares",
+    "compare_ab",
 }
 _OF_RUNS = {"compare_runs", "compare", "importance", "summary"}
 
@@ -798,6 +800,8 @@ def _cells(action: str, params: dict, schema: pl.Schema) -> list[str]:
         return [c for c in (params["first"], params["second"]) if not schema[c].is_numeric()]
     if action == "compare_visits":
         return [params["arm"], params["visit"]]
+    if action == "compare_ab":
+        return [params["version"], *([] if schema[params["outcome"]].is_numeric() else [params["outcome"]])]
     if action == "compare_shares":
         return [params["outcome"], *([params["moment"]] if params.get("moment") else [])]
     return list(params["segments"]) if action == "explain_change" else []
@@ -838,7 +842,18 @@ def _all_known(params: dict, settings: dict, schema: pl.Schema) -> pl.Expr:
     one = [
         *(
             params.get(k)
-            for k in ("value", "first", "second", "outcome", "time", "event", "patient", "moment", "baseline")
+            for k in (
+                "value",
+                "first",
+                "second",
+                "outcome",
+                "time",
+                "event",
+                "patient",
+                "moment",
+                "baseline",
+                "version",
+            )
         ),
         *(settings.get(k) for k in ("up", "size")),
         *(params.get("factors") or []),

@@ -149,6 +149,9 @@ RIGHT = [
     ("relate_columns", {**T, "first": "city", "second": "left", "exact": True}),
     ("relate_columns", {**T, "first": "age", "second": "income", "factors": ["left"]}),
     ("compare_shares", {**T, "outcome": "left", "expected": 0.4}),
+    ("compare_groups", {**T, "value": "income", "group": "left", "equal_within": 5000}),
+    ("compare_ab", {**T, "version": "left", "outcome": "income", "control": "no"}),
+    ("plan_rows", {**P, "kind": "share", "base": 0.1, "smallest": 0.02}),
     ("regression", {**T, "outcome": "income", "factors": ["age", "city"]}),
     (
         "regression",

@@ -380,6 +380,7 @@ _OWN_ANSWER = {
         "compare_groups",
         "compare_visits",
         "compare_shares",
+        "compare_ab",
         "relate_columns",
         "regression",
     ),
@@ -426,7 +427,7 @@ _FIGURES_OF = {
     "compare_groups": ("value", "baseline"),
     "explain_change": ("value",),
     "value_spread": ("column",),
-    **dict.fromkeys(("compare_visits", "compare_shares"), ("outcome",)),
+    **dict.fromkeys(("compare_visits", "compare_shares", "compare_ab"), ("outcome",)),
     **dict.fromkeys(("survival_curves", "survival_table", "survival_factors"), ("time",)),
     "regression": ("outcome",),
 }
@@ -454,6 +455,7 @@ PLAIN = {
     "list_files",
     "create_project",
     "practice_project",
+    "plan_rows",  # it works with the numbers it is given, and reads no table
     "set_project_task",
     "cancel_job",
     "finish_job",
@@ -2819,6 +2821,7 @@ OF_VALUES = {
     *("survival_factors", "clustermap", "time_pattern", "month_filters", "suggest_fills", "suggest_cleaning"),
     *("about_column", "stands_out", "compare_tables"),
     "compare_shares",
+    "compare_ab",
     *("overview", "compare_visits", "check_rules", "similar_spellings", "survival_table", "time_from_dates"),
     *("preview_table_step", "find_groups", "find_unusual", "split_data", "forecast", "check_drift"),
 }

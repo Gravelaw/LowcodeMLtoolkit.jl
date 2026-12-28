@@ -280,11 +280,22 @@ def test_log(store: Store, family: str | None = None) -> list[dict]:
             count = entry["factor_p_values"]
             entry["note"] = f"{count} factor p-value(s), which are not part of the adjustment."
         elif entry["p"] is None:
-            entry["note"] = "No p-value, because the values do not vary."
+            entry["note"] = _without_p(entry)
     return listed
 
 
 test_log.__test__ = False  # not a pytest test
+
+
+def _without_p(entry: dict) -> str:
+    """Why an entry has no p-value."""
+    if entry["variables"].get("chances"):
+        return "An answer in chances has no p-value."
+    if entry["variables"].get("planned"):
+        return "Looked at before the planned number was reached, so there is no p-value."
+    if entry["method"].endswith("no test"):
+        return "Only shown and not compared, so there is no p-value."
+    return "No p-value, because the values do not vary."
 
 
 # ---- named questions
@@ -407,7 +418,7 @@ _COLUMNS = {
     "references",
 }
 _COLUMNS |= {"time", "event", "within", "columns", "visit_column", "segments", "patient", "arm", "baseline"}
-_COLUMNS |= {"entry", "adjust", "person", "moment", "products", "averages"}
+_COLUMNS |= {"entry", "adjust", "person", "moment", "products", "averages", "version"}
 
 
 def _named(value, names: dict[str, str]):
@@ -438,7 +449,7 @@ def _by_new_names(asked: dict, names: dict[str, str]) -> dict:
 
 def test_again(store: Store, number: int) -> dict:
     """Do a test of the log again with the same settings. `earlier` in the answer compares the two."""
-    from . import describe, explore, share_tests, stats, survival, visits  # noqa: F401  they hold the tests
+    from . import describe, explore, share_tests, stats, survival, versions, visits  # noqa: F401  they hold the tests
 
     entry = logged_test(store, number)
     return _TESTS[entry["asked"]["test"]](store, **entry["asked"]["settings"])

@@ -2674,7 +2674,7 @@ def _questions(app: Server) -> None:
         ] = None,
         method: Annotated[Literal["mean", "rank"], Field(description="rank suits skewed numbers")] = "mean",
         permutation: Annotated[
-            bool, Field(description="With rank: shuffle the groups, fairer below 10 rows per group")
+            bool, Field(description="Shuffle the groups for the p-value, fairer below 10 rows per group")
         ] = False,
         one_row: Annotated[
             Literal["first", "last", "average"] | None,
@@ -2690,11 +2690,22 @@ def _questions(app: Server) -> None:
         smallest_effect: Annotated[
             float | None, Field(description="Smallest difference that would matter, in units of value")
         ] = None,
+        equal_within: Annotated[
+            float | list[float] | None,
+            Field(
+                description="Is the difference of two averages small enough to ignore? The largest one that does not "
+                "matter, or two limits around 0. Ask the user, never choose it"
+            ),
+        ] = None,
+        chances: Annotated[
+            bool, Field(description="The chance that one of two averages is larger, instead of a p-value")
+        ] = False,
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """Test if a number differs between groups, with effect size, interval and checks. The same subjects in
-        three or more groups need pair and method rank. It is logged."""
+        three or more groups need pair and method rank. "Not different" never means equal: for that use
+        equal_within. It is logged."""
         options = {
             "groups": groups,
             "pair": pair,
@@ -2704,6 +2715,8 @@ def _questions(app: Server) -> None:
             "control": control,
             "baseline": baseline,
             "smallest_effect": smallest_effect,
+            "equal_within": equal_within,
+            "chances": chances,
         }
         return app.act(
             project,
@@ -2744,6 +2757,73 @@ def _questions(app: Server) -> None:
         return app.act(
             project, "compare_visits", table=table, **columns, **options, where=where, family=family
         )
+
+    @app.tool("Compare two versions (A/B test)")
+    def compare_ab(
+        project: Project,
+        table: Table,
+        version: Annotated[str, Field(description="Column that says which version somebody saw")],
+        outcome: Annotated[str, Field(description="A number, or answers such as yes and no")],
+        control: Annotated[str | None, Field(description="The version that was there before")] = None,
+        versions: Annotated[
+            list[str] | None, Field(description="The two to compare, if there are more")
+        ] = None,
+        label: Annotated[str | None, Field(description="The answer whose share is meant")] = None,
+        planned: Annotated[
+            int | None,
+            Field(description="Visitors per version decided beforehand. Ask the user, and never make one up"),
+        ] = None,
+        control_share: Annotated[
+            float, Field(description="The part of the visitors that the control should get")
+        ] = 0.5,
+        smallest_effect: Annotated[
+            float | None,
+            Field(description="Smallest difference that would matter; for a share 0.02 is 2 points"),
+        ] = None,
+        chances: Annotated[
+            bool, Field(description="The chance that one version is better, instead of a p-value")
+        ] = False,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Which of two versions does better, with one row per visitor. It first checks if the visitors were shared out
+        as planned, and gives no verdict before the planned number is reached. It is logged."""
+        options = {"control": control, "versions": versions, "label": label, "planned": planned}
+        options |= {"control_share": control_share, "smallest_effect": smallest_effect, "chances": chances}
+        columns = {"version": version, "outcome": outcome}
+        return app.act(project, "compare_ab", table=table, **columns, **options, where=where, family=family)
+
+    @app.tool("Plan a test", reads=True)
+    def plan_rows(
+        project: Project,
+        kind: Annotated[
+            Literal["average", "share", "time"],
+            Field(description="What is compared between two groups; time is until something happens"),
+        ],
+        smallest: Annotated[
+            float | None,
+            Field(
+                description="Smallest difference that matters; for a share 0.05 is 5 points. Ask the user for it"
+            ),
+        ] = None,
+        rows: Annotated[
+            int | None, Field(description="Instead of smallest: the rows per group that there are")
+        ] = None,
+        spread: Annotated[
+            float | None, Field(description="For averages: the standard deviation, from describe_groups")
+        ] = None,
+        base: Annotated[
+            float | None,
+            Field(
+                description="For share and time: the share in the first group, or to whom it happens, 0 to 1"
+            ),
+        ] = None,
+        power: Annotated[float, Field(description="How often such a difference should be found")] = 0.8,
+    ) -> dict:
+        """How many rows per group a test of two groups needs, or what so many rows can show. Never give the difference
+        that was found: that only repeats the p-value."""
+        options = {"kind": kind, "smallest": smallest, "rows": rows, "spread": spread, "base": base}
+        return app.act(project, "plan_rows", **options, power=power)
 
     @app.tool("Test a share")
     def compare_shares(

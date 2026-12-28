@@ -189,6 +189,16 @@ def _numbers(text: str) -> list[int]:
         raise argparse.ArgumentTypeError(f"write numbers such as 2,1,3, not '{text}'") from None
 
 
+def _limits(text: str) -> float | list[float]:
+    try:
+        found = [float(n) for n in text.replace(",", " ").split()]
+    except ValueError:
+        found = []
+    if len(found) not in (1, 2):
+        raise argparse.ArgumentTypeError(f"write one number, or two such as -2,5, not '{text}'")
+    return found[0] if len(found) == 1 else found
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ithax-ml", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -829,6 +839,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--control", metavar="GROUP", help=text)
     text = "column with the value from before, which is then held equal"
     p.add_argument("--baseline", metavar="COLUMN", help=text)
+    text = "is the difference small enough to ignore? The largest one that does not matter, or two limits: --equal-within=-2,5"
+    p.add_argument("--equal-within", type=_limits, metavar="LIMIT", help=text)
+    text = "answer with the chance that one average is larger, instead of a p-value"
+    p.add_argument("--chances", action="store_true", help=text)
     belongs(p)
 
     p = command("columns", "Do two columns go together?", kinds)
@@ -842,6 +856,34 @@ def build_parser() -> argparse.ArgumentParser:
     text = "for labels: Fisher's exact test, which also holds with few rows"
     p.add_argument("--exact", action="store_true", help=text)
     belongs(p)
+
+    p = command("ab", "Which of two versions does better (A/B test)?", kinds)
+    p.add_argument("table")
+    p.add_argument("version", help="column that says which version somebody saw")
+    p.add_argument("outcome", help="a number, or answers such as yes and no")
+    p.add_argument("--control", metavar="VERSION", help="the version that was there before")
+    p.add_argument(
+        "--only", type=_names, metavar="a,b", help="the two versions to compare, if there are more"
+    )
+    p.add_argument("--label", help="the answer whose share is meant (default: yes)")
+    p.add_argument("--planned", type=int, metavar="N", help="visitors per version, as decided beforehand")
+    text = "the part of the visitors that the control should get (default: 0.5)"
+    p.add_argument("--control-share", type=float, default=0.5, metavar="SHARE", help=text)
+    text = "the smallest difference that matters; for a share 0.02 means 2 points"
+    p.add_argument("--smallest", type=float, metavar="SIZE", help=text)
+    text = "answer with the chance that one version is better, instead of a p-value"
+    p.add_argument("--chances", action="store_true", help=text)
+    belongs(p)
+
+    p = command("plan", "How many rows does a test need, or what can so many show?", kinds)
+    p.add_argument("kind", choices=["average", "share", "time"], help="what is compared between two groups")
+    text = "the smallest difference that matters; for a share 0.05 means 5 points"
+    p.add_argument("--smallest", type=float, metavar="SIZE", help=text)
+    p.add_argument("--rows", type=int, metavar="N", help="instead: what do so many rows per group show?")
+    p.add_argument("--spread", type=float, metavar="SD", help="for averages: the standard deviation")
+    text = "for a share, or the share to whom it happens: how large it is in the first group, such as 0.1"
+    p.add_argument("--base", type=float, metavar="SHARE", help=text)
+    p.add_argument("--power", type=float, default=0.8, help="how often it should be found (default: 0.8)")
 
     p = command("shares", "How large is a share, and is it different?", kinds)
     p.add_argument("table")
@@ -3563,6 +3605,8 @@ def show(result: Any) -> str:
     if "adjustment" in result and "closed" in result:
         how = "Holm" if result["adjustment"] == "holm" else "false discovery rate"
         return f"{result['name']}: {result['tests']} tests, {'closed' if result['closed'] else 'open'}, {how}"
+    if "curve" in result and "others" in result and "power" in result:
+        return show_plan(result)
     if "estimand" in result and "checks" in result and "number" in result:
         return show_test(result)
     if "codes" in result and "alike" in result:
@@ -3877,11 +3921,19 @@ def _test(project: Project, args: argparse.Namespace) -> Any:
         if closed is None and args.adjust is None:
             raise PipelineError("Say what to change: --close, --open or --adjust.", "usage")
         return project.set_question(args.name, closed, args.adjust)
+    if args.test == "plan":
+        given = {k: getattr(args, k) for k in ("smallest", "rows", "spread", "base", "power")}
+        return project.plan_rows(args.kind, **given)
     shared = {"where": args.where, "family": args.family}
+    if args.test == "ab":
+        shared |= {k: getattr(args, k) for k in ("control", "label", "planned", "control_share", "chances")}
+        shared |= {"versions": args.only, "smallest_effect": args.smallest}
+        return project.compare_ab(args.table, args.version, args.outcome, **shared)
     if args.test == "groups":
         shared |= {"groups": args.only, "pair": args.pair, "one_row": args.one_row}
         shared |= {"method": "rank" if args.rank else "mean", "permutation": args.shuffle}
-        shared |= {"control": args.control, "baseline": args.baseline}
+        shared |= {"control": args.control, "baseline": args.baseline, "chances": args.chances}
+        shared |= {"equal_within": args.equal_within}
         return project.compare_groups(
             args.table, args.value, args.group, smallest_effect=args.smallest, **shared
         )
@@ -3931,6 +3983,17 @@ def show_test(result: dict) -> str:
     return "\n".join([*lines, result["method"], *checks, result["scope"]["note"], *before, logged])
 
 
+def show_plan(result: dict) -> str:
+    """How many rows a test needs, also for smaller and larger differences."""
+    unit = "" if result["kind"] == "average" else " points"
+    lines = [result["sentence"], "", f"  {'Smallest difference':>20}  {'Rows per group':>15}"]
+    for one in result["others"]:
+        rows = "over 10,000,000" if one["rows"] is None else f"{one['rows']:,}"
+        said = f"{one['smallest'] * (100 if unit else 1):.4g}{unit}"
+        lines.append(f"  {said:>20}  {rows:>15}")
+    return "\n".join([*lines, "", result["method"], *(f"note: {n}" for n in result["notes"])])
+
+
 def show_tests(result: dict) -> str:
     """The log, with the tests of each question together."""
     asked = {q["name"]: q for q in result["questions"]}
@@ -3951,7 +4014,7 @@ def show_tests(result: dict) -> str:
 
 
 _P_VALUES = (("p", "p"), ("adjusted", "p_adjusted"))
-_WHO = ("value", "group", "first", "second", "outcome", "factors", "time", "event")
+_WHO = ("value", "group", "version", "first", "second", "outcome", "factors", "time", "event")
 
 
 def show_since(result: dict) -> str:

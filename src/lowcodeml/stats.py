@@ -454,6 +454,8 @@ def compare_groups(
     control: str | None = None,
     baseline: str | None = None,
     smallest_effect: float | None = None,
+    equal_within: float | list[float] | None = None,
+    chances: bool = False,
     where: str | None = None,
     family: str = "",
 ) -> dict:
@@ -463,18 +465,32 @@ def compare_groups(
     groups the same cases are compared by rank (Friedman). `control` names the one group that all others are compared
     with (Dunnett). `baseline` is a column with the value from before, which is then held equal.
 
-    With `permutation` the p-values and ranges of the rank test come from shuffling the names of the groups, which is
-    fairer below 10 rows per group. `one_row` (first, last or average) says what stands for each person when a column
+    With `permutation` the p-values and ranges come from shuffling the names of the groups, which is fairer below 10
+    rows per group. `equal_within` asks another question of two groups: is the difference of the averages small enough
+    to ignore? It is the largest difference that does not matter, in the unit of the column, or two limits around 0.
+    `chances` answers with the chance that one average is larger instead of a p-value. `one_row` (first, last or average) says what stands for each person when a column
     with the role group shows that several rows belong together.
     """
     if method not in ("mean", "rank"):
         raise PipelineError("method must be mean or rank.")
     if one_row not in (None, *ONE_ROW):
         raise PipelineError("one_row must be first, last or average.")
-    if (permutation or one_row) and (pair or method != "rank"):
-        what = "Shuffling" if permutation else "One row for each"
-        raise PipelineError(f"{what} is for the comparison by rank, between different subjects.")
+    if one_row and (pair or method != "rank"):
+        raise PipelineError("One row for each is for the comparison by rank, between different subjects.")
     pair = core.as_names(pair)
+    if permutation and (control or baseline or (pair and method == "rank")):
+        raise PipelineError(
+            "Shuffling does not go with a control group, a value from before, or pairs by rank, whose p-value is exact "
+            "with few rows anyway."
+        )
+    other = "Small enough to ignore" if equal_within is not None else "The chance that one is larger"
+    if equal_within is not None or chances:
+        if method != "mean" or control or baseline or permutation or (chances and equal_within is not None):
+            raise PipelineError(f"{other} is asked of two averages, without other options.")
+        if equal_within is not None and smallest_effect is not None:
+            raise PipelineError(
+                "Give the largest difference to ignore, or the smallest that matters, not both."
+            )
     for name, given in (("A control group", control), ("A value from before", baseline)):
         if given and (pair or method != "mean" or (control and baseline)):
             raise PipelineError(f"{name} is for averages of different subjects, one of the two at a time.")
@@ -513,6 +529,8 @@ def compare_groups(
     data = _groups(df, value, group, chosen)
     names = list(data)
     said = codes.say(known, group, names)
+    if (equal_within is not None or chances) and len(names) != 2:
+        raise PipelineError(f"{other} is asked of two groups. Name two of the {len(names)} in {group}.")
     if pair and len(names) > 2:
         if method != "rank":
             raise PipelineError(
@@ -540,7 +558,9 @@ def compare_groups(
         if few_left_out(store, lost):
             detail = "A few without a partner are left out."
         checks.append(_check("pairs", lost == 0, detail))
-        result = _paired(a, b, said, method)
+        result = _decided(data, equal_within, chances, permutation, paired=True) or _paired(
+            a, b, said, method
+        )
         # The method works on the differences, so their shape is what matters.
         shape = _shape_checks({"differences within pairs": a - b}, method)
         if result.get("unchanged"):
@@ -572,13 +592,19 @@ def compare_groups(
             )
             shape += more
         else:
-            result = _two_groups(data) if len(names) == 2 else _many_groups(data)
+            result = _decided(data, equal_within, chances, permutation, paired=False) or (
+                _two_groups(data) if len(names) == 2 else _many_groups(data)
+            )
     if smallest_effect is not None and method == "rank":
         verdict = "The smallest difference that matters is about averages, so it does not apply to ranks."
     elif "pairs" in result:
         verdict = _pair_verdicts(result["pairs"], smallest_effect)
     else:
         verdict = _verdict(result["interval"], smallest_effect)
+    if "orders" in result:
+        from . import verdicts
+
+        shape = [c for c in shape if c["check"] != "group size"] + verdicts.order_checks(result)
     if not pair:
         checks += _repeated_check(store, table, [value, group], where)
     sides = _sides(value, group, _as_stored(names, stored))
@@ -612,6 +638,8 @@ def compare_groups(
             + sides
         )
     result["code"] = _load(store, table, columns, where) + "\n" + sides + result["code"]
+    if "assumptions" in result:
+        checks.append(_check("what was assumed", True, result["assumptions"]))
     if repeated and not one_row:
         _without_p(
             result,
@@ -639,8 +667,22 @@ def compare_groups(
         result["boxes"] = boxes_of(data)
     variables = {"value": value, "group": group, "groups": chosen, "pair": ", ".join(pair), "where": where}
     variables |= {"permutation": permutation, "one_row": one_row, "control": control, "baseline": baseline}
+    variables |= {"equal_within": equal_within, "chances": chances}
     result = record(store, table, result, variables, family)
     return without_counts(result) if pair and few_left_out(store, lost) else result
+
+
+def _decided(
+    data: dict[str, np.ndarray], limits, chances: bool, shuffle: bool, *, paired: bool
+) -> dict | None:
+    """The answer to another question than the usual one, if that was asked."""
+    from . import verdicts
+
+    if shuffle:
+        return verdicts.shuffled(data, paired)
+    if limits is not None:
+        return verdicts.small_enough(*data.values(), list(data), limits, paired)
+    return verdicts.how_sure(*data.values(), list(data), paired) if chances else None
 
 
 def _as_code(known: dict[str, dict], column: str, label: str) -> str:

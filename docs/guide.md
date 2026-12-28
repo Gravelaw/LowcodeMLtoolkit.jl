@@ -632,7 +632,11 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Same people measured twice? | add `pair="person"`, or `pair=["site", "person"]` when both together name somebody | paired t-test, or Wilcoxon with `method="rank"` |
 | Same people at three or more times, or under three or more conditions? | `p.compare_groups("visits", "pain", "week", pair="patient", method="rank")` | Friedman's test with Kendall's W, and pairs by Wilcoxon (Bonferroni) |
 | Skewed values, or a few very large ones? | add `method="rank"`, for 2 to 20 groups | Brunner-Munzel for two groups; Kruskal-Wallis and Brunner-Munzel pairs (Bonferroni) for more |
-| Fewer than 10 rows in a group? | add `method="rank", permutation=True` | the same, with up to 9,999 shuffles instead of the t distribution |
+| Fewer than 10 rows in a group? | add `permutation=True`, for averages or with `method="rank"` | the same, with the groups shuffled up to 9,999 times, or in every order if there are fewer |
+| Is the difference small enough to ignore? | add `equal_within=5`, or two limits such as `[-2, 5]` | two one-sided t-tests (TOST) with a 90% range |
+| How sure is it that one average is larger? | add `chances=True` | Bayes' rule with weak assumptions: a chance and a range, no p-value |
+| Which of two versions is better? | `p.compare_ab("visits", "version", "bought", planned=3841)` | A/B test: first how the visitors were shared out and whether it is too early, then chi-squared or Welch's t-test |
+| How many rows do I need? | `p.plan_rows("share", base=0.10, smallest=0.02)` | power of a t-test, of two shares, or of a log-rank test |
 | Do two arms differ over several visits? | `p.compare_visits("trial", "pressure", "patient", "arm", "week", baseline="before")` | mixed model for repeated measures: own spread per visit, own correlation per pair of visits, REML, Satterthwaite |
 | How large is a share? | `p.compare_shares("passengers", "Survived")` | Wilson's range. Add `expected=0.4` for the exact binomial test against 40% |
 | Did the same people change their answer? | `p.compare_shares("visits", "pain_free", person="patient", moment="week")` | McNemar for two moments, exact when fewer than 25 people changed; Cochran's Q for three to ten, with McNemar pairs (Bonferroni) |
@@ -664,6 +668,26 @@ On the command line: `ithax-ml test shares visits pain_free --person patient --m
 
 - Use a value from before the groups began to differ. One that was measured later may already hold a part of the effect.
 - With fewer than about 20 people per group the ranges are rough.
+
+**Small enough to ignore.** "Not different" does not mean "equal": with few rows every difference stays unseen. To show that two averages are close enough, choose "Is it small enough to ignore?" and give the largest difference that does not matter to you, in the unit of the column. The app asks for it and never chooses it. The answer is yes only when the whole 90% range lies between your limits. A range of 90% is right here, because each of the two limits is tested at 5%.
+
+**How sure is it?** "How sure is it that one is larger?" answers with a chance and with how much larger, for two averages or for the two shares of an A/B test. It assumes that nothing was known before, and says so. It gives no p-value, so that nobody picks the nicer of the two.
+
+**Plan the rows first.** "How many rows do I need?" works for an average, a share, or the time until something happens. It needs the smallest difference that matters to you, not the one that you found. Finding that difference in 80% of such studies is usual.
+
+- For an average it also needs how much the number varies. If your table has such a column, the app fills it in.
+- For the time until something happens it needs to how many it happens while they are watched. The answer also says how many times it must happen.
+- If the rows are fixed, turn the question round: "What can my rows show?"
+
+**Which of two versions is better?** An A/B test needs one row for each visitor. The answer comes in this order:
+
+1. Did each version get its part of the visitors? If the numbers are too far from the plan (p below 0.001), something sorts the visitors. Find out what before you look at the difference.
+2. Is the planned number reached? Before that there is a range, but no p-value and no verdict, because looking until a difference shows finds one by chance.
+3. How large is the difference, with its range, in points for a share or in the unit of the number.
+
+The planned number is per version. Give `control_share=0.8` if the old version should get 80% of the visitors.
+
+On the command line: `ithax-ml test ab visits version bought --control old --planned 3841`, `ithax-ml test plan share --base 0.1 --smallest 0.02`, `ithax-ml test groups visits spent version --equal-within 5` and `ithax-ml test groups visits spent version --chances`.
 
 **Averages with the others held equal.** In a regression, "Averages for each" shows what each group would average if the groups were alike in all other factors.
 
@@ -1862,7 +1886,7 @@ This matters, because "Results only", the questions below and the list of what a
 | --- | --- |
 | Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `storage`, `change_storage`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
 | Data | `list_files`, `look_at_file`, `import_file`* (asks), `import_together`* (asks), `refresh_table`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `suggest_names`, `save_unmatched`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
-| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `compare_shares`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
+| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `compare_shares`*, `compare_ab`*, `plan_rows`, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
 | Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
 | Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `model_card`, `check_model`, `compare_versions`* (asks), `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `train_again`*, `origin_of_predictions`, `draft_contract` |
 | Report | `add_to_report`*, `read_report`, `write_report`*, `update_report`*, `save_report`* (asks) |

@@ -115,6 +115,8 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `patterns.py` | groups of similar rows and unusual rows, without a target |
 | `describe.py` | the first table of a study: one row per column, one figure per group |
 | `more_groups.py`, `adjusted.py` | one control, the same people at several times, a value from before; averages with the others held equal |
+| `versions.py`, `plans.py` | A/B tests: visitors as planned, too early, then the difference; how many rows a test needs |
+| `verdicts.py`, `decide.py` | small enough to ignore, how sure that one is larger, shuffled averages; the numbers behind these, A/B tests and plans |
 | `share_tests.py`, `shares.py` | one share against an expected one, and shares of the same people at several moments; the numbers behind all tests of shares and the ranges of effect sizes |
 | `visits.py` | two arms over several visits: the mixed model (REML, Satterthwaite) and what it refuses |
 | `cluster.py` | clustermaps, and which columns say much the same |

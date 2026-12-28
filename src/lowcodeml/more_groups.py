@@ -9,7 +9,7 @@ import polars as pl
 from . import adjusted, ranks, stats
 from .portable import PipelineError
 
-ALPHA = 1 - stats.LEVEL
+ALPHA = round(1 - stats.LEVEL, 6)
 
 
 def with_control(data: dict[str, np.ndarray], control: str) -> dict:

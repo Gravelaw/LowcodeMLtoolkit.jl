@@ -1,6 +1,6 @@
 // The figures and tables that are made of an answer: on Explore, and again in the report after an update.
 import { num, pct, plural, pText, range } from "./core.js";
-import { bars, boxPlot, intervals, legendOf, line, scatterPlot, steps, timeline } from "./charts.js";
+import { bars, boxPlot, intervals, legendOf, line, lines, scatterPlot, steps, timeline } from "./charts.js";
 import { picture } from "./chart-file.js";
 import { drawChart } from "./pages-charts.js";
 
@@ -10,6 +10,36 @@ export const ratio = (v) => (v >= 0.001 && v < 1000 ? v.toPrecision(3) : num(v, 
 /** Names and colours for lines: three colours, and grey for the others, which then carry their names. */
 export const toned = (list) => list.map((one, i) => ({ ...one, tone: TONES[i] ?? REST }));
 export const legend = (list) => legendOf([...list.slice(0, 3).map((g) => [g.name, g.tone]), ...(list.length > 3 ? [[list.length > 4 ? "Others" : list[3].name, REST]] : [])]);
+
+const inPoints = (v) => `${num(100 * v)} point${num(100 * v) === "1" ? "" : "s"}`;
+/** One difference with its range, beside no difference or the limits that somebody set. */
+function gapOf(r, title, label, say, factor = 1) {
+  const level = r.range_level ?? 95, [low, high] = r.interval, data = { columns: [{ key: "label", label: "difference", head: true }, { key: "estimate", label: "difference", num: true, render: (t) => say(t.estimate) }, { key: "low", label: `${level}% low`, num: true, render: (t) => say(t.low) }, { key: "high", label: `${level}% high`, num: true, render: (t) => say(t.high) }], rows: [{ label, estimate: r.estimate, low, high }] };
+  const row = { label, estimate: factor * r.estimate, interval: [factor * low, factor * high], tip: `${say(r.estimate)}\n${say(low)} to ${say(high)}` };
+  return { title, data, svg: intervals(title, [row], r.limits ? { zero: null, limits: r.limits, label: "The dashed lines are your limits." } : { label: `Difference${factor === 100 ? " in points" : ""}. The dashed line means no difference.` }), note: `The line is the ${level}% range.${r.limits ? " Small enough to ignore means that all of it lies between your limits." : ""}${r.assumptions ? ` ${r.assumptions}` : ""}` };
+}
+
+/** An A/B test: the difference first, then each version, then who saw which. */
+function versions(r, p) {
+  const share = r.kind === "share", points = inPoints, [old, fresh] = r.groups.map((g) => g.group), what = share ? `Share of "${r.label}"` : `Average ${p.outcome}`;
+  const rows = r.groups.map((g) => ({ group: g.group, n: g.n, value: share ? g.share : g.mean, low: share ? g.interval[0] : g.low, high: share ? g.interval[1] : g.high })), say = share ? (v) => pct(v) : num, by = 100 ** share;
+  const each = `${what} by ${p.version}`, cell = (key, label) => ({ key, label, num: true, render: (g) => say(g[key]) });
+  const seen = { columns: [{ key: "group", label: p.version, head: true }, { key: "came", label: "visitors", num: true }, { key: "planned", label: "planned", num: true }], rows: r.groups.map((g, i) => ({ group: g.group, came: r.visitors.counts[i], planned: Math.round(r.visitors.expected[i]) })) };
+  return { figures: [
+    gapOf(r, `${what}: difference`, `${fresh} − ${old}`, share ? points : num, by),
+    { title: each, data: { columns: [{ key: "group", label: p.version, head: true }, { key: "n", label: "rows", num: true }, cell("value", share ? "share" : "average"), cell("low", "95% low"), cell("high", "95% high")], rows }, svg: intervals(each, rows.map((g) => ({ label: g.group, estimate: by * g.value, interval: [by * g.low, by * g.high], tip: `${say(g.value)}\n${say(g.low)} to ${say(g.high)}\n${num(g.n)} rows` })), { zero: null, label: share ? `${what} in %` : what }), note: "The lines are the 95% ranges of each version." },
+    { title: "Visitors of each version", tableFirst: true, data: seen, svg: bars("Visitors of each version", seen.rows.map((g) => ({ label: g.group, value: g.came, tip: `${num(g.came)} visitors\n${num(g.planned)} planned` }))), note: r.visitors.fair ? "They were shared out as planned." : "They were not shared out as planned. Find out why first." },
+  ] };
+}
+
+/** How the chance to find a difference grows with the rows, and what other differences need. */
+export function planned(r) {
+  const title = "Chance to find the difference", unit = r.kind === "average" ? num : inPoints, points = r.curve.map((c) => ({ x: c.rows, y: 100 * c.chance, said: pct(c.chance) }));
+  return [
+    { title, data: { columns: [{ key: "rows", label: "rows per group", num: true, head: true }, { key: "chance", label: "chance to find it", num: true, render: (c) => pct(c.chance) }], rows: r.curve }, svg: lines(title, [{ name: "Chance", tone: "--c1", points }], { x: "Rows per group", y: "Chance to find it in %" }, { x: r.rows, text: `${num(r.rows)} rows` }, { zero: true, half: 100 * r.power }), note: `The dashed line across is ${pct(r.power, 0)}, the chance that is usual for a plan.` },
+    { title: "Rows for other differences", only: "table", data: { columns: [{ key: "smallest", label: "Smallest difference", num: true, head: true, render: (o) => unit(o.smallest) }, { key: "rows", label: "Rows per group", num: true, render: (o) => (o.rows == null ? "over 10 million" : num(o.rows)) }], rows: r.others } },
+  ];
+}
 
 function groups(r, p) {
   const data = { columns: [{ key: "group", label: p.group }, { key: "n", label: "rows", num: true }, { key: "mean", label: "average", num: true }, { key: "median", num: true }, { key: "sd", label: "spread (SD)", num: true }], rows: r.groups };
@@ -33,6 +63,7 @@ function groups(r, p) {
     const middle = drawn.reduce((sum, d) => sum + d.estimate, 0) / drawn.length;
     figures.push({ title, data, svg: intervals(title, drawn, { zero: middle, label: `Average ${p.value}. The dashed line is the mean of the groups.` }), note: "The lines are the 95% ranges of each average." });
   }
+  if (r.limits || r.assumptions) figures.unshift(gapOf(r, `Average ${p.value}: difference`, `${r.groups[0].group} − ${r.groups[1].group}`, num));
   if (r.pairs?.length && "chance" in r.pairs[0] && r.p != null) {
     const rows = r.pairs.map((t) => ({ label: `${t.first} above ${t.second}`, estimate: t.chance, interval: t.interval, low: t.interval?.[0], high: t.interval?.[1], p: t.p, tip: t.interval ? `${pct(t.chance)}\n${pct(t.interval[0])} to ${pct(t.interval[1])}` : `${pct(t.chance)}\nThe groups do not overlap` }));
     const title = "Which groups differ", share = (key) => (t) => (t[key] == null ? "" : pct(t[key]));
@@ -187,7 +218,7 @@ export function queryChart(rows, label, name) {
   return { title, svg: inTime ? line(title, ordered, { x: label, y: name }) : bars(title, points), data: { columns: [{ key: "label", label }, { key: "value", label: name, num: true }], rows: points } };
 }
 
-const DRAW = { compare_groups: groups, compare_visits: visits, relate_categories: labels, relate_numbers: together, compare_shares: sharesOf, explain_change: change, regression: factors, survival_curves: curves, survival_table: paper, survival_factors: hazards };
+const DRAW = { compare_groups: groups, compare_visits: visits, relate_categories: labels, relate_numbers: together, compare_shares: sharesOf, compare_ab: versions, explain_change: change, regression: factors, survival_curves: curves, survival_table: paper, survival_factors: hazards };
 /** What is shown for an answer: `figures`, each with its numbers, and the table of the whole answer (`data`). `asked` are the inputs of the question. */
 export function drawAnswer(action, r, asked = {}) {
   const drawn = DRAW[action]?.(r, asked) ?? { figures: [] };
@@ -196,7 +227,7 @@ export function drawAnswer(action, r, asked = {}) {
 
 export function howItWas(r) {
   const p = r.p != null && `p ${r.p < 0.0001 ? "" : "= "}${pText(r.p)}`;
-  return `${r.method}. ${r.estimate != null ? `Estimate ${num(r.estimate)}${r.interval ? ` (95% range ${range(r.interval)})` : ""}. ` : ""}${r.statistic != null ? `Statistic ${num(r.statistic)}${r.df != null ? `, df ${[r.df].flat().map((d) => num(d)).join(", ")}` : ""}${p ? `, ${p}` : ""}. ` : ""}${num(r.n.used)} rows used${r.n.pairs ? ` in ${num(r.n.pairs)} pairs` : ""}, ${num(r.n.excluded)} left out for missing values${r.n.not_chosen ? `, ${num(r.n.not_chosen)} in groups you did not choose` : ""}.`;
+  return `${r.method}. ${r.estimate != null ? `Estimate ${num(r.estimate)}${r.interval ? ` (${r.range_level ?? 95}% range ${range(r.interval)})` : ""}. ` : ""}${r.statistic != null ? `Statistic ${num(r.statistic)}${r.df != null ? `, df ${[r.df].flat().map((d) => num(d)).join(", ")}` : ""}${p ? `, ${p}` : ""}. ` : ""}${num(r.n.used)} rows used${r.n.pairs ? ` in ${num(r.n.pairs)} pairs` : ""}, ${num(r.n.excluded)} left out for missing values${r.n.not_chosen ? `, ${num(r.n.not_chosen)} in groups you did not choose` : ""}.`;
 }
 
 const drawing = (f) => picture(f.svg, null, { wide: 640, tips: true });

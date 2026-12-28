@@ -57,6 +57,7 @@ from . import (
     parts,
     patterns,
     places,
+    plans,
     prepared,
     queries,
     rare,
@@ -83,6 +84,7 @@ from . import (
     testlog,
     training,
     tryrow,
+    versions,
     versus,
     visits,
     watch,
@@ -627,6 +629,8 @@ IMMEDIATE: dict[str, Callable] = {
     "compare_groups": stats.compare_groups,
     "compare_visits": visits.compare_visits,
     "compare_shares": share_tests.compare_shares,
+    "compare_ab": versions.compare_ab,
+    "plan_rows": plans.plan_rows,
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
@@ -721,6 +725,7 @@ IMMEDIATE: dict[str, Callable] = {
 _FIRST_USE = threading.Lock()
 _STATISTICS = {
     "compare_shares",
+    "compare_ab",
     "compare_visits",
     "describe_groups",
     "compare_groups",

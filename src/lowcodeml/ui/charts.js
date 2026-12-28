@@ -215,7 +215,7 @@ export const lines = (title, series, labels, at, { zero = false, half = false } 
       return found.some((f) => f.y != null) && together(x(at), labels.head?.(at) ?? `${labels.x}: ${num(at)}`, found);
     }).filter(Boolean).map((one, col) => ({ ...one, col })),
     marks: [parts, at && at.x >= x.low && at.x <= x.high && [s("path", { class: "ref", d: `M${x(at.x)},${box[1]}V${box[3]}` }), s("text", { x: x(at.x) + (back ? -6 : 6), y: box[1] + 10 * t, "text-anchor": back ? "end" : "start" }, at.text)],
-      half && inside(box, s("path", { class: "ref", d: `M${box[0]},${y(50)}H${box[2]}` })),
+      half && inside(box, s("path", { class: "ref", d: `M${box[0]},${y(half === true ? 50 : half)}H${box[2]}` })),
       inside(box, shown.map((one) => [
         one.fill && s("path", { d: `M${x(one.points[0].x)},${y(0)}${one.points.map((p) => `L${x(p.x)},${y(p.y)}`).join("")}V${y(0)}z`, style: color(one.tone), "fill-opacity": 0.12 }),
         one.points[0]?.low != null && s("path", { d: `${one.points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.high)}`).join("")}${one.points.toReversed().map((p) => `L${x(p.x)},${y(p.low)}`).join("")}z`, style: color(one.tone), "fill-opacity": shown.length > 1 ? 0.08 : 0.14 }),
@@ -301,17 +301,17 @@ export function histogram(title, given, name, small = false, from = Infinity) {
 }
 
 /** Estimates with their 95% ranges, and a dashed line at "no difference". rows: [{label, estimate, interval, tip}] */
-export const intervals = (title, rows, { zero = 0, label = "" } = {}) => plot("Estimates with their range", title, (view) => {
+export const intervals = (title, rows, { zero = 0, label = "", limits = [] } = {}) => plot("Estimates with their range", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, step = Math.max(30 * t, view.tall ? (view.tall - 44 * t) / rows.length : 0), size = view.size ?? 1;
   const list = ORDERS[view.order] ? rows.map((r) => ({ ...r, value: r.estimate })).sort(ORDERS[view.order]) : rows, height = rows.length * step + 44 * t, left = (16 + longest(rows.map((r) => r.label), 30) * LETTER) * t;
-  const whole = padded([zero ?? [], rows.flatMap((r) => r.interval ?? (r.estimate == null ? [] : [r.estimate]))].flat(), 0.06), bottom = height - 42 * t, box = [left, 0, wide - 20, bottom];
+  const whole = padded([zero ?? [], limits, rows.flatMap((r) => r.interval ?? (r.estimate == null ? [] : [r.estimate]))].flat(), 0.06), bottom = height - 42 * t, box = [left, 0, wide - 20, bottom];
   const x = Object.assign(axis(...(view.x ?? whole), left, wide - 20), { whole, kind: "number", words: view.xLabel ?? label });
   return {
     height, box, axes: { x }, tones: [["Estimates", "--c1"]], can: { order: rows.length > 1, size: true, tall: true, least: Math.round(rows.length * 30 * t + 44 * t) },
     targets: list.map((r, i) => ({ box: [0, i * step, wide, step], at: [Math.max(left, Math.min(wide - 20, x(r.estimate ?? zero ?? whole[0]))), i * step + step / 2], tip: `${r.label}\n${r.tip}`, tone: "--c1", row: i, col: 0, pick: r.pick })),
     marks: [numbersBelow(view, x, 0, bottom),
       list.map((r, i) => laneName(r.label, left - 10, i * step + step / 2 + 4, 30)),
-      inside([left - 6, 0, wide - 14, bottom], zero != null && s("path", { class: "ref", d: `M${x(zero)},0V${bottom}` }), list.map((r, i) => {
+      inside([left - 6, 0, wide - 14, bottom], zero != null && s("path", { class: "ref", d: `M${x(zero)},0V${bottom}` }), limits.map((v) => s("path", { class: "ref", d: `M${x(v)},0V${bottom}` })), list.map((r, i) => {
         const y = i * step + step / 2;
         return r.estimate != null && [r.interval && s("path", { d: `M${x(r.interval[0])},${y}H${x(r.interval[1])}`, style: { stroke: ink("--c1") }, "stroke-width": 2 * size }),
           s("circle", { cx: x(r.estimate), cy: y, r: 5 * size, style: { ...color("--c1"), stroke: "var(--bg)" }, "stroke-width": 2 })];

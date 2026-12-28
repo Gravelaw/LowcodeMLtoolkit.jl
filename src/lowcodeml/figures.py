@@ -26,6 +26,7 @@ MAIN = (
     "r_squared",
     "estimand",
     "average",
+    "chance",
     "references",
 )
 _LOW = ("low", "95% low", "from")

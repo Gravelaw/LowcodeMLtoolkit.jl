@@ -723,6 +723,22 @@ class Project:
 
         return compare_visits(self.store, table, outcome, patient, arm, visit, **options)
 
+    def compare_ab(self, table: str, version: str, outcome: str, **options: Any) -> dict:
+        """An A/B test: which of two versions does better in a number or an answer? It first looks at the shares of the
+        visitors and at the planned number. Options: control, versions, label, planned (per version), control_share,
+        smallest_effect, chances, where, family."""
+        from .versions import compare_ab
+
+        return compare_ab(self.store, table, version, outcome, **options)
+
+    @staticmethod
+    def plan_rows(kind: str = "average", **options: Any) -> dict:
+        """How many rows per group does a test need (`smallest`), or what can so many show (`rows`)? `kind` is average
+        (with `spread`), share or time (with `base`). Other options: power and alpha."""
+        from .plans import plan_rows
+
+        return plan_rows(kind=kind, **options)
+
     def compare_shares(self, table: str, outcome: str, **options: Any) -> dict:
         """How large is a share, and is it different? With `expected` (0.3 for 30%) it is compared with that share, and
         with `person` and `moment` the answers of the same people at two or more moments are compared. Options: label,

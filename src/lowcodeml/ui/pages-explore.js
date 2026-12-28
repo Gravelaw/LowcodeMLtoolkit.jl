@@ -6,7 +6,7 @@ import { openClean } from "./pages-quality.js";
 import { trendForm } from "./pages-forecast.js";
 import { csv, excel } from "./chart-file.js";
 import { chart, scatterPlot } from "./charts.js";
-import { drawAnswer, findingOf, howItWas } from "./drawings.js";
+import { drawAnswer, findingOf, howItWas, planned } from "./drawings.js";
 import { sentence, whereField } from "./pages-charts.js";
 import { makerForm } from "./pages-maker.js";
 import { overviewPart } from "./pages-overview.js";
@@ -24,6 +24,8 @@ const QUESTIONS = {
   pattern: ["Is there a trend or a season?", trendForm, "What a number does over time, and what repeats."],
   glance: ["How do the groups compare at a glance?", glanceForm, "One row per column, one figure per group: the first table of a study."],
   groups: ["Is a difference real?", groupsForm, "Tests whether groups differ, or whether it may be chance."],
+  versions: ["Which of two versions is better?", versionsForm, "An A/B test: checks how the visitors were shared out and whether you look too early, then shows the difference."],
+  plan: ["How many rows do I need?", planForm, "Plans a test before you collect data, or says what the rows that you have can show."],
   visits: ["Do two groups differ over several visits?", visitsForm, "For the same people measured again and again: the difference at each visit, also when some visits were missed."],
   share: ["Is a share different?", shareForm, "How large a share is, whether it differs from the one you expected, or whether the same people changed."],
   relate: ["Do two things go together?", relateForm, "Tests whether two columns are linked."],
@@ -51,7 +53,7 @@ export async function explorePage(app) {
     holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     const asked = QUESTIONS[q][1](context);
     // These answer on a button, so a change beside an answer makes it an older one.
-    if (["glance", "groups", "visits", "share", "relate", "change", "regression", "howlong", "paper", "sooner"].includes(q)) {
+    if (["glance", "groups", "versions", "plan", "visits", "share", "relate", "change", "regression", "howlong", "paper", "sooner"].includes(q)) {
       const choices = () => JSON.stringify([...asked.querySelectorAll("input:not([type=search]), select, textarea")].map((n) => (n.type === "checkbox" ? n.checked : n.value)));
       const shown = { answer: null, choices: "" };
       let sent = "";
@@ -179,35 +181,129 @@ function groupsForm({ app, name, columns, was = {}, ...rest }) {
   const before = select([["", "No"], ...columns.numbers], ""), control = select([["", "Every group with every other"]], "");
   put(before, was.baseline);
   const beforeField = field("Was there a value before?", before, "Such as the pressure at the start. It is then held equal, and the answer gets more exact."), controlField = field("With three or more groups, compare", control, "One control needs fewer comparisons, so smaller differences show.");
+  const want = select([["", "Do they differ?"], ["equal", "Is it small enough to ignore?"], ["chances", "How sure is it that one is larger?"]], was.equal_within != null ? "equal" : was.chances ? "chances" : "");
+  const limit = input(listed(was.equal_within).at(-1) ?? "", { type: "number", step: "any", min: 0 }), limitField = field("Largest difference to ignore", limit, "In the unit of the number. Decide it before you look."), methodField = field("Compare", method);
   const labels = async () => {
     [...control.options].slice(1).forEach((o) => o.remove());
     const found = await app.act("column_values", { table: name, column: group.value }).catch(() => null);
     if (found) control.append(...found.values.slice(0, 20).map((v) => h("option", { value: v.value }, `All with ${{ true: "yes", false: "no" }[v.value] ?? v.value}`)));
   };
   group.addEventListener("change", labels);
-  const ready = labels().then(() => put(control, was.control));
+  const ready = labels().then(() => {
+    put(control, was.control);
+    fit();
+  });
   const ranked = () => method.value === "rank", apart = () => ranked() && !pair.chosen.length;
   const fit = () => {
-    beforeField.hidden = ranked() || pair.chosen.length > 0;
+    const usual = !want.value;
+    limitField.hidden = want.value !== "equal";
+    methodField.hidden = !usual;
+    if (!usual) method.value = "mean";
+    beforeField.hidden = !usual || ranked() || pair.chosen.length > 0;
     controlField.hidden = beforeField.hidden || !!before.value;
-    shuffled.hidden = !apart();
+    shuffled.hidden = !usual || (!beforeField.hidden && !!before.value) || (!controlField.hidden && !!control.value) || (ranked() && !apart());
     if (single) single.hidden = !apart() || person === group.value || person === value.value;
-    smallestField.hidden = ranked(); // it is about averages
+    smallestField.hidden = ranked() || want.value === "equal"; // it is about averages
   };
-  for (const box of [method, pair.node, group, value, before]) box.addEventListener("change", fit);
+  for (const box of [method, pair.node, group, value, before, control, want]) box.addEventListener("change", fit);
   fit();
   return Object.assign(form("Test", async () => {
+    if (want.value === "equal" && !(Number(limit.value) > 0)) throw new Error("Say which difference you would ignore: a number above 0, in the unit of the column.");
     const asked = {
       permutation: !shuffled.hidden && !!shuffle.value, one_row: (single && !single.hidden && one.value) || null,
       table: name, value: value.value, group: group.value, groups: only.value.trim() ? only.value.split(",").map((g) => g.trim()) : null,
-      pair: pair.chosen.length ? pair.chosen : null, method: method.value, smallest_effect: !ranked() && smallest.value ? Number(smallest.value) : null,
+      pair: pair.chosen.length ? pair.chosen : null, method: method.value, smallest_effect: !smallestField.hidden && smallest.value ? Number(smallest.value) : null,
+      equal_within: want.value === "equal" ? (listed(was.equal_within).length === 2 && Number(limit.value) === was.equal_within[1] ? was.equal_within : Number(limit.value)) : null, chances: want.value === "chances",
       control: (!controlField.hidden && control.value) || null, baseline: (!beforeField.hidden && before.value) || null, where: where(), family: family(),
     };
     const r = await app.act("compare_groups", asked);
     answer({ app, name, ...rest }, r, drawAnswer("compare_groups", r, asked));
-  }, field("Number", value), field("Between groups in", group), beforeField, fold("Options",
-    field("Only these groups", only, "Separate with commas."), pair.node, field("Compare", method),
+  }, field("Number", value), field("Between groups in", group), field("What do you want to know?", want), limitField, beforeField, fold("Options",
+    field("Only these groups", only, "Separate with commas."), pair.node, methodField,
     controlField, shuffled, single, smallestField, familyBox, whereBox)), { ready });
+}
+
+function versionsForm({ app, name, columns, was = {}, ...rest }) {
+  const { types } = app.view.tables[name], like = (words, list) => list.find((c) => words.test(c)), offered = [...new Set([...columns.labels, ...columns.values])];
+  const version = select(columns.labels, like(/^(version|variant|ab|bucket|experiment|arm|group|design|page)/i, columns.labels) ?? columns.labels[0]);
+  const outcome = select(offered, columns.labels.find((c) => c !== version.value && types[c] === "boolean") ?? offered.find((c) => c !== version.value));
+  put(version, was.version);
+  put(outcome, was.outcome);
+  const control = select([], ""), label = select([], ""), plan = input(was.planned ?? app.query.planned ?? "", { type: "number", min: 2, step: 1 }), part = input(was.control_share == null ? 50 : +(100 * was.control_share).toFixed(6), { type: "number", min: 1, max: 99, step: "any" }), other = select([], "");
+  const smallest = input("", { type: "number", min: 0, step: "any" }), how = select([["", "A p-value and a range"], ["chances", "The chance that one is better"]], was.chances ? "chances" : ""), [family, familyBox] = belongs(app, was), [where, whereBox] = whereField(was.where ? { query: was } : app);
+  const labelField = field("Share of", label), otherField = field("Compare it with", other), smallestField = field("Smallest difference that matters", smallest), word = (v) => ({ true: "yes", false: "no" })[v] ?? v;
+  const read = (column) => app.act("column_values", { table: name, column }).then((r) => r.values.map((v) => v.value), () => []), options = (list, chosen) => list.slice(0, 100).map((v) => h("option", { value: v, selected: v === chosen }, word(v)));
+  const sides = async () => {
+    const all = await read(version.value), first = all.find((v) => /^(control|a|old|original|baseline|no|false|0)$/i.test(v)) ?? all[0];
+    control.replaceChildren(...options(all, first));
+    pick();
+    otherField.hidden = all.length < 3;
+  };
+  const pick = () => {
+    const rest = [...control.options].map((o) => o.value).filter((v) => v !== control.value);
+    other.replaceChildren(...options(rest, rest.includes(other.value) ? other.value : rest[0]));
+  };
+  const answers = async () => {
+    const shares = columns.labels.includes(outcome.value), all = shares ? await read(outcome.value) : [];
+    labelField.hidden = !shares;
+    smallestField.querySelector("label, span").textContent = `Smallest difference that matters${shares ? ", in points" : ""}`;
+    label.replaceChildren(...options(all, all.find((v) => /^(yes|true|1|y|ja|oui|s[ií])$/i.test(v)) ?? all[0]));
+  };
+  version.addEventListener("change", sides);
+  control.addEventListener("change", pick);
+  outcome.addEventListener("change", answers);
+  const ready = Promise.all([sides(), answers()]).then(() => {
+    put(control, was.control);
+    pick();
+    put(other, was.versions?.find((v) => String(v) !== control.value));
+    if (!labelField.hidden) put(label, was.label);
+    if (was.smallest_effect != null) smallest.value = labelField.hidden ? was.smallest_effect : +(100 * was.smallest_effect).toFixed(6);
+  });
+  return Object.assign(form("Compare", async () => {
+    const shares = !labelField.hidden, least = smallest.value ? Number(smallest.value) / (shares ? 100 : 1) : null;
+    const asked = { table: name, version: version.value, outcome: outcome.value, control: control.value, versions: otherField.hidden ? null : [control.value, other.value], label: shares ? label.value : null, planned: plan.value ? Number(plan.value) : null, control_share: Number(part.value) / 100, smallest_effect: least, chances: !!how.value, where: where(), family: family() };
+    const r = await app.act("compare_ab", asked);
+    answer({ app, name, ...rest }, r, drawAnswer("compare_ab", r, asked));
+  }, field("Version", version), field("The version from before", control), otherField, field("Outcome", outcome), labelField, field("Planned visitors per version", plan, "Decided before the test began. Until it is reached there is no verdict."),
+    h("p", null, h("a", { href: app.address("explore", { table: name, q: "plan" }) }, "How many do I need?")),
+    fold("Options", smallestField, field("Answer with", how), field("Visitors that the old version should get, in %", part), familyBox, whereBox)), { ready });
+}
+
+/** How many rows a test needs. Nothing is written to the test log, because nothing is tested. */
+function planForm({ app, name, columns, holder }) {
+  const kind = select([["average", "The average of a number"], ["share", "A share, such as buyers"], ["time", "How long until something happens"]], columns.values.length ? "average" : "share"), way = select([["smallest", "How many rows do I need?"], ["rows", "What can my rows show?"]], "smallest");
+  const column = select(columns.values, columns.values[0]), spread = input("", { type: "number", min: 0, step: "any" }), base = input("", { type: "number", min: 0, max: 100, step: "any" }), smallest = input("", { type: "number", step: "any" }), rows = input("", { type: "number", min: 2, step: 1 }), power = select([["0.8", "80% of the time"], ["0.9", "90% of the time"]], "0.8");
+  const columnField = field("Such as in", column, "Its spread is filled in below."), spreadField = field("How much it varies (standard deviation)", spread), baseField = h("div", null), smallestField = h("div", null), rowsField = field("Rows per group", rows);
+  const fit = () => {
+    const average = kind.value === "average";
+    columnField.hidden = !average || !columns.values.length;
+    spreadField.hidden = !average;
+    baseField.hidden = average;
+    baseField.replaceChildren(field(kind.value === "time" ? "To how many it happens in the first group, in %" : "The share in the first group, in %", base, kind.value === "time" ? "Until you stop watching." : ""));
+    smallestField.replaceChildren(field(`Smallest difference that matters${average ? "" : ", in points"}`, smallest, average ? "In the unit of the number. Not the difference that you found." : "From 10% to 12% are 2 points. Use a minus for fewer."));
+    smallestField.hidden = way.value === "rows";
+    rowsField.hidden = way.value !== "rows";
+  };
+  const fill = async () => {
+    if (kind.value !== "average" || !column.value) return;
+    const asked = { table: name, columns: [column.value], figures: "mean" }, found = await app.act("describe_groups", asked).catch(() => app.act("describe_groups", { ...asked, one_row: "all" })).catch(() => null), sd = found?.parts?.[0]?.cells?.[0]?.sd;
+    if (sd > 0) spread.value = Number(sd.toPrecision(4));
+  };
+  for (const box of [kind, way]) box.addEventListener("change", fit);
+  for (const box of [kind, column]) box.addEventListener("change", fill);
+  fit();
+  return Object.assign(form("Work it out", async () => {
+    const average = kind.value === "average", needed = way.value === "smallest", least = needed ? smallest : rows;
+    if (!least.value) throw new Error(needed ? "Say which difference matters to you. The smaller it is, the more rows you need." : "Say how many rows each group has.");
+    if (average ? !(spread.value > 0) : !(base.value > 0 && base.value < 100)) throw new Error(average ? "Say how much the number varies. A column with such numbers fills it in." : "Give the share in the first group, such as 10 for 10%.");
+    const r = await app.act("plan_rows", { kind: kind.value, smallest: needed ? Number(smallest.value) / (average ? 1 : 100) : null, rows: needed ? null : Number(rows.value), spread: average ? Number(spread.value) : null, base: average ? null : Number(base.value) / 100, power: Number(power.value) });
+    const [curve, others] = r.curve.length ? planned(r) : [], kept = { from: r, title: r.question, table: name, text: r.sentence, scope: "No rows were read for this.", method: r.method, notes: r.notes };
+    if (curve) curve.keep = (extra) => app.keep({ ...kept, ...extra });
+    aged(holder);
+    holder.replaceChildren(section(r.question, button("Add to report", () => app.keep({ ...kept, ...(others?.data && { columns: others.data.columns.map(({ render, ...c }) => c), rows: r.others }) })), h("p", { class: "lead" }, r.sentence), list(r.notes), r.kind !== "time" && needed && h("p", null, h("a", { href: app.address("explore", { table: name, q: "versions", planned: r.rows }) }, `Use ${num(r.rows)} per version in an A/B test`))),
+      ...(curve ? [section(curve.title, null, chart(curve)), section(others.title, null, table(others.data.columns, others.data.rows, { label: others.title }))] : []));
+    tell(r.sentence);
+  }, field("What do you compare between two groups?", kind), field("What do you want to know?", way), columnField, spreadField, baseField, smallestField, rowsField, fold("Options", field("Find such a difference", power))), { ready: fill() });
 }
 
 function visitsForm({ app, name, columns, was = {}, ...rest }) {

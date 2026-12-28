@@ -9,6 +9,9 @@ A project made with one version opens in every later one. It may not open in an 
 - "Is a share different?" on Explore: how large a share is, whether it differs from the one you expected, and whether the same people changed their answers.
 - "Do two things go together?" can hold up to 10 other columns equal, and always shows the points of two numbers. For labels you can choose the exact test.
 - "Do groups differ?" can compare all groups with one control, hold a value from before equal, and compare the same people at three or more times.
+- "Which of two versions is better?" on Explore reads an A/B test: whether the visitors were shared out as planned, whether it is too early to decide, and how large the difference is.
+- "How many rows do I need?" plans a test before you collect data, or says what your rows can show.
+- "Do groups differ?" can also say whether a difference is small enough to ignore, and how sure it is that one average is larger. Averages can be compared by shuffling the groups when there are few rows.
 - A regression can give the average of each group with the other factors held equal, and let the effect of one factor depend on another.
 - Omega squared, Cramér's V and Cohen's dz for pairs now come with a 95% range.
 

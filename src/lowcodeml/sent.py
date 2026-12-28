@@ -127,9 +127,14 @@ SENT: dict[str, dict[str, str]] = {
         SETTING: "number",
     },
     "describe_groups": {GATE: "columns.** rows.** sentence notes n groups.**"},
-    "compare_groups": {GROUPS: f"{TEST} groups.** pairs.** averages.** average_before", SETTING: "number"},
+    "compare_groups": {
+        GROUPS: f"{TEST} groups.** pairs.** averages.** average_before chance orders.**",
+        SETTING: "number limits.** range_level",
+    },
     "compare_visits": {GROUPS: f"{TEST} visits.** averages.** lines.**", SETTING: "number main_visit"},
     "compare_shares": {GROUPS: f"{TEST} groups.** pairs.**", SETTING: "number expected"},
+    "compare_ab": {GROUPS: f"{TEST} groups.** visitors.** chance", SETTING: "number planned"},
+    "plan_rows": {SETTING: "**"},
     "relate_columns": {GATE: "table.**", ALL: f"{TEST} name", SETTING: "number"},
     "regression": {
         ALL: f"{TEST} averages.** pairs.** terms.** adjusted_r_squared r_squared references.**",
