@@ -12,7 +12,17 @@ from pathlib import Path
 
 import polars as pl
 
-from . import counted, data, portable_network, registry, store_files, training, watch
+from . import (
+    counted,
+    data,
+    portable_network,
+    record_keys,
+    registry,
+    store_files,
+    training,
+    versions,
+    watch,
+)
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name
@@ -49,7 +59,7 @@ def known_outcomes(store: Store, model: str) -> pl.DataFrame:
 def _versions(store: Store, model: str) -> list[Path]:
     model = model.partition("@")[0]
     home = store.path / "models" / model
-    return sorted(p.parent for p in home.glob("*/manifest.json"))
+    return sorted(p.parent for p in home.glob("*/manifest.json") if not versions.deleted(p.parent))
 
 
 def _in_words(numbers: pl.Series, spec: dict) -> pl.Series:
@@ -185,6 +195,10 @@ def _origin(store: Store, scorer: Scorer, name: str) -> tuple[dict, dict]:
             "no_id",
         )
     try:
+        if not registry.trained_here(
+            store, scorer.folder, scorer.manifest
+        ):  # another run can have its number
+            raise PipelineError("It came from a file.", "not_found")
         run = training.get_model_run(store, scorer.run)
         split = training.get_split(store, scorer.manifest["lineage"]["split"])
     except PipelineError as error:
@@ -268,8 +282,7 @@ def _new_rows(
     named = lf.select(ROW, core.cast_expr(key, types[ids], schema[key]).cast(pl.String).alias("id")).collect()
     counts = {"without an id": named["id"].null_count()}
     named = named.filter(pl.col("id").is_not_null())
-    named = named.with_columns(k=pl.Series(watch._digests(named["id"]), dtype=pl.String))
-    told = named.join(known.select("k", "what"), on="k", how="left", maintain_order="left")
+    told = named.join(_told(store, scorer, named, known), on=ROW, how="left", maintain_order="left")
     of_file = next((c for c in (actual, target, split["target"]) if c and c in schema), None)
     if actual and of_file != actual:
         raise PipelineError(f"The rows have no column {actual}.", "column_missing")
@@ -324,6 +337,16 @@ def _new_rows(
     if rows[target].null_count():
         raise PipelineError(f"The outcomes cannot be written in the form of {target}.", "type_mismatch")
     return rows.drop(ROW, "what"), {k: n for k, n in counts.items() if n}
+
+
+def _told(store: Store, scorer: Scorer, named: pl.DataFrame, known: pl.DataFrame) -> pl.DataFrame:
+    """What is known about the rows, by their place. Each id is tried under every secret of the record, because a row can
+    have been answered on another computer. The outcome that was told last counts."""
+    lines = named.select(ROW, record_keys.plain(named["id"]))
+    secrets = record_keys.of(watch.live_folder(scorer.folder)) if known.height else []
+    under = [lines.with_columns(record_keys.sealed(lines["k"], secret)) for secret in secrets]
+    found = pl.concat([lines, *under]).join(known, on="k", how="inner").sort("told", maintain_order=True)
+    return found.unique(ROW, keep="last", maintain_order=True).select(ROW, "what")
 
 
 def _keep_table(

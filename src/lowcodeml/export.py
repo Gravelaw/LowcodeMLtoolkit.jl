@@ -516,7 +516,7 @@ def score_table_file(
         "since": since,
         "ahead": ahead,
         "rejects": rejects,
-        "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
+        "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"], scorer.sha256),
         "rename": shown.names,
     }
     if shown.fixes:

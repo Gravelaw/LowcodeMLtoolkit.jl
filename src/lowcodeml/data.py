@@ -3062,10 +3062,18 @@ def _nones(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     word = (pl.col(c).cast(pl.String).str.strip_chars().str.to_lowercase() for c in labels)
     asked = [(w == "none").sum().alias(c) for c, w in zip(labels, word, strict=True)]
     found = {c: n for c, n in lf.select(asked).collect(engine="streaming").row(0, named=True).items() if n}
+    if not found:
+        return []
+    blank = lf.select(core.clean_text(c).is_null().sum() for c in found).collect(engine="streaming").row(0)
     return [
         f"{c}: 'none' in {n:,} rows was read as blank. If it is an answer there, fill the blanks of {c} with a word such "
         f"as 'no {c}' on the Data page."
-        for c, n in found.items()
+        + (
+            f" Then the real blanks there, in {more:,} rows, get the same word."
+            if (more := blanks - n)
+            else ""
+        )
+        for (c, n), blanks in zip(found.items(), blank, strict=True)
     ][:10]
 
 

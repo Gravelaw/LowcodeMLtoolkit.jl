@@ -231,10 +231,12 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
     p.promote("churn", 1, by="Ada", reason="first")
     p.register(run, "churn")
     p.promote("churn", 2, by="Ada", reason="second")
+    p.register(run, "churn")
+    p.withdraw("churn@3", by="Ada", reason="broken")
     other = p.train("baseline")["id"]
     p.add(home / "shared" / "people.csv", "copy", header_row=2)
     run_action(p.store, "remove_table", {"table": "copy"})
-    [unused] = p.disk_space()["items"]
+    unused = p.disk_space()["items"]
     before = p.store.audit_log()
     client, asked = connect(server(home).mcp, reply, mode)
     async with client:
@@ -243,8 +245,10 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             "final_evaluation": {"run": other},
             "promote_model": {"name": "churn", "version": 1, "reason": "I like it"},
             "rollback_model": {"name": "churn", "reason": "I like it"},
+            "withdraw_model": {"name": "churn", "version": 2, "reason": "I dislike it"},
+            "put_back_model": {"name": "churn", "version": 3, "reason": "I like it"},
             "remove_table": {"table": "people"},
-            "free_disk_space": {"items": [unused["id"]]},
+            "free_disk_space": {"items": [i["id"] for i in unused]},
             "change_storage": {"form": "duckdb"},
             "import_file": {"folder": "shared", "file": "people.csv", "table": "people", "replace": True},
             "set_project_task": {"task": "analysis"},
@@ -260,7 +264,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             assert words in await call.refused(tool, project="demo", **arguments), tool
         assert len(asked) == (len(risky) if reply else 0)
     assert p.store.audit_log() == before
-    assert p.disk_space()["items"] == [unused]
+    assert p.disk_space()["items"] == unused
     assert p.models()[0]["production"] == 2
     assert p.frame("people").width == 8  # with the row number
 
@@ -312,6 +316,30 @@ async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
             "final evaluation",
         ]
         assert "WARNING" in asked[0]
+
+
+async def test_an_assistant_moves_models_in_and_stops_them_after_a_yes(home):
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "people.csv", "people")
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    p.register(p.train("logistic"), "churn")
+    p.package("churn@1", home / "shared" / "churn.lcml")
+    p.promote("churn", 1, by="Ada", reason="first", waive=True)
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        file = {"project": "demo", "folder": "shared", "file": "churn.lcml"}
+        assert (await call("add_model", **file))["already_here"]
+        assert (await call("add_model", **file, name="leavers"))["version"] == 1
+        assert asked == []  # nothing goes live by it
+        gone = {"project": "demo", "name": "churn", "version": 1, "reason": "wrong answers"}
+        assert (await call("withdraw_model", **gone))["was_live"]
+        assert "It is live now" in asked.pop()
+        seen = (await call("describe_project", project="demo"))["models"][0]
+        assert (seen["production"], seen["versions"][0]["taken_out_of_use"]) == (None, True)
+        assert (await call("put_back_model", **gone))["production"] == 1
+        assert "wrong answers" in asked.pop()
 
 
 async def test_disk_space_is_freed_after_a_yes(home):

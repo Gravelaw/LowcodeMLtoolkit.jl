@@ -14,6 +14,7 @@ from . import portable as core
 from . import store_files
 from .portable import ROW
 from .project import Store
+from .words import listed
 
 FEWEST_VALUES = 20  # a column with fewer different values holds labels, such as a category
 FEWEST_SHARE = 0.05  # of the rows that share their value with another row
@@ -72,10 +73,10 @@ def related_rows(store: Store, table: str, progress=lambda stage, share=None: No
     return out | ({"beside": beside} if beside and out["copies"] else {})
 
 
-def _checksums(store: Store, table: str) -> pl.Series | None:
-    """One number per row, the same for rows that are copies."""
+def _checksums(store: Store, table: str, apart: list[str] | None = None) -> pl.Series | None:
+    """One number per row, the same for rows that are copies, `apart` from more columns than those beside the rows."""
     lf = store_files.scan(tables.view_path(store, table), exact=True)  # an hour apart in autumn is no copy
-    beside = tables.beside_rows(store, table)
+    beside = [*tables.beside_rows(store, table), *(apart or [])]
     columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
     if not columns:
         return None
@@ -86,23 +87,24 @@ def equal_rows(store: Store, table: str, repeated: int) -> str | None:
     """What to say of so many rows that repeat another one, for cleaning, the split and the result alike: "copies", or
     "unsure" when only a person can know, or None. Without a column that numbers the rows nothing says that they are
     different things, so their number is always told."""
-    times = _times_chance(store, table, repeated)
+    lf, beside = (
+        store_files.scan(tables.view_path(store, table), exact=True),
+        tables.beside_rows(store, table),
+    )
+    times = _times_chance(lf, [c for c in lf.collect_schema() if c != ROW and c not in beside], repeated)
     if times >= SURELY:
         return "copies"
-    return "unsure" if times >= PERHAPS or not tables.beside_rows(store, table) else None
+    return "unsure" if times >= PERHAPS or not beside else None
 
 
-def _times_chance(store: Store, table: str, repeated: int) -> float:
+def _times_chance(lf: pl.LazyFrame, columns: list[str], repeated: int) -> float:
     """How many times as many rows are the same as chance makes, up to `SURELY`. In a survey with three questions many
     people give the same answers. 0 where so many are the same that they are kinds of rows, and no copies.
 
     Columns go together, such as age and year of birth, or two marks and their total. So each column counts with its
     highest chance of being the same in two rows that are the same in some columns before it. Only the different rows
     are looked at: copies would make their own values look usual."""
-    lf = store_files.scan(tables.view_path(store, table), exact=True)
-    beside = tables.beside_rows(store, table)
-    columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
-    rows = lf.select(pl.len()).collect().item()
+    rows = lf.select(pl.len()).collect(engine="streaming").item()
     if 2 * repeated > rows:  # a few kinds of rows over and over, such as sales with only product and price
         return 0.0
     # Under numbers, because a table can have a column named "len" or "count", as the counts below are.
@@ -174,15 +176,49 @@ def _nearly_all(kinds: pl.DataFrame, columns: list[str]) -> bool:
     return near.mean() >= 0.5
 
 
-def copied_tests(store: Store, table: str, used: pl.Series, test: np.ndarray) -> int:
+def copied_tests(
+    store: Store, table: str, used: pl.Series, test: np.ndarray, apart: list[str] | None = None
+) -> int:
     """How many test rows are copies of a row that models learn from. `used` says which rows of the table have a target,
     and `test` which of those are test rows."""
-    sums = _checksums(store, table)
+    sums = _checksums(store, table, apart)
     if sums is None:
         return 0
     sums = sums.filter(used)
     held = pl.Series(test)
     return int(sums.filter(held).is_in(sums.filter(~held).unique().implode()).sum())
+
+
+def under_new_numbers(
+    store: Store, table: str, used: pl.Series, test: np.ndarray, group: str | None
+) -> str | None:
+    """What to say when rows were added once more under new numbers, such as another patient number. The number makes
+    them different, so nothing else shows that a test row has a twin among the rows to learn from. It is the `group`
+    that keeps rows together, or the Id."""
+    lf = store_files.scan(tables.view_path(store, table), exact=True)
+    there, beside = lf.collect_schema().names(), tables.beside_rows(store, table)
+    ids = [c for c, role in store.table_entry(table)["roles"].items() if role == "id"]
+    apart = [
+        c for c in there if c not in beside and (c == group or c in ids or (group and tables.names_rows(c)))
+    ]
+    if not apart:
+        return None
+    columns = [c for c in there if c != ROW and c not in beside and c not in apart]
+    tested = int(test.sum())
+    if not columns or not tested or not (copied := copied_tests(store, table, used, test, apart)):
+        return None
+    if copied < COPIED * tested:
+        return None
+    # The same values again under one number, such as two visits without a change, are no copies.
+    lf = lf.unique([*([group] if group else apart), *columns], keep="first", maintain_order=True)
+    rows, kinds = lf.select(pl.len(), pl.struct(columns).n_unique().alias("__kinds")).collect().row(0)
+    if _times_chance(lf, columns, rows - kinds) < PERHAPS:
+        return None
+    return (
+        f"{copied:,} of {tested:,} test rows are the same as a row that models learn from, apart from {listed(apart)}. If "
+        "they are the same things under new numbers, scores look too good: remove repeated rows on the Data page, "
+        "compare them without these columns, and split again. If they are different things, leave them."
+    )
 
 
 def told_copies(warnings: list[str]) -> list[str]:

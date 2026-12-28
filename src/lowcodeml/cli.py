@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import getpass
 import json
 import os
@@ -61,6 +62,8 @@ from .project import TASKS, Store, held, size_words
 from .sources import KINDS
 from .watched import UNITS
 from .words import listed, plural
+
+SYSTEMS = ("systemd", "task", "winsw")
 
 EXIT = {
     "usage": 2,
@@ -1901,7 +1904,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("stream", "Score JSON lines from a growing file or standard input")
     p.add_argument("--model", required=True, help="name@version or name@production")
-    p.add_argument("--in", dest="source", default="-", help="JSONL file, or - for standard input")
+    p.add_argument(
+        "--in",
+        dest="source",
+        default="-",
+        help='JSONL file, a pattern such as "events-*.jsonl" for a new file per day, or - for standard input',
+    )
     p.add_argument("--out", required=True, help="file for the answers, one JSON line each")
     p.add_argument("--rejects", help="file for records that cannot be scored (default: OUT.rejects.jsonl)")
     p.add_argument("--checkpoint", help="where the position is kept (default: OUT.checkpoint.json)")
@@ -1997,6 +2005,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--quiet-days", type=int, metavar="DAYS", help="also an alert when nobody asked the model for so long"
     )
+    text = "delete what was recorded more than so many days ago, for all versions; it cannot be brought back"
+    p.add_argument("--forget", type=int, metavar="DAYS", help=text)
     p.add_argument("--collect", metavar="FOLDER", help="first bring in a record kept on another computer")
     file_options(p)
     p = command("summary", "The whole result of a run in words, for you or for the report")
@@ -2145,9 +2155,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--by", required=True, help="your name, for the record")
     p.add_argument("--reason", required=True, help="why, for the record")
+    p = command("add", "Take in a model file (.lcml) from another project or computer", actions)
+    p.add_argument("file", help="the .lcml file")
+    p.add_argument("--name", help="another name for it here (default: the name in the file)")
+    text = "for a model with its author's Python code (steps.py), once you have read that file"
+    p.add_argument("--allow-code", action="store_true", help=text)
+    text = "Take a version out of use: services and streams of this project stop answering with it"
+    p = command("withdraw", text, actions)
+    p.add_argument("model", help="name@version, or name for the version in production")
+    p.add_argument("--by", required=True, help="your name, for the record")
+    p.add_argument("--reason", required=True, help="why, for the record")
+    p = command("putback", "Put a version back into use that was taken out", actions)
+    p.add_argument("model", help="name@version")
+    p.add_argument("--by", required=True, help="your name, for the record")
+    p.add_argument("--reason", required=True, help="why, for the record")
     p = command("package", "Write a version as one .lcml file", actions)
-    p.add_argument("model")
+    p.add_argument("model", help="name@version or name@production")
     p.add_argument("--out", required=True, help="file to write to, such as shop.lcml")
+    text = "Print what keeps a service or stream running on this computer, also after a restart"
+    p = command("autostart", text, actions)
+    p.add_argument("model", help="name (goes along with production) or name@version")
+    p.add_argument("--stream", action="store_true", help="a stream instead of a service")
+    text = (
+        "systemd (Linux), task (Windows Task Scheduler) or winsw (Windows service); default: this computer's"
+    )
+    p.add_argument("--system", choices=SYSTEMS, help=text)
+    p.add_argument("--user", help="the user it runs as (default: you)")
+    p.add_argument("--by-hand", action="store_true", help="do not start it with the computer")
+    p.add_argument("--port", type=int, default=8080, help="port of the service")
+    p.add_argument(
+        "--in", dest="source", help='with --stream: the file, or a pattern such as "events-*.jsonl"'
+    )
+    p.add_argument("--out", help="with --stream: the file for the answers")
     p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions)
     p.add_argument("--model", help="the bundle or version, to install what this model needs")
 
@@ -2187,13 +2226,13 @@ def _fits(args: argparse.Namespace) -> dict:
     return {k: True if v == ["all"] else v for k, v in given.items() if v}
 
 
-def _model_path(project: str, reference: str) -> Path:
+def _model_path(project: str, reference: str, to_serve: bool = False) -> Path:
     path = Path(reference)
     if path.exists() and (path.is_file() or (path / "manifest.json").is_file()):
         return path
-    from .registry import resolve
+    from . import registry
 
-    return resolve(Store(project), reference)
+    return (registry.to_serve if to_serve else registry.resolve)(Store(project), reference)
 
 
 def _follows(path: Path, reference: str) -> bool:
@@ -2277,7 +2316,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "serve":
         from .serve import serve
 
-        path, key = _model_path(args.project, args.model), os.environ.get("ITHAX_ML_API_KEY")
+        path, key = _model_path(args.project, args.model, to_serve=True), os.environ.get("ITHAX_ML_API_KEY")
         key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
         print(f"Serving on http://{args.host}:{args.port}: {_served(path, args.model)}", file=sys.stderr)
         options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
@@ -2827,6 +2866,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         result = project.drift(args.model, dict(args.tables) or args.source, **_drift_limits(args), **more)
         return result, 5 if result["status"] == "alert" else 0
     if name == "live":
+        if args.forget is not None:
+            from .watch import forget
+
+            gone = forget(store, args.model, args.forget)
+            words = f"{gone['deleted_days']:,} older days were deleted ({size_words(gone['bytes'])})."
+            print(words if gone["bytes"] else "Nothing is that old.", file=sys.stderr)
         if args.collect:
             project.collect_live_use(args.model, args.collect)
         if args.outcomes:
@@ -3242,7 +3287,7 @@ def _metric_lines(store: Store) -> dict:
 
 
 def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
-    from . import registry
+    from . import keep_running, registry
 
     action = args.action
     if action == "dockerfile":
@@ -3300,13 +3345,25 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         options = {"to": args.to, "expected": args.expected}
         done = registry.rollback(store, args.model, by=args.by, reason=args.reason, **options)
         return done, 0
-    return {"file": str(registry.package(registry.resolve(store, args.model), args.out, store))}, 0
+    if action == "autostart":
+        options = {"system": args.system, "user": args.user, "with_computer": not args.by_hand}
+        options |= {"port": args.port, "source": args.source, "out": args.out}
+        job = "stream" if args.stream else "service"
+        return keep_running.text_for(store, args.model, job, **options), 0
+    if action == "add":
+        return registry.add_model(store, args.file, args.name, allow_code=args.allow_code), 0
+    if action == "withdraw":
+        return registry.withdraw(store, args.model, by=args.by, reason=args.reason), 0
+    if action == "putback":
+        return registry.put_back(store, args.model, by=args.by, reason=args.reason), 0
+    return {"file": str(registry.package(store, args.model, args.out))}, 0
 
 
 def _scorer(args: argparse.Namespace):
     from .registry import OpenBundle
     from .scoring import Scorer
     from .training import get_run, learned
+    from .versions import refuse_withdrawn
 
     if getattr(args, "run", None):
         store = Store(args.project)
@@ -3314,8 +3371,10 @@ def _scorer(args: argparse.Namespace):
         scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
         scorer.learned = learned(store, run, scorer)
         return scorer, None
-    bundle = OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
-    bundle.scorer.name = args.model if "@" in args.model else bundle.manifest["name"]
+    path = _model_path(args.project, args.model)
+    refuse_withdrawn(path)
+    bundle = OpenBundle(path, allow_code=args.allow_code)
+    bundle.scorer.name = args.model if "@" in args.model else bundle.scorer.name
     return bundle.scorer, bundle
 
 
@@ -3532,26 +3591,34 @@ def _rows_known(project: str, scorer: Any, sha256: str) -> list[str]:
     from .training import rows_known_to
 
     with contextlib.suppress(PipelineError):  # a bundle needs no project
-        return rows_known_to(Store(project), scorer.run, sha256)
+        return rows_known_to(Store(project), scorer.run, sha256, model=scorer.sha256)
     return []
 
 
 def _run_stream(args: argparse.Namespace) -> dict:
     from .follow import Follower
     from .scoring import refuse_same_file
-    from .stream import FileSource, JsonlSink, StdinSource, run_stream
+    from .stream import FileSource, FolderSource, JsonlSink, StdinSource, is_pattern, run_stream
 
     checkpoint = args.checkpoint or f"{args.out}.checkpoint.json"
     refused = args.rejects or f"{args.out}.rejects.jsonl"
-    for written in (args.out, refused, checkpoint):
+    pattern = is_pattern(args.source)
+    for written in map(Path, (args.out, refused, checkpoint)):
         refuse_same_file(written, args.source)
-    path = _model_path(args.project, args.model)
+        same_place = written.resolve().parent == Path(args.source).resolve().parent
+        if pattern and same_place and fnmatch.fnmatch(written.name, Path(args.source).name):
+            text = f"{written} fits the pattern {args.source}, so the stream would read what it writes."
+            raise PipelineError(f"{text} Choose another folder or name.", "usage")
+    path = _model_path(args.project, args.model, to_serve=True)
     options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
     options |= {"since": args.since, "ahead": args.ahead}
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     busy = f"Another stream writes to {args.out} at the moment. Stop it first, or choose another --out."
     with held(Path(f"{args.out}.lock"), busy), _stop_signals() as stop:
-        source = StdinSource(stop) if args.source == "-" else FileSource(args.source, checkpoint)
+        if args.source == "-":
+            source = StdinSource(stop)
+        else:
+            source = (FolderSource if pattern else FileSource)(args.source, checkpoint)
         with contextlib.closing(Follower(path, **options)) as follower:
             sinks = JsonlSink(args.out), JsonlSink(refused)
             settings = {"follow": not args.once, "from_rows": args.fill_from_batch, "stop": stop}
@@ -4194,6 +4261,8 @@ def show(result: Any) -> str:
         return show_outcomes(result)
     if "scales" in result and "suggested" in result:
         return show_target(result)
+    if "commands" in result and "remove" in result:
+        return show_autostart(result)
     if "about" in result and "summary" not in result:
         return show_note(result)
     if "saved" in result and "cautions" in result:
@@ -5238,6 +5307,15 @@ def _said(result: dict) -> str:
     return f"chance of {result['outcome']}" if result["outcome"] else "prediction"
 
 
+def show_autostart(result: dict) -> str:
+    parts = [("Save this as", result["text"]), ("Then, in its folder", result["commands"])]
+    parts += [("To see how it does", result["look"]), ("To take it away again", result["remove"])]
+    said = [
+        f"# {head}{' ' + result['file'] if i == 0 else ''}\n{text}" for i, (head, text) in enumerate(parts)
+    ]
+    return "\n\n".join([*said, *([f"# {result['note']}"] if result["note"] else [])])
+
+
 def show_metrics(result: dict) -> str:
     lines = [f"Scores for {result['task']}: {', '.join(result['metrics']) or 'none'}"]
     for name, own in result["own"].items():
@@ -5341,7 +5419,8 @@ def show_line(item: Any) -> str:
         head = f"{item['row']:>8}  really {short(item['actual'])}, predicted {short(item['predicted'])}"
         return f"{head}  {', '.join(f'{k}={short(v)}' for k, v in item['values'].items())}"
     if "gate" in item:
-        return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
+        said = "pass" if item["passed"] else "FAIL" if item.get("known", True) else "open"
+        return f"{said}  {item['gate']}: {item['detail']}"
     if "said" in item and "tool" in item:
         return f"{item['time'][:16].replace('T', ' ')}  {item['app']}: {item['said']}"
     if "event" in item and "time" in item:
@@ -5353,7 +5432,8 @@ def show_line(item: Any) -> str:
         )
     if "versions" in item:
         versions = [
-            f"  {item['name']}@{v['version']}  run {v['run']}  {v['label']}{'  <- production' if v['production'] else ''}"
+            f"  {item['name']}@{v['version']}  {'run ' + v['run'] if v['run'] else 'from a file'}  {v['label']}"
+            f"{'  <- production' if v['production'] else ''}{'  (taken out of use)' if v['withdrawn'] else ''}"
             for v in item["versions"]
         ]
         return "\n".join([item["name"], *versions])

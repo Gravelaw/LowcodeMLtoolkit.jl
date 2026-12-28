@@ -27,6 +27,15 @@ A project made with one version opens in every later one. It may not open in an 
 - A run that you train from an advice keeps the reason.
 - A count over a time or a size, such as visits in some days, can be predicted for one of it, with every kind of model.
 - If you close a column to assistants or take rows back while one is at work, its messages follow at once.
+- A model file from another project can be added as a version: "Add a model file…" on Deploy, or `ithax-ml model add`. It does not go live by itself, and what only its own project knows is shown as "not known".
+- A version can be taken out of use, with a reason, and put back. Services and streams that use the project stop answering with it within seconds.
+- A model can start with the computer: Deploy and `ithax-ml model autostart` write the file for Linux or Windows and the commands to install it. The Windows task usually needs no password.
+- A stream can read a new file every day, with a pattern such as `--in "events-*.jsonl"`.
+- The record of a watched model keeps ids as checksums that need a secret from the project folder, and it can be deleted after a number of days. To bring in a record from another computer, copy the file `use.secret.json` beside it as well.
+- A request over HTTP that cannot be read now gets error 422 in the same form as all other errors. Before, it was 400.
+- The app asks about columns that together give the target also when the target was cut, such as the days left but never more than 130. It asks on the Data page already, not only after training.
+- When the same rows were added again under a new number, such as a new patient number, the split tells how many test rows have a twin among the rows to learn from.
+- The note on the word "none" says how many real blanks the column has beside it, because filling the blanks gives them the same word.
 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
 
@@ -36,6 +45,8 @@ If your table has a column with row numbers and you removed its repeated rows wi
 - You can say what the values of a column mean: steps in an order, labels, yes or no, amounts or counts. Charts, tests and new trainings follow it, with every kind of model.
 - A label that training never had can be refused instead of answered like an average row. Every row that a model refuses has a code for programs.
 - A table written as CSV gets a small file with its types beside it, so that nothing is lost when it is read again.
+
+If your target was cut at a highest or lowest value, or a row can be there twice under different numbers, look at the notes on the Data page and set test rows aside again. If a new note is there, follow it and train again.
 
 ## 0.2.0b1
 

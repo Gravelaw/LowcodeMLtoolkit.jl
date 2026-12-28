@@ -575,6 +575,11 @@ def _named(store: Store, reference: str | int) -> tuple[dict, Scorer]:
     folder = registry.resolve(store, str(reference))
     registry.verify(folder)
     scorer = Scorer(folder, str(reference))
+    if not registry.trained_here(store, folder, scorer.manifest):
+        raise PipelineError(
+            f"{reference} was trained in another project, and this needs the rows it learned from. Do it there.",
+            "usage",
+        )
     return get_run(store, scorer.run), scorer
 
 
