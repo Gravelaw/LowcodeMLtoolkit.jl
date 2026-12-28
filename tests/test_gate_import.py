@@ -57,7 +57,7 @@ async def test_a_question_about_a_file_shows_no_row(home):
     assert "header_row" in seen["bare"]["questions"][0]["text"], "the assistant can still ask the person"
     assert seen["bare"]["questions"][0]["setting"] == {"header_row": 0}
     assert "line 2" in seen["long"]["questions"][0]["text"]
-    assert [c["name"] for c in seen["long"]["columns"]] == ["id", "who", "pay"]
+    assert [c["name"] for c in seen["long"]["columns"]] == ["column 1", "column 2", "column 3"]
     assert "long_lines" in added[1][2] and "header_row" in added[0][2]
 
 
@@ -78,7 +78,7 @@ async def test_names_of_columns_that_are_people_stay_here(home):
     lines(home, "marks.csv", marks, *(f"2024-01-{d:02},{d},{d},{d}" for d in range(1, 29)))
     [(_, error, text)] = await ask(server(home), [("look_at_file", {**P, **FOLDER, "file": "marks.csv"})])
     assert not error and not any(n in text for n in ROW.split("|")), text
-    assert [c["name"] for c in json.loads(text)["columns"]] == ["day"]
+    assert [c["name"] for c in json.loads(text)["columns"]] == [f"column {i}" for i in range(1, 5)]
 
 
 async def test_values_that_do_not_fit_are_not_named(home):
@@ -104,7 +104,9 @@ async def test_several_files_and_a_table_from_its_folder(home):
     app = server(home)
     asked = {**P, **FOLDER, "path": "months", "table": "all"}
     [(_, error, text)] = await ask(app, [("import_together", asked)])
-    assert error and "wage" in text and "may" in text, text
+    assert error and "may.csv lacks 1 and has 1 more" in text and "wage" not in text and "pay" not in text, (
+        text
+    )
     calls = [
         ("import_together", {**asked, "same": {"wage": "pay"}}),
         ("refresh_table", {**P, "table": "all"}),
@@ -213,16 +215,16 @@ async def test_rows_at_the_same_moment_are_told_without_their_number(home):
     assert not any("1 value of patient" in text for _, _, text in found)
 
 
-async def test_a_doubt_about_dates_names_the_columns_and_no_value(home):
+async def test_a_doubt_about_dates_says_the_place_and_no_value(home):
     lines(home, "visits.csv", "day;price", *(f"0{i}/03/2024;1.00{i}" for i in range(1, 9)))
     lines(home, "bare.csv", "05/03/2024;1.005", *(f"0{i}/03/2024;1.00{i}" for i in range(1, 9)))
     asks = [("look_at_file", {**P, **FOLDER, "file": n}) for n in ("visits.csv", "bare.csv")]
-    asks.append(("look_at_file", {**asks[0][1], "types": {"day": "date_dmy", "price": "number"}}))
+    asks.append(("look_at_file", {**asks[0][1], "types": {"column 1": "date_dmy", "column 2": "number"}}))
     (_, _, seen), (_, _, bare), (_, _, told) = await ask(server(home), asks)
     questions = json.loads(seen)["questions"]
     assert [q["setting"] for q in questions] == [
-        {"types": {"day": "date_dmy"}},
-        {"types": {"price": "number"}},
+        {"types": {"column 1": "date_dmy"}},
+        {"types": {"column 2": "number"}},
     ]
     assert "/03/2024" not in seen and "1.00" not in seen
     assert "05/03/2024" not in bare and "1.005" not in bare
@@ -236,14 +238,23 @@ async def test_the_person_says_how_a_date_or_a_dot_is_meant(home):
     both = {**T, **FOLDER, "path": "visits.csv"}
     for tool, asked in (("import_file", file), ("import_together", both)):
         [(_, error, text)] = await ask(app, [(tool, asked)])
-        assert error and "date_dmy" in text and "amount_comma" in text and "day" in text and "price" in text
+        assert (
+            error
+            and "date_dmy" in text
+            and "amount_comma" in text
+            and "column 1:" in text
+            and "column 2:" in text
+        )
+        assert "price" not in text
         assert "/03/2024" not in text and "1.00" not in text
-    chosen = {"day": "date_dmy", "price": "number"}
+    chosen = {"column 1": "date_dmy", "column 2": "number"}
     for reply, words in ((NO, "said no"), (None, "cannot ask them")):
         for tool, asked in (("import_file", file), ("import_together", both)):
             [(_, error, text)] = await ask(app, [(tool, {**asked, "types": chosen})], reply)
             assert error and words in text, text
-    assert "price with the dot as the decimal mark" in text and "day as dates with the day first" in text
+    assert (
+        "column 2 with the dot as the decimal mark" in text and "column 1 as dates with the day first" in text
+    )
     [(_, error, text)] = await ask(app, [("import_file", {**file, "types": chosen})])
     assert not error, text
     p = lc.Project(home / "work" / "demo")

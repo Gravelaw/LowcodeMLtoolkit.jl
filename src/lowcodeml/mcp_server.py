@@ -48,6 +48,7 @@ from . import (
     advice,
     again,
     assistants,
+    by_place,
     check,
     combine,
     counted,
@@ -79,7 +80,7 @@ from . import methods as how_made
 from . import parts as inside_files
 from .actions import run_action, set_task
 from .api import Workspace, _import_source, _import_sources, _table
-from .gate import Gate, told
+from .gate import Gate, named_in, told
 from .jobs import FINISHED, JobRunner, get_job, job_folder
 from .portable import (
     AUTO_PREP,
@@ -823,6 +824,7 @@ class Door(MCPServer):
             return _error(_words(error))
         CALL.set(call)
         before = ACTOR.set("an assistant")
+        by_place.SEEN.set([])  # what files call their columns, which is told by place
         counted.COUNTS.set([])  # every number of the answer needs a count of the people behind it
         try:
             if not self.app.shapes:
@@ -1006,10 +1008,12 @@ class Server:
         if isinstance(cause, ValidationError):
             text = advice.mistakes(cause.errors(include_url=False), self.inputs(call.tool))
         else:
+            named = named_in(cause.details) if isinstance(cause, PipelineError) else []
             if isinstance(cause, PipelineError) and call.gate:
                 cause = call.gate.plainly(advice.helped(call.gate.judge.store, cause, call.asked))
             if isinstance(cause, PipelineError):
                 text = _words(cause, call.gate.details(cause) if call.gate else None)
+                text = call.gate.by_place(text, named) if call.gate else text
             else:
                 text = str(error)
             text = text.removeprefix(f"Error executing tool {call.tool}: ")
@@ -1067,6 +1071,8 @@ class Server:
                 asked = read_json(job_folder(store, job) / "request.json")
                 call.tool, call.asked = _TOOL_OF.get(asked["kind"], asked["kind"]), asked["params"]
             passed = time.monotonic() - start
+            if (seen := by_place.SEEN.get()) is not None:
+                seen += now_.get("seen") or []
             if now_["state"] == "succeeded":
                 if (counts := counted.COUNTS.get()) is not None:
                     counts += now_.get("counts") or []
@@ -1438,7 +1444,7 @@ def _projects_and_data(app: Server) -> None:
         first = header_row or 1
         rows = f"rows {first} and {first + 1}" if name_rows == 2 else f"row {first}"
         return (
-            f"Take the names of the columns of {name} from {rows}? The assistant receives the names, so say no if "
+            f"Take the names of the columns of {name} from {rows}? The assistant can receive the names, so say no if "
             f"{rows} {'hold' if name_rows == 2 else 'holds'} data."
         )
 

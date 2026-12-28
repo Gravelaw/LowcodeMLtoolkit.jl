@@ -27,6 +27,7 @@ import tomli_w
 
 from . import (
     behind,
+    by_place,
     codes,
     corrections,
     counted,
@@ -119,6 +120,8 @@ class Judge:
         self.closed = counted.closed(store)
         if self.rules["send"] != "rows":  # a column for each person, before somebody said so
             self.closed = self.closed.union(*(counted.columns_of_people(store, t) for t in self.tables))
+        # What each table calls the columns of which an assistant hears only the place.
+        self.places = counted.by_place(store)
         self.unsure = {t for t in self.tables if counted.is_unsure(store, t)}
         self._kept: dict[str, dict] = {}
 
@@ -311,7 +314,7 @@ class Judge:
                 names.update(_named(file, ("name",)))
         for one in library.saved():  # kept for all projects
             names.update((one["name"], *one.get("columns", ())))
-        return {n for n in names if n} - self.closed
+        return {n for n in names if n}.difference(self.closed, *self.places.values())
 
 
 def _named(file: Path, keys: tuple[str, ...]) -> set[str]:
@@ -813,19 +816,17 @@ class Gate:
         return fine
 
     def plainly(self, error: PipelineError) -> PipelineError:
-        """An error about a file without the values that it shows to a person. Line numbers and names of columns stay."""
+        """An error about a file without the values that it shows to a person. Line numbers stay."""
         text = str(error)
         if not self.on or error.code not in _OF_FILE:
             return error
+        if error.code == "parts_differ" and not self._places().keys().isdisjoint(named_in(error.details)):
+            text = _DIFFER.sub(_parts_in_numbers(error.details), text)
         for shown, instead in _OF_FILE[error.code]:
             text = shown.sub(instead, text)
-        columns = []
         for one in error.details:
             if isinstance(one, dict):
-                columns += [*one.get("lacks", ()), *one.get("more", ()), *_listed(one.get("column"))]
-                columns += [n for pair in (one.get("renamed") or {}).items() for n in pair]
                 self._may_name([*_listed(one.get("part")), *one.get("same_file", ())])
-        self._may_name(dict.fromkeys(columns))
         return PipelineError(text, error.code)
 
     # ---- after
@@ -855,7 +856,7 @@ class Gate:
         shape = SHAPES.get(tool)
         if tool in SAVES and (asks := self._asks(asked)):
             saved = {"saved": True, "ask_the_user": counted.question(self.judge.store, asks)}
-            return self._caught(self._said(self._shape_only(result))) | saved
+            return self._caught(self._said(self.by_place(self._shape_only(result)))) | saved
         result = self._without_people(tool, result)
         if tool in SHAPE_ONLY and self.judge.unsure.intersection(_strings(asked)):
             result, shape = self._shape_only(result), _count
@@ -864,13 +865,38 @@ class Gate:
         if tool not in _DRAWN_NOW:
             result = _without_highest(result)
         result = self._few_blanks(asked, self._looked_up(tool, asked, result))
-        out = self._caught(self._said(result))
+        out = self._caught(self._said(self.by_place(result)))
         if self.held and isinstance(out, dict):
             out["not_sent"] = (
                 "Some of this answer is left out: rows, names, rare labels or groups with fewer than "
                 f"{self.judge.smallest}. {ALLOW}"
             )
         return out
+
+    def _places(self) -> dict[str, str]:
+        """The names that nobody has confirmed, and the place of each: of tables that wait for a person's answer, and
+        of files that were read just now."""
+        known = set().union(*(self.judge.columns(t) for t in self.judge.tables))
+        known = known.difference(*self.judge.places.values())
+        at = {n: p for here in self.judge.places.values() for n, p in here.items()}
+        for names in by_place.SEEN.get() or ():
+            at |= {n: p for n, p in by_place.places(names).items() if n not in known}
+        return at
+
+    def by_place(self, node: Any, named: Iterable[str] = ()) -> Any:
+        """An answer or an error with "column 3" where a name stands that no person has confirmed: of a table that waits
+        for their answer, or of a file that was read just now. `named`: what an error says it is about, so that these
+        are names also where they are ordinary words."""
+        if not self.on or not (at := self._places()):
+            return node
+        words, sure = vocabulary(), {*named}
+
+        def is_word(name: str) -> bool:
+            if name in sure:
+                return False
+            return (name.isdigit() and len(name) < 4) or (name.isalpha() and name.lower() in words)
+
+        return by_place.told(node, at, self.judge.places, is_word)
 
     # ---- people
 
@@ -1577,6 +1603,11 @@ def _listed(value: Any) -> list[str]:
     return [value] if isinstance(value, str) else [v for v in value or [] if isinstance(v, str)]
 
 
+def named_in(details: list) -> list[str]:
+    """What the lines of an error are about: names of columns and parts, without the words of the program for them."""
+    return [s for one in details for s in _strings([*one.values()] if isinstance(one, dict) else one)]
+
+
 def _strings(node: Any) -> Iterable[str]:
     if isinstance(node, str):
         yield node
@@ -1744,6 +1775,22 @@ _OF_FILE: dict[str, list[tuple[re.Pattern, str]]] = {
 }
 
 
+_DIFFER = re.compile(r"(?<=The parts are not alike\. ).*?(?= Put them together all the same)", re.S)
+
+
+def _parts_in_numbers(details: list) -> Callable[[re.Match], str]:
+    """How parts differ, without the names of their columns."""
+    said = []
+    for one in details:
+        if isinstance(one, dict) and "part" in one:
+            lacks, more = len(one.get("lacks", ())), len(one.get("more", ()))
+            words = [f"lacks {lacks}"] if lacks else []
+            words += [f"has {more} more"] if more else []
+            said.append(f"{one['part']} {' and '.join(words)}")
+    text = f"Compared with the columns of the others: {'; '.join(said[:3])}. A person can match them in the workbench."
+    return lambda _: text
+
+
 def _new_file(gate: Gate, asked: dict, result: dict) -> dict:
     """What differs from the file before. A blank or a new label can be that of one person, so its rows stay uncounted.
     A file can be about one person, too, so of the files of a table only their number is told."""
@@ -1794,7 +1841,7 @@ def _all_unknown_text(gate: Gate, result: dict) -> bool:
 def _looked(gate: Gate, asked: dict, result: dict) -> dict:
     """A file that is in no project yet, so nobody has said who its rows are about: its columns, what is in doubt, and
     roughly how many rows it has."""
-    questions, names = [], {*gate._may_name(c["name"] for c in result["columns"])}
+    questions = []
     # The row can also be a guess, below what looks like titles.
     called = ["" if re.fullmatch(r"column \d+", c["name"]) else c["name"] for c in result["columns"]]
     above = [n for n, c in zip(called, result["columns"], strict=True) if not data._all_text({n: c["type"]})]
@@ -1812,20 +1859,16 @@ def _looked(gate: Gate, asked: dict, result: dict) -> dict:
                 "setting": "header_row",
             }
         )
-    if (
-        unsure or asked.get("header_row") or asked.get("name_rows") == 2
-    ):  # a row that the assistant has chosen
-        names = set()
     for one in result["questions"]:
         if types := one["setting"].get("types"):  # its words show a value
-            if types.keys() <= names:
-                what = (
-                    "The day or the month first"
-                    if one["code"] == "day_or_month"
-                    else "A dot for thousands or decimals"
-                )
-                said = f"{what}, in {', '.join(types)}? Ask the user, then give the type of these columns."
-                questions.append({"code": one["code"], "text": said, "setting": one["setting"]})
+            what = (
+                "The day or the month first"
+                if one["code"] == "day_or_month"
+                else "A dot for thousands or decimals"
+            )
+            columns = ", ".join(f"'{c}'" for c in types)
+            said = f"{what}, in {columns}? Ask the user, then give the type of these columns."
+            questions.append({"code": one["code"], "text": said, "setting": one["setting"]})
             continue
         asks = gate.plainly(PipelineError(one["text"], one["code"], one.get("details", [])))
         questions.append({"code": one["code"], "text": str(asks), "setting": one["setting"]})
@@ -1841,10 +1884,8 @@ def _looked(gate: Gate, asked: dict, result: dict) -> dict:
         for p in result["parts"]
         if p["name"] in inside
     ]
-    if not names and result["columns"]:
-        return out | {"columns": f"{len(result['columns'])} columns. Their names may be the values of a row."}
-    out["columns"] = [{k: c[k] for k in ("name", "type")} for c in result["columns"] if c["name"] in names]
-    out["does_not_fit"] = [c for c in result["misfits"] if c in names]
+    out["columns"] = [{k: c[k] for k in ("name", "type")} for c in result["columns"]]
+    out["does_not_fit"] = [*result["misfits"]]
     return out
 
 

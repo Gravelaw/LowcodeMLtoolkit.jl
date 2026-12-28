@@ -363,7 +363,9 @@ async def test_a_file_in_which_all_is_text_needs_a_person_for_its_heading(tmp_pa
     [(_, error, text)] = await ask(server(tmp_path), calls[:1], YES)
     assert error and "already" in text
     [(_, error, text)] = await ask(server(tmp_path), [(calls[0][0], {**calls[0][1], "table": "said"})], YES)
-    assert not error and "Oslo" in text, "a person said that these are names"
+    assert not error and "column 2" in text and "Oslo" not in text, "the names wait for the answer on people"
+    [(_, _, text)] = await ask(server(tmp_path), [("describe_project", P)])
+    assert "Oslo" in text, "a person has seen the names and said who the rows are about"
 
 
 async def test_blanks_of_a_few_people_are_not_counted_out(tmp_path):

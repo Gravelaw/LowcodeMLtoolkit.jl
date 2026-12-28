@@ -5,6 +5,7 @@ and three people have blanks. A new tool fails here until it has calls in `calls
 
 import datetime as dt
 import gzip
+import json
 import re
 import zipfile
 
@@ -544,6 +545,73 @@ async def test_a_column_that_can_be_read_in_two_ways_is_told_without_a_value(tmp
     [(_, error, text)] = await ask(server(tmp_path), [("import_file", bare)], reply=reply)
     assert not PLANTED.search(text), text
     assert not error or "column 2" in text, text
+
+
+FIRST_ROWS = {
+    "word": ("Zabrinski", "unknown"),
+    "short": ("Zabrinski", "k.A."),
+    "dot": ("Zabrinski", "."),
+    "dashes": ("Zabrinski", "--"),
+    "below": ("Zabrinski", "<48.71"),
+    "about": ("Zabrinski", "~4871"),
+    "star": ("Zabrinski", "4871*"),
+    "words": ("Rose Field", "pay"),  # words that the program writes, too
+    "type": ("Zabrinski", "integer"),
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reply", [NO, YES, None])
+@pytest.mark.parametrize("first", FIRST_ROWS.values(), ids=FIRST_ROWS)
+async def test_no_name_of_a_column_is_sent_before_a_person_confirmed_it(tmp_path, first, reply):
+    """Not even in a refusal, whatever the first row looks like. The answer on who the rows are about confirms them."""
+    shared = tmp_path / "shared"
+    for folder in (tmp_path / "work", shared, shared / "both"):
+        folder.mkdir()
+    rows = [f"Person{chr(97 + i % 26)}{chr(97 + i // 26)},{1001 + i},x{i % 3}" for i in range(60)]
+    for name in ("bare.csv", "both/a.csv", "both/b.csv"):
+        (shared / name).write_text("\n".join([f"{','.join(first)},48.71%", *rows]) + "\n")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    pl.DataFrame({"who": [f"w{i % 9}" for i in range(90)], "n": range(90)}).write_csv(tmp_path / "known.csv")
+    p.add(tmp_path / "known.csv", "known")
+    p.assistants(people=["known.who"])
+    p.add(shared / "bare.csv", "mine")
+    bare, mine = {**P, "folder": "shared", "file": "bare.csv"}, {**P, "table": "mine"}
+    asked = [
+        ("look_at_file", bare),
+        *(("import_file", {**bare, "table": "new", **how}) for how in ({}, {"header_row": 1})),
+        (
+            "import_file",
+            {**bare, "table": "new", "header_row": 1, "types": {"column 2": "date"}, "replace": True},
+        ),
+        ("import_file", {**bare, "table": "other", "like": "known"}),
+        ("import_together", {**P, "folder": "shared", "path": "both", "table": "all"}),
+        *(
+            (tool, {**P, "table": "known", "folder": "shared", "file": "bare.csv"})
+            for tool in ("look_at_new_file", "do_again")
+        ),
+        ("check_file", {**bare, "contract": CONTRACT}),
+        ("name_codes", {**P, "table": "known", "folder": "shared", "file": "bare.csv"}),
+        ("describe_project", P),
+        ("profile_table", mine),
+        ("query", {**P, "sql": "SELECT * FROM mine"}),
+        ("query", {**P, "sql": 'SELECT "wrong" FROM mine'}),
+        ("save_query", {**P, "sql": "SELECT * FROM mine", "table": "copy"}),
+        ("rename_columns", {**mine, "names": {"wrong": "right"}}),
+        ("set_columns", {**mine, "roles": {"wrong": "target"}}),
+        ("summarize", {**mine, "by": ["wrong"]}),
+        ("refresh_table", mine),
+        ("describe_project", P),
+    ]
+    here = "|".join(re.escape(f) for f in (*first, "48.71%") if len(f) > 2 and f != "integer")
+    for tool, _, text in await ask(server(tmp_path), asked, reply=reply, answered=False):
+        assert not re.search(rf"(?<!\w)(?:{here})(?!\w)", text), (tool, text)
+        if tool == "profile_table":
+            assert [c["name"] for c in json.loads(text)["columns"]] == ["column 1", "column 2", "column 3"]
+    assert first[0] in str(p.assistants()["about"]), "the form shows what it confirms"
+    p.assistants(people=["mine"])
+    [(_, _, text)] = await ask(server(tmp_path), [("describe_project", P)], answered=False)
+    assert first[0] in text
 
 
 @pytest.mark.parametrize(

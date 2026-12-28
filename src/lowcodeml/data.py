@@ -27,7 +27,7 @@ from typing import IO, Any
 
 import polars as pl
 
-from . import locked, matches, own_code, places, reading, renames, statfiles, store_files
+from . import by_place, locked, matches, own_code, places, reading, renames, statfiles, store_files
 from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
@@ -254,6 +254,8 @@ def read_file(path: Path, work: Path, settings: dict, progress: Progress = silen
     options = {**dict.fromkeys(reading.SETTINGS), "header_row": 1, **settings, "ask": asks}
     before = path.stat() if path.is_file() else None
     source, meta = _copy_in(path, work, options, progress)
+    if source.suffix == ".parquet":  # a file of text said its names where it was read
+        by_place.note(c for c in pl.scan_parquet(source, glob=False).collect_schema() if c != ROW)
     if before and not options.get("rows"):
         after = path.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
@@ -329,6 +331,8 @@ def add_table(
                 )
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
+            types = by_place.meant(types, columns)
+            own_types, accept_blanks = (by_place.meant(one, columns) for one in (own_types, accept_blanks))
             if source.suffix == ".csv":  # often not the bytes of the given file, such as an Excel file
                 meta["checksum"] = core.sha256_file(source)
             elif not given(meta):  # written by the app, and again by every conversion
@@ -503,8 +507,8 @@ def _chosen_types(types: dict[str, str], found: dict[str, str]) -> tuple[dict[st
 
 
 def _person_says(store: Store, model: str, doubts: list[dict], columns_of_file: Iterable[str]) -> None:
-    """Refuse a file of an assistant in which a column can be read in two ways, unless the table before knows it. A
-    column that is called like a value is told by its place: its name can be that of the first row of data."""
+    """Refuse a file of an assistant in which a column can be read in two ways, unless the table before knows it. The
+    columns are told by their place, and can be given so: a name can be that of the first row of data."""
     old = store.manifest()["tables"].get(model)
     known = snapshot_meta(store, old["snapshot"])["columns"] if old else ()
     asks, order = [], [c for c in columns_of_file if c != ROW]
@@ -514,7 +518,7 @@ def _person_says(store: Store, model: str, doubts: list[dict], columns_of_file: 
         ("thousands", "number if the dot is the decimal mark, or amount_comma if it separates thousands"),
     ):
         columns = [d["column"] for d in doubts if d["code"] == code and d["column"] not in known]
-        columns = [f"column {order.index(c) + 1}" if c in values else c for c in dict.fromkeys(columns)]
+        columns = [f"column {order.index(c) + 1}" for c in dict.fromkeys(columns)]
         if columns:
             asks.append((columns, f"{', '.join(columns)}: {words}"))
     if asks:
@@ -953,6 +957,8 @@ def _name_table(
             if old.get("stands_for"):
                 entry["stands_for"] = {c: a for c, a in old["stands_for"].items() if c in there}
             gone = [c for c, a in old.get("stands_for", {}).items() if a == "person" and c not in there]
+            if "names_seen" in old:
+                entry["names_seen"] = old["names_seen"]
             if "people_said" in old and not gone:
                 entry["people_said"] = old["people_said"]
     elif defaults:
@@ -1451,7 +1457,7 @@ def _csv_dialect(
         )
         columns = column_names([""] * widths.most_common(1)[0][0], [])
         return {"separator": separator, "skip_rows": 0, "columns": columns, "header": False}, []
-    columns = column_names(header, notes)
+    columns = _names_in_file(header, notes)
     return {"separator": separator, "skip_rows": header_row + name_rows - 2, "columns": columns}, header
 
 
@@ -1624,6 +1630,13 @@ def _take_out(path: Path, places: list[tuple[int, int]], drop: set[int]) -> None
     replace(kept, path)
 
 
+def _names_in_file(header: list, notes: list[str]) -> list[str]:
+    names = column_names(header, notes)
+    by_place.note(header)
+    by_place.note(names)
+    return names
+
+
 def column_names(header: list, notes: list[str]) -> list[str]:
     names: list[str] = []
     for position, raw in enumerate(header, 1):
@@ -1749,7 +1762,7 @@ def _copy_json(
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(names)
         writer.writerows([row.get(n) for n in names] for row in flat)
-    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(list(names), notes)}
+    dialect = {"separator": ",", "skip_rows": 0, "columns": _names_in_file(list(names), notes)}
     return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
 
 
@@ -1870,7 +1883,7 @@ def _copy_excel(
     likely = None
     if named:
         likely = _likely_header([0] * (options["header_row"] - 1) + filled, options["header_row"])
-        columns = column_names(header, notes)
+        columns = _names_in_file(header, notes)
     else:
         columns = column_names([""] * cells.width, [])
     if below := options.get("skip_below") or 0:
@@ -2152,7 +2165,7 @@ def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tup
         raise PipelineError(f"SQLite: {error}", "unreadable") from error
     finally:
         connection.close()
-    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(header, notes)}
+    dialect = {"separator": ",", "skip_rows": 0, "columns": _names_in_file(header, notes)}
     meta = new_meta(original.name, sha, size, dialect, notes)
     if wanted:
         meta["source"]["part"] = wanted
