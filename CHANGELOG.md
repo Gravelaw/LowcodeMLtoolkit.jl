@@ -10,9 +10,14 @@ A project made with one version opens in every later one. It may not open in an 
 - A run says when it learned from test rows of another table, and when its test rows were open before it was scored.
 - Test rows are found in more places: in columns that a combined table copied, in copies and queries of such a table, and in a copy whose columns have new names. Where nobody can tell, a note says so.
 - When you undo or change "remove repeated rows" after test rows were set aside, the rows that repeat a test row stay out of sight with it. So do the other rows of a test person, when the step kept one row for each person.
+- Repeated rows are judged by one rule everywhere: when they are cleaned, counted, set aside and scored. They are called copies only when there are far more of them than chance makes. In between, you get the number and decide yourself.
+- "Fix…" for repeated rows works beside a column with row numbers. Before, it removed nothing there.
+- Columns may have names such as "count", "rows" or "sum" in many more places. Before, about twenty parts of the app failed with them, and a target of words named "count" could not be used to set test rows aside.
 - Months whose numbers start again at 1 no longer hide rows of each other, and a table with few different values can be updated while its old rows are all there.
 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
+
+If your table has a column with row numbers and you removed its repeated rows with "Fix…", look at the Data page once more: they may still be there. Remove them, set test rows aside again and train again.
 
 ## 0.2.0b1
 
