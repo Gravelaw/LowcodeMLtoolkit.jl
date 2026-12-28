@@ -248,7 +248,7 @@ def test_two_tables_are_compared_by_the_moment_and_the_clock_and_kept_rows_stay_
     write("old", 60)
     write("new", 70, late=[3])
     p.types("new", at="datetime:Europe/Berlin", clock="time", wait="duration_min")
-    p.types("old", at="datetime:America/New_York")
+    p.types("old", at="datetime:America/New_York", clock="text")
     found = p.compare_tables("new", "old", by=["id"])
     # The same moments in two zones are equal, and so are a time of day and its text.
     assert (found["rows"]["new"], found["rows"]["changed"], found["rows"]["same"]) == (10, 1, 59)

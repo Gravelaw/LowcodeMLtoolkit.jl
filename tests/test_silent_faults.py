@@ -377,7 +377,11 @@ def test_lengths_of_time_in_excel_are_hours(tmp_path):
     notes = p.add(tmp_path / "b.xlsx")["notes"]
     found = p.frame("b")
     assert found["worked"][:7].to_list() == [20.5, 21.5, 22.5, None, 24.5, 25.5, 26.5]
-    assert found["at"][0] == "08:00:00" and any(n.startswith("worked: lengths of time") for n in notes)
+    assert (
+        found["at"][0] == 8
+        and p.types("b")["at"] == "time"
+        and any(n.startswith("worked: lengths of time") for n in notes)
+    )
 
 
 def test_excel_times_errors_and_formulas(tmp_path):
@@ -390,7 +394,8 @@ def test_excel_times_errors_and_formulas(tmp_path):
     p = lc.create(tmp_path / "p")
     notes = " ".join(p.add(tmp_path / "b.xlsx")["notes"])
     assert "ratio: 10 cells hold an Excel error" in notes and "sum: 8 cells hold a formula" in notes
-    assert p.frame("b")["at"][:2].to_list() == ["08:00:00", "08:01:00"]
+    assert p.types("b") | {"ratio": "", "sum": ""} == {"at": "time", "day": "date", "ratio": "", "sum": ""}
+    assert p.frame("b", exact=True)["at"][:2].to_list() == [dt.time(8), dt.time(8, 1)]
     p.steps("b", [{"op": "derive", "name": "when", "formula": "with_time(day, at)"}])
     assert p.frame("b")["when"][1] == dt.datetime(2024, 1, 2, 8, 1)
 
