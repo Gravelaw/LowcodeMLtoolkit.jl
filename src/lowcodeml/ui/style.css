@@ -959,6 +959,11 @@ details[open] > summary::before {
 }
 .kinds td {
   min-width: 118px;
+  vertical-align: top;
+  white-space: normal;
+}
+.kinds select + select {
+  margin-top: var(--space-4);
 }
 .kinds select {
   width: 100%;

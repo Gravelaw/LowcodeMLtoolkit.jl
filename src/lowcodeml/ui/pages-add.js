@@ -1,7 +1,8 @@
 // Adding data: choose one or several files, look into them, name the tables, and add them one after another or as one.
-import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
+import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, post, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 import { databases } from "./pages-connect.js";
+import { asOneMoment } from "./pages-clean.js";
 import { canAsk, partsOf, preview } from "./pages-look.js";
 import { againDialog } from "./pages-again.js";
 
@@ -361,6 +362,7 @@ export function addData(app, { as = null, file: first = null, from = "file" } = 
             break;
           }
           unit.done = result;
+          await oneMoment(result, unit.all ? files : [file]);
           done.push({ result, old: before_ ?? null });
           if (part) part.done = result;
           for (const f of unit.all ? files : [file]) {
@@ -381,6 +383,12 @@ export function addData(app, { as = null, file: first = null, from = "file" } = 
       draw();
     }
     finish(done, stopped, wrong, one ? 1 : all.length);
+  }
+  /** Make the column of date and time that somebody ticked in the preview. The table is there, whatever comes of it. */
+  async function oneMoment(made, from) {
+    const pair = from.map((f) => f.view.joined()).find((p) => p && made.columns.includes(p.day) && made.columns.includes(p.clock));
+    if (!pair) return;
+    await post(`projects/${url(project)}/actions/steps`, { table: made.table, steps: [asOneMoment(app, pair)] }).catch((error) => toast(`${made.table} was added, but without the column of date and time. ${error.message}`, true));
   }
   function failed(unit, error, all) {
     // A question about one part has its name in front.

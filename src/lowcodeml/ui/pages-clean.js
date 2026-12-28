@@ -15,6 +15,8 @@ export const refuse = (text) => { throw new ApiError({ title: text }); };
 
 const WORDS = new Set(["and", "or", "not", "in", "is", "if", "else", "for", "None", "True", "False", "lambda", "col"]);
 export const formulaName = (app, name) => (/^[A-Za-z_]\w*$/.test(name) && !WORDS.has(name) && !app.info.functions.includes(name) ? name : /[[\]"'\\]/.test(name) ? `col(${JSON.stringify(name)})` : `[${name}]`);
+/** The step that makes one column of a date and a time of day. */
+export const asOneMoment = (app, { day, clock }) => ({ op: "derive", name: `${day}_with_time`, formula: `with_time(${formulaName(app, day)}, ${formulaName(app, clock)})` });
 const typed = (kind, text, column) => {
   const value = text.trim();
   if (value === "") refuse(`Fill in a value for ${column}.`);

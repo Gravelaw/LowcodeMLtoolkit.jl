@@ -31,6 +31,11 @@ A project made with one version opens in every later one. It may not open in an 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
 
 If your table has a column with row numbers and you removed its repeated rows with "Fix…", look at the Data page once more: they may still be there. Remove them, set test rows aside again and train again.
+- Columns have precise types: exact decimals for money, dates and times in a time zone, times of day, lengths of time, and smaller numbers for other programs. You choose them in groups, with their names in Polars, also before a file is added. "Written as" says how the file writes them.
+- A column of times such as 16:55:52 is read as a time of day. If a date stands beside it, the app offers to make one column of both, when you add the file and when you choose the date of a forecast.
+- You can say what the values of a column mean: steps in an order, labels, yes or no, amounts or counts. Charts, tests and new trainings follow it, with every kind of model.
+- A label that training never had can be refused instead of answered like an average row. Every row that a model refuses has a code for programs.
+- A table written as CSV gets a small file with its types beside it, so that nothing is lost when it is read again.
 
 ## 0.2.0b1
 

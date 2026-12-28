@@ -1,5 +1,5 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { busy, button, chain, dialog, field, fold, h, input, madeDates, notice, num, plural, problem, progress, select, table as list, tell, toast, typeWords, isType } from "./core.js";
+import { busy, button, chain, dayAndClock, dialog, field, fold, h, input, madeDates, notice, num, plural, problem, progress, select, table as list, tell, toast, typeWords, isType } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { rareWords } from "./limit.js";
 import { thenNext } from "./keys.js";
@@ -7,7 +7,7 @@ import { likelyEvent } from "./pages-survival.js";
 import { datesLink } from "./pages-watched.js";
 import { splitForm } from "./pages-model.js";
 import { factsOf, QUICK } from "./pages-data.js";
-import { cleanFirst, formulaName, foundWords, lookThrough } from "./pages-clean.js";
+import { asOneMoment, cleanFirst, formulaName, foundWords, lookThrough } from "./pages-clean.js";
 
 const PURPOSE = { classification: "an outcome or a category", regression: "a number", forecasting: "the next days, weeks or months", survival: "how long until something happens" };
 /** Uses that are not inputs, because the column has another job. */
@@ -359,6 +359,7 @@ export function targetDialog(app, name, at = "target") {
     const info = table(), goal = targetOf(info), by = Object.fromEntries(Object.entries(info.roles).map(([c, r]) => [r, c]));
     const all = [...Object.keys(info.types), ...info.derived].filter((c) => c !== goal), made = madeDates(info), dated = [...made, ...all.filter((c) => isType(info.types[c], "date", "moment"))];
     const usual = made.length ? made : dated; // a date that somebody made was made for this
+    const pair = !made.length && !all.some((c) => isType(info.types[c], "moment")) && dayAndClock(all.map((c) => ({ name: c, type: info.types[c] })));
     const time = select([["", "Choose a column"], ...dated, ...all.filter((c) => !dated.includes(c))], by.time ?? (usual.length === 1 ? usual[0] : ""), () => show());
     const series = chain("Column that names the series", all, by.group ? [by.group] : [], { none: "The table is one series", then: "Together with", hint: "Such as the shop, when every shop gets its own forecast. Choose the product as well when every product of a shop gets one." });
     const whenKnown = (c) => (WHEN.some(([k]) => k && k === info.roles[c]) ? info.roles[c] : "");
@@ -390,7 +391,10 @@ export function targetDialog(app, name, at = "target") {
       known.replaceChildren(h("h3", null, "When do you know these columns?"), list([{ key: "column", label: "Column", head: true }, { key: "when", label: "You know it", render: (r) => when.get(r.column) }], rest.map((column) => ({ column })), { label: "When the other columns are known" }),
         h("small", null, "In advance: a planned promotion or a price, also for the days to forecast. Only afterwards: the weather, or the prices of others. Smoothing uses none of them, ridge and boosted trees use all."));
     };
-    body.replaceChildren(h("p", null, "A forecast of ", h("b", null, goal), " learns from its own past, the calendar, and the columns you know."), field("Column with the date", time), series.node, known, node(), outdates());
+    body.replaceChildren(h("p", null, "A forecast of ", h("b", null, goal), " learns from its own past, the calendar, and the columns you know."), pair && h("div", { class: "notice beside" }, h("p", null, `${pair.day} has the date and ${pair.clock} the time of day. For a forecast by the hour, both belong in one column.`), h("div", { class: "row" }, button("Make one column of both", async () => {
+      await save("steps", { steps: [...info.steps, asOneMoment(app, pair)] });
+      await dates(body);
+    }))), field("Column with the date", time), series.node, known, node(), outdates());
     show();
   }
 

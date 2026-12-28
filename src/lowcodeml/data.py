@@ -2319,6 +2319,7 @@ _FORMS = {
     "date_dmy": r"^\d{1,2}[-/.]\s*(0?[1-9]|1[0-2])\s*[-/.]|^[+-]?\d{4}-[^:]*$",
     "date_mdy": r"^(0?[1-9]|1[0-2])[-/]|^[+-]?\d{4}-[^:]*$",
     "datetime": r"^[+-]?\d{4}-",
+    "time": r"^\d{1,2}:\d{2}",
     "amount": r"\d",
     "amount_comma": r"\d",
 }
@@ -2342,7 +2343,7 @@ def _fits(
     clear: set[str] = set()
     for some in (
         ("boolean", "integer", "number", "date"),
-        ("date_dmy", "date_mdy", "datetime", "amount", "amount_comma"),
+        ("date_dmy", "date_mdy", "datetime", "time", "amount", "amount_comma"),
     ):
         ask = [
             core.cast_expr(c, k, pl.String()).count().alias(f"{i}|{k}")
@@ -2421,7 +2422,7 @@ def infer_types(
         return _in_order(types | found, schema), notes + said
 
     sample = lf.select(text_columns).head(SAMPLE).collect().lazy()
-    candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime"]
+    candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime", "time"]
     candidates += ["amount", "amount_comma"]
     likely, clear = _fits(sample, text_columns, candidates, whole=rows <= SAMPLE)
     notes += _blank_names(lf, sample, text_columns)
@@ -2447,7 +2448,8 @@ def infer_types(
         types |= _settle(lf, rows, {c: g for c, g in guesses.items() if g}, view if whole else None)
         text_columns = [c for c in text_columns if c not in types]
         if not text_columns:
-            return _in_order(types, schema), notes
+            types = _in_order(types, schema)
+            return types, notes + _about_clocks(sample, types)
     expressions = []
     for i, column in enumerate(text_columns):
         value = core.clean_text(column)
@@ -2495,7 +2497,9 @@ def infer_types(
         if full[f"{i}|zeros"]:
             if set(fitting) & {"integer", "number"}:
                 notes.append(f"'{column}' keeps its leading zeros, so it is treated as a code, not a number.")
-            fitting = [k for k in fitting if k != "boolean" and k not in core.NUMERIC_TYPES]
+            fitting = [
+                k for k in fitting if k != "boolean" and k not in core.NUMERIC_TYPES - core.CLOCK_TYPES
+            ]
         elif present and full[f"{i}|digits"] and "integer" not in fitting:
             notes.append(f"'{column}' has whole numbers too large to calculate with exactly. Kept as text.")
             types[column] = "text"
@@ -2568,7 +2572,33 @@ def infer_types(
                 f"'{column}' holds numbers with a sign that is not read, such as 1'234.50 or a long minus. Kept as text. To "
                 "calculate with them, write 1234.50 and -3 in the file."
             )
-    return _in_order(types, schema), notes
+    types = _in_order(types, schema)
+    return types, notes + _about_clocks(sample, types)
+
+
+def _about_clocks(sample: pl.LazyFrame, types: dict[str, str]) -> list[str]:
+    """What a person should know of texts that are read as times of day: 12:30 can also be how long something took,
+    and a time without its date is only half of a moment."""
+    notes = []
+    for column in [c for c in sample.collect_schema() if types.get(c) in core.CLOCK_TYPES]:
+        in_halves = core.clean_text(column).str.contains(r"(?i)[ap]\.?m\.?$").any()
+        if not sample.select(in_halves).collect().item():
+            notes.append(
+                f"'{column}' is read as a time of day. If it says how long something took, choose a length of time."
+            )
+        if day := day_beside(column, types):
+            notes.append(
+                f"'{day}' has the date and '{column}' the time of day. A forecast by hour needs both in one column: "
+                "the formula with_time(day, clock) makes it."
+            )
+    return notes
+
+
+def day_beside(clock: str, types: dict[str, str]) -> str | None:
+    """The column with the date that belongs to a time of day: the nearest one."""
+    order = list(types)
+    days = [c for c in order if types[c] in core.DATE_TYPES - core.MOMENT_TYPES]
+    return min(days, key=lambda c: abs(order.index(c) - order.index(clock)), default=None)
 
 
 def _texts(lf: pl.LazyFrame, rows: int, columns: list[str]) -> tuple[dict[str, str], list[str]]:
@@ -2764,7 +2794,7 @@ def _guess(likely: list[str], fitting: list[str], prefer_comma: bool) -> str | N
         return "date"
     if len(days := [k for k in fitting if k in ("date_dmy", "date_mdy")]) == 1:
         return days[0]
-    return "datetime" if fitting == likely == ["datetime"] else None
+    return fitting[0] if fitting == likely and fitting in (["datetime"], ["time"]) else None
 
 
 def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | None) -> dict[str, str]:
@@ -2778,7 +2808,7 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
     names = list(guesses)
     clean = lf.select(ROW, *(core.clean_text(c).alias(f"{i}") for i, c in enumerate(names)))
     typed = clean.with_columns(
-        core.cast_expr(f"{i}", guesses[c], pl.String()).alias(f"{i}|typed")
+        core.cast_expr(f"{i}", guesses[c], pl.String(), exact=True).alias(f"{i}|typed")
         for i, c in enumerate(names)
         if guesses[c] != "text"
     )
@@ -3404,10 +3434,15 @@ def rows_deleted(store: Store, run: dict) -> bool:
         return True
 
 
-def _places_kept(lf: pl.LazyFrame, column: str, dtype: pl.DataType, ways: list[str]) -> str:
-    """The exact decimal with the fewest places, two or more, that leaves out the fewest values."""
-    written = [way.rpartition("_")[0] for way in ways]
-    tries = [f"{way}_{n}" for n in core.PLACES if n > 1 for way in written]
+def _places_kept(
+    lf: pl.LazyFrame, column: str, dtype: pl.DataType, ways: list[str], known: str | None
+) -> str:
+    """The exact decimal with the fewest places, two or more, that leaves out the fewest values. Of several that leave out
+    as few, the one that is written like the type it has now, and then the decimal point: with a decimal comma, 1.125
+    would be 1125."""
+    now = core.REGISTER[known].written if known else ""
+    by_way = sorted(ways, key=lambda w: core.REGISTER[w].written != now)
+    tries = [f"{way.rpartition('_')[0]}_{n}" for way in by_way for n in core.PLACES if n > 1]
     fits = lf.select(core.cast_expr(column, t, dtype).count().alias(t) for t in tries).collect(
         engine="streaming"
     )
@@ -3415,21 +3450,26 @@ def _places_kept(lf: pl.LazyFrame, column: str, dtype: pl.DataType, ways: list[s
 
 
 def ways_written(store: Store, table: str, column: str, kind: str, places: bool = False) -> dict:
-    """How well the values of a column fit each way of writing a type, such as day first or month first. `best` leaves
-    out the fewest values. `open` says that another way fits as well and reads some values differently, as 01/02/2024.
-    With `places`, an exact decimal gets as many places as the values need."""
+    """See `ways_in`, for a column of a table."""
     known, now = table_types(store, table), names_now(store, table)
     _check_columns([column], known)
     if kind not in core.TYPES:
         raise PipelineError(f"Unknown type '{kind}'. Use one of: {core.names_of_types()}.")
-    lf, ways = source_scan(store, table), core.ways_of(kind)
+    source = next(c for c, n in now.items() if n == column)
+    return ways_in(source_scan(store, table), source, kind, places, known[column])
+
+
+def ways_in(lf: pl.LazyFrame, source: str, kind: str, places: bool = False, known: str | None = None) -> dict:
+    """How well the values of a column fit each way of writing a type, such as day first or month first. `best` leaves
+    out the fewest values. `open` says that another way fits as well and reads some values differently, as 01/02/2024.
+    With `places`, an exact decimal gets as many places as the values need. `known` is the type it has now."""
+    ways = core.ways_of(kind)
     if len(ways) == 1:
         return {"best": ways[0], "ways": [], "open": False}
-    source = next(c for c, n in now.items() if n == column)
     dtype = lf.collect_schema()[source]
     if places and kind in core.EXACT_TYPES:
-        ways = core.ways_of(_places_kept(lf, source, dtype, ways))
-        kind = ways[0]
+        kind = _places_kept(lf, source, dtype, ways, known)
+        ways = core.ways_of(kind)
     read = lf.select(core.cast_expr(source, way, dtype).alias(way) for way in ways)
     pairs = list(itertools.combinations(ways, 2))
     counts = (
@@ -3442,7 +3482,7 @@ def ways_written(store: Store, table: str, column: str, kind: str, places: bool 
     )
     most = max(counts[way] for way in ways)
     alike = [way for way in ways if counts[way] == most]
-    best = next((way for way in (kind, known[column]) if way in alike), alike[0])
+    best = next((way for way in (kind, known) if way in alike), alike[0])
     return {
         "best": best,
         "ways": [{"type": way, "fits": counts[way]} for way in ways],

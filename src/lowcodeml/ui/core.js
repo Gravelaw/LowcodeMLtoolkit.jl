@@ -28,6 +28,11 @@ const WORDS_IN_ID = /(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|r
 const inSmall = (column) => ((word) => Boolean(word) && !WORDS_IN_ID.test(word))(column.match(/(?:^|[^A-Za-z])([a-z]+id)$/)?.[1]);
 export const namesRows = (column) => (/(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) || inSmall(column)) && !/^(number_of|different|average|total|median|spread)_/.test(column);
 
+/** A column with a time of day and the nearest one with a date, which are one moment together, or nothing. `columns`: [{name, type}]. `day_beside` in data.py finds the same. */
+export const dayAndClock = (columns) => {
+  const at = columns.findIndex((c) => c.type === "time"), far = (c) => Math.abs(columns.indexOf(c) - at), days = columns.filter((c) => isType(c.type, "date"));
+  return at < 0 || !days.length ? null : { day: days.reduce((a, b) => (far(b) < far(a) ? b : a)).name, clock: columns[at].name };
+};
 /** Columns that a fix made as dates. The other new columns do not say what they hold. */
 export const madeDates = (info) => info.steps.filter((s) => s.op === "derive" && /^\s*(with_time|read_date|from_unix)\(/.test(s.formula) && info.derived.includes(s.name)).map((s) => s.name);
 

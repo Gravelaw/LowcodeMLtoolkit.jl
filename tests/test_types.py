@@ -256,6 +256,10 @@ def test_the_way_of_writing_is_found_from_the_values(tmp_path):
     assert found["b"]["open"]  # 1 February or 2 January
     amounts = {c: data.ways_written(p.store, "t", c, "number") for c in "cde"}
     assert amounts["c"]["best"] == "amount_comma" and not amounts["c"]["open"]
+    (tmp_path / "s.csv").write_text("dot;comma\n1.125;2.500,25\n2.5;1.125\n")
+    p.add(tmp_path / "s.csv", "s", types={"comma": "amount_comma"})
+    exact = [data.ways_written(p.store, "s", c, "decimal_2", True)["best"] for c in ("dot", "comma")]
+    assert exact == ["decimal_3", "amount_comma_2"]  # 1.125 never becomes 1125 by itself
     assert amounts["d"]["open"] and data.ways_written(p.store, "t", "e", "text")["ways"] == []
 
 

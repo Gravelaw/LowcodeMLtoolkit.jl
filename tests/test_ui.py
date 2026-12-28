@@ -294,6 +294,24 @@ def test_two_columns_name_a_series_together(page, workbench, tmp_path):
     assert p.backtest(run)["names"][0].endswith((" / tea", " / milk"))
 
 
+def test_a_forecast_offers_to_make_one_date_of_two_columns(page, workbench, tmp_path):
+    rows = [f"{1 + i // 24:02} Jan 2022,{i % 24:02}:05:00,{10 + i % 24}" for i in range(24 * 28)]
+    (tmp_path / "meter.csv").write_text("\n".join(["Day,Clock,Used", *rows]), "utf-8")
+    p = lc.create(tmp_path / "projects" / "meter", task="forecasting")
+    p.add(tmp_path / "meter.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="meter").first.click()
+    page.get_by_role("link", name="Choose what to predict").click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("radio", name="Used").check()
+    box.get_by_role("button", name="Next").click()
+    expect(box).to_contain_text("Day has the date and Clock the time of day.")
+    box.get_by_role("button", name="Make one column of both").click()
+    expect(box.get_by_label("Column with the date")).to_have_value("Day_with_time")
+    expect(box.get_by_role("button", name="Make one column of both")).to_have_count(0)
+    page.screenshot(path=tmp_path / "dates.png")
+
+
 def test_a_date_and_a_time_of_day_become_the_date_of_a_forecast(page, workbench, tmp_path):
     rows = [f"{1 + i // 24:02} Jan 2022,{i % 24:02}:05:{i % 60:02},{10 + i % 24}" for i in range(24 * 28)]
     (tmp_path / "meter.csv").write_text("\n".join(["Day,Clock,Used", *rows]), "utf-8")

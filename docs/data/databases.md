@@ -68,6 +68,6 @@ ithax-ml connect password "my shop"
 
 - **Types.** Numbers, dates and yes/no keep their type. A text stays a text, also `1.10`: change its type if you want to calculate with it.
 - **Blanks.** Texts such as `N/A` or `NULL` count as blanks, as in files. A note says how many.
-- **Times** are kept in UTC.
+- **Times** with an offset are exact moments. Days are counted in UTC until you choose the [time zone](types.md#time-zones), unless the database names it, as ClickHouse can. A PostgreSQL interval with months or years stays text, because months differ in length.
 - **Encryption** is on, and the server must prove who it is. If its certificate comes from its owner, choose that file under **Encryption**. It can be off only for a server on this computer.
 - **A project from somebody else** may name a connection that you have too. The app asks once before it reads anything for it.

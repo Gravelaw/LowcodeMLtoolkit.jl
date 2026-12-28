@@ -217,16 +217,76 @@ def test_a_doubt_is_an_open_question_on_the_page(page, workbench, tmp_path):  # 
     expect(days).to_contain_text("01/03/2024 can be both.")
     expect(thousands).to_contain_text("1.001 is read with a decimal point now.")
     dialog.get_by_text("3 notes").click()
-    expect(dialog).to_contain_text('Choose "date such as 25/07/2024" or "date such as 07/25/2024".')
+    expect(dialog).to_contain_text("such as 31/12/2024")
     expect(dialog).not_to_contain_text("date_dmy")
     days.get_by_role("button", name="Day first").click()
     expect(days).to_have_count(0)
-    expect(dialog.get_by_label("Type of day")).to_have_value("date_dmy")
+    expect(dialog.get_by_label("Type of day")).to_have_value("date")
+    expect(dialog.get_by_label("How day is written")).to_have_value("date_dmy")
     thousands.get_by_role("button", name="Yes, thousands").click()
     expect(thousands).to_have_count(0)
-    expect(dialog.get_by_label("Type of price")).to_have_value("amount_comma")
+    expect(dialog.get_by_label("How price is written")).to_have_value("amount_comma")
     expect(dialog.get_by_text("note", exact=False).filter(has_text="1 note")).to_have_count(0)
     dialog.get_by_role("button", name="Add table").click()
     expect(dialog.get_by_role("button", name="Add table")).to_have_count(0)
     assert p.frame("t")["price"].to_list()[:2] == [1001.0, 1002.0]
     assert [str(d) for d in p.frame("t")["due"].to_list()[:2]] == ["2024-01-04", "2024-02-04"]
+
+
+METER = "\n".join(
+    [
+        "TxnDate,TxnTime,Used,Paid",
+        *(
+            f"{1 + i // 24:02}/03/2024,{i % 24:02}:05:{i % 60:02},{10 + i % 24},{i}.125"
+            for i in range(24 * 28)
+        ),
+    ]
+)
+
+
+def test_a_date_and_a_clock_become_one_column_at_the_import(page, adding, tmp_path):  # noqa: F811
+    p, start = adding
+    (tmp_path / "meter.csv").write_text(METER, "utf-8")
+    dialog = start()
+    page.set_input_files("input[type=file]", tmp_path / "meter.csv")
+    clock = dialog.get_by_label("Type of TxnTime")
+    expect(clock).to_have_value("time")
+    shown = dialog.get_by_role("region", name="First rows of meter.csv")
+    expect(shown).to_contain_text("01:05:01")
+    clock.select_option("datetime")
+    expect(dialog).to_contain_text("of TxnTime that were read do not fit the type date and time")
+    dialog.get_by_label("Also make one column of TxnDate and TxnTime").check()
+    expect(clock).to_have_value("time")  # it has to stay a time of day for that
+    dialog.get_by_label("Type of Paid").select_option("decimal_2")  # and the places come from the values
+    expect(dialog.get_by_label("How Paid is written")).to_have_value("decimal_3")
+    page.screenshot(path=tmp_path / "preview.png")
+    dialog.get_by_role("button", name="Add table").click()
+    expect(dialog).to_have_count(0)
+    assert [s["formula"] for s in p.store.table_entry("meter")["steps"]] == ["with_time(TxnDate, TxnTime)"]
+    assert str(p.frame("meter")["TxnDate_with_time"][25]) == "2024-03-02 01:05:25"
+    assert p.types("meter")["Paid"] == "decimal_3"
+
+
+def test_the_list_names_a_type_and_the_file_says_how_it_is_written(page, adding, tmp_path):  # noqa: F811
+    _, start = adding
+    rows = [f"{'soon' if i == 2 else f'{i + 13}/01/2024'},{i}" for i in range(15)]
+    (tmp_path / "t.csv").write_text("\n".join(["day,n", *rows]), "utf-8")
+    dialog = start()
+    page.set_input_files("input[type=file]", tmp_path / "t.csv")
+    dialog.get_by_label("Type of day").select_option("date")
+    expect(dialog.get_by_label("How day is written")).to_have_value("date_dmy")
+    expect(dialog).to_contain_text("1 of the 15 values of day that were read does not fit")
+    dialog.get_by_label("How day is written").select_option("date_mdy")
+    expect(dialog).to_contain_text("15 of the 15 values of day that were read do not fit")
+
+
+def test_types_beside_a_file_are_in_the_preview(page, adding, tmp_path):  # noqa: F811
+    p, start = adding
+    (tmp_path / "shops.csv").write_text("zip,start\n1234,8:00\n1,9:30\n")
+    (tmp_path / "shops.csv.types.json").write_text('{"format": 1, "types": {"zip": "text"}}')
+    dialog = start()
+    page.set_input_files("input[type=file]", [tmp_path / "shops.csv", tmp_path / "shops.csv.types.json"])
+    expect(dialog.get_by_label("Type of zip")).to_have_value("text")
+    dialog.get_by_role("button", name="Add table").click()
+    expect(dialog).to_have_count(0)
+    assert p.types("shops") == {"zip": "text", "start": "time"}
