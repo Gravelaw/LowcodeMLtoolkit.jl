@@ -672,6 +672,41 @@ async def test_a_yes_to_a_newer_file_confirms_the_names_that_it_shows(tmp_path):
     assert "discount" in said.content[0].text
 
 
+def test_a_message_about_the_progress_has_no_unseen_name(tmp_path):
+    pl.DataFrame({"item": ["a", "b"] * 30, "Zabrinski": range(60)}).write_csv(tmp_path / "mine.csv")
+    p = lc.create(tmp_path / "demo", task="classification")
+    p.add(tmp_path / "mine.csv", "mine")
+    said = gate.Gate(p.store, set()).told_of_progress("Result 1 of 2: 'Zabrinski' by 'item'")
+    assert "Zabrinski" not in said and "column 2" in said, said
+
+
+def test_a_message_follows_what_changes_while_the_work_goes_on(tmp_path):
+    """A newer file brings a column, and a person closes another one or takes the rows back."""
+    made = pl.DataFrame({"item": ["a", "b"] * 30, "sales": [i * 1.5 for i in range(60)]})
+    made.write_csv(tmp_path / "mine.csv")
+    p = lc.create(tmp_path / "demo", task="classification")
+    p.add(tmp_path / "mine.csv", "mine")
+    counted.as_it_looks(p.store)
+    at_work = gate.Gate(p.store, set())
+    assert "sales" in at_work.words("Table 1 of 2: 'sales'")
+
+    made.with_columns(Zabrinski=pl.col("sales") / 7).write_csv(tmp_path / "mine.csv")
+    p.add(tmp_path / "mine.csv", "mine")
+    assert at_work.by_place("There is no 'Zabrinski' here.") == "There is no 'column 3' here."
+    p.assistants(never=["sales"])
+    assert "sales" not in at_work.words("Table 1 of 2: 'sales'")
+
+    p.assistants(send="rows")
+    at_work = gate.Gate(p.store, set())
+    assert not at_work.on
+    p.assistants(send="results")
+    at_work.words("Table 2 of 2")
+    assert at_work.on
+    p.assistants(send="rows")
+    at_work.words("Table 2 of 2")
+    assert at_work.on, "rows are allowed from the next call on"
+
+
 def test_a_type_is_no_name_of_a_column():
     at = {"date": "column 2", "who": "column 1"}
     said = by_place.told({"types": {"who": "text", "date": "date"}}, at, {}, lambda name: name == "date")

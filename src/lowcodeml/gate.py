@@ -817,6 +817,7 @@ class Gate:
 
     def plainly(self, error: PipelineError) -> PipelineError:
         """An error about a file without the values that it shows to a person. Line numbers stay."""
+        self._keep_up()
         text = str(error)
         if not self.on or error.code not in _OF_FILE:
             return error
@@ -834,8 +835,16 @@ class Gate:
     def _look_again(self) -> None:
         """Forget what was known about the tables: a label that many shared can be that of one person now."""
         self.judge = Judge(self.judge.store, self.said, self.judge._before)
+        # Rows that a person allows during a call hold from the next one. That they want none holds at once.
+        self.on = self.on or self.judge.rules["send"] != "rows"
         for found in ("_people", "_names"):
             self.__dict__.pop(found, None)
+
+    def _keep_up(self) -> None:
+        """Look again if the tables or the choices of a person changed while the work goes on."""
+        store = self.judge.store
+        if store.manifest()["tables"] != self.judge.tables or settings(store) != self.judge.rules:
+            self._look_again()
 
     def clean(self, tool: str, asked: dict, result: Any) -> Any:
         if tool in PLAIN:
@@ -890,6 +899,7 @@ class Gate:
         """An answer or an error with "column 3" where a name stands that no person has confirmed: of a table that waits
         for their answer, or of a file that was read just now. `named`: what an error says it is about, so that these
         are names also where they are ordinary words."""
+        self._keep_up()
         if not self.on or not (at := self._places()):
             return node
         words, sure = vocabulary(), {*named}
@@ -1163,10 +1173,13 @@ class Gate:
                 out.append(kept)
         return out
 
+    def told_of_progress(self, text: str) -> str:
+        """What a job says while it runs. It can name a result, and so a column that no person has confirmed."""
+        return self.words(self.by_place(text))
+
     def words(self, text: str) -> str:
         """A message, such as an error, without the sentences that name a value."""
-        if self.judge.store.manifest()["tables"] != self.judge.tables:  # a message while the work goes on
-            self._look_again()
+        self._keep_up()
         for column in self.judge.closed:
             text = "\n".join(
                 s for s in text.split("\n") if not re.search(rf"(?<!\w){re.escape(column)}(?!\w)", s)
