@@ -6,6 +6,7 @@ import codecs
 import contextlib
 import csv
 import glob
+import gzip
 import hashlib
 import io
 import itertools
@@ -61,6 +62,8 @@ DATABASE_FILES = {".sqlite", ".sqlite3", ".db", ".duckdb", ".ddb"}  # the conten
 
 
 # ---- import
+
+HEADING_BYTES = 1 << 20  # what is read of a file to tell whether its first row can be data
 
 
 def import_table(
@@ -1024,6 +1027,97 @@ def _header_is_data(header: list, types: dict[str, str]) -> bool:
         ):
             return False
     return True
+
+
+def text_heading(path: Path, *how: Any) -> list[str] | None:
+    """The first row of a file in which every column holds text, by its beginning. Nothing tells then whether that row
+    has the names of the columns or is the first row of data. None for every other file. It may ask once too often: if
+    the beginning cannot be read, the row counts as one that nobody can tell. `how` it is read: see `first_row`."""
+    found = first_row(path, *how)
+    return found[0] if found and found[1] else None
+
+
+def first_row(
+    path: Path,
+    sheet: str | None = None,
+    separator: str | None = None,
+    encoding: str | None = None,
+    header_row: int | None = None,
+) -> tuple[list[str], bool, bool] | None:
+    """What a file would call its columns, by its beginning, whether every column holds text, and whether the row can
+    be one of data: no word stands above numbers or dates. None if the file has names of its own, or none at all."""
+    if header_row == 0 or not may_lack_names(path):
+        return None
+    options = {"sheet": sheet, "separator": separator, "encoding": encoding, "sql": None}
+    options |= {"header_row": header_row or 1, "short_lines": "keep", "long_lines": "leave_out"}
+    with tempfile.TemporaryDirectory(prefix="lowcodeml-", ignore_cleanup_errors=True) as folder:
+        work = Path(folder) / "table"
+        work.mkdir()
+        try:
+            first, inside = _beginning(path, sheet, Path(folder))
+            if first is None:
+                return None
+            source, meta = _copy_in(first, work, {**options, "sheet": inside})
+            lf = store_files.scan_source(source, meta["dialect"])
+            types, _ = infer_types(lf, lf.select(pl.len()).collect().item())
+        except (
+            PipelineError,
+            pl.exceptions.PolarsError,
+            OSError,
+            ValueError,
+            EOFError,
+            RuntimeError,
+            zipfile.BadZipFile,
+        ) as error:
+            return None if getattr(error, "code", "") in ("not_found", "empty") else ([], True, True)
+        names = [str(n or "") for n in meta["header"]]
+        above = [n for n, kind in zip(names, types.values(), strict=False) if not _all_text({n: kind})]
+        return names, _all_text(types), all(map(is_like_data, above))
+
+
+def may_lack_names(name: str | Path) -> bool:
+    """Whether a file of this kind can begin with a row of data. Others say what their columns are called."""
+    path = Path(name)
+    inner = Path(path.stem) if path.suffix.lower() == ".gz" else path
+    return inner.suffix.lower() in (*TEXT_FILES, *EXCEL_FILES, ".zip")
+
+
+def _beginning(path: Path, sheet: str | None, folder: Path) -> tuple[Path | None, str | None]:
+    """A small file with the first lines of a text file, which may be packed, or the file itself, and the sheet to
+    read. No file if nobody has said yet which one of several inside is meant."""
+    from .parts import members
+
+    name, kind = path.name, path.suffix.lower()
+    with contextlib.ExitStack() as opened:
+        if kind == ".gz":
+            name, stream = path.stem, opened.enter_context(gzip.open(path))
+        elif kind == ".zip":
+            archive = opened.enter_context(zipfile.ZipFile(path))
+            inside = [m for m in members(archive) if sheet in (None, m.filename)]
+            if len(inside) != 1:
+                return (path, sheet) if sheet else (None, None)
+            name, stream, sheet = Path(inside[0].filename).name, archive.open(inside[0]), None
+            opened.enter_context(stream)
+        else:
+            stream = opened.enter_context(open(path, "rb"))
+        if Path(name).suffix.lower() not in TEXT_FILES:
+            packed = kind == ".zip" and may_lack_names(name)
+            return (path, None) if packed else (path, sheet) if may_lack_names(path) else (None, None)
+        head = stream.read(HEADING_BYTES + 1)
+    first = folder / f"first{Path(name).suffix}"
+    first.write_bytes(head if len(head) <= HEADING_BYTES else head.rpartition(b"\n")[0] + b"\n")
+    return first, sheet
+
+
+def is_like_data(name: str) -> bool:
+    """Whether a name of a column is a number or a date, as in the first row of a file without names."""
+    kinds = ("number", "amount", "amount_comma", "date", "date_dmy", "date_mdy", "datetime")
+    one = pl.DataFrame({"n": [name]}, schema={"n": pl.String})
+    return any(one.select(core.cast_expr("n", k, pl.String()).is_not_null()).item() for k in kinds)
+
+
+def _all_text(types: dict[str, str]) -> bool:
+    return {*types.values()} <= {"text", "category", "boolean"}
 
 
 def _ask_names(header: list) -> PipelineError:

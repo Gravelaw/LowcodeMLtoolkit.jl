@@ -326,7 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow",
         nargs="*",
         metavar="TABLE",
-        help="tables that do not show how many people are behind them, and whose numbers may be sent. The list replaces the one before",
+        help="tables that do not show how many people are behind them, and whose numbers may be sent. Answers about them can show values of one person. The list replaces the one before",
     )
     p.add_argument(
         "--people",

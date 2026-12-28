@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from . import counted, renames, store_files
 from . import data as tables
 from . import portable as core
-from . import renames, store_files
 from .measures import LIMIT
 from .portable import ROW, PipelineError
 from .profile import describe, known_facts
@@ -1115,6 +1115,23 @@ def _quoted(words: list[str], most: int = 3) -> str:
     return ", ".join(f'"{w}"' for w in words[:most]) + (f" and {more:,} more" if more > 0 else "")
 
 
+def _pictured(store: Store, table: str, lf: pl.LazyFrame, df: pl.DataFrame, column: str) -> dict:
+    """What a column looks like. An assistant hears no figure that is about a few people, nor a point that is the value
+    of one of them, which `counted` finds out."""
+    found = describe(df[column])
+    if counted.least(store) is None:
+        return found
+    who = [c for c in counted.people(store, table) if c in lf.collect_schema() and c not in df.columns]
+    rows = df.lazy().join(lf.select(ROW, *who), on=ROW, how="left") if who else df.lazy()
+    if not counted.is_enough(store, table, rows, pl.col(column).is_not_null()):
+        return {k: v for k, v in found.items() if k in ("kind", "missing", "missing_pct")}
+    points = {k: v for k, v in (found.get("quantiles") or {}).items() if isinstance(v, int | float)}
+    if points:
+        fine = counted.on_both_sides(store, table, rows, column, [(None, v) for v in points.values()])
+        found["quantiles"] = {k: v for (k, v), ok in zip(points.items(), fine, strict=True) if ok}
+    return {k: v for k, v in found.items() if k not in ("min", "max")}
+
+
 def preview_step(store: Store, table: str, step: dict, at: int | None = None) -> dict:
     """What one more step would do: rows before and after, changed values, and a few examples. Nothing is
     saved. With `at`, the step takes the place of that saved one, counted from 0, and sees the rows before it."""
@@ -1184,8 +1201,8 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
     different = here.unique(maintain_order=True).head(EXAMPLES)
     order = [c for c in different.columns if c not in ("before", "after")]
     order += [c for c in ("before", "after") if c in different.columns]
-    pictures = {"after": describe(after[main])}
+    pictures = {"after": _pictured(store, table, lf, after, main)}
     if main in before.columns:
-        pictures["before"] = describe(before[main])
+        pictures["before"] = _pictured(store, table, lf, before, main)
     examples = tables.json_rows(different.select(order))
     return out | {"examples": examples, "examples_are": "values that change", "column": main, **pictures}

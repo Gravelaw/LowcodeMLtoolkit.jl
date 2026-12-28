@@ -285,6 +285,11 @@ def _for_assistants(store: Store, table: str, lf: pl.LazyFrame, parts: list[dict
     fewest = counted.least(store)
     if fewest is None:
         return
+    for part in parts:
+        if part["kind"] == "date":  # the first and the last day are those of two people
+            part["kind"] = "held"
+            for cell in part["cells"]:
+                cell |= dict.fromkeys(("min", "max"))
     people = [p for p in counted.people(store, table) if p in lf.collect_schema()]
     for part in (p for p in parts if p["cells"] and "mean" in p["cells"][0]):
         column, cells = part["column"], part["cells"]
