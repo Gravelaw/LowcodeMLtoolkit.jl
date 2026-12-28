@@ -49,11 +49,12 @@ MAY_ASK = {
     "blocks.py a part of a report": {"check"},
     "report.py a part of a report": {"change"},
     "reuse.py what a saved fix needs": {"_fits"},
+    "units.py amount() of a formula": {"_made"},
     "cli.py an entry of an answer": {"show"},
 }  # fmt: skip
 ALLOWED = {(where.split()[0], function) for where, functions in MAY_ASK.items() for function in functions}
 # What a value of a database becomes is said in families of its own, such as "moment" and "exact" (`sources.Rule`).
-OF_DATABASES = {"sources.py", "source_helper.py", "planner.py", "across.py"}
+OF_DATABASES = {"sources.py", "source_helper.py"}
 FACTS = {
     "kind",
     "every",
@@ -239,7 +240,9 @@ def test_the_page_asks_for_families_too():
     ]
     # The exact decimal that stands for every number of places in the list of types, and
     # when rows were first seen: amounts would lose their sign, so only plain numbers are offered.
-    assert [f.split(":")[0] for f in found] == ["core.js", "pages-deploy.js"], found
+    # And the answers to questions about the ways of writing in a file.
+    known = ["core.js", "pages-deploy.js", "pages-look.js", "pages-look.js"]
+    assert [f.split(":")[0] for f in found] == known, found
 
 
 def test_the_way_of_writing_is_found_from_the_values(tmp_path):
