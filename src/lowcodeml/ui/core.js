@@ -151,6 +151,8 @@ export const rowsGone = (run) => run.rows_deleted && notice("warn", "The rows be
 const SPELLED = { date_dmy: "date such as 25/07/2024", date_mdy: "date such as 07/25/2024", amount_comma: "amount such as 1.200,50" };
 /** The type of a column in words. */
 export const typeWords = (type) => SPELLED[type] ?? type.replaceAll("_", " ");
+/** A note from the import, with the types called as in the lists. */
+export const inWords = (note) => note.replace(/\b(date_dmy|date_mdy|amount_comma)\b/g, (type) => `"${typeWords(type)}"`);
 export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
 
 // ---- keeping what somebody was doing

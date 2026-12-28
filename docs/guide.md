@@ -177,7 +177,7 @@ seen["questions"]                       # each with the setting that answers it
 p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
 ```
 
-`ithax-ml add titanic.csv --look` prints the same, and `--type ticket=text` chooses a type. In Python and on the command line, a file with an open question is refused, and the message names the setting.
+`ithax-ml add titanic.csv --look` prints the same, and `--type ticket=text` chooses a type. In Python and on the command line, a file with an open question is refused, and the message names the setting. Two doubts do not stop it there: whether the day or the month comes first, and whether a dot separates thousands. Until you choose a type, such dates stay text and the dot is the decimal mark. A note in the answer says so.
 
 | Situation | Option |
 | --- | --- |
@@ -191,6 +191,7 @@ p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
 | Prices such as `$1,200.50` | column type `amount` |
 | Prices such as `1.200,50` | column type `amount_comma` |
 | Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
+| A country code NA or the surname Null that is read as blank | write it in another way in the file, such as `NAM`; a note names the column |
 | Dates in another form, such as 17.14.11 | a table step with `read_date(day, "yy.dd.mm")` |
 | Times such as 12/31/2024 2:30 PM | `read_date(at, "mm/dd/yyyy hh:mi am")` |
 | Weights such as 52 kg and 10 lb | a table step with `in_unit(weight, "kg")` |

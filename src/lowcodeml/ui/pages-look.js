@@ -1,5 +1,5 @@
 // A file before it is added: its first rows, a list with the type under each name, questions where there is doubt.
-import { button, checkbox, field, fitting, fold, follow, h, input, notice, num, plural, post, problem, progress, select, table, tell, typeWords, upload, url } from "./core.js";
+import { button, checkbox, field, fitting, fold, follow, h, input, inWords, notice, num, plural, post, problem, progress, select, table, tell, typeWords, upload, url } from "./core.js";
 import { oneStop } from "./keys.js";
 
 const SIGNS = [[",", "Comma"], [";", "Semicolon"], ["\t", "Tab"], ["|", "Vertical bar"], [" ", "Space"]];
@@ -22,6 +22,9 @@ function asked({ code, text, details, setting }, label) {
   if (code === "names_or_data") return { title: "Are these the names of the columns?", words: `${listed(first.first_row ?? [])}. They look like the first row of data.`, answers: [["No, they are data", { header_row: 0 }], ["Yes, they are names", { header_row: 1 }]] };
   if (code === "separator") return { title: `Is the ${wordFor(SIGNS, first.separator)} the separator?`, words: "It stands equally often in every line.", answers: [[`Yes, the ${wordFor(SIGNS, first.separator)}`, setting], [`No, the ${wordFor(SIGNS, first.now)}`, { separator: first.now }]] };
   if (code === "encoding") return { title: "Which one is written right?", words: "The file does not say which letters it uses.", answers: details.map((d) => [`${d.reads} (${letters(d.encoding)})`, { encoding: d.encoding }]) };
+  const columns = (details ?? []).map((d) => d.column), as = (type) => ({ types: Object.fromEntries(details.map((d) => [d.column, type ?? d.now])) });
+  if (code === "day_or_month") return { title: `Does the day or the month come first in ${listed(columns)}?`, words: `${first.value} can be both.`, answers: [["Day first", as("date_dmy")], ["Month first", as("date_mdy")], ["Keep it as text", as()]] };
+  if (code === "thousands") return { title: `Does the dot in ${listed(columns)} separate thousands?`, words: `${first.value} is read with a decimal point now.`, answers: [["No, it is a decimal point", as("number")], ["Yes, thousands", as("amount_comma")]] };
   // The setting in brackets is for those who type commands; here the answers stand below.
   const said = text.replace(/ Say what to do:.*?\)\. /, " ").replace(/ Leave (it|them) out \(.*?\), or correct the file\./, "").replace(/ \((?:short|long)_lines = \w+\)/g, "");
   if (code === "short_lines") return { title: `Leave out ${these}?`, words: said, answers: [[`Leave ${few} out`, { short_lines: "leave_out" }], [`Keep ${few}, with blanks at the end`, { short_lines: "keep" }]] };
@@ -121,7 +124,9 @@ export function preview(file, app, project, around) {
     return view.answer(asked(q, label).answers[0][1]);
   };
   view.answer = (settings) => {
-    Object.assign(view.chosen, settings);
+    const { types, ...rest } = settings;
+    Object.assign(view.chosen, rest);
+    Object.assign(view.types, types);
     return view.read();
   };
 
@@ -248,7 +253,7 @@ export function preview(file, app, project, around) {
     const seen = view.seen, out = Object.entries(seen.misfits).map(([c, f]) => h("p", { class: "bad" }, `${num(f.count)} of the ${plural(f.of, "value")} of ${c} that were read ${f.count === 1 ? "does" : "do"} not fit the type ${typeWords(seen.columns.find((x) => x.name === c).type)}, for example ${examples(f.examples)}.`));
     if (seen.columns.length > COLUMNS) out.push(h("p", null, h("small", null, `Shows ${COLUMNS} of ${plural(seen.columns.length, "column")}. The types of the others can be changed on the Data page.`)));
     if (file.pasted) out.push(h("p", null, h("small", null, "Excel copies only the digits that it shows. For all of them, choose the file itself.")));
-    if (seen.notes.length) out.push(fold(plural(seen.notes.length, "note"), h("ul", null, seen.notes.map((n) => h("li", null, n)))));
+    if (seen.notes.length) out.push(fold(plural(seen.notes.length, "note"), h("ul", null, seen.notes.map((n) => h("li", null, inWords(n))))));
     return out;
   }
   /** Size of the table in words, for the line of the file. */
