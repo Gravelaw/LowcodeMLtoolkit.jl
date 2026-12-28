@@ -27,6 +27,7 @@ MOST_BYTES = 20 * 1024 * 1024
 MOST_PLACES = 10_000
 GRID = 4096  # the longer side of a map in steps. Borders are rounded to them, so that neighbours still touch
 MOST_POINTS = 80_000  # of all outlines together; with more, the steps get coarser
+FARTHEST = 1e9  # no map in metres reaches as far
 STEPS = 5  # colours from pale to dark
 FEW_ROWS = 20  # an average or a share of fewer rows jumps about
 TOLD = 12  # places without a match that a note names
@@ -72,7 +73,7 @@ def _rings(shape: Any) -> list[np.ndarray]:
     for polygon in _polygons(shape):
         for ring in polygon:
             points = np.array([p[:2] for p in ring], dtype=float)
-            if points.ndim != 2 or points.shape[1] != 2 or not np.isfinite(points).all():
+            if points.ndim != 2 or points.shape[1] != 2 or not (np.abs(points) < FARTHEST).all():
                 raise ValueError("a point needs two numbers")
             if len(points) > 3:
                 out.append(points)
@@ -178,8 +179,8 @@ def _read(path: Path) -> dict:
         for one in found:
             if rings := _rings(one.get("geometry")):
                 shapes.append(rings)
-                about.append(one.get("properties") or {})
-    except (ValueError, TypeError, AttributeError, KeyError, IndexError) as error:
+                about.append(dict((one.get("properties") or {}).items()))
+    except (ValueError, TypeError, AttributeError, KeyError, IndexError, OverflowError) as error:
         raise PipelineError(f"An outline in {path.name} cannot be read.", "unsupported") from error
     if not shapes:
         raise PipelineError(
@@ -196,7 +197,7 @@ def _read(path: Path) -> dict:
             continue
         words = [None if v is None or str(v).strip() == "" else _word(v) for v in values]
         if len(set(words) - {None}) > (len(words) > 1):  # one word for all of them names nobody
-            columns[str(key)] = words
+            columns[_written(str(key))] = words
     if not columns:
         raise PipelineError(f"The places in {path.name} have no names.", "unsupported")
     return {"places": len(shapes), "columns": columns} | _outlines(shapes)
@@ -207,14 +208,14 @@ def add_borders(store: Store, path: str | Path, name: str | None = None) -> dict
     path = Path(path).expanduser()
     if not path.is_file():
         raise PipelineError(f"There is no file {path.name}.", "not_found")
-    name = (name or path.stem).strip()
+    name = _written((name or path.stem).strip())
     if not 1 <= len(name) <= 80:
         raise PipelineError("Give the borders a name of 1 to 80 characters.")
     held = {"name": name, "file": path.name, "bytes": path.stat().st_size, "added": now()} | _read(path)
     given, made = _files(store, name)
     given.parent.mkdir(exist_ok=True)
+    write_json(made, held)  # first, so that nothing stays behind where it cannot be written
     shutil.copyfile(path, given)
-    write_json(made, held)
     return next(b for b in borders(store) if b["name"] == name)
 
 
@@ -268,39 +269,86 @@ def _held(store: Store, name: str | None) -> dict:
 # ---- names
 
 
+def _written(text: str) -> str:
+    """Half a character, which a broken program can leave in a file, cannot be stored."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _word(value: Any) -> str:
-    return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value).strip()
+    whole = isinstance(value, float) and value.is_integer()
+    return str(int(value)) if whole else _written(str(value).strip())
 
 
 # Letters that are no plain letter with a sign.
 _LETTERS = str.maketrans(
-    {"ø": "o", "æ": "ae", "œ": "oe", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i", "'": "", "’": ""}
+    {
+        "ё": "е",
+        "ø": "o",
+        "æ": "ae",
+        "œ": "oe",
+        "ł": "l",
+        "đ": "d",
+        "ð": "d",
+        "þ": "th",
+        "ı": "i",
+        "'": "",
+        "’": "",
+    }
 )
 
 
 def _plain(name: str) -> str:
-    """A name without capitals, accents and signs, and a code without zeros in front."""
-    name = name.casefold().translate(_LETTERS)
-    bare = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
-    bare = " ".join(re.sub(r"[^\w]+", " ", bare).split())
+    """A name without capitals, accents and points, and a code without zeros in front. Only Latin and Greek letters lose
+    their accents: in other scripts such signs are vowels. Signs with a meaning, as in C+ and C#, stay."""
+    name, out, plain = unicodedata.normalize("NFC", name.casefold()).translate(_LETTERS), [], False
+    for c in unicodedata.normalize("NFKD", name):
+        kind = unicodedata.category(c)
+        if kind[0] == "M":
+            if not plain:
+                out.append(c)
+            continue
+        plain = unicodedata.name(c, "").startswith(("LATIN", "GREEK"))
+        out.append(c if kind[0] in "LNS" or c in "#&*%@" else " ")
+    bare = " ".join(unicodedata.normalize("NFC", "".join(out)).split())
     return bare.lstrip("0") or "0" if bare.isdecimal() else bare
 
 
-def _matched(held: dict, labels: list[str], names_in: str | None) -> tuple[str, dict[str, list[int]]]:
+class Places(dict):
+    """The places of each name in a file. Names are compared as `_plain` writes them, but where the file has two names
+    that differ only in an accent, only the exact one fits."""
+
+    def __init__(self, words: list[str | None]):
+        super().__init__()
+        alike: dict[str, set[str]] = {}
+        for word in filter(None, words):
+            alike.setdefault(_plain(word), set()).add(word.casefold())
+        self.exact = {k for k, names in alike.items() if len(names) > 1 and len(set(map(_bare, names))) > 1}
+        for i, word in enumerate(words):
+            if word:
+                self.setdefault(self.key(word), []).append(i)
+
+    def key(self, word: str) -> str:
+        plain = _plain(word)
+        return _bare(word) if plain in self.exact else plain
+
+
+def _bare(word: str) -> str:
+    """A name with its accents, but without capitals, points and spaces that somebody typed twice."""
+    return " ".join(re.sub(r"[.,'’\-]+", " ", unicodedata.normalize("NFC", word.casefold())).split())
+
+
+def _matched(held: dict, labels: list[str], names_in: str | None) -> tuple[str, Places]:
     """The column of names that fits most labels, and the places of each name in it."""
     if names_in is not None and names_in not in held["columns"]:
         raise PipelineError(
             f"The borders '{held['name']}' have no '{names_in}'. There: {', '.join(held['columns'])}.",
             "usage",
         )
-    wanted, best = {_plain(v) for v in labels}, None
+    best = None
     for key in [names_in] if names_in else held["columns"]:
-        at: dict[str, list[int]] = {}
-        for i, word in enumerate(held["columns"][key]):
-            if word is not None:
-                at.setdefault(_plain(word), []).append(i)
+        at = Places(held["columns"][key])
         # Of two that fit alike, the one that tells more places apart: a region has the names of its parts, too.
-        fits = (len(wanted & at.keys()), len(at))
+        fits = (len({k for v in labels if (k := at.key(v)) in at}), len(at))
         if best is None or fits > best[0]:
             best = (fits, key, at)
     return best[1], best[2]
@@ -374,15 +422,15 @@ def places_map(
     sizes = sizes.drop_nulls("a").sort(["n", "a"], descending=[True, False])
     names, raw = charts._names(sizes["a"]), [_word(v) for v in sizes["a"]]
     column, at = _matched(held, raw, names_in)
-    if names != raw and not any(_plain(r) in at for r in raw):  # codes that have names in this project
+    if names != raw and not any(at.key(r) in at for r in raw):  # codes that have names in this project
         column, at = _matched(held, names, names_in)
         raw = names
     # Two spellings of a place are one place. It goes by the one that most rows have.
     spelled: dict[str, str] = {}
     for name, word in zip(names, raw, strict=True):
-        spelled.setdefault(_plain(word) if _plain(word) in at else word, name)
-    one_place = [spelled[_plain(w) if _plain(w) in at else w] for w in raw]
-    where_is = {n: at.get(_plain(w)) for n, w in zip(names, raw, strict=True)}
+        spelled.setdefault(at.key(word) if at.key(word) in at else word, name)
+    one_place = [spelled[at.key(w) if at.key(w) in at else w] for w in raw]
+    where_is = {n: at.get(at.key(w)) for n, w in zip(names, raw, strict=True)}
     of_name = pl.DataFrame(
         {"__a": sizes["a"], "__place_name": one_place}, schema_overrides={"__place_name": pl.String}
     )
@@ -443,9 +491,15 @@ def places_map(
         twice = [" and ".join(spellings) for spellings in twice if len(spellings) > 1]
         if twice:
             notes.append(f"Taken as one place: {_named(twice)}.")
+    if several := [one for one in found if len(one["at"]) > 1]:
+        said = [f"{one['name']} ({len(one['at'])})" for one in several]
+        notes.append(
+            f"The borders have more than one area with this name, and all of them show the same figure: {_named(said)}. If they are "
+            "different places, use a column with a name or code of its own for each."
+        )
     if spare:
         notes.append(
-            f"{plural(len(spare), 'place')} of the borders {'has' if len(spare) == 1 else 'have'} no value and stay empty."
+            f"{plural(len(spare), 'place')} of the borders {'has' if len(spare) == 1 else 'have'} no value and {'stays' if len(spare) == 1 else 'stay'} empty."
         )
     if how in ("rows", "sum"):
         notes.append(

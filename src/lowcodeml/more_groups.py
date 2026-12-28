@@ -8,6 +8,7 @@ import polars as pl
 
 from . import adjusted, ranks, stats
 from .portable import PipelineError
+from .standalone import rows_alone
 
 ALPHA = round(1 - stats.LEVEL, 6)
 
@@ -160,6 +161,8 @@ def held_before(
 
     if before.std() == 0:
         raise PipelineError(f"{baseline} is the same in all rows, so there is nothing to hold equal.")
+    if np.ptp(after) <= 1e-12 * np.abs(after).max():
+        raise PipelineError(f"{value} is the same in all rows, so there is nothing to compare.")
     # The largest group, or the first of equal ones, is only a place to start from: the averages do not depend on it.
     x = np.column_stack([np.ones(len(after)), *(side == g for g in names[1:]), before]).astype(float)
     design = adjusted.Design({"group": names[1:], "before": None}, {"group": names[0]}, x)
@@ -167,11 +170,27 @@ def held_before(
         raise PipelineError(
             f"{baseline} says the same as the groups, so the two cannot be told apart.", "collinear"
         )
+    k = len(names)
     if len(after) <= x.shape[1] + 2:
         raise PipelineError(f"{len(after)} rows are too few for this.")
+    if (single := rows_alone(x)).any():
+        named = sorted(
+            {
+                names[int(np.flatnonzero(x[i, 1:k])[0]) + 1] if x[i, 1:k].any() else names[0]
+                for i in np.flatnonzero(single)
+            }
+        )
+        raise PipelineError(
+            f"In {', '.join(map(repr, named))} a single row decides the number by itself, so nobody can say how sure it is. Leave out "
+            f"groups with one row, and rows with a {baseline} that no other row comes near.",
+            "alone",
+        )
     fit = sm.OLS(after, x).fit(cov_type="HC3", use_t=True)
     middles, pairs = adjusted.averages(design, "group", fit.params, fit.cov_params(), fit.df_resid, ALPHA)
-    k = len(names)
+    if not pairs:
+        raise PipelineError(
+            f"What {baseline} leaves of {value} is the same in every row, so there is no spread to judge by."
+        )
     checks = [
         _same_slopes(after, before, x, k, value, baseline),
         stats._check(

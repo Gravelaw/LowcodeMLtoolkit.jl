@@ -6,6 +6,7 @@ data sets quine, housing and stackloss of R, and ohio of geepack."""
 import contextlib
 import io
 import json
+import tracemalloc
 
 import numpy as np
 import polars as pl
@@ -408,7 +409,7 @@ def test_the_code_of_every_kind_runs(tmp_path, monkeypatch):
     steps = {"model": "ordered", "order": ["Low", "Medium", "High"]}
     for found in (
         p.regression("t", "days", FACTORS, model="poisson", exposure="watched", averages="age"),
-        p.regression("t", "days", FACTORS, model="poisson", cluster="age"),
+        p.regression("t", "days", FACTORS, model="poisson", cluster="watched"),
         p.regression("t", "days", FACTORS, model="negative_binomial", exposure="watched"),
         p.regression("t", "days", FACTORS, model="huber"),
         p.regression("homes", "satisfied", ["influence", "type"], **steps),
@@ -446,3 +447,118 @@ def test_a_test_of_another_kind_can_be_done_again(tmp_path, capsys):
     ):
         assert cli.main(["test", *words, *root]) == 0
         assert said in capsys.readouterr().out
+
+
+# ---- labels, combinations and clusters that have nothing to be compared with
+
+
+def table_of_31(tmp_path, seed=1):
+    """31 rows of a count: 15 of "a", 15 of "b" and one of "c"."""
+    rng = np.random.default_rng(seed)
+    rows = {"y": rng.poisson(5, 31), "g": ["a"] * 15 + ["b"] * 15 + ["c"], "x": rng.normal(size=31)}
+    return table(tmp_path, pl.DataFrame(rows))
+
+
+@pytest.mark.parametrize(
+    "more", [{}, {"model": "poisson"}, {"model": "negative_binomial"}, {"averages": "g"}]
+)
+def test_a_label_with_one_row_gets_no_number_and_changes_no_other(tmp_path, more, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    p = table_of_31(tmp_path)
+    found = p.regression("t", "y", ["g", "x"], **more)
+    assert [t["term"] for t in found["terms"]] == ["(intercept)", "g = b", "x"]
+    (said,) = [c for c in found["checks"] if c["check"] == "rows that stand alone"]
+    assert "g = c (1 row)" in said["detail"] and "Join it" in said["detail"] and not said["ok"]
+    assert found["n"]["used"] == 30 and found["n"]["excluded"] == 1
+    without = p.regression("t", "y", ["g", "x"], where="g != 'c'", **more)
+    assert told(found, "p") == pytest.approx(told(without, "p"), rel=1e-6)
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(found["code"], {})
+
+
+def test_nothing_is_left_when_the_only_other_label_has_one_row(tmp_path):
+    p = table_of_31(tmp_path)
+    with pytest.raises(PipelineError, match=r"g = c \(1 row\).*Join it"):
+        p.regression("t", "y", ["g"], model="poisson", where="g != 'b'")
+
+
+def test_a_combination_with_one_row_gives_no_average_in_any_order(tmp_path):
+    rng = np.random.default_rng(3)
+    rows = pl.DataFrame(
+        {
+            "y": rng.normal(size=61),
+            "a": ["p"] * 30 + ["q"] * 31,
+            "b": ["m", "n"] * 15 + ["m"] * 30 + ["n"],
+        }
+    )
+    p = table(tmp_path, rows)
+    rows[rng.permutation(61)].write_parquet(tmp_path / "other.parquet")
+    p.add(tmp_path / "other.parquet", "other")
+    found, turned = (
+        p.regression(t, "y", ["a", "b"], products=[["a", "b"]], averages="a") for t in ("t", "other")
+    )
+    assert any("a = q with b = n (1 row)" in c["detail"] for c in found["checks"])
+    assert [t["p"] for t in found["terms"]] == pytest.approx([t["p"] for t in turned["terms"]], rel=1e-6)
+    (gone,) = [one for one in found["averages"] if one["estimate"] is None]
+    assert gone["group"] == "q" and gone["within"] == "b = n"
+    assert all(np.isfinite(pair["p"]) for pair in found["pairs"])
+
+
+def test_a_combination_in_which_nothing_happened_has_no_ratio(tmp_path):
+    rng = np.random.default_rng(4)
+    rows = {
+        "y": np.r_[rng.poisson(5, 60), np.zeros(20, int)],
+        "a": ["p"] * 40 + ["q"] * 40,
+        "b": (["m"] * 20 + ["n"] * 20) * 2,
+    }
+    p = table(tmp_path, pl.DataFrame(rows))
+    for model in ("poisson", "negative_binomial"):
+        with pytest.raises(PipelineError, match="a = q and b = n every y is 0"):
+            p.regression("t", "y", ["a", "b"], products=[["a", "b"]], model=model)
+
+
+def test_a_label_in_one_cluster_only_says_nothing(tmp_path):
+    rng = np.random.default_rng(5)
+    at = np.repeat(np.arange(30), 8)
+    rows = {
+        "y": rng.normal(size=240) + rng.normal(size=30)[at],
+        "g": np.where(at == 3, "c", np.where(at % 2, "a", "b")).tolist(),
+        "ward": [f"w{i}" for i in at],
+    }
+    p = table(tmp_path, pl.DataFrame(rows))
+    for more in ({}, {"alike": True}):
+        found = p.regression("t", "y", ["g"], cluster="ward", **more)
+        assert len(found["terms"]) == 2
+        assert any(
+            "g = c (8 rows)" in c["detail"] and "lie in one ward" in c["detail"] for c in found["checks"]
+        )
+    with pytest.raises(PipelineError, match="one value for each group"):
+        p.regression("t", "y", ["ward"], cluster="ward")
+
+
+def test_two_rows_of_a_label_are_called_rough(tmp_path):
+    p = table(tmp_path, pl.DataFrame({"y": [float(i % 7) for i in range(32)], "g": ["a"] * 30 + ["b"] * 2}))
+    found = p.regression("t", "y", ["g"])
+    assert any(c["check"] == "rows per label" and "g = b (2)" in c["detail"] for c in found["checks"])
+
+
+def test_averages_need_little_memory_for_many_rows():
+    from lowcodeml import adjusted
+
+    tracemalloc.start()
+    adjusted._null_space(np.column_stack([np.ones(20_000), np.arange(20_000.0)]))
+    top = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert top < 50e6  # all rows by all rows are 3.2 GB
+    rng = np.random.default_rng(0)
+    one = np.ones(12)
+    blind = adjusted._null_space(np.column_stack([one, rng.normal(size=12), 2 * one]))
+    assert blind.shape == (3, 1) and abs(blind[0, 0] + 2 * blind[2, 0]) < 1e-9
+
+
+def test_many_equal_months_do_not_turn_a_rise_into_a_fall(tmp_path):
+    months = pl.date_range(pl.date(2020, 1, 1), pl.date(2023, 12, 1), "1mo", eager=True)
+    p = table(tmp_path, pl.DataFrame({"month": months, "cases": [0] * 34 + [1, 0] * 7}))
+    found = p.time_trend("t", "cases", "month", every="month")
+    assert "rises over time" in found["sentence"] and "same value" in found["sentence"]
+    assert found["estimate"] is None and found["interval"] is None and found["effect"]["value"] > 0.3

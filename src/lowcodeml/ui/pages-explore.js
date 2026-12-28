@@ -239,14 +239,15 @@ function versionsForm({ app, name, columns, was = {}, ...rest }) {
   const labelField = field("Share of", label), otherField = field("Compare it with", other), smallestField = field("Smallest difference that matters", smallest), word = (v) => ({ true: "yes", false: "no" })[v] ?? v;
   const read = (column) => app.act("column_values", { table: name, column }).then((r) => r.values.map((v) => v.value), () => []), options = (list, chosen) => list.slice(0, 100).map((v) => h("option", { value: v, selected: v === chosen }, word(v)));
   const sides = async () => {
-    const all = await read(version.value), first = all.find((v) => /^(control|a|old|original|baseline|no|false|0)$/i.test(v)) ?? all[0];
-    control.replaceChildren(...options(all, first));
+    // Only a name that says so is proposed. With the versions the wrong way round, a loss would read as a gain.
+    const all = await read(version.value), first = all.find((v) => /^(control|a|old|original|baseline|no|false|0)$/i.test(v)) ?? "";
+    control.replaceChildren(h("option", { value: "", selected: !first }, "Not chosen yet"), ...options(all, first));
     pick();
     otherField.hidden = all.length < 3;
   };
   const pick = () => {
-    const rest = [...control.options].map((o) => o.value).filter((v) => v !== control.value);
-    other.replaceChildren(...options(rest, rest.includes(other.value) ? other.value : rest[0]));
+    const rest = [...control.options].map((o) => o.value).filter((v) => v && v !== control.value), kept = rest.includes(other.value) ? other.value : "";
+    other.replaceChildren(h("option", { value: "", selected: !kept }, "Not chosen yet"), ...options(rest, kept));
   };
   const answers = async () => {
     const shares = columns.labels.includes(outcome.value), all = shares ? await read(outcome.value) : [];
@@ -265,6 +266,9 @@ function versionsForm({ app, name, columns, was = {}, ...rest }) {
     if (was.smallest_effect != null) smallest.value = labelField.hidden ? was.smallest_effect : +(100 * was.smallest_effect).toFixed(6);
   });
   return Object.assign(form("Compare", async () => {
+    await ready; // the lists come from the table
+    if (!control.value) throw Object.assign(new Error("Choose the version from before. The answer says what the other one does better or worse."), { control });
+    if (!otherField.hidden && !other.value) throw Object.assign(new Error("Choose the version to compare it with."), { control: other });
     const shares = !labelField.hidden, least = smallest.value ? Number(smallest.value) / (shares ? 100 : 1) : null;
     const asked = { table: name, version: version.value, outcome: outcome.value, control: control.value, versions: otherField.hidden ? null : [control.value, other.value], label: shares ? label.value : null, planned: plan.value ? Number(plan.value) : null, control_share: Number(part.value) / 100, smallest_effect: least, chances: !!how.value, where: where(), family: family() };
     const r = await app.act("compare_ab", asked);

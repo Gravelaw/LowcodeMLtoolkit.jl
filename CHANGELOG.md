@@ -21,9 +21,10 @@ A project made with one version opens in every later one. It may not open in an 
 - Two columns with two labels each can be compared inside layers, such as sites, and a regression can fill blanks 20 times instead of leaving rows out.
 - A chart can be a map, with your own file of borders. Nothing is loaded from the internet.
 - Notes on a chart, at a bar, a point, a line or a stretch. They move with zoom and appear in images, reports and dashboards. They replace the line at a value of your own.
+- A regression leaves out a label that has a single row, or whose rows all lie in one cluster, and names it. Nobody can say how sure a number for it would be.
 - Omega squared, Cramér's V and Cohen's dz for pairs now come with a 95% range.
 
-**Do again:** tests of two labels with two values each and few rows. Until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you, so choose the exact test if you want it.
+**Do again:** tests of two labels with two values each and few rows. Until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you, so choose the exact test if you want it. Also regressions with a label that has a single row, or that lies in one cluster only: its p-value could be far too small.
 
 ## 0.2.0b1
 

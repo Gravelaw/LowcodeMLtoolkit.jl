@@ -288,3 +288,104 @@ def test_the_command_reads_borders_and_notes(atlas, capsys):
     )
     out = capsys.readouterr().out
     assert "Nordland" in out and "not on the map: Rogalnd" in out
+
+
+def named(tmp_path, names, **more):
+    """A project with a file of squares in a row, one for each name."""
+    squares = [
+        {
+            "type": "Feature",
+            "properties": {"name": name, "code": f"{i:03}"},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[i, 0], [i + 1, 0], [i + 1, 1], [i, 1], [i, 0]]],
+            },
+        }
+        for i, name in enumerate(names)
+    ]
+    file = tmp_path / "squares.geojson"
+    file.write_text(json.dumps({"type": "FeatureCollection", "features": squares}), encoding="utf-8")
+    p = lc.create(tmp_path / "squares", task="analysis")
+    p.add_borders(file)
+    rows = {"place": more.get("rows", names), "figure": [float(i) for i in range(len(names))]}
+    pl.DataFrame(rows).write_parquet(tmp_path / "rows.parquet")
+    p.add(tmp_path / "rows.parquet", "rows")
+    return p
+
+
+@pytest.mark.parametrize(
+    "names",
+    [["की", "कि", "कु"], ["C", "C+", "C#"], ["Vara", "Vára", "Bo"], ["กา", "กิ", "กุ"], ["บ้าน", "บาน", "x"]],
+)
+def test_names_that_only_look_alike_stay_apart(tmp_path, names):
+    r = named(tmp_path, names).chart("rows", "place", "figure", kind="map", summary="mean")["result"]
+    assert {one["name"]: (one["value"], one["at"]) for one in r["places"]} == {
+        name: (float(i), [i]) for i, name in enumerate(names)
+    }
+
+
+def test_accents_and_points_still_do_not_matter(tmp_path):
+    p = named(tmp_path, ["Zürich", "St. Gallen", "Łódź"], rows=["ZURICH", "st gallen", "Lodz"])
+    r = p.chart("rows", "place", "figure", kind="map", summary="mean")["result"]
+    assert sorted(one["at"][0] for one in r["places"]) == [0, 1, 2] and not r["without"]
+
+
+def test_areas_with_one_name_are_said(tmp_path):
+    p = named(tmp_path, ["Washington", "Adams", "Washington"], rows=["Washington", "Adams", "Adams"])
+    r = p.chart("rows", "place", "figure", kind="map", summary="mean")["result"]
+    (said,) = [n for n in r["notes"] if "more than one area" in n]
+    assert "Washington (2)" in said and "Adams" not in said
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"properties": ["a"]},
+        {"properties": "a"},
+        {"geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [int("9" * 400), 1], [0, 0]]]}},
+        {"geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1e300, 0], [1, 1], [0, 0]]]}},
+        {"geometry": {"type": "Polygon", "coordinates": 5}},
+    ],
+)
+def test_a_broken_place_is_said_in_words(tmp_path, broken):
+    good = {
+        "type": "Feature",
+        "properties": {"name": "A"},
+        "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]},
+    }
+    file = tmp_path / "broken.geojson"
+    file.write_text(json.dumps({"type": "FeatureCollection", "features": [good, good | broken]}))
+    p = lc.create(tmp_path / "broken", task="analysis")
+    with pytest.raises(PipelineError, match="cannot be read"):
+        p.add_borders(file)
+    assert not p.borders() and not list((tmp_path / "broken" / "borders").glob("*"))
+
+
+def test_half_a_character_in_a_name_does_no_harm(tmp_path):
+    file = tmp_path / "half.geojson"
+    ring = [[0, 0], [1, 0], [1, 1], [0, 0]]
+    places = [
+        {
+            "type": "Feature",
+            "properties": {"name": n},
+            "geometry": {"type": "Polygon", "coordinates": [ring]},
+        }
+        for n in ("A\ud800", "B")
+    ]
+    file.write_text(json.dumps({"type": "FeatureCollection", "features": places}))
+    p = lc.create(tmp_path / "half", task="analysis")
+    assert p.add_borders(file)["places"] == 2
+
+
+def test_zero_is_on_the_side_above_it(tmp_path):
+    p = named(tmp_path, ["a", "b", "c", "d", "e", "f"])
+    pl.DataFrame({"place": list("abcdef"), "figure": [-10.0, -1.0, 0.0, 0.1, 5.0, 100.0]}).write_parquet(
+        tmp_path / "zero.parquet"
+    )
+    p.add(tmp_path / "zero.parquet", "zero")
+    for classes in ("places", "width"):
+        r = p.chart("zero", "place", "figure", kind="map", summary="mean", options={"classes": classes})[
+            "result"
+        ]
+        zero = r["limits"].index(0) + 1
+        assert {one["name"] for one in r["places"] if one["step"] < zero} == {"a", "b"}

@@ -50,6 +50,24 @@ def test_two_versions(page, shop):  # noqa: F811
     assert [one["asked"]["test"] for one in p.test_log()] == ["compare_ab"] * 2
 
 
+def test_the_version_from_before_is_not_guessed(page, shop, tmp_path):  # noqa: F811
+    p, go = shop
+    pl.DataFrame(
+        {"version": ["blue", "green"] * 200, "bought": ["yes", "no", "no", "no"] * 100}
+    ).write_parquet(tmp_path / "colours.parquet")
+    p.add(tmp_path / "colours.parquet", "visits")
+    go("versions")
+    before = page.get_by_role("combobox", name="The version from before", exact=True)
+    expect(before.locator("option")).to_have_text(["Not chosen yet", "blue", "green"])
+    expect(before).to_have_value("")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    expect(page.get_by_text("Choose the version from before.")).to_be_visible()
+    before.select_option("green")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    expect(page.locator(".says .lead").first).to_contain_text("The share of 'yes' is")
+    assert p.test_log()[-1]["asked"]["settings"]["control"] == "green"
+
+
 def test_rows_needed_leads_to_the_versions(page, shop):  # noqa: F811
     p, go = shop
     go("plan")

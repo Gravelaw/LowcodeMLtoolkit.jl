@@ -147,7 +147,8 @@ def _separate(x: np.ndarray) -> np.ndarray:
 
 def _null_space(x: np.ndarray) -> np.ndarray:
     size = np.where((norm := np.linalg.norm(x, axis=0)) > 0, norm, 1.0)
-    return scipy.linalg.null_space(x / size, rcond=1e-9) / size[:, None]
+    # The triangle of a QR has the same null space as all rows, and never takes a matrix of rows by rows.
+    return scipy.linalg.null_space(np.linalg.qr(x / size, mode="r"), rcond=1e-9) / size[:, None]
 
 
 def averages(
@@ -182,7 +183,9 @@ def averages(
         if not (there[i] and there[j]):
             continue
         r = used[i] - used[j]
-        gap, error = float(r @ params), math.sqrt(float(r @ covariance @ r))
+        gap, error = float(r @ params), math.sqrt(max(float(r @ covariance @ r), 0.0))
+        if error <= 1e-10 * max(1.0, float(np.abs(params).max())):
+            continue  # rows that are all alike show no spread, so there is no error to compare the difference with
         p = float(spread.sf(abs(gap) / error * math.sqrt(2), count, df))
         pairs.append(
             {

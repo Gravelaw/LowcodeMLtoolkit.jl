@@ -61,12 +61,14 @@ def logged(test: Callable) -> Callable:
 
     @functools.wraps(test)
     def run(store: Store, *args, **options):
+        from .stats import without_amounts  # it uses this file
+
         given = signature.bind(store, *args, **options)
         given.apply_defaults()
         settings = {k: v for k, v in list(given.arguments.items())[1:]}
         token = _asked.set({"test": test.__name__, "settings": settings})
         try:
-            return test(store, *args, **options)
+            return without_amounts(store, test(store, *args, **options))
         finally:
             _asked.reset(token)
 

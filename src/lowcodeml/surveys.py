@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import codes, counted, shares, stats
+from . import codes, counted, kinds, shares, standalone, stats
 from . import portable as core
 from .portable import PipelineError
 from .project import Store
@@ -104,12 +104,27 @@ def survey_estimates(
             checks.append(stats._check("answers", True, f"All other answers count together as not '{word}'."))
         y = (answers == wanted).to_numpy().astype(float)
     else:
-        word, y = None, stats._numeric(used, outcome)
+        word, wanted, y = None, None, stats._numeric(used, outcome)
     if np.ptp(y) == 0:
         raise PipelineError(f"Every {outcome} is the same here, so there is nothing to estimate.")
     n = n | {"used": int(mask.sum()), "excluded": n["supplied"] - int(mask.sum())}
     if factors:
-        result, more = _regression(store, used, y, design, mask, factors, references, known, outcome, word)
+        result, more = _regression(
+            store,
+            table,
+            names,
+            where,
+            used,
+            y,
+            design,
+            mask,
+            factors,
+            references,
+            known,
+            outcome,
+            word,
+            wanted,
+        )
     else:
         result, more = _averages(used, y, design, mask, by, known, outcome, word)
     variables = {
@@ -457,7 +472,22 @@ def weighted_fit(
     return found / scale, np.linalg.inv(inner) / np.outer(scale, scale), fitted
 
 
-def _regression(store, used, y, design: Design, mask, factors, references, known, outcome: str, word):
+def _regression(
+    store,
+    table,
+    names,
+    where,
+    used,
+    y,
+    design: Design,
+    mask,
+    factors,
+    references,
+    known,
+    outcome: str,
+    word,
+    wanted,
+):
     terms, x, compared = stats.factor_matrix(used, factors, references, known)
     terms, x = ["(intercept)", *terms], np.column_stack([np.ones(len(y)), x])
     if np.linalg.matrix_rank(x) < x.shape[1]:
@@ -472,9 +502,21 @@ def _regression(store, used, y, design: Design, mask, factors, references, known
             "too_few",
         )
     if word is not None:
+        kinds.enough_of_each(store, table, names, where, outcome, wanted, factors)
         stats._every_group_has_both(
             used, factors, y, [f"not {word}", word], compared, known, counted.least(store) is None
         )
+    # Units as they are in the answer, from 0 on.
+    own = np.unique(design.unit[mask], return_inverse=True)[1]
+    standalone.refuse(
+        store,
+        used,
+        x,
+        own if len(own) > own.max() + 1 else None,
+        factors,
+        known,
+        "first unit" if len(own) > own.max() + 1 else None,
+    )
     w = design.weight[mask]
     w = w / w.mean()
     found, inner, fitted = weighted_fit(y, x, w, word is not None)

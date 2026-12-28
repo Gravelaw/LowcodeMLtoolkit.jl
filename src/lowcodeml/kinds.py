@@ -149,6 +149,33 @@ def few_at_a_step(store: Store, table: str, column: str, where: str | None) -> N
         )
 
 
+def enough_of_each(
+    store: Store, table: str, columns: list[str], where, outcome: str, yes: str | None, factors, products=()
+) -> None:
+    """An assistant gets no ratio, average or chance that a few people make up: in each label, and in each combination
+    of a product, enough people must have the outcome, and enough must not have it. `yes` is the answer that is meant, or
+    None for a count, which says it when it is above 0."""
+    fewest = counted.least(store)
+    if fewest is None:
+        return
+    lf = stats.filtered(store, table, where)[0].drop_nulls(columns)
+    schema = lf.collect_schema()
+    for c in factors:
+        if not schema[c].is_numeric() or schema[c] == pl.Boolean:
+            lf = counted.enough(store, table, lf, [c])
+    who = [c for c in counted.people(store, table) if c in schema]
+    said = pl.col(outcome) > 0 if yes is None else stats._label(outcome, schema[outcome]) == yes
+    labels = [f for f in factors if not schema[f].is_numeric() or schema[f] == pl.Boolean]
+    for keys in [[], *([f] for f in labels), *(p for p in products or () if set(p) <= set(labels))]:
+        found = lf.group_by(said.alias("__yes"), *keys).agg(n=counted.size(who)).collect()
+        if found["n"].min() < fewest:
+            raise PipelineError(
+                f"Fewer than {fewest} people in one of the groups have the outcome, or do not have it, so this answer is not sent. "
+                "A person can see it on Explore.",
+                "not_sent",
+            )
+
+
 def looks_like_counts(y: np.ndarray, fitted: np.ndarray, outcome: str) -> list[dict]:
     """Whether a straight line gives less than nothing for something that is counted."""
     if y.min() < 0 or (y != np.round(y)).any() or len(np.unique(y)) < 3 or fitted.min() >= 0:
@@ -164,7 +191,7 @@ def looks_like_counts(y: np.ndarray, fitted: np.ndarray, outcome: str) -> list[d
 
 
 def fitted(
-    store, table, df, y, x, terms, sides, outcome, factors, model, exposure, alike, yes_no, compared, known
+    store, table, df, y, x, terms, sides, outcome, factors, model, exposure, alike, yes_no, products, known
 ) -> Other:
     if model == "ordered":
         return _steps(store, table, df, y, x, terms, sides, outcome, known)
@@ -172,7 +199,7 @@ def fitted(
         return _outliers(store, table, df, y, x, terms, outcome)
     out_of = None
     if model in COUNTS:
-        _every_group_counts(store, df, factors, y, outcome, compared, known)
+        _every_group_counts(store, df, factors, y, outcome, products, known)
         if exposure:
             out_of = stats._numeric(df, exposure)
             if (out_of <= 0).any():
@@ -245,16 +272,10 @@ def fitted(
     return Other(fit, terms, method, what, "rate", extra, checks)
 
 
-def _every_group_counts(store, df: pl.DataFrame, factors, y, outcome: str, compared, known) -> None:
+def _every_group_counts(store, df: pl.DataFrame, factors, y, outcome: str, products, known) -> None:
     """A group in which nothing ever happened has a rate of 0, and the ratio to it is endless."""
-    for f in factors:
-        if f not in compared:
-            continue
-        sums = (
-            pl.DataFrame({"label": df[f].cast(pl.String), "y": y})
-            .group_by("label")
-            .agg(pl.col("y").sum(), n=pl.len())
-        )
+    for f, labels, say in stats.labels_and_pairs(df, factors, products, known):
+        sums = pl.DataFrame({"label": labels, "y": y}).group_by("label").agg(pl.col("y").sum(), n=pl.len())
         empty = sums.filter(pl.col("y") == 0).sort("n", "label", descending=[True, False])
         if empty.is_empty():
             continue
@@ -264,9 +285,8 @@ def _every_group_counts(store, df: pl.DataFrame, factors, y, outcome: str, compa
                 "it is. Join it with another label, or leave its rows out.",
                 "separation",
             )
-        label = codes.say(known, f, [empty["label"][0]])[0]
         raise PipelineError(
-            f"In the {empty['n'][0]:,} row(s) with {f} = {label} every {outcome} is 0, so there is no ratio for this group. "
+            f"In the {empty['n'][0]:,} row(s) with {say(empty['label'][0])} every {outcome} is 0, so there is no ratio for this group. "
             "Join it with another label, or leave its rows out.",
             "separation",
         )

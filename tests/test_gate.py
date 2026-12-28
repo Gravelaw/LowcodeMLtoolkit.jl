@@ -2114,3 +2114,52 @@ async def test_the_practice_project_needs_no_answer(tmp_path):
     look = [("summarize", {**P, "table": "orders", "by": ["product"], "value": "amount", "how": "mean"})]
     [(_, error, text)] = await ask(server(tmp_path), look, answered=False)
     assert not error, text
+
+
+async def test_who_was_left_out_of_a_test_cannot_be_counted_back(tmp_path):
+    """300 people, of whom three have no arm, two no visits, and three a language of their own. The number of the others
+    would say so, as the size of a group, as degrees of freedom or in a sentence."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    chance, n = random.Random(2), 300
+    first = [round(chance.gauss(50, 9), 1) for _ in range(n)]
+    pl.DataFrame(
+        {
+            "patient": [f"P{i:04}" for i in range(n)],
+            "arm": [None if i in (5, 50, 91) else ("old", "new", "mid")[i % 3] for i in range(n)],
+            "language": ["L" if i in (7, 8, 9) else "MN"[i % 2] for i in range(n)],
+            "tongue": ["L" if i in (7, 8, 9) else "MN"[(i + (i % 11 == 0)) % 2] for i in range(n)],
+            "first": first,
+            "second": [
+                None if i in (11, 12) else round(v + chance.gauss(0, 1), 1) for i, v in enumerate(first)
+            ],
+            "visits": [None if i in (3, 4) else chance.randint(0, 9) for i in range(n)],
+            "x": [None if 20 <= i < 60 else round(chance.gauss(10, 2), 2) for i in range(n)],
+            "w": [round(chance.uniform(1, 3), 2) for _ in range(n)],
+            "often": ["yes" if i % 7 == 0 else "no" for i in range(n)],
+            "seldom": ["yes" if i in (0, 3, 6, 9, 12, 1, 4) else "no" for i in range(n)],
+        }
+    ).write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "work" / "demo")
+    p.add(tmp_path / "staff.csv", "staff")
+    calls = [
+        ("check_agreement", {**T, "columns": ["first", "second"]}),
+        ("check_agreement", {**T, "columns": ["language", "tongue"]}),
+        ("survey_estimates", {**T, "outcome": "first", "weight": "w", "by": "arm"}),
+        ("regression", {**T, "outcome": "first", "factors": ["arm"], "averages": "arm"}),
+        ("regression", {**T, "outcome": "visits", "factors": ["x", "language"], "fill_blanks": True}),
+        ("compare_groups", {**T, "value": "first", "group": "arm"}),
+        ("compare_steps", {**T, "outcome": "first", "steps": "arm", "order": ["old", "mid", "new"]}),
+        ("relate_columns", {**T, "first": "arm", "second": "often"}),
+        ("relate_columns", {**T, "first": "first", "second": "visits"}),
+        ("regression", {**T, "outcome": "seldom", "factors": ["arm"], "averages": "arm"}),
+        ("regression", {**T, "outcome": "seldom", "factors": ["arm"]}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert [error for _, error, _ in found] == [False] * 9 + [True] * 2
+    assert all("Fewer than 5 people" in text for _, _, text in found[9:])
+    for tool, _, text in found[:9]:
+        assert not re.search(r"(?<![\w.,])29[2-9](?!\d|[.,]\d|%)", text), (tool, text)
+        assert not re.search(
+            r'"(n|count|rows|used|excluded|supplied|df|language|visits|arm|second)": ?[1-4](?![\d.])', text
+        ), (tool, text)

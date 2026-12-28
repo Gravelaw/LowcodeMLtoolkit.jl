@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -69,6 +70,9 @@ def _rows(
     unknown = [c for c in columns if c not in schema]
     if unknown:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
+    if counted.least(store) is not None:
+        whole = lf = lf.with_row_index(_PLACE)
+        carry = [*carry, _PLACE]
     if only:
         column, labels = only
         lf = lf.filter(_label(column, schema[column]).is_in(labels))
@@ -108,7 +112,9 @@ def _rows(
     if text := doubts(lf, columns):
         checks.append(_check("codes and spellings", False, text))
     columns = list(dict.fromkeys(columns))
-    df = lf.select(list(dict.fromkeys([*columns, *(c for c in carry if c in schema)]))).collect()
+    df = lf.select(
+        list(dict.fromkeys([*columns, *(c for c in carry if c in schema or c == _PLACE)]))
+    ).collect()
     used = df.drop_nulls(columns)
     missing = {c: int(df[c].null_count()) for c in columns if df[c].null_count()}
     n = {
@@ -123,7 +129,75 @@ def _rows(
         checks.append(_check("missing data", False, text))
     if used.height < 3:
         raise PipelineError(f"Only {used.height} complete rows are left, too few to test.", "empty")
+    if _PLACE in used.columns:
+        n["__few"] = _few_gone(store, table, whole, used[_PLACE], columns)
+        used = used.drop(_PLACE)
     return used, n, checks, scope
+
+
+_PLACE = "__place of a row"
+
+
+def _few_gone(
+    store: Store, table: str, whole: pl.LazyFrame, kept: pl.Series, columns: list[str]
+) -> list[int] | None:
+    """For an assistant: whether a few people are left out of a test, all together or for a blank in one column. Any
+    number of rows or people in the answer would then tell of them, beside that of the whole table. If so, the whole
+    numbers that must not be told apart from: all rows, and all people."""
+    who = [c for c in counted.people(store, table) if c in whole.collect_schema()]
+    gone = [~pl.col(_PLACE).is_in(kept.implode()), *(pl.col(c).is_null() for c in columns)]
+    sizes = pl.concat([whole.filter(rows).select(n=counted.size(who)) for rows in gone]).collect()["n"]
+    if not sizes.is_between(1, counted.least(store) - 1).any():
+        return None
+    return whole.select(pl.len(), *(pl.col(c).n_unique().alias(c) for c in who)).collect().row(0)
+
+
+# What says how many rows, people or units there are.
+_AMOUNTS = {
+    "n",
+    "count",
+    "counts",
+    "rows",
+    "used",
+    "supplied",
+    "excluded",
+    "complete",
+    "df",
+    "patients",
+    "clusters",
+    "total",
+}
+
+
+def without_amounts(store: Store, result: dict) -> dict:
+    """What an assistant gets of a test. When a few people were left out, no number says how many rows or people are
+    in the answer: beside those of the whole table, it would tell how many are missing."""
+    totals = result.get("n", {}).pop("__few", None) if isinstance(result.get("n"), dict) else None
+    fewest = counted.least(store)
+    if not totals or fewest is None:
+        return result
+    near = {t - k for t in totals for k in range(1, fewest)}
+    near |= {v for k, v in result["n"].items() if k in ("used", "supplied") and v < max(totals)}
+
+    def words(text: str) -> str:
+        text = re.sub(r"; [\d,]+ rows used", "", text)
+
+        def one(found: re.Match) -> str:
+            if int(found[2].replace(",", "")) not in near:
+                return found[0]
+            return f"{found[1]}the" if found[1] else "some"
+
+        return re.sub(r"(\bof )?(?<![\w.,])(\d[\d,]*)(?![\w%]|[.,]\d)", one, text)
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: walk(v) for k, v in node.items() if k not in _AMOUNTS and k != "code"}
+        if isinstance(node, list | tuple):
+            return [walk(v) for v in node]
+        return words(node) if isinstance(node, str) else node
+
+    out = walk(result) | {k: result[k] for k in ("code",) if k in result}
+    return out | {"n": {}}
 
 
 def _numeric(df: pl.DataFrame, column: str) -> np.ndarray:
@@ -1460,7 +1534,7 @@ def regression(
     """
     import statsmodels.api as sm
 
-    from . import kinds
+    from . import kinds, standalone
 
     if not factors or outcome in factors:
         raise PipelineError("Choose at least one factor, different from the outcome.")
@@ -1491,6 +1565,9 @@ def regression(
     checks += _code_checks(df, factors)
     if not cluster:
         checks += _repeated_check(store, table, [outcome, *factors], where)
+    apart = standalone.leave_out(store, df, factors, references, known, cluster, products)
+    df, checks = apart.df, checks + apart.checks
+    n |= {"used": df.height, "excluded": n["excluded"] + apart.rows}
     stored = df.schema
     if stored[outcome] == pl.Boolean:
         df = df.with_columns(words(df[outcome]))
@@ -1523,9 +1600,20 @@ def regression(
             )
     if len(y) <= x.shape[1] + 1:
         raise PipelineError(f"{len(y)} rows are too few for {x.shape[1]} terms.")
+    if yes_no or model in kinds.COUNTS:
+        kinds.enough_of_each(
+            store, table, names, where, outcome, values[1] if yes_no else None, factors, products
+        )
     if yes_no:
         _every_group_has_both(
-            df, factors, y, codes.say(known, outcome, values), compared, known, counted.least(store) is None
+            df,
+            factors,
+            y,
+            codes.say(known, outcome, values),
+            compared,
+            known,
+            counted.least(store) is None,
+            products,
         )
     sides = np.unique(core.alike(df, cluster).to_numpy(), return_inverse=True)[1] if cluster else None
     covariance = {"cov_type": "cluster", "cov_kwds": {"groups": sides}} if cluster else {}
@@ -1536,7 +1624,7 @@ def regression(
         )
     other = None
     if model or alike:
-        other = kinds.fitted(store, table, df, y, x, terms, sides, outcome, factors, model, exposure, alike, yes_no, compared, known)  # fmt: skip
+        other = kinds.fitted(store, table, df, y, x, terms, sides, outcome, factors, model, exposure, alike, yes_no, products, known)  # fmt: skip
         fit, extra = other.fit, other.extra
         terms = other.terms
         checks += other.checks
@@ -1615,6 +1703,7 @@ def regression(
             exposure=exposure,
             steps=other.steps if other else None,
             alike=alike,
+            left_out=apart.code,
         ),
         **(
             {"averages": middles, "pairs": pairs, "average_of": averages, "weights": weights}
@@ -1760,7 +1849,7 @@ def _adjusted_averages(
             pairs.append(one | {"within": place})
     others = [f for f, labels in design.mains.items() if labels is not None and f not in (factor, partner)]
     if gone := sum(one["estimate"] is None for one in middles):
-        text = f"{gone} average(s) are missing, because they need a combination that no row has."
+        text = f"{gone} average(s) are missing, because they need a combination with too few rows."
         checks.append(_check("averages without rows", False, text))
     if others:
         how = "counts the same" if weights == "equal" else "counts as often as it is in the rows"
@@ -1806,6 +1895,23 @@ def _said_yes(store: Store, table: str, outcome: str) -> str | None:
     return split["classes"][1] if mine else None
 
 
+def labels_and_pairs(df: pl.DataFrame, factors: list[str], products, known: dict):
+    """Each factor with labels, then each product of two of them: its name, the label of every row, and a function that
+    says such a label in words."""
+    named = [f for f in factors if not core._is_numeric(df[f].dtype) or df[f].dtype == pl.Boolean]
+    for f in named:
+        yield f, df[f].cast(pl.String), lambda v, f=f: f"{f} = {codes.say(known, f, [v])[0]}"
+    for a, b in products or ():
+        if a in named and b in named:
+            both = df.select(pl.concat_str(pl.col(a, b).cast(pl.String), separator="\x1f")).to_series()
+
+            def say(v: str, a=a, b=b) -> str:
+                one, two = v.split("\x1f")
+                return f"{a} = {codes.say(known, a, [one])[0]} and {b} = {codes.say(known, b, [two])[0]}"
+
+            yield f"{a} with {b}", both, say
+
+
 def _every_group_has_both(
     df: pl.DataFrame,
     factors: list[str],
@@ -1814,14 +1920,13 @@ def _every_group_has_both(
     compared: dict[str, str],
     known: dict | None,
     named: bool,
+    products: Sequence[list[str]] = (),
 ) -> None:
     """In a group with one outcome only, the odds are 0 or endless. The calculation then stops anywhere, and gives a
     number such as 0.000000000006 with a range from 0 to infinity. An assistant isn't told which group it is (`named`),
     because that says the outcome of everybody in it."""
-    for f in factors:
-        if core._is_numeric(df[f].dtype) and df[f].dtype != pl.Boolean:
-            continue
-        seen = pl.DataFrame({"label": df[f].cast(pl.String), "y": y}).group_by("label")
+    for f, label_of, say in labels_and_pairs(df, factors, products, known or {}):
+        seen = pl.DataFrame({"label": label_of, "y": y}).group_by("label")
         seen = seen.agg(pl.col("y").sum().alias("yes"), pl.len().alias("rows")).sort("rows", "label")
         alone = seen.filter((pl.col("yes") == 0) | (pl.col("yes") == pl.col("rows")))
         if alone.is_empty():
@@ -1836,7 +1941,7 @@ def _every_group_has_both(
         others = f" The same goes for {alone.height - 1} more." if alone.height > 1 else ""
         base = " All others are compared with it." if compared.get(f) == label else ""
         raise PipelineError(
-            f"{'All' if yes else 'None'} of the {rows:,} row(s) with {f} = {codes.say(known or {}, f, [label])[0]} "
+            f"{'All' if yes else 'None'} of the {rows:,} row(s) with {say(label)} "
             f"{'have' if yes else 'has'} the outcome '{said[1]}', so there is no odds ratio for this group.{base}{others} "
             "Join it with another label, or leave its rows out.",
             "separation",
@@ -1943,13 +2048,14 @@ def _regression_code(
     exposure: str | None = None,
     steps: list[str] | None = None,
     alike: bool = False,
+    left_out: Sequence[str] = (),
 ) -> str:
     """`answer` is the one whose chance is modelled, when the outcome has two."""
 
     def quoted(name: str) -> str:
         return f"Q({name!r})"
 
-    lines = []
+    lines = list(left_out)
     for c in factors:
         if schema[c].is_temporal():  # the app counts in days
             lines.append(f"df = df.with_columns(pl.col({c!r}).cast(pl.Datetime('us')).dt.epoch('s') / 86400)")

@@ -50,8 +50,12 @@ const rough = (limits) => {
   const cut = (digits) => limits.map((v) => Number(v.toPrecision(digits)));
   return cut([3, 4, 5, 6].find((digits) => new Set(cut(digits)).size === limits.length) ?? 7);
 };
-/** The ends of each colour in words: "up to 12", "12 to 15", "over 15". */
-export const stepsOf = (all, say = short, limits = rough(all)) => (limits.length ? [`up to ${say(limits[0])}`, ...limits.slice(1).map((end, i) => `${say(limits[i])} to ${say(end)}`), `over ${say(limits.at(-1))}`] : ["one value"]);
+/** The ends of each colour in words: "up to 12", "12 to 15", "over 15". Zero belongs to the side above it, so "below 0". */
+export const stepsOf = (all, say = short, limits = rough(all)) => {
+  if (!limits.length) return ["one value"];
+  const first = limits[0] === 0 ? "below 0" : `up to ${say(limits[0])}`, last = limits.at(-1) === 0 ? "0 and more" : `over ${say(limits.at(-1))}`;
+  return [first, ...limits.slice(1).map((end, i) => `${say(limits[i])} to ${end === 0 ? "below 0" : say(end)}`), last];
+};
 
 /** `r` = {places: [{name, value, rows, step, at}], limits, outlines: {wide, high, rings, names}}. `say` writes a value. */
 export function placesMap(title, r, { say = num, brief = short, measure, by }) {

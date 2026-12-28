@@ -73,7 +73,9 @@ def check_agreement(
     df, n, checks, scope = stats._rows(store, table, columns, where, counts=[] if numbers else columns)
     checks += stats._repeated_check(store, table, columns, where)
     if numbers:
-        result, more = _of_numbers(stats._numeric(df, columns[0]), stats._numeric(df, columns[1]), columns)
+        result, more = _of_numbers(
+            stats._numeric(df, columns[0]), stats._numeric(df, columns[1]), columns, counted.least(store)
+        )
         call = f"print(agreement.of_numbers(*(df[c].cast(pl.Float64).to_numpy() for c in {columns!r})))\n"
     else:
         result, more, names = _of_labels(store, table, df, columns, weights, order)
@@ -320,7 +322,9 @@ def _enough(store: Store, table: str, df: pl.DataFrame, given: np.ndarray) -> No
         )
 
 
-def _of_numbers(a: np.ndarray, b: np.ndarray, columns: list[str]) -> tuple[dict, list[dict]]:
+def _of_numbers(
+    a: np.ndarray, b: np.ndarray, columns: list[str], fewest: int | None = None
+) -> tuple[dict, list[dict]]:
     first, second = columns
     found = of_numbers(a, b)
     gap, sd, p = found["difference"], found["sd"], found["p"]
@@ -357,11 +361,16 @@ def _of_numbers(a: np.ndarray, b: np.ndarray, columns: list[str]) -> tuple[dict,
     if len(a) >= 8:
         gaps = a - b
         shape = float(scipy.stats.shapiro(gaps[:5_000]).pvalue)
-        outside = float(((gaps < low) | (gaps > high)).mean())
-        text = f"{outside:.1%} of the differences lie outside the limits; about 5% are expected. " + (
-            "Their shape fits a normal one."
-            if shape >= ALPHA
-            else "Their shape is not normal, so the limits are rough."
+        beyond = (gaps < low) | (gaps > high)
+        outside = float(beyond.mean())
+        few = fewest is not None and beyond.sum() < fewest
+        text = (
+            f"{f'Fewer than {fewest}' if few else f'{outside:.1%}'} of the differences lie outside the limits; about 5% are expected. "
+            + (
+                "Their shape fits a normal one."
+                if shape >= ALPHA
+                else "Their shape is not normal, so the limits are rough."
+            )
         )
         checks.append(
             stats._check(

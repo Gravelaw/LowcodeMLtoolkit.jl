@@ -70,6 +70,8 @@ def time_trend(
     except ValueError:
         season, got = 1, of_periods(y, 1)
     p, slope, (low, high) = got["p"], got["slope"], got["interval"]
+    # Most pairs of periods can be equal, such as months without a case. The middle slope is then 0, whatever the others do.
+    level = slope == 0 and p < ALPHA
     one, many = found["every"], _periods_of(found["every"])
     what, span = found["measure"], len(y) - 1
     checks = [
@@ -110,7 +112,7 @@ def time_trend(
     rows = scope["note"]
     scope["note"] = f"{rows}, put together to {len(y):,} {many}"
     say, clear = stats.show, p < ALPHA
-    way = "rises" if slope > 0 else "falls"
+    way = "rises" if got["s"] > 0 else "falls"
     per = one if one not in ("number", "weekday") else "step" if one == "number" else "weekday"
     if per[:1].isdigit():
         per = f"period of {per}"
@@ -120,6 +122,12 @@ def time_trend(
         f"({stats.ranged(low, high, slope, 'less', 'more')}, {stats._p_text(p)}). Over all {len(y):,} {many} that adds up to "
         f"{'+' if slope >= 0 else '-'}{say(abs(slope * span))}."
     )
+    if level:
+        ways = "up more often than down" if got["s"] > 0 else "down more often than up"
+        sentence = (
+            f"{what} {way} over time ({stats._p_text(p)}): from one of the {len(y):,} periods to a later one it goes {ways}. No "
+            "usual step can be given, because most pairs of periods have the same value."
+        )
     if not clear:
         sentence += " This could be chance."
     result = {
@@ -127,8 +135,8 @@ def time_trend(
         "method": "Mann-Kendall test with Sen's slope, repaired for neighbours that are alike"
         + (", after the season was taken out" if season > 1 else ""),
         "estimand": f"Change of {what} per {per}: the middle of the slopes between all pairs of periods",
-        "estimate": slope,
-        "interval": [low, high],
+        "estimate": None if level else slope,
+        "interval": None if level else [low, high],
         "null_value": 0.0,
         "statistic": got["statistic"],
         "df": got["free"],
@@ -137,7 +145,7 @@ def time_trend(
         "every": found["every"],
         "season": season,
         "carry": carry,
-        "total_change": slope * span,
+        "total_change": None if level else slope * span,
         "n": n,
         "scope": scope,
         "checks": checks,

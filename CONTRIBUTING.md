@@ -119,6 +119,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `more_groups.py`, `adjusted.py` | one control, the same people at several times, a value from before; averages with the others held equal |
 | `versions.py`, `plans.py` | A/B tests: visitors as planned, too early, then the difference; how many rows a test needs |
 | `kinds.py`, `families.py` | regressions for counts, ordered steps, far rows and rows in groups: their words, and the numbers behind them |
+| `standalone.py` | labels, combinations and rows that a regression has nothing to compare with: left out and named |
 | `agreement.py`, `layers.py` | whether raters or instruments agree; two answers compared inside layers such as sites |
 | `surveys.py`, `fills.py` | what a sample with weights says about everybody; blanks filled 20 times for a regression |
 | `over_time.py` | whether a number rises or falls over time |

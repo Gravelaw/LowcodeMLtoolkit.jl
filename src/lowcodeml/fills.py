@@ -9,7 +9,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import codes, counted, stats
+from . import codes, counted, kinds, standalone, stats
 from . import portable as core
 from .portable import PipelineError
 from .project import Store
@@ -190,6 +190,10 @@ def regression(
     if df[outcome].dtype == pl.Boolean:
         df = df.with_columns(stats.words(df[outcome]))
     df = df.with_columns(stats.words(df[f]) for f in factors if df[f].dtype == pl.Boolean)
+    apart = standalone.without_single_labels(store, df, factors, known)
+    df, checks = apart.df, checks + apart.checks
+    n |= {"used": df.height, "excluded": n["excluded"] + apart.rows}
+    blanks = [(f, int(df[f].null_count())) for f in factors]
     values = stats.one_or_more(df, outcome)
     yes_no = len(values) == 2
     if yes_no and values[0] == stats._said_yes(store, table, outcome):
@@ -199,6 +203,16 @@ def regression(
         if yes_no
         else stats._numeric(df, outcome)
     )
+    if yes_no:
+        kinds.enough_of_each(
+            store,
+            table,
+            [outcome],
+            where,
+            outcome,
+            values[1],
+            [f for f in factors if not core._is_numeric(schema[f])],
+        )
     complete = df.drop_nulls(factors)
     found, errors, terms, compared = [], [], None, None
     # The label that the others are compared with is the same in every filled table.
@@ -218,6 +232,7 @@ def regression(
             )
         if len(y) <= x.shape[1] + 1:
             raise PipelineError(f"{len(y)} rows are too few for {x.shape[1]} terms.")
+        standalone.refuse(store, one, x, None, factors, known, None)
         if yes_no:
             notes: list[dict] = []
             fit, _ = stats._logistic(sm, y, x, ["(intercept)", *terms], {}, values, notes)
