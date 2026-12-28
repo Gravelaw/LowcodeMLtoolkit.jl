@@ -120,14 +120,169 @@ def test_the_same_file_twice(project, tmp_path):
     assert f"learned from {seen} of the 200 test rows of orders" in says(p, run)[0]
 
 
-def test_groups_stay_whole(project):
-    p = project
+def test_groups_stay_whole(tmp_path):
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    add(p, tmp_path, orders(), "orders")
+    p.roles("orders", customer="group")
     first = rows(p, p.split("orders"))
+    add(p, tmp_path, orders(0, 1300), "newer")
     p.roles("newer", customer="group")
+    [offer] = locked.keepable(p.store, "newer")
+    assert "why" not in offer
     made = p.split("newer", keep="orders")
     test, dev = rows(p, made), rows(p, made, "dev")
     who = dict(orders(0, 1300).select("number", "customer").iter_rows())
-    assert first <= test and not {who[n] for n in test} & {who[n] for n in dev}
+    assert first < test and not {who[n] for n in test} & {who[n] for n in dev}
+
+
+def test_groups_that_would_take_most_rows(project):
+    """The test rows of the first table are spread over nearly all groups."""
+    p = project
+    p.roles("newer", customer="group")
+    [offer] = locked.keepable(p.store, "newer")
+    assert "rows with the same customer stay together" in offer["why"]
+    with pytest.raises(PipelineError, match=r"would be test rows instead of 200\. Set new ones aside"):
+        p.split("newer", keep="orders")
+    made = p.split("newer")
+    assert made["rows"]["test"] < 400
+    assert any("They cannot be kept: rows with the same customer" in w for w in made["warnings"])
+    # A column that a formula makes is only known when the rows are set aside.
+    p.roles("newer", customer="feature")
+    p.steps("newer", [{"op": "derive", "name": "half", "formula": "customer * 2"}])
+    p.roles("newer", half="group")
+    with pytest.raises(PipelineError, match="rows with the same half stay together"):
+        p.split("newer", keep="orders")
+
+
+def customers(seed, answers, n=2000):
+    """The same customers each time, with other answers. Those who pay more leave more often."""
+    rng, now = np.random.default_rng(seed), np.random.default_rng(1000 * (seed + 1) + answers)
+    pays = rng.normal(0, 1, n).round(3)
+    left = now.random(n) < 1 / (1 + np.exp(1 - 1.5 * pays))
+    columns = {"customer_id": np.arange(n) + 5000, "pays": pays, "since": rng.integers(1, 4000, n)}
+    return pl.DataFrame(columns | {"left": np.where(left, "yes", "no")})
+
+
+def two_months(tmp_path, one, two, **roles):
+    p = lowcodeml.create(tmp_path / "p", task="classification")
+    for name, frame in (("january", one), ("february", two)):
+        frame.write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv", name=name)
+        p.roles(name, left="target", **roles)
+        if name == "january":
+            p.split(name)
+    return p
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_test_row_stays_one_when_its_answer_changes(tmp_path, named):
+    """Else only rows whose answer stayed the same would be the test, and any model would look too good."""
+    gaps, stayed = [], []
+    for seed in range(5):
+        one, two = customers(seed, 1), customers(seed, 2)
+        if not named:
+            one, two = one.drop("customer_id"), two.drop("customer_id")
+        (tmp_path / str(seed)).mkdir()
+        p = two_months(tmp_path / str(seed), one, two, **({"customer_id": "id"} if named else {}))
+        [offer] = locked.keepable(p.store, "february")
+        assert (offer["rows"], offer["of"], "why" in offer) == (400, 400, False)
+        scores = []
+        for keep in ("january", None):
+            made = p.split("february", keep=keep, seed=seed)
+            scores.append(p.final_evaluation(p.train("logistic")["id"])["scores"]["accuracy"])
+            if keep:
+                test = store_files.read(data.split_file(p.store, made["id"], "test"))["__row"]
+                assert len(test) == 400
+                stayed.append((one["left"].gather(test) == two["left"].gather(test)).mean())
+        gaps.append(scores[0] - scores[1])
+    assert max(stayed) < 0.8  # many test rows have another answer now
+    assert abs(np.mean(gaps)) < 0.03
+
+
+def test_more_than_the_answer_changed(tmp_path):
+    """The column that names each row finds it. Without one nobody can tell, and new rows are proposed."""
+    one, two = customers(0, 1), customers(0, 2)
+    other = one["left"] != two["left"]
+    two = two.with_columns(since=pl.when(other).then(pl.col("since") + 1).otherwise("since"))
+    first = tmp_path / "named"
+    first.mkdir()
+    p = two_months(first, one, two[200:], customer_id="id")
+    there = len(rows_of(p, "january") & set(range(200, 2000)))
+    [offer] = locked.keepable(p.store, "february")
+    assert (offer["rows"], "why" in offer) == (there, False)  # those that are gone say nothing
+    (tmp_path / "not").mkdir()
+    p = two_months(tmp_path / "not", one.drop("customer_id"), two.drop("customer_id"))
+    [offer] = locked.keepable(p.store, "february")
+    assert "of the 400 were not found. They are gone or changed, maybe together with left" in offer["why"]
+    with pytest.raises(PipelineError, match=r"give it the use Id\. Set new ones aside"):
+        p.split("february", keep="january")
+    made = p.split("february")
+    assert any("Test rows of january are in this table too" in w for w in made["warnings"])
+
+
+def rows_of(p, table):
+    return set(
+        store_files.read(data.split_file(p.store, data.locks(p.store.manifest())[table], "test"))["__row"]
+    )
+
+
+def test_rows_that_only_the_answer_tells_apart(tmp_path):
+    rng = np.random.default_rng(0)
+    one = pl.DataFrame({"plan": rng.integers(0, 30, 1000), "area": rng.integers(0, 9, 1000)})
+    one = one.with_columns(cost=pl.Series(rng.normal(9, 2, 1000)))
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    for name in ("first", "second"):
+        one[: 1000 if name == "first" else 990].write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv", name=name)
+        p.roles(name, cost="target")
+        if name == "first":
+            p.split(name)
+    [offer] = locked.keepable(p.store, "second")
+    assert offer["why"] == "without cost, they cannot be told apart from other rows."
+
+
+def test_answers_that_are_not_known_yet(tmp_path):
+    one = customers(0, 1)
+    two = one.with_columns(left=pl.when(pl.int_range(pl.len()) % 4 > 0).then("left"))
+    p = two_months(tmp_path, one, two, customer_id="id")
+    blank = len([r for r in rows_of(p, "january") if r % 4 == 0])
+    [offer] = locked.keepable(p.store, "february")
+    assert offer["why"] == f"{blank} of them have no left in this table."
+    with pytest.raises(PipelineError, match=r"have no left in this table\. Set new ones aside"):
+        p.split("february", keep="january")
+
+
+def test_time_until_something_happens(tmp_path):
+    """A year later everybody was watched for longer, and it happened to more of them."""
+    rng, n = np.random.default_rng(0), 1500
+    base = pl.DataFrame(
+        {"patient_id": np.arange(n) + 1, "age": rng.integers(20, 90, n), "dose": rng.random(n)}
+    )
+    until, seen = rng.exponential(900, n), rng.integers(100, 700, n)
+    p = lowcodeml.create(tmp_path / "p", task="survival")
+    for name, more in (("first", 0), ("later", 365)):
+        frame = base.with_columns(
+            days=pl.Series(np.minimum(until, seen + more).round() + 1),
+            died=pl.Series(np.where(until <= seen + more, "yes", "no")),
+        )
+        frame.write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv", name=name)
+        p.roles(name, days="target", died="event", patient_id="id")
+        if name == "first":
+            p.split(name, positive="yes")
+    [offer] = locked.keepable(p.store, "later")
+    assert (offer["rows"], "why" in offer) == (300, False)
+    p.split("later", keep="first", positive="yes")
+    assert rows_of(p, "later") == rows_of(p, "first")
+
+
+def test_shared_test_rows_count_once(project, tmp_path):
+    p = project
+    p.split("newer", keep="orders")
+    add(p, tmp_path, orders(0, 1400), "third")
+    p.split("third")
+    [text] = says(p, p.train("linear"))
+    assert re.search(r"learned from \d+ of the 200 test rows of (orders and newer|newer and orders)", text)
 
 
 def test_few_rows_are_said(project, tmp_path):
@@ -181,6 +336,19 @@ def test_do_it_again_keeps_them(project, tmp_path):
     assert "The test rows of orders are not found in newer any more" in json.dumps(done, default=str)
 
 
+def test_do_it_again_says_why_it_draws_new_ones(project, tmp_path):
+    p = project
+    p.split("newer", keep="orders")
+    frame = orders(0, 1500).with_columns(cost=pl.when(pl.col("number") % 3 > 0).then("cost"))
+    frame.write_csv(tmp_path / "newer.csv")
+    done = p.again("newer", tmp_path / "newer.csv")
+    now = training.get_split(p.store, data.locks(p.store.manifest())["newer"])
+    assert "keep" not in now["settings"]
+    assert "of them have no cost in this table. Set new ones aside. That was done." in json.dumps(
+        done, default=str
+    )
+
+
 def test_an_export_repeats_them(project, tmp_path):
     p = project
     p.split("newer", keep="orders")
@@ -226,3 +394,11 @@ def test_the_window_proposes_to_keep_them(page, workbench, tmp_path):  # noqa: F
     expect(
         page.get_by_text(re.compile("This run learned from \\d+ of the 200 test rows of orders"))
     ).to_be_visible()
+    # Where they cannot be kept, new ones are chosen and the reason is there.
+    p.roles("newer", customer="group")
+    page.evaluate("() => { location.hash = '#/shop/data?table=newer&choose=rows'; }")
+    expect(
+        page.get_by_text("The test rows of orders cannot be kept: rows with the same customer")
+    ).to_be_visible()
+    expect(which).to_be_hidden()
+    expect(share).to_be_visible()

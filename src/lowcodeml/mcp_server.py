@@ -3251,16 +3251,25 @@ def _model(entry: dict, task: str) -> dict:
 
 
 def _models(app: Server) -> None:
-    def may_split(project: str, table: str, ctx: Context) -> Approval | Elicit[Approval]:
+    def may_split(
+        project: str, table: str, ctx: Context, keep: str | None = None
+    ) -> Approval | Elicit[Approval]:
         split = app.locked(project)
         if split is None:
             return ALREADY
         app.store(project).table_entry(table)
+        new = (
+            f"the test rows of '{keep}' become the test rows of '{table}' too"
+            if keep
+            else f"new ones are chosen in '{table}', maybe rows that were seen before"
+        )
+        also = f' --keep "{keep}"' if keep else ""
+        old = "are unlocked" if split["table"] == table else "stay locked"
         question = (
             f"Make a new split of '{table}' in '{project}'? '{split['table']}' already has {split['rows']['test']:,} "
-            f"locked test rows. They are unlocked, and new ones are chosen, maybe rows that were seen before."
+            f"locked test rows. They {old}, and {new}."
         )
-        return ask(ctx, question, f'run: ithax-ml split "{table}" -p "{app.store(project).path}"')
+        return ask(ctx, question, f'run: ithax-ml split "{table}"{also} -p "{app.store(project).path}"')
 
     @app.tool("Set test rows aside", risky=True)
     async def split_data(

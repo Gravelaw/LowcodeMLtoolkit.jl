@@ -120,7 +120,7 @@ export function splitForm(app, name, info, done) {
     ["", "Recommended for these columns"], ["random", "Random rows"], ...(task === "classification" ? [["stratified", "Same share of each outcome in every fold"]] : task === "survival" ? [["stratified", "It happened equally often in every fold"]] : []),
     ...(has("group") ? [["group", "Keep groups together"]] : []), ...(has("time") ? [["time", "Learn from earlier rows, check on later rows"]] : []),
   ], "", () => whose());
-  const others = info.keepable, from = select([...others.map((o) => [o.table, `Keep the test rows of ${o.table}`]), ["", "Draw new ones"]], others[0]?.table ?? "", () => whose());
+  const never = info.keepable.filter((o) => o.why), others = info.keepable.filter((o) => !o.why), from = select([...others.map((o) => [o.table, `Keep the test rows of ${o.table}`]), ["", "Draw new ones"]], others[0]?.table ?? "", () => whose());
   const folds = input(5, { type: "number", min: 2, max: 50 }), test = input(20, { type: "number", min: 0, max: 80 }), seed = input(42, { type: "number" });
   const positive = select([["", "The last one in alphabetical order"]], ""), event = task === "survival" && Object.keys(info.roles).find((c) => info.roles[c] === "event"), now = app.view.split?.table === name ? app.view.split.event : null, means = event && endings(app, name, `Value of ${event} that means it happened`, now), which = means?.node ?? field("Outcome to predict", positive, "The model gives the chance of this one.");
   which.hidden = true;
@@ -128,11 +128,11 @@ export function splitForm(app, name, info, done) {
   // Where the latest rows are the test, those of another table cannot be kept: models would learn from rows after them.
   const kept = () => (strategy.value === "time" || (!strategy.value && has("time") && !has("group")) ? null : others.find((o) => o.table === from.value));
   const whose = () => {
-    const one = kept(), many = others.map((o) => o.table).join(" and ");
+    const one = kept(), many = info.keepable.map((o) => o.table).join(" and "), cannot = never.map((o) => ` The test rows of ${o.table} cannot be kept: ${o.why}`).join("");
     source.hidden = !others.length || (!one && from.value !== "");
     share.hidden = Boolean(one);
-    said.replaceChildren(!others.length ? "" : one ? `${num(one.rows)} of the ${num(one.of)} test rows of ${one.table} are in ${name} too. They stay the test rows, so the test scores of both tables can be compared. All other rows are to learn from.${one.few ? ` These are few of the ${plural(info.original.rows, "row")} here, so the score on them will be rough.` : ""}` : `Test rows of ${many} are in ${name} too. Models can learn from them here, and each run then says so.`);
-    said.hidden = !others.length;
+    said.replaceChildren(!many ? "" : one ? `${num(one.rows)} of the ${num(one.of)} test rows of ${one.table} are in ${name} too. They stay the test rows, so the test scores of both tables can be compared. All other rows are to learn from.${one.few ? ` These are few of the ${plural(info.original.rows, "row")} here, so the score on them will be rough.` : ""}` : `Test rows of ${many} are in ${name} too. Models can learn from them here, and each run then says so.${cannot}`);
+    said.hidden = !many;
   };
   whose();
   if (task === "classification") outcomes(app, name, info, positive).then((two) => (which.hidden = !two), () => {});

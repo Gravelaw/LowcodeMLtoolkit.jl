@@ -224,13 +224,11 @@ def make_split(
         settings["balanced"] = core.PLACING if balanced is None else balanced
     if once and strategy == "group":
         settings["once"] = True
-    kept = None
+    kept, numbers = None, None if rows is None else pl.Series(ROW, rows, pl.UInt32)
     if keep:
         settings["keep"] = keep
         if rows is None:
-            kept, numbers = locked.kept_rows(store, table, keep)
-        else:
-            numbers = pl.Series(ROW, rows, pl.UInt32)
+            kept, numbers = locked.kept_rows(store, table, keep, settings.get("group"))
     elif strategy not in ("time", "horizon"):
         warnings += [_can_keep(store, table, one) for one in locked.keepable(store, table)[:1]]
     if settings.get("balanced") == 1 and test_size and not keep:
@@ -265,6 +263,8 @@ def make_split(
     blanks = task == "forecasting" and (combine == "sum" or gaps == "zero")
     if blanks:
         used |= df[by_role["time"]].is_not_null() if "time" in by_role else used
+    if keep and rows is None and (blank := (~used & _among(df, numbers)).sum()):
+        raise PipelineError(locked.not_kept(keep, locked.no_answer(blank, target)), "keep")
     df = df.filter(used)
     if before > df.height:
         what = f"'{target}' or '{event}'" if event else "a target value"
@@ -316,7 +316,7 @@ def make_split(
             used = used.scatter(used.arg_true().filter(pl.Series(late)), False)
             df, folds_of_rows = df.filter(pl.Series(~late)), folds_of_rows[~late]
     else:
-        test = _kept_here(df, numbers, settings, keep) if keep else None
+        test = _kept_here(df, numbers, settings, keep, rows is None) if keep else None
         folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target, test)
         if keep and len(test) < locked.FEW * df.height:
             warnings.append(
@@ -395,7 +395,7 @@ def make_split(
         **({"class_rows": per_class} if classes else {}),
         "excluded": before - df.height,
         "warnings": warnings,
-        **({"kept": _same_test(_split_record(store, kept["split"]))} if kept else {}),
+        **({"kept": _same_test(_split_record(store, kept))} if kept else {}),
     }
     with store.new_folder("splits", split_id, key="dev") as work:
         every = pl.Series(FOLD, folds_of_rows)
@@ -444,19 +444,30 @@ def make_split(
     return get_split(store, split_id)
 
 
-def _kept_here(df: pl.DataFrame, numbers: pl.Series, settings: dict, of: str) -> pl.Series:
-    """The rows that are the test here, when those of another table are kept. A group stays whole."""
-    test = pl.col(ROW).is_in(numbers.cast(df[ROW].dtype).implode())
+def _among(df: pl.DataFrame, numbers: pl.Series) -> pl.Series:
+    return df[ROW].is_in(numbers.cast(df[ROW].dtype).implode())
+
+
+def _kept_here(df: pl.DataFrame, numbers: pl.Series, settings: dict, of: str, new: bool) -> pl.Series:
+    """The rows that are the test here, when those of another table are kept. A group stays whole. A `new` split does
+    not take far more rows for that."""
+    test = first = _among(df, numbers)
     if group := settings.get("group"):
-        test = pl.col(group).is_in(df.filter(test)[group].drop_nulls().unique().implode()) | test
-    found = df.filter(test)[ROW]
-    if not found.len():
+        test = df[group].is_in(df.filter(test)[group].drop_nulls().unique().implode()).fill_null(False) | test
+        if new and (why := locked.too_many(test.sum(), first.sum(), group)):
+            raise PipelineError(locked.not_kept(of, why), "keep")
+    if not test.any():
         raise PipelineError(f"No row with a known target is a test row of {of}. Set new ones aside.", "keep")
-    return found
+    return df.filter(test)[ROW]
 
 
 def _can_keep(store: Store, table: str, kept: dict) -> str:
     """Said when new test rows are drawn in a table that holds those of another."""
+    if why := kept.get("why"):
+        return (
+            f"Test rows of {kept['table']} are in this table too, and models can learn from them here. They cannot be "
+            f"kept: {why}"
+        )
     return (
         f"{kept['rows']:,} of the {kept['of']:,} test rows of {kept['table']} are in this table too, and models can learn "
         f"from them here. To keep the same test rows in both tables, choose this when you set rows aside. In Python: "
@@ -467,10 +478,19 @@ def _can_keep(store: Store, table: str, kept: dict) -> str:
 def repeat_split(store: Store, table: str, old: dict) -> tuple[dict, str | None]:
     """Set rows aside in the way of an older split, and what is different now. Rows of another table are kept again
     where they are still found, and otherwise new ones are drawn."""
-    how, said = split_options(old), None
-    if (keep := how.get("keep")) and all(one["table"] != keep for one in locked.keepable(store, table)):
-        del how["keep"]
+    how = split_options(old)
+    if not (keep := how.get("keep")):
+        return make_split(store, table, **how), None
+    if any(one["table"] == keep for one in locked.keepable(store, table)):
+        try:
+            return make_split(store, table, **how), None
+        except PipelineError as error:
+            if error.code != "keep":
+                raise
+            said = f"{error} That was done."
+    else:
         said = f"The test rows of {keep} are not found in {table} any more, so new ones were set aside."
+    del how["keep"]
     return make_split(store, table, **how), said
 
 

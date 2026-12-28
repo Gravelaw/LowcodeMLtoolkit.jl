@@ -22,6 +22,8 @@ from .words import listed
 
 ENOUGH = 0.5  # of the test rows, before a file counts as a newer version
 FEW = 0.1  # of all rows, half of the usual share: a score on fewer test rows is said to rest on few
+SURE = 0.1  # of the test rows have to be there unchanged, before others are looked for by what names them
+WHOLE = 1.5  # times as many rows at most, when groups with a kept test row stay whole
 TOO_MANY = 2  # times as many rows as expected: then rows cannot be told apart by their values
 KEY = "__test_row"
 SLACK = 1.25  # one month differs a little from the next: so much more than usual still counts as chance
@@ -141,43 +143,166 @@ def open_words(opened: dict | None, score: dict | None) -> str | None:
 
 def keepable(store: Store, table: str) -> list[dict]:
     """The tables whose test rows can be the test rows of this one too, the one with the most rows first: they are in
-    it, and both predict the same column. `few` says that a score on them would rest on few rows."""
-    entry = store.table_entry(table)
-    target = next((c for c, r in entry["roles"].items() if r == "target"), None)
-    if not target or store.manifest()["task"] in ("forecasting", "analysis"):
+    it, and both predict the same column. `few` says that a score on them would rest on few rows. With `why`, they are
+    in it, but keeping them would give a wrong score or far too many test rows."""
+    entry, manifest = store.table_entry(table), store.manifest()
+    if "target" not in entry["roles"].values() or manifest["task"] in ("forecasting", "analysis"):
         return []
-    found: dict[str, dict] = {}
-    here = [
-        (name, f["split"], f["found"])
-        for name, f in (entry.get("locked") or {}).get("from", {}).items()
-        if not f.get("unclear") and f["found"] >= ENOUGH * f["of"]
-    ]
-    here += [("", split, None) for split in _alike(store, table)]
-    for name, split_id, rows in here:
+    others = {name: [e["snapshot"], e["roles"], e["steps"]] for name, e in manifest["tables"].items()}
+    key = digest([str(store.path), table, others, entry.get("locked"), tables.locks(manifest)])
+    if key not in _offers:
+        while len(_offers) >= 64:
+            _offers.pop(next(iter(_offers)))
+        found = _keepable(store, table, entry["roles"])
+        _offers[key] = [{k: v for k, v in f.items() if k != "here"} for f in found]
+    return [dict(f) for f in _offers[key]]
+
+
+_offers: dict[str, list[dict]] = {}  # the rows are looked for once, not each time a page shows the table
+
+
+def _keepable(store: Store, table: str, roles: dict, only: str | None = None) -> list[dict]:
+    target, group = (next((c for c, r in roles.items() if r == role), None) for role in ("target", "group"))
+    meta, steps = tables.table_meta(store, table), store.table_entry(table)["steps"]
+    rows = core.cast_table(tables.source_scan(store, table), meta["types"])
+    there = core.names_before(steps, meta["types"])  # {name now: name in the file}
+    held = (store.table_entry(table).get("locked") or {}).get("from", {})
+    here = [(name, f["split"], f) for name, f in held.items() if not f.get("unclear")]
+    here += [("", split, {}) for split in _alike(store, table)]
+    out: dict[str, dict] = {}
+    for name, split_id, f in here:
         split = _record(store, split_id)
-        if split and split["table"] != table and split["target"] == target and split["rows"]["test"]:
-            rows = split["rows"]["test"] if rows is None else rows
-            found[split["table"]] = {"table": split["table"], "split": split_id, "rows": rows}
-            found[split["table"]] |= {"of": split["rows"]["test"], "name": name}
-    few = FEW * tables.table_meta(store, table)["rows"]
-    out = [f | {"few": f["rows"] < few} for f in found.values()]
-    return sorted(out, key=lambda f: -f["rows"])
+        if not split or split["table"] == table or split["target"] != target or not split["rows"]["test"]:
+            continue
+        of, why = split["rows"]["test"], None
+        if only not in (None, split["table"]):
+            continue
+        if not name or split["snapshot"] == meta["id"]:  # the very same rows
+            mine, seen = _rows_of(store_files.scan(store.path / "splits" / split_id / "test"), ROW), of
+        elif f["related"]:  # made from the same file, so no answer can have changed
+            mine, seen = (
+                store_files.read(file_of(store, find(store, meta, rows, {name: split_id})["id"]))[ROW],
+                f["found"],
+            )
+        elif f["found"] < SURE * of:
+            continue
+        else:
+            mine, seen, why = _whatever_the_answer(store, table, rows, split)
+        if seen < ENOUGH * of:
+            continue
+        if not why:
+            why = _bad_test(rows, mine, there.get(target), there.get(group), target, group)
+        found = {"table": split["table"], "split": split_id, "rows": mine.len(), "of": of, "here": mine}
+        found["few"] = mine.len() < FEW * meta["rows"]
+        out[split["table"]] = found | ({"why": why} if why else {})
+    return sorted(out.values(), key=lambda f: ("why" in f, -f["rows"]))
 
 
-def kept_rows(store: Store, table: str, of: str) -> tuple[dict, pl.Series]:
-    """Which rows of this table are the test rows of table `of`."""
-    if not (kept := next((f for f in keepable(store, table) if f["table"] == of), None)):
+def kept_rows(store: Store, table: str, of: str, group: str | None) -> tuple[str, pl.Series]:
+    """The split of table `of`, and which rows of this table are its test rows. `group` is the column whose groups stay whole."""
+    roles = {c: r for c, r in store.table_entry(table)["roles"].items() if r != "group" or c == group}
+    if not (kept := next(iter(_keepable(store, table, roles, of)), None)):
         raise PipelineError(
             f"The test rows of {of} cannot be kept here. At least half of them must be found in {table}, and both tables "
             "must predict the same column. Set new ones aside.",
             "keep",
         )
-    if not kept["name"]:  # the very same rows
-        return kept, _rows_of(store_files.scan(store.path / "splits" / kept["split"] / "test"), ROW)
-    meta = tables.table_meta(store, table)
-    rows = core.cast_table(tables.source_scan(store, table), meta["types"])
-    found = find(store, meta, rows, {kept["name"]: kept["split"]})
-    return kept, store_files.read(file_of(store, found["id"]))[ROW]
+    if why := kept.get("why"):
+        raise PipelineError(not_kept(of, why), "keep")
+    return kept["split"], kept["here"]
+
+
+def not_kept(of: str, why: str) -> str:
+    return f"The test rows of {of} cannot be kept here: {why} Set new ones aside."
+
+
+def _whatever_the_answer(
+    store: Store, table: str, rows: pl.LazyFrame, split: dict
+) -> tuple[pl.Series, int, str | None]:
+    """The rows of this table that are test rows of a split, how many of those they are, and what speaks against keeping
+    them. The answers are not looked at: next month's file can have other ones, and a test of only the rows whose answer
+    stayed the same is far too easy."""
+    entry, known, of = store.table_entry(table), store.manifest()["tables"], split["rows"]["test"]
+    there = core.names_before(entry["steps"], rows.collect_schema())
+    roles = {there.get(c, c): r for c, r in entry["roles"].items()}
+    ids = {c for c, r in roles.items() if r == "id"}
+    ids |= {c for c, r in known.get(split["table"], {}).get("roles", {}).items() if r == "id"}
+    back = {
+        c: b for c, b in _before_copy(tables.table_meta(store, table)).items() if c in rows.collect_schema()
+    }
+    tried = [(pl.Series(ROW, [], pl.UInt32), 0, None)]
+    for mine in (rows, *([rows.rename(back)] if back else [])):
+        answers = {
+            back.get(c, c) if mine is not rows else c for c, r in roles.items() if r in ("target", "event")
+        }
+        for variant in _variants(store, split, False):
+            skip = answers | variant.answers | {ROW}
+            common = [c for c in mine.collect_schema() if c in variant.columns and c not in skip]
+            if not common:
+                continue
+            new, test = _comparable(mine, variant.rows().rename({ROW: KEY}), common)
+            every = _comparable(mine, variant.every().rename({ROW: KEY}), common)[1]
+            for c in common:  # a column that names each row finds it whatever else has changed
+                if (c in ids or tables.names_things(c)) and _names_each(new, c) and _names_each(every, c):
+                    here, seen = _in_both(new, test, [c])
+                    if seen.len() == of:
+                        return here, of, None
+                    tried.append((here, seen.len(), None))
+            here, seen = (n.len() if i else n for i, n in enumerate(_in_both(new, test, common)))
+            alike = _in_both(every.rename({KEY: ROW}), test, common)[0].len() - of
+            why = None
+            if alike > (1 - APART) * of:
+                why = f"without {split['target']}, they cannot be told apart from other rows."
+            elif seen < of:
+                why = (
+                    f"{of - seen:,} of the {of:,} were not found. They are gone or changed, maybe together with "
+                    f"{split['target']}, and then the score would look too good. If a column names each row, give it the "
+                    "use Id."
+                )
+            tried.append((here, seen, why))
+    return max(tried, key=lambda t: (t[1] >= ENOUGH * of and not t[2], t[1]))
+
+
+def _names_each(rows: pl.LazyFrame, column: str) -> bool:
+    """Whether no two rows have the same value in it, and none has a blank."""
+    kinds, known, count = (
+        rows.select(pl.col(column).n_unique(), pl.col(column).count().alias("known"), pl.len().alias("all"))
+        .collect(engine="streaming")
+        .row(0)
+    )
+    return kinds == known == count
+
+
+def _bad_test(
+    rows: pl.LazyFrame,
+    here: pl.Series,
+    answer: str | None,
+    together: str | None,
+    target: str,
+    group: str | None,
+) -> str | None:
+    """Why these rows are no good test: some have no answer yet, or whole groups would make them far too many. Columns
+    that a formula makes are looked at when the rows are set aside."""
+    test = pl.col(ROW).is_in(here.implode())
+    if answer and (blank := rows.filter(test).select(pl.col(answer).null_count()).collect().item()):
+        return no_answer(blank, target)
+    if together:
+        groups = rows.filter(test).select(pl.col(together).drop_nulls().unique()).collect()[together]
+        whole = rows.select((test | pl.col(together).is_in(groups.implode())).sum()).collect().item()
+        return too_many(whole, here.len(), group)
+    return None
+
+
+def no_answer(blank: int, target: str) -> str:
+    return f"{blank:,} of them {'has' if blank == 1 else 'have'} no {target} in this table."
+
+
+def too_many(whole: int, kept: int, group: str) -> str | None:
+    if whole <= WHOLE * kept:
+        return None
+    return (
+        f"rows with the same {group} stay together, so {whole:,} rows would be test rows instead of {kept:,}."
+    )
 
 
 def learned(store: Store, split: dict) -> dict | None:
@@ -187,23 +312,37 @@ def learned(store: Store, split: dict) -> dict | None:
     if not entry or entry["snapshot"] != split["snapshot"]:
         return None
     dev = store_files.find(store.path / "splits" / split["id"] / "dev")
-    held, there = entry.get("locked") or {}, {}
+    held, there, same = entry.get("locked") or {}, {}, {}
     files = []
     for name, f in held.get("from", {}).items():
         if not f.get("unclear") and f["split"] != split["id"]:
-            there[f"earlier rows of {name}" if name == split["table"] else name] = f["of"]
+            called = f"earlier rows of {name}" if name == split["table"] else name
+            there[called], same[called] = (
+                f["of"],
+                {f["split"], *(_record(store, f["split"]) or {}).get("kept", [])},
+            )
     if there:
         files.append(file_of(store, held["id"]))
     for one in _alike(store, split["table"]):
         if one != split["id"] and (other := _record(store, one)) and other["table"] not in there:
-            there[other["table"]] = other["rows"]["test"]
+            there[other["table"]], same[other["table"]] = other["rows"]["test"], {one, *other.get("kept", [])}
             files.append(store.path / "splits" / one / "test")
     if not there or not dev:
         return None
     rows = pl.concat([store_files.scan(f).select(pl.col(ROW).cast(pl.UInt32)) for f in files]).unique()
     mine = store_files.scan(dev).select(pl.col(ROW).cast(pl.UInt32))
     seen = mine.join(rows, on=ROW, how="semi").select(pl.len()).collect().item()
-    return {"tables": list(there), "rows": seen, "of": sum(there.values())} if seen else None
+    return {"tables": list(there), "rows": seen, "of": _different(there, same)} if seen else None
+
+
+def _different(rows: dict[str, int], same: dict[str, set[str]]) -> int:
+    """How many different test rows some tables have. Those that one table kept of another count once."""
+    kinds: list[tuple[set[str], int]] = []
+    for name, splits in same.items():
+        joined = [k for k in kinds if k[0] & splits]
+        kinds = [k for k in kinds if not k[0] & splits]
+        kinds.append((splits.union(*(k[0] for k in joined)), max([rows[name], *(k[1] for k in joined)])))
+    return sum(most for _, most in kinds)
 
 
 def learned_by(store: Store, run: dict) -> dict | None:
@@ -871,6 +1010,7 @@ class _Variant(NamedTuple):
     columns: list[str]
     rows: Callable[[], pl.LazyFrame]
     target: str
+    answers: set[str]  # the target, and in survival the column that says whether it happened
     others: Callable[[], pl.LazyFrame]  # some rows to learn from, in the same form
     every: Callable[[], pl.LazyFrame]  # all rows of the file
 
@@ -888,7 +1028,8 @@ def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
     """The test rows with the name of the target: as they were in the file, and after the cleaning. A fix can have given
     columns new names, before the split or since."""
     test = store_files.scan(tables.split_file(store, split["id"], "test")).drop(FOLD, strict=False)
-    target, columns = split["target"], tables.snapshot_meta(store, split["snapshot"])["columns"]
+    columns = tables.snapshot_meta(store, split["snapshot"])["columns"]
+    answers = [split["target"], *([split["event"]["column"]] if split.get("event") else [])]
     then = core.names_after(split["steps"], columns)
 
     dev = store_files.scan(tables.split_file(store, split["id"], "dev"))
@@ -897,43 +1038,46 @@ def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
     def imported(names: dict[str, str], part: pl.LazyFrame) -> pl.LazyFrame:
         return _imported(store, split).join(part.select(ROW), on=ROW, how="semi").rename(names)
 
-    def in_file(names: dict[str, str], target: str) -> _Variant:
+    def in_file(names: dict[str, str], called: dict[str, str]) -> _Variant:
         there = [names.get(c, c) for c in columns]
         return _Variant(
             there,
             lambda: imported(names, test),
-            target,
+            called.get(split["target"], split["target"]),
+            {called.get(c, c) for c in answers},
             lambda: imported(names, some),
             lambda: _imported(store, split).rename(names),
         )
 
-    def cleaned(names: dict[str, str], target: str) -> _Variant:
+    def cleaned(names: dict[str, str], called: dict[str, str]) -> _Variant:
         there = [c for c in test.collect_schema() if c != ROW]
         names = {a: b for a, b in names.items() if a in there}
         others = dev.select(ROW, *there)
         return _Variant(
             [names.get(c, c) for c in there],
             lambda: test.rename(names),
-            target,
+            called.get(split["target"], split["target"]),
+            {called.get(c, c) for c in answers},
             lambda: others.rename(names),
             lambda: pl.concat([others, test.select(ROW, *there)]).rename(names),
         )
 
-    out = [in_file({}, {n: c for c, n in then.items()}.get(target, target))]
+    before = {n: c for c, n in then.items()}
+    out = [in_file({}, before)]
     if any(c != n for c, n in then.items()):
-        out.append(in_file(then, target))
+        out.append(in_file(then, {}))
     if back := _before_copy(tables.snapshot_meta(store, split["snapshot"])):
-        out.append(in_file(back, back.get(out[0].target, out[0].target)))
+        out.append(in_file(back, {c: back.get(before.get(c, c), before.get(c, c)) for c in answers}))
     if related:  # joins and queries read the cleaned rows
-        out.append(cleaned({}, target))
+        out.append(cleaned({}, {}))
     entry = store.manifest()["tables"].get(split["table"])
     since = {}
     if entry and entry["snapshot"] == split["snapshot"]:
         since = renames.changed(split["steps"], entry["steps"], columns)
     if since:
-        out.append(in_file({c: since.get(n, n) for c, n in then.items()}, since.get(target, target)))
+        out.append(in_file({c: since.get(n, n) for c, n in then.items()}, since))
         if related:
-            out.append(cleaned(since, since.get(target, target)))
+            out.append(cleaned(since, since))
     return out
 
 
