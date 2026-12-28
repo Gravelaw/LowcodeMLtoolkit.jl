@@ -334,7 +334,8 @@ def _aside(
                 what = f"The last {plural(how['horizon'], 'period')} of {table}, {what},"
             lines.append(
                 _line(
-                    f"{what} were locked away{way}{seed} on {_day(split['created'])}. {kept_away} They {times}.",
+                    f"{what} were locked away{way}{seed} on {_day(split['created'])}. {kept_away} They {times}."
+                    + (f" They are no longer closed: {split['open']['why']}." if split["open"] else ""),
                     f"split {key[:8]}",
                 )
             )
@@ -465,7 +466,7 @@ def _model(runs: list[dict], store: Store, paper: bool) -> tuple[list[dict], lis
         lines.append(_line(text, name))
         lines += [_line(t, name) for t in _aims(run)]
         split = training.get_split(store, run["split"])
-        done = summary._tested(run, split)
+        done = summary.score_of(run, split)
         how = summary._how_tested(run, split, done)
         lines.append(_line(f"{how['text']} It was judged by {scores.in_words(run['metric'])}.", name))
         lines += [_line(t, name) for t in _tuned(run)]

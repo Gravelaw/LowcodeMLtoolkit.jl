@@ -281,7 +281,10 @@ def _splits(store: Store, manifest: dict, tables: list[dict], runs: list[dict]) 
 
 def _split(store: Store, key: str) -> dict:
     split = training.get_split(store, key)
-    return {"id": key, "table": split["table"], "settings": training.split_options(split)}
+    settings = training.split_options(split)
+    if "keep" in settings:  # the other table may not be in the pack
+        settings["rows"] = training.test_rows(store, key)
+    return {"id": key, "table": split["table"], "settings": settings}
 
 
 def _network(store: Store, name: str, work: Path) -> None:

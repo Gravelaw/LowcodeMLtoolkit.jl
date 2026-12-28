@@ -265,6 +265,28 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
     assert p.frame("people").width == 8  # with the row number
 
 
+async def test_the_question_says_which_test_rows_come(home):
+    p = lc.create(home / "work" / "demo", task="classification")
+    for name in ("people", "copy"):
+        p.add(home / "shared" / "people.csv", name)
+        p.roles(name, left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        made = await call("split_data", project="demo", table="copy", keep="people")
+        assert (
+            "They stay locked, and the test rows of 'people' become the test rows of 'copy' too." in asked[0]
+        )
+        assert made["settings"]["keep"] == "people"
+        await call("split_data", project="demo", table="copy", seed=7)
+        assert "They are unlocked, and new ones are chosen in 'copy'" in asked[1]
+    client, _ = connect(server(home).mcp)
+    async with client:
+        said = await Assistant(client, []).refused("split_data", project="demo", table="copy", keep="people")
+        assert 'ithax-ml split "copy" --keep "people" -p' in said
+
+
 async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
     p = lc.create(home / "work" / "demo", task="classification")
     p.add(home / "shared" / "people.csv", "people")

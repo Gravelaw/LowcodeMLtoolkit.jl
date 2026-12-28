@@ -119,20 +119,32 @@ export function splitForm(app, name, info, done) {
   const strategy = select([
     ["", "Recommended for these columns"], ["random", "Random rows"], ...(task === "classification" ? [["stratified", "Same share of each outcome in every fold"]] : task === "survival" ? [["stratified", "It happened equally often in every fold"]] : []),
     ...(has("group") ? [["group", "Keep groups together"]] : []), ...(has("time") ? [["time", "Learn from earlier rows, check on later rows"]] : []),
-  ], "");
+  ], "", () => whose());
+  const never = info.keepable.filter((o) => o.why), others = info.keepable.filter((o) => !o.why), from = select([...others.map((o) => [o.table, `Keep the test rows of ${o.table}`]), ["", "Draw new ones"]], others[0]?.table ?? "", () => whose());
   const folds = input(5, { type: "number", min: 2, max: 50 }), test = input(20, { type: "number", min: 0, max: 80 }), seed = input(42, { type: "number" });
   const positive = select([["", "The last one in alphabetical order"]], ""), event = task === "survival" && Object.keys(info.roles).find((c) => info.roles[c] === "event"), now = app.view.split?.table === name ? app.view.split.event : null, means = event && endings(app, name, `Value of ${event} that means it happened`, now), which = means?.node ?? field("Outcome to predict", positive, "The model gives the chance of this one.");
   which.hidden = true;
+  const share = field("Test rows (%)", test), source = field("Which test rows", from), said = h("p");
+  // Where the latest rows are the test, those of another table cannot be kept: models would learn from rows after them.
+  const kept = () => (strategy.value === "time" || (!strategy.value && has("time") && !has("group")) ? null : others.find((o) => o.table === from.value));
+  const whose = () => {
+    const one = kept(), many = info.keepable.map((o) => o.table).join(" and "), cannot = never.map((o) => ` The test rows of ${o.table} cannot be kept: ${o.why}`).join("");
+    source.hidden = !others.length || (!one && from.value !== "");
+    share.hidden = Boolean(one);
+    said.replaceChildren(!many ? "" : one ? `${num(one.rows)} of the ${num(one.of)} test rows of ${one.table} are in ${name} too. They stay the test rows, so the test scores of both tables can be compared. All other rows are to learn from.${one.few ? ` These are few of the ${plural(info.original.rows, "row")} here, so the score on them will be rough.` : ""}` : `Test rows of ${many} are in ${name} too. Models can learn from them here, and each run then says so.${cannot}`);
+    said.hidden = !many;
+  };
+  whose();
   if (task === "classification") outcomes(app, name, info, positive).then((two) => (which.hidden = !two), () => {});
   if (event) {
     which.hidden = false;
     means.show(event).catch((error) => which.replaceWith(problem(error)));
   }
   return form("Set aside", async (say) => {
-    const said = means ? means.read() : { happened: positive.value || null, ended_by: null };
-    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: said.happened, ended_by: said.ended_by, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
+    const ends = means ? means.read() : { happened: positive.value || null, ended_by: null };
+    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: ends.happened, ended_by: ends.ended_by, keep: kept()?.table ?? null, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
     if (made) done();
-  }, fillsNote(name, info), field("Test rows (%)", test), field("Method", strategy), which,
+  }, fillsNote(name, info), source, said, share, field("Method", strategy), which,
   fold("More", h("div", { class: "two" }, field("Folds", folds, "Parts that take turns as the check while a model is chosen."), field("Seed", seed, "The same seed gives the same rows."))),
   app.view.split && h("small", null, "Runs on different splits cannot be ranked against each other."));
 }
@@ -668,7 +680,8 @@ function detail(app, run) {
     verdict(app, run),
     rowsGone(run),
     notesOf(run, app),
-    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning), rows.open && notice("info", rows.open),
+    !mine && run.open && notice("info", run.open),
+    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning), run.open && notice("info", run.open),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),
@@ -1135,6 +1148,7 @@ export function testVerdict(mine) {
 export function scoreTest(app, run, rows) {
   const by = person(), sure = checkbox(false, { required: true }), looks = rows.evaluations.length;
   const { close } = dialog("Score the test rows?", [
+    run.open && notice("warn", run.open),
     looks > 0 && notice("warn", `Test rows of this file were already used ${looks === 1 ? "once" : `${looks} times`}. Another look makes the score too optimistic.`),
     form("Score test rows", async (say) => {
       remember(by);

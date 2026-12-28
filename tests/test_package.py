@@ -55,9 +55,9 @@ def test_the_install_texts_name_extras_that_exist():
             assert set(extras.split(",")) <= set(PROJECT["optional-dependencies"])
 
 
-def test_the_dockerfile_installs_the_app(capsys):
+def test_the_dockerfile_installs_this_version(capsys):
     assert main(["model", "dockerfile"]) == 0
-    assert 'pip install --no-cache-dir "ithax-ml @ https://github.com/' in capsys.readouterr().out
+    assert f'"ithax-ml=={PROJECT["version"]}"' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

@@ -4,15 +4,31 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## 0.2.0b2 (soon)
+
+- A copy or a newer version of a file can keep the test rows of the first one, so that the scores of both can be compared. "Set test rows aside" proposes it. A test row stays one when its answer is another one now.
+- A run says when it learned from test rows of another table, and when its test rows were open before it was scored.
+- Test rows are found in more places: in columns that a combined table copied, in copies and queries of such a table, and in a copy whose columns have new names. Where nobody can tell, a note says so.
+- Months whose numbers start again at 1 no longer hide rows of each other, and a table with few different values can be updated while its old rows are all there.
+
+**Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
+
 ## 0.2.0b1
 
-The first beta.
+The first beta on PyPI: `uv tool install ithax-ml`.
 
 - From a data file to a cleaned table, a chart, a test, a model or a forecast, in the browser, on the command line or in Python.
 - Test rows are set aside before a model learns, and stay closed until you open them.
 - Models can be compared, explained, registered, served and exported as a project that runs without the app.
 - AI assistants that speak MCP can do the same work, within the limits you set.
 
-**Came from GitHub before?** Run `uv tool uninstall lowcodeml` once, then install `ithax-ml` as the [README](https://github.com/Gravelaw/LowcodeMLtoolkit.jl#install) says. If you had extras, name them again, such as `ithax-ml[mcp]`. If an AI assistant is connected, run `ithax-ml mcp my-projects --setup` and paste the new text. Projects, saved models and scripts with `import lowcodeml` work as they are; `import ithax_ml` is the same thing under the new name. A folder that was packed to repeat a report may ask for Ithax-ML 0.1.0, which was only on GitHub: install this version instead.
+**Came from GitHub before?** Run `uv tool uninstall lowcodeml` once, then install `ithax-ml`. If you had extras, name them again, such as `"ithax-ml[mcp]"`. If an AI assistant is connected, run `ithax-ml mcp my-projects --setup` and paste the new text. Projects, saved models and scripts with `import lowcodeml` work as they are; `import ithax_ml` is the same thing under the new name. A folder that was packed to repeat a report may ask for Ithax-ML 0.1.0, which was only on GitHub: install this version instead.
 
-**Do again:** add Excel files again that hold numbers with more than 9 decimals, if you added them before 27 December 2026. Earlier versions cut those numbers. Then make again what you built on them; the app marks it as out of date.
+**Do again,** if you used it from GitHub before 28 December 2026:
+
+- Set test rows aside again and train again if rows are kept together by a group, if a table may hold copies of rows or was made by stacking, or if a column says how a series ended. The score on the test rows could be off.
+- Train random forests again on tables with up to a few thousand rows. They hardly used columns with four or more labels.
+- Predict again where a table of the project had fixes of its own. They were left out.
+- Run a logistic regression again if one of its groups had no case, or only cases.
+- Add Excel files again that hold numbers with more than 9 decimals. They were cut. Then make again what you built on them.
+- In scores of your own, use `smallest` or `largest` instead of `min` or `max` of a single value.

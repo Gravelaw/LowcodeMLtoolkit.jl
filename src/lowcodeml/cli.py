@@ -953,6 +953,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=ENDED_BY,
     )
     p.add_argument(
+        "--keep",
+        metavar="TABLE",
+        help="keep the test rows of another table with the same rows, such as an older version of the file",
+    )
+    p.add_argument(
         "--move-fills",
         action="store_true",
         help="undo blanks filled from all rows and let the preparation fill them from training rows",
@@ -1780,7 +1785,7 @@ DOCKERFILE = """\
 FROM python:3.13-slim
 ARG BUNDLE
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir "ithax-ml @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip" && useradd --create-home app
+RUN pip install --no-cache-dir "ithax-ml==VERSION" && useradd --create-home app
 COPY ${BUNDLE} /model.lcml
 USER app
 EXPOSE 8080
@@ -2134,7 +2139,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             "gaps",
             "season",
         )
-        names += ("step", "delay", "level", "before_events", "after_events", "levels", "move_fills")
+        names += ("step", "delay", "level", "before_events", "after_events", "levels", "move_fills", "keep")
         options = {k: getattr(args, k) for k in names}
         if args.events:
             options["events"] = Path(args.events).read_text(encoding="utf-8-sig")
@@ -2782,7 +2787,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
     if action == "dockerfile":
         extra = registry.extra_of(_model_path(args.project, args.model)) if args.model else None
         ours = f"ithax-ml[{extra}]" if extra else "ithax-ml"
-        return DOCKERFILE.replace("ithax-ml @", f"{ours} @"), 0
+        return DOCKERFILE.replace("ithax-ml==VERSION", f"{ours}=={__version__}"), 0
     if action == "describe":
         from .serve import create_app
 
@@ -4026,6 +4031,8 @@ def show_split(split: dict) -> str:
         f"split {split['id'][:8]} of {split['table']}: {rows['test']:,} test rows, locked; {rows['dev']:,} rows to "
         f"learn from in {settings['folds']} folds ({settings['strategy']}, seed {settings['seed']})"
     ]
+    if settings.get("keep"):
+        lines.append(f"The test rows are those of {settings['keep']}.")
     if outcomes := split["outcome_rows"]:
         names = split["labels"] or split["classes"]
         rarest = min(

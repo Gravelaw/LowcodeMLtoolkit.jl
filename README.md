@@ -14,7 +14,7 @@ This is a beta. It works and is tested on Windows and Linux, but screens and com
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), a small program that also brings Python.
 
 ```
-uv tool install "ithax-ml @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"
+uv tool install ithax-ml
 ithax-ml ui
 ```
 
@@ -24,7 +24,7 @@ The second command opens the workbench in your browser, for the projects in the 
 - **On Windows**, a new computer may lack the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). The app says so when it needs it. Windows on ARM is not supported yet.
 - **If you installed from GitHub before**, see the [changelog](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CHANGELOG.md).
 
-To update, run the first command again with `--reinstall` behind `install`. Your projects are ordinary folders and stay where they are.
+Update with `uv tool upgrade ithax-ml`. Your projects are ordinary folders and stay where they are.
 
 ## What you can do
 
@@ -65,15 +65,13 @@ print(run["summary"]["roc_auc"])
 
 ## Optional parts
 
-Write the part in brackets behind the name, such as `"ithax-ml[mcp] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"`.
-
-| Part | For |
+| Install | For |
 | --- | --- |
-| `[mcp]` | Letting Claude or another assistant that speaks [MCP](https://modelcontextprotocol.io) work with your projects |
-| `[gpu]` | Training XGBoost, also on an NVIDIA graphics card |
-| `[networks]` | Training neural networks that you draw. Add `--torch-backend auto` behind `install` |
+| `uv tool install "ithax-ml[mcp]"` | Letting Claude or another assistant that speaks [MCP](https://modelcontextprotocol.io) work with your projects |
+| `uv tool install "ithax-ml[gpu]"` | Training XGBoost, also on an NVIDIA graphics card |
+| `uv tool install --torch-backend auto "ithax-ml[networks]"` | Training neural networks that you draw |
 
-Name several at once, such as `[gpu,mcp]`.
+Name several at once, such as `"ithax-ml[gpu,mcp]"`.
 
 **What an AI assistant asks for goes to the company that runs it, rows included.** Connect it only to data that may leave your computer. With "Results only", the setting at the start, it gets totals, averages and middle values, but no names and no rows, once you ticked the columns that name people. Two answers together can still show the number of one person. A table with a column for each person is not protected. An assistant that may also run commands or open files on your computer can go around that setting. [More about assistants](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/guide.md#ai-assistants)
 

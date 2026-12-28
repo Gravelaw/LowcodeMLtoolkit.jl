@@ -26,10 +26,7 @@ USUAL = "results"
 SECTION = "assistants"  # in project.toml
 KEEP, LEAST_KEPT, MOST_KEPT = 90, 30, 3650  # days
 FILE = "assistant.jsonl"
-MISSING = (
-    "This needs the mcp extra. Install it with: "
-    'uv tool install "ithax-ml[mcp] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"'
-)
+MISSING = 'This needs the mcp extra. Install it with: uv tool install "ithax-ml[mcp]"'
 GOES_TO = "What it receives goes to the company behind its language model."
 LIMITS = (
     "If you ticked every column that names people, an assistant gets totals, averages and middle values, but no names "
