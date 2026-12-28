@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from . import blocks, captions, data, figures, holds, scores, sql, training, weak
+from . import blocks, captions, data, figures, holds, scores, sql, training, units, weak
 from . import portable as core
 from .portable import PipelineError
 from .project import ACTOR, Store, digest, file_lock, now, read_json, write_json
@@ -453,6 +453,7 @@ def keep_finding(
             finding["request"] = asked
         if found := holds.facts(store, finding):
             finding["facts"] = found
+        finding = units.mark(store, finding)
         if "answer" in finding and not (answer := figures.main_of(finding["answer"])):
             finding.pop("answer")
         elif "answer" in finding:

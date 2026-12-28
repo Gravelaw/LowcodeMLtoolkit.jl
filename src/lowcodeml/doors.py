@@ -161,6 +161,7 @@ TOOLS: dict[str, tuple[str, str]] = {
     "read_report": ("report", "Read the report"),
     "write_report": ("report", "Wrote a heading or a text for the report"),
     "update_report": ("report", "Worked results of the report out again"),
+    "report_from_saved": ("report", "Made a report from a saved pattern"),
     "save_report": ("report", "Saved the report as a file"),
 }
 
@@ -220,6 +221,7 @@ CHANGES = {
     "add_to_report",
     "write_report",
     "update_report",
+    "report_from_saved",
     "save_report",
     "split_data",
     "add_metric",
@@ -482,6 +484,7 @@ ACTIONS: dict[str, str] = {
     "similar": "similar_spellings",
     "update_report": "update_report",
     "pack_report": FILES,
+    "report_from_saved": "report_from_saved",
     "codes": "name_codes",
     "name_codes": "name_codes",
     "names_from_file": "name_codes",

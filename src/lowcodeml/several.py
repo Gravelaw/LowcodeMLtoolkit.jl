@@ -6,13 +6,17 @@ choices and the list of its entries (`items`). A result is stored once, so an up
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from typing import Any
 
-from . import blocks, report
+import polars as pl
+
+from . import blocks, captions, figures, report, sql
 from .portable import PipelineError
 from .project import Store, file_lock, now, write_json
+from .words import listed
 
 MOST = 50
 LONGEST_NAME = 120
@@ -149,33 +153,122 @@ def delete(store: Store, name: str) -> list[dict]:
 # ---- the pattern for another project
 
 
-def template(store: Store) -> dict:
-    """Title, headings, texts and questions of the report, for another project. It holds no number and no row: numbers
-    in texts become gaps, and values that somebody typed into a filter or a formula go along only as the question."""
+def template(store: Store, texts: str | list[str] | None = None) -> dict:
+    """Headings, texts and questions of the report, for another project. It holds no number of a result and no row:
+    digits in a text become gaps, and values that somebody typed into a filter go along only as the question.
+
+    What somebody wrote can name people or places of this project. So `written` lists every title and text, and one that
+    holds a number or a label of a table stays behind, unless `texts` asks for it by its key, or for "all"."""
+    labels = _labels(store)
+    written: list[dict] = []
+
+    def takes(key: str, where: str, text: str, typed: str | None = None) -> bool:
+        plain = not (re.search(r"\d", typed or text) or _names_a_label(text, labels))
+        chosen = plain if texts is None else texts == "all" or key in texts
+        written.append({"key": key, "where": where, "text": text, "goes": chosen})
+        return chosen
+
     entries: list[dict] = []
     left: list[str] = []
     kept = report.entries(store)
     places = {f["id"]: i for i, f in enumerate(blocks.results(kept), 1)}
     asked = [e["id"] for e in kept if not blocks.is_block(e) and _asks_a_table(e)]
     order = {key: i for i, key in enumerate(asked, 1)}
-    for entry in kept:
+    for place, entry in enumerate(kept, 1):
         if blocks.is_block(entry):
             text = _without_numbers(entry, order) if entry["block"] == "text" else entry["text"]
+            typed = re.sub(r"\]\([^()\s]+\)", "]", blocks.BRACES.sub("", entry["text"]))
+            if not takes(f"entry {place}", entry["block"].capitalize(), text, typed):
+                continue
             entries.append(
                 {"block": entry["block"], "text": text} | {k: entry[k] for k in ("level",) if k in entry}
             )
         elif entry["id"] in order:
             asks = {k: v for k, v in entry["request"].items() if k in ("action", "params")}
-            entries.append({"title": entry.get("title") or "Result", "asks": asks})
+            pictures = ("draw" not in entry and entry.get("image")) or entry.get("more")
+            why = _reads_others(asks)
+            if why:
+                left.append(f"{places[entry['id']]}. {entry.get('title') or 'Result'}")
+                order.pop(entry["id"])
+                order.update({k: i for i, k in enumerate(order, 1)})
+                continue
+            title = entry.get("title") or "Result"
+            entries.append(
+                {
+                    "title": title if takes(f"entry {place}", "Title of a result", title) else "Result",
+                    "asks": asks,
+                }
+                | ({"pictures": True} if pictures else {})
+                | ({"chart": _chart(entry["chart"])} if entry.get("chart") else {})
+            )
         else:
             left.append(f"{places[entry['id']]}. {entry.get('title') or 'Result'}")
     words = report.words(store)
+    title = (words.get("title") or "").strip()
     out: dict[str, Any] = {
-        "title": _title(store, words),
+        "title": title if title and takes("title", "Title of the report", title) else "Findings",
         "style": words.get("style", "plain"),
         "entries": entries,
     }
-    return out | ({"left_out": left} if left else {})
+    return out | {"written": written} | ({"left_out": left} if left else {})
+
+
+def _labels(store: Store) -> set[str]:
+    """The labels that the tables of the report hold, in small letters."""
+    from . import data
+
+    out: set[str] = set()
+    tables = store.manifest()["tables"]
+    for table in {e.get("table") for e in report.findings(store)} & tables.keys():
+        lf, _ = data.scoped_scan(store, table)
+        for column, kind in lf.collect_schema().items():
+            if kind == pl.String or isinstance(kind, pl.Categorical | pl.Enum):
+                values = lf.select(pl.col(column).cast(pl.String).unique()).head(100_000)
+                found = values.collect(engine="streaming")[column].drop_nulls()
+                out.update(v.strip().lower() for v in found if len(v.strip()) > 2)
+    return out
+
+
+def _names_a_label(text: str, labels: set[str]) -> bool:
+    """Whether a text says a label of a table, also as part of the name of a number, as in {west, mean of pay}."""
+    if any("," in name for name in blocks.BRACES.findall(text)):
+        return True
+    words = re.findall(r"[^\W_]+(?:[-'’][^\W_]+)*", text.lower())
+    longest = min(max((len(x.split()) for x in labels), default=1), 5)
+    return any(
+        " ".join(words[i : i + n]) in labels for n in range(1, longest + 1) for i in range(len(words) - n + 1)
+    )
+
+
+def _reads_others(asks: dict) -> bool:
+    """Whether a question is SQL that reads something else than one table. Its text names tables, so nobody can put
+    others in their place."""
+    query = asks["params"].get("sql")
+    return isinstance(query, str) and len(_read_by(query)) != 1
+
+
+def _read_by(query: str) -> set[str]:
+    """The names of the tables in a query."""
+    found: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "BASE_TABLE":
+                found.add(str(node.get("table_name")))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(sql.syntax(query))
+    return found
+
+
+def _chart(chart: Any) -> dict:
+    """What a picture shows, in the names of its columns."""
+    kept = {k: chart.get(k) for k in ("kind", "across", "up", "colour", "summary", "columns")}
+    return {k: v for k, v in kept.items() if isinstance(v, str | list)}
 
 
 def _asks_a_table(entry: dict) -> bool:
@@ -197,7 +290,7 @@ def _without_numbers(entry: dict, order: dict[str, int]) -> str:
     links: list[str] = []
     text = re.sub(r"\]\([^()\s]+\)", lambda m: (links.append(m[0]), "\2")[1], text)
     parts = re.split("(\0[^\1]*\1)", text)
-    parts = [p if p.startswith("\0") else re.sub(r"(?<![\w])\d[\d.,]*%?(?!\w)", "…", p) for p in parts]
+    parts = [p if p.startswith("\0") else re.sub(r"(?<![^\W\d_])\d[\d.,]*%?", "…", p) for p in parts]
     text = "".join(parts).replace("\0", "{").replace("\1", "}")
     for link in links:
         text = text.replace("\2", link, 1)
@@ -211,7 +304,81 @@ def tables_of(pattern: dict) -> list[str]:
         params = (entry.get("asks") or {}).get("params") or {}
         if table := params.get("table"):
             found.append(table)
+        elif isinstance(params.get("sql"), str):
+            found += _read_by(params["sql"])
     return list(dict.fromkeys(found))
+
+
+def in_words(pattern: dict) -> list[str]:
+    """What a pattern holds, one line for each entry."""
+    said = {"heading": "Heading: ", "text": "Text: "}
+    return [said[e["block"]] + e["text"] if "block" in e else e["title"] for e in pattern["entries"]]
+
+
+# Settings of a question that name a column or a way to count. Everything else in it was typed or picked from the rows,
+# also what a later version of the app may ask.
+_COLUMNS = {
+    *("table", "across", "up", "colour", "columns", "panels", "also", "value", "group", "pair", "outcome"),
+    *("patient", "arm", "visit_column", "baseline", "factors", "segments", "first", "second", "by", "time"),
+    *("event", "within", "entry", "ended_by", "adjust", "cluster", "features"),
+}
+_WAYS = {
+    *("kind", "summary", "method", "metric", "figures", "difference", "p_values", "one_row", "how", "limit"),
+    *(
+        "chart",
+        "scale",
+        "permutation",
+        "smooth",
+        "loose",
+        "family",
+        "prep",
+        "learn_weight",
+        "seed",
+        "threads",
+    ),
+}
+
+
+def typed_values(pattern: dict) -> list[dict]:
+    """What the questions of a pattern hold that may come from a table: words of filters, groups that were picked, days
+    and limits."""
+    from .library import in_formula
+
+    out = []
+    for entry in pattern["entries"]:
+        if "asks" not in entry:
+            continue
+        found: list = []
+        for key, value in entry["asks"]["params"].items():
+            # `visit` is a column for the test over several visits, and one visit for an overview.
+            column = key == "visit" and entry["asks"]["action"] == "compare_visits"
+            if key in _COLUMNS or key in _WAYS or column:
+                continue
+            found += in_formula(value) if key == "where" and value else _leaves(value)
+        if found:
+            out.append({"where": entry["title"], "values": list(dict.fromkeys(found))})
+    return out
+
+
+def _leaves(node: Any) -> list:
+    if isinstance(node, dict):
+        return [leaf for value in node.values() for leaf in _leaves(value)]
+    if isinstance(node, list):
+        return [leaf for value in node for leaf in _leaves(value)]
+    return [] if node is None or isinstance(node, bool) or node == "" else [node]
+
+
+def from_saved(store: Store, name: str, tables: dict[str, str] | None = None, progress=None) -> dict:
+    """A new report from a pattern that is kept for all projects. The report remembers which one, and its version."""
+    from . import library
+
+    found = library.get("report", name)
+    made = from_template(store, found, tables, progress)
+    with file_lock(store.path / ".findings.lock"):
+        book = report.book(store)
+        book["others"][made["id"]]["saved"] = library.stamp(found)
+        write_json(store.path / "report.json", book)
+    return {**made, "from": library.stamp(found)}
 
 
 def from_template(store: Store, pattern: dict, tables: dict[str, str] | None = None, progress=None) -> dict:
@@ -219,7 +386,7 @@ def from_template(store: Store, pattern: dict, tables: dict[str, str] | None = N
     table takes the place of which, where the names differ. A question that does not fit here is named and left out."""
     from . import renewal
 
-    check_template(pattern)
+    pattern = check_template(pattern)
     known, names = set(store.manifest()["tables"]), {**{t: t for t in tables_of(pattern)}, **(tables or {})}
     if missing := [t for t in tables_of(pattern) if names[t] not in known]:
         raise PipelineError(
@@ -252,15 +419,25 @@ def from_template(store: Store, pattern: dict, tables: dict[str, str] | None = N
         if progress:
             progress(f"Question {count}: {entry['title']}", None)
         try:
-            found = renewal.ask(
-                store, {"title": entry["title"], "request": {"action": asked["action"], "params": params}}
-            )
+            shows = {"image": True} if entry.get("pictures") else {}
+            shows |= {"chart": entry["chart"]} if "chart" in entry else {}
+            question = {"title": entry["title"], "request": {"action": asked["action"], "params": params}}
+            if "sql" in params and any(names.get(t) != t for t in _read_by(params["sql"])):
+                raise PipelineError(
+                    "Its SQL names the table of the other project. Write the query again with the table here.",
+                    "sql",
+                )
+            found = renewal.ask(store, question | shows)
             key = uuid.uuid4().hex
             report.keep_finding(store, key, found)
             ids[count] = key
         except PipelineError as error:
-            failed.append({"title": entry["title"], "why": str(error)})
+            failed.append({"title": entry["title"], "why": _missing(store, params) or str(error)})
+        except Exception as error:  # settings from a file that somebody changed can stop a tool anywhere
+            logging.getLogger(__name__).warning("A question of a pattern failed: %r", error)
+            failed.append({"title": entry["title"], "why": "Its settings do not work here."})
     places = {f["id"]: i for i, f in enumerate(report.findings(store), 1)}
+    names_of = {f["id"]: {n["name"] for n in figures.of_result(f)} for f in report.findings(store)}
     for key, entry in texts:
         if entry["block"] != "text" or "{" not in entry["text"]:
             continue
@@ -268,15 +445,48 @@ def from_template(store: Store, pattern: dict, tables: dict[str, str] | None = N
         def place(match: re.Match) -> str:
             at = blocks.AT.match(match[1])
             now_at = places.get(ids.get(int(at[1]), "")) if at else None
-            return f"{{{now_at}: {at[2]}}}" if now_at else "…"
+            named = now_at and at[2].strip() in names_of.get(ids[int(at[1])], ())
+            return f"{{{now_at}: {at[2]}}}" if named else "…"
 
         text = blocks.BRACES.sub(place, entry["text"])
         report.write_block(store, "text", text, key=key, strict=False)
-    return {**made, "asked": count, "left_out": failed, "reports": reports(store)}
+    return {**made, "asked": count, "kept": len(ids), "left_out": failed, "reports": reports(store)}
+
+
+def _missing(store: Store, params: dict) -> str | None:
+    """The columns that a question names and the table here does not have, in words."""
+    from . import data
+
+    table = params.get("table")
+    if table not in store.manifest()["tables"]:
+        return None
+    there = {*data.table_types(store, table), *data.derived_columns(store, table)}
+    asked = [
+        c for k, v in params.items() if k in _COLUMNS - {"table"} for c in (v if isinstance(v, list) else [v])
+    ]
+    gone = [
+        c for c in asked if isinstance(c, str) and c and c not in there and c.rpartition(":")[0] not in there
+    ]
+    return f"{table} has no column {listed(list(dict.fromkeys(gone)))}." if gone else None
+
+
+def _check_settings(params: dict) -> None:
+    """A file can come from anywhere. What names a table or a way of working is one word, and a column is a name."""
+    for key, value in params.items():
+        plain = value is None or isinstance(value, str | int | float)
+        names = isinstance(value, list) and all(isinstance(v, str) for v in value)
+        if (key == "table" and not isinstance(value, str)) or (
+            not plain and (key in _WAYS - {"figures"} or (key in _COLUMNS and not names))
+        ):
+            raise PipelineError(
+                f"The setting '{key}' of a question in this saved report is damaged.", "usage"
+            )
 
 
 def check_template(pattern: dict) -> dict:
     """The pattern without anything that does not belong into one."""
+    from .renewal import repeatable
+
     if (
         not isinstance(pattern, dict)
         or not isinstance(pattern.get("entries"), list)
@@ -296,7 +506,18 @@ def check_template(pattern: dict) -> dict:
             asks = entry.get("asks") or {}
             if not isinstance(asks.get("action"), str) or not isinstance(asks.get("params"), dict):
                 raise PipelineError("A result of this saved report does not say what to ask.", "usage")
+            _check_settings(asks["params"])
+            if not repeatable(asks["action"]):
+                raise PipelineError("This saved report asks something that this app cannot ask.", "usage")
             title = str(entry.get("title") or "Result")[:300]
-            entries.append({"title": title, "asks": {"action": asks["action"], "params": asks["params"]}})
+            one: dict[str, Any] = {
+                "title": title,
+                "asks": {"action": asks["action"], "params": asks["params"]},
+            }
+            one |= {"pictures": True} if entry.get("pictures") is True else {}
+            one |= {"chart": _chart(entry["chart"])} if isinstance(entry.get("chart"), dict) else {}
+            entries.append(one)
     style = pattern.get("style", "plain")
+    if style not in captions.STYLES:
+        raise PipelineError("The style of this saved report is not one that this app knows.", "usage")
     return {"title": str(pattern["title"])[:LONGEST_NAME], "style": style, "entries": entries}

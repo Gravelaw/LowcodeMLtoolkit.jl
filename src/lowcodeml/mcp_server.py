@@ -557,7 +557,7 @@ Prep = Annotated[
         'as "customers@3", or {"saved": "customers", "groups": 0} to change some. Left out: those kept with the table'
     ),
 ]
-SavedKind = Literal["fixes", "preparation", "search", "block"]
+SavedKind = Literal["fixes", "preparation", "search", "block", "report"]
 
 
 class InTime(BaseModel):
@@ -2365,19 +2365,19 @@ def _projects_and_data(app: Server) -> None:
         name: Annotated[str | None, Field(description="One in full, as name or name@version")] = None,
         table: Annotated[str | None, Field(description="Also say which columns this table lacks")] = None,
     ) -> dict:
-        """What the user keeps for all projects: fixes with new columns, preparations, values to try and blocks of
-        networks. Use fixes with use_saved_fixes, a preparation by its name as `prep`, values to try as `search`
-        {"saved": name}. A project keeps its own copy of what it uses."""
+        """What the user keeps for all projects: fixes with new columns, preparations, values to try, blocks of
+        networks and reports as patterns. Use fixes with use_saved_fixes, a preparation by its name as `prep`, values
+        to try as `search` {"saved": name}, and a report with report_from_saved. A project keeps its own copy of what it uses."""
         if name is None:
             return app.act(project, "saved", kind=kind, table=table)
         if kind is None:
-            raise PipelineError("Say which kind it is: fixes, preparation, search or block.", "usage")
+            raise PipelineError("Say which kind it is: fixes, preparation, search, block or report.", "usage")
         return app.act(project, "saved_one", kind=kind, name=name, table=table)
 
     @app.tool("Save for all projects")
     def save_for_all_projects(
         project: Project,
-        kind: Literal["fixes", "preparation", "search"],
+        kind: Literal["fixes", "preparation", "search", "report"],
         name: Annotated[str, Field(description="A name that is there already gets a new version")],
         table: Annotated[str | None, Field(description="For fixes and a preparation")] = None,
         which: Annotated[
@@ -2391,15 +2391,24 @@ def _projects_and_data(app: Server) -> None:
             bool, Field(description="true once the user has seen the values that go along and agrees")
         ] = False,
     ) -> dict:
-        """Keep fixes, the preparation of a table or the values a run tried, to use in other projects. No rows are
-        kept, but fixes can hold values that were typed into them. Those are named first, and nothing is saved."""
-        if kind == "search":
+        """Keep fixes, the preparation of a table, the values a run tried, or the open report as a pattern, to use in
+        other projects. No rows and no results are kept, but fixes and questions can hold values that were typed into
+        them. Those are named first, and nothing is saved."""
+        if kind == "report":
+            given = {}
+        elif kind == "search":
             given = reuse.search_of_run(app.store(project), run or "")
         elif table is None:
             raise PipelineError("Say from which table.", "usage")
         else:
             given = {"table": table} | ({"which": which} if which and kind == "fixes" else {})
         seen = app.act(project, "look_to_save", kind=kind, **given)
+        written = seen.pop("written", [])
+        if back := sum(not one["goes"] for one in written):
+            seen["texts_left_out"] = (
+                f"{plural(back, 'text')} with a number or a label of a table, titles counted. The user can tick them "
+                "on the Report page, under Patterns for all projects."
+            )
         if seen["values"] and not values_seen:
             return {
                 "saved": False,
@@ -3478,6 +3487,25 @@ def _questions(app: Server) -> None:
         items = report.entries(store)
         ref = dict(zip((e["id"] for e in items), report.refs(items), strict=True))[done["id"]]
         return {"written": ref, "text": done["text"], "marked": "Text by an assistant."}
+
+    @app.tool("Make a report from a saved pattern")
+    async def report_from_saved(
+        ctx: Context,
+        project: Project,
+        name: Annotated[
+            str, Field(description="One of saved_things of kind report, as name or name@version")
+        ],
+        tables: Annotated[
+            dict[str, str] | None,
+            Field(description='Which table here takes the place of which: {"people": "customers"}'),
+        ] = None,
+    ) -> dict:
+        """Make a new report with the headings and texts of a pattern, and ask its questions of the tables here. The new
+        report is then the open one, and the others stay. See its results with read_report."""
+        made = await app.job(ctx, project, "report_from_saved", name=name, tables=tables)
+        if "asked" not in made:
+            return made
+        return {k: made[k] for k in ("title", "asked", "kept", "left_out", "from")}
 
     @app.tool("Work results of the report out again")
     async def update_report(

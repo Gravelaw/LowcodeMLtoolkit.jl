@@ -524,7 +524,7 @@ class Project:
 
     def saved(self, kind: str | None = None, table: str | None = None) -> list[dict]:
         """What you keep for all projects on this computer: "fixes" (with new columns), "preparation", "search" (values
-        to try) and "block". With a table, `missing` names the columns it lacks."""
+        to try), "block" and "report" (a pattern). With a table, `missing` names the columns it lacks."""
         from .reuse import listed
 
         return listed(kind, self.store, table)
@@ -535,8 +535,9 @@ class Project:
         - `save_for_all("fixes", "bills", table="orders", which=[1, 3])`: all fixes, or those with these numbers
         - `save_for_all("preparation", "customers", table="orders")`: the one of the table, or `prep=...`
         - `save_for_all("search", "wide", model="lightgbm", search={...}, params={...})`
+        - `save_for_all("report", "monthly")`: headings, texts and questions of the open report, without its numbers
 
-        Use them with `use_fixes`, `prep` or `train(prep="customers@3", search="wide")`."""
+        Use them with `use_fixes`, `prep`, `train(prep="customers@3", search="wide")` or `report().from_saved(name)`."""
         from .reuse import save
 
         return save(self.store, kind, name, note, **what)
