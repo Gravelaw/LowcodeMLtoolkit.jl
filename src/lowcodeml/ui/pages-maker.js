@@ -38,7 +38,7 @@ export function makerForm({ app, name, columns, holder }) {
   const order = select([["size", "The largest first"], ["name", "By name"]], "size"), groups = input("", { type: "number", min: 1, max: 30, placeholder: "30" }), [where, whereBox] = whereField(app);
   const own = { kind: "", summary: false, saved: null, notes: [] }; // what somebody chose; the rest is left to the rules
   const plain = (c) => !["id", "ignore", "weight"].includes(roles[c]) && (roles[c] || !/^U?SUBJID$|(^|_)id$/i.test(c));
-  const lands = select([["", "The one added last"]], ""), namesIn = select([["", "What fits"]], ""), classes = select([["places", "As many places in each colour"], ["width", "Each colour equally wide"]], "places");
+  const lands = select([["", "The one added last"]], ""), namesIn = select([["", "What fits"]], ""), classes = select([["places", "As many places in each"], ["width", "Each equally wide"]], "places");
   /** The files with borders of this project, with the one that is wanted chosen. */
   const listBorders = async (wanted = lands.value) => {
     const there = await app.act("borders", {}).catch(() => []), gone = wanted && !there.some((b) => b.name === wanted);
@@ -86,7 +86,7 @@ export function makerForm({ app, name, columns, holder }) {
     redraw();
   }, "text", { title: "What is across changes places with the other column" });
   const fields = {
-    borders: h("div", { class: "form" }, field("Borders", lands), h("div", { class: "row" }, button("Add borders", addLand), dropLand)), names_in: field("Names to match", namesIn, "The column of the borders that fits most of your names or codes is chosen."), classes: field("Colours", classes),
+    borders: h("div", { class: "form" }, field("Borders", lands), h("div", { class: "row" }, button("Add borders", addLand), dropLand)), names_in: field("Names to match", namesIn, "The column of the borders that fits most of your names or codes is chosen."), classes: field("Steps", classes),
     across: field("Across", across), period: field("By", period), up: field("Up", up), also: field("Size", also), summary: field("Summary", how), colour: field("Colour", colour), panels: field("A chart for each", panels), axes: field("Axes", axes), kind: field("Kind of chart", kind),
     smoothing: field("Smoothing", smoothing), bars: field("Number of bars", bars), height: field("Height", height), parts: field("Show", areaParts), middle: field("Answer in the middle", middle), week: field("A week begins on", week), shows: field("Lines show", shows), order: field("Order", order), groups: field("Most groups", groups), method: field("Look for", method),
   };
