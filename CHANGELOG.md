@@ -16,13 +16,17 @@ A project made with one version opens in every later one. It may not open in an 
 - "Fix…" for repeated rows works beside a column with row numbers. Before, it removed nothing there.
 - Columns may have names such as "count", "rows" or "sum" in many more places. Before, about twenty parts of the app failed with them, and a target of words named "count" could not be used to set test rows aside.
 - Months whose numbers start again at 1 no longer hide rows of each other, and a table with few different values can be updated while its old rows are all there.
+- Tables from PostgreSQL, TimescaleDB and ClickHouse can be copied into a project, all rows or only what is new or changed. Passwords stay in the password store of the system.
+- A pipeline runs everything again that leads to a finished table: it copies the sources, makes the tables behind it and checks your rules. All tables are replaced at once, or none, and you can go back to an earlier version. It can run on a schedule and write the answers of a model to a file.
+- Test rows are also found by the column that names each row, so a corrected value no longer hides them. If some are gone after a run, nothing learns from the table until you say what to do.
+- When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".
 - Without a mouse: a list or table is one stop of the Tab key, however many columns it has. The arrow keys move inside it, and letters go to a name. After "Save" and "Set aside", Enter goes on to the next step.
 - The pattern of a report can be saved for other projects. Titles and texts that hold a number or a label stay in the project unless you tick them.
 - Tables of a report show the unit in the heading.
-- When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".
 - Drawn networks: a recommended start for your table, a list view, a range as the answer, more ways of learning, a search over any setting, a look inside (idle units, what Attention looks at), and export as PyTorch or ONNX.
 - A run that you train from an advice keeps the reason.
 - A count over a time or a size, such as visits in some days, can be predicted for one of it, with every kind of model.
+- If you close a column to assistants or take rows back while one is at work, its messages follow at once.
 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
 

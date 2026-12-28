@@ -31,6 +31,7 @@ from . import (
     codes,
     collected,
     combine,
+    connections,
     corrections,
     dashboards,
     data,
@@ -56,6 +57,7 @@ from . import (
     own_code,
     parts,
     patterns,
+    pipelines,
     places,
     prepared,
     queries,
@@ -63,11 +65,13 @@ from . import (
     refresh,
     registry,
     related,
+    remote,
     renames,
     renewal,
     reshape,
     reuse,
     samples,
+    schedule,
     scores,
     several,
     side_by_side,
@@ -89,6 +93,7 @@ from . import (
     watched,
     weak,
 )
+from . import locked as test_rows
 from . import rules as table_rules
 from .portable import PipelineError, sha256_file
 from .profile import profile
@@ -207,6 +212,7 @@ def set_task(store: Store, task: str) -> dict:
             if task == "analysis":
                 for entry in manifest["tables"].values():
                     entry.pop("locked", None)
+                    entry.pop("unsure", None)
 
     store.update(change)
     if before != task:
@@ -489,6 +495,11 @@ def _a_table(store: Store, source: str) -> str:
 
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
+    "copy_table": remote.copy_table,
+    "update_copy": remote.update,
+    "save_pipeline": pipelines.save,
+    "refresh_pipeline": pipelines.refresh,
+    "pipeline_proposal": pipelines.proposal,
     "import_together": import_together,
     "refresh": refresh.refresh,
     "look": look_at_file,
@@ -550,6 +561,35 @@ BACKGROUND: dict[str, Callable] = {
     "report_from_saved": several.from_saved,
 }
 IMMEDIATE: dict[str, Callable] = {
+    "connections": remote.about,
+    "read_address": lambda store, address: connections.parse_address(address),
+    "test_connection": lambda store, connection, password=None: remote.page_test(connection, password),
+    "save_connection": lambda store, connection, password=None, before=None: remote.page_save(
+        connection, password, before
+    ),
+    "give_password": lambda store, connection, password: connections.give_password(connection, password),
+    "remove_connection": lambda store, connection: remote.forget(connection),
+    "remote_tables": lambda store, connection: remote.list_tables(connection),
+    "remote_columns": lambda store, connection, table: remote.list_columns(connection, table),
+    "remote_estimate": lambda store, connection, table, columns=None, where=None, since=None: remote.estimate(
+        connection, table, columns, where, since
+    ),
+    "remote_preview": lambda store, connection, table, columns=None, where=None, since=None: remote.preview(
+        connection, table, columns, where, since
+    ),
+    "pipelines": pipelines.overview,
+    "pipeline_history": lambda store, name, limit=50: {"runs": pipelines.history(store, name, limit)},
+    "pipeline_rows": pipelines.broken_rows,
+    "pipeline_choices": pipelines.choices,
+    "pipeline_schedule": lambda store, name, at="09:00", system=None: schedule.plan(store, name, at, system),
+    "pipeline_standing": lambda store, name: (
+        (found := schedule.standing(store, name)) | {"says": schedule.in_words(found)}
+    ),
+    "pipeline_back": pipelines.back,
+    "accept_rows": test_rows.accept,
+    "remove_pipeline": pipelines.remove,
+    "allow_connection": connections.consent,
+    "stop_remote": lambda store, connection: remote.stop(connection),
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
@@ -768,6 +808,8 @@ _NEW_ROWS = {
     "import",
     "import_together",
     "refresh",
+    "copy_table",
+    "update_copy",
     "save_query",
     "save_combine",
     "save_alone",

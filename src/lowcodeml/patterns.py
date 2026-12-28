@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import networks, originals, own_code, portable_network, sql, store_files
+from . import locked, networks, originals, own_code, portable_network, sql, store_files
 from . import portable as core
 from . import rules as table_rules
 from .folds import usable_cores
@@ -325,6 +325,7 @@ def _find(
             params["network"] = f"{drawn['name']}@{drawn['version']}"
     prep, mark = reuse.split_prep(prep)
     prep = dict(core.AUTO_PREP) if prep == "auto" else prep
+    locked.may_learn(store, table)
     source = _source(store, table)
     tables.wait_for_yes(store, table)
     lf, scope = tables.scoped_scan(store, table)

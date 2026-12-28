@@ -53,6 +53,8 @@ RIGHT = [
     ("list_projects", {}),
     ("describe_project", P),
     ("list_files", {"folder": "shared"}),
+    ("list_databases", {}),
+    ("list_pipelines", P),
     ("look_at_file", {**P, "folder": "shared", "file": "staff.csv"}),
     ("import_together", {**P, "folder": "shared", "path": "halves", "table": "halves"}),
     ("refresh_table", {**P, "table": "halves"}),
@@ -280,6 +282,11 @@ WRONG = [
     ("get_network", {**P, "name": "none"}),
     ("look_at_new_file", {**T, "folder": "shared", "file": "stff.csv"}),
     ("do_again", {**T, "folder": "shared", "file": "stff.csv"}),
+    ("list_database_tables", {"connection": "shp"}),
+    ("describe_database_table", {"connection": "shp", "table": "public.staff"}),
+    ("copy_database_table", {**T, "connection": "shp", "source": "public.staff"}),
+    ("make_pipeline", T),
+    ("refresh_pipeline", {**P, "name": "nightly"}),
     ("train_again", {**P, "model": "chrn", "table": "staff"}),
     ("compare_versions", {**P, "first": "chrn@1"}),
     ("wait_for_job", {**P, "job": "abc"}),
@@ -2112,3 +2119,52 @@ async def test_the_practice_project_needs_no_answer(tmp_path):
     look = [("summarize", {**P, "table": "orders", "by": ["product"], "value": "amount", "how": "mean"})]
     [(_, error, text)] = await ask(server(tmp_path), look, answered=False)
     assert not error, text
+
+
+async def test_databases_and_pipelines_tell_nothing_about_one_person(tmp_path, monkeypatch):
+    """Conditions and rules that a person typed, texts that stand for blanks, small counts and errors."""
+    from standin import StandIn
+
+    from lowcodeml import connections, pipelines, remote
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(tmp_path / "own"))
+    (tmp_path / "shared").mkdir()
+    shop = StandIn()
+    connections.save(shop.connection(), "pw")
+    p = lc.create(tmp_path / "work" / "demo")
+    where = [{"column": "amount", "op": "!=", "value": 93456.25}]
+    asked = {"connection": "shop", "source": "shop.orders", "columns": ["id", "amount", "state", "email"]}
+    try:
+        shop.changed = lambda df: df.with_columns(
+            state=pl.when(pl.col("id") < 2).then(pl.lit("N/A")).otherwise("state")
+        )
+        [(_, error, text)] = await ask(
+            server(tmp_path), [("copy_database_table", {**P, **asked, "table": "first"})]
+        )
+        assert not error and json.loads(text)["ask_the_user"], "nobody has said yet who the rows are about"
+        remote.copy_table(p.store, "shop", "shop.orders", "orders", columns=asked["columns"], where=where)
+        p.rules("orders", [{"column": "amount", "max": 87654.5, "level": "stop"}])
+        counted.as_it_looks(p.store)
+        pipelines.save(p.store, "nightly", "orders", least=0)
+        shop.changed = lambda df: df.filter(pl.col("id") != 7)
+        calls = [
+            ("list_pipelines", P),
+            ("refresh_pipeline", {**P, "name": "nightly"}),
+            ("list_pipelines", P),
+            ("copy_database_table", {**P, **asked, "table": "second", "like": "orders"}),
+        ]
+        found = await ask(server(tmp_path), calls)
+        assert not [x for _, error, x in found if error]
+        texts = " ".join(x for _, _, x in found)
+        assert not re.search(r"93456|87654|p7@|2 texts say", texts)
+        steps = json.loads(found[0][2])["pipelines"][0]["steps"]
+        assert "some of the rows" in steps[0] and any("one of its rules" in s for s in steps)
+        assert json.loads(found[1][2])["result"] == "done"
+        shop.changed = lambda df: df.with_columns(pl.col("amount") + 98765.5)
+        found = await ask(server(tmp_path), [calls[1], calls[0]])
+        assert found[0][1] and "nothing was replaced" in found[1][2]
+        assert not re.search(r"93456|87654|98765", found[0][2] + found[1][2])
+    finally:
+        remote.close_all()
+        connections.remove("shop")
+        shop.close()

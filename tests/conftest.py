@@ -69,6 +69,15 @@ def user_folder(tmp_path_factory, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def files_are_complete(monkeypatch):
+    """Tests write whole files, so nobody has to watch for seconds whether they still grow."""
+    from lowcodeml import refresh
+
+    monkeypatch.setattr(refresh, "QUIET", 0.01)
+    monkeypatch.setattr(refresh, "SETTLE", 0.01)
+
+
 @pytest.fixture
 def torch():
     """PyTorch, which only training a drawn network needs. CI sets LOWCODEML_NEED_TORCH, so there nothing is skipped."""

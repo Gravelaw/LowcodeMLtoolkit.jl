@@ -41,6 +41,7 @@ from .project import (
     check_name,
     digest,
     fill_folder,
+    no_room,
     now,
     read_json,
     read_kept,
@@ -292,12 +293,14 @@ def add_table(
     ask: bool = False,
     place: dict | None = None,
     keep_test_rows: bool = False,
+    as_text: bool = False,
 ) -> dict:
     """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project.
 
     `defaults` are types and roles to start with when the name is new and `like` is not used. `types` are chosen for
     this table and win over all others; values that do not fit them are refused like those of `like`. With `ask`, names that
     look like the first row of data are a question. `place` is where the file can be found again, see `places.py`.
+    `as_text` says that a column of texts was meant as one, as in a database, so no number or date is looked for in it.
     """
     from . import counted
 
@@ -356,6 +359,7 @@ def add_table(
                 prefer_comma=comma,
                 view=view if fits else None,
                 signs=meta["signs"],
+                as_text=as_text,
                 doubts=doubts,
             )
             doubts += (of_parts := meta.pop("doubts", []))
@@ -394,7 +398,11 @@ def add_table(
                 with contextlib.suppress(OSError):
                     store_files.take(store, view, kept)
                     write_json(kept.with_suffix(".json"), [])
-        except pl.exceptions.PolarsError as error:
+        except (pl.exceptions.PolarsError, OSError) as error:
+            if full := no_room(store.path, error):
+                raise full from error
+            if isinstance(error, OSError):
+                raise
             message = f"The file could not be read: {_first_line(error)}."
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"], meta["first_rows"]
@@ -601,7 +609,7 @@ def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progr
         return None
     progress("Looking for locked test rows")
     known = locked.sure((before or {}).get("locked")) | ({own} if own else set())
-    return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits, before=known)
+    return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits, before=known, table=name)
 
 
 def _lost(store: Store, name: str, snapshot: str, held: dict | None) -> list[dict]:
@@ -990,6 +998,8 @@ def _name_table(
         entry["titles"] = {**entry.get("titles", {}), **{now[c]: t for c, t in titles.items()}}
     if held:
         entry["locked"] = held
+    if unsure := locked.carried(manifest, name, meta["source"]):
+        entry["unsure"] = unsure
     if place:
         entry["place"] = place
     manifest["tables"][name] = entry
@@ -2329,6 +2339,7 @@ def infer_types(
     prefer_comma: bool | list[str] = False,
     view: Path | None = None,
     signs: dict | None = None,
+    as_text: bool = False,
     doubts: list[dict] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Pick the narrowest type that fits every value in the file, not just the first rows.
@@ -2336,7 +2347,7 @@ def infer_types(
     `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways; a list names the columns. When all types of a large file are
     clear at once, the typed rows are also written to `view`, because they have been read anyway. `signs` is filled
     with the currency and percent signs of each column that may hold amounts, and `doubts` with the columns that can be
-    read in two ways: their `types`, the likely one first, and the `note` that says so.
+    read in two ways: their `types`, the likely one first, and the `note` that says so. With `as_text`, texts stay texts.
     """
     schema = lf.collect_schema()
     doubts = [] if doubts is None else doubts
@@ -2367,6 +2378,9 @@ def infer_types(
     notes += _typed_losses(lf, schema, types)
     if not text_columns:
         return _in_order(types, schema), notes
+    if as_text:
+        found, said = _texts(lf, rows, text_columns)
+        return _in_order(types | found, schema), notes + said
 
     sample = lf.select(text_columns).head(SAMPLE).collect().lazy()
     candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime"]
@@ -2500,6 +2514,38 @@ def infer_types(
                 "calculate with them, write 1234.50 and -3 in the file."
             )
     return _in_order(types, schema), notes
+
+
+def _texts(lf: pl.LazyFrame, rows: int, columns: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Columns that are texts by their type: labels or free text, and what a person should know of them."""
+    ask, looks = [], ("integer", "number", "date", "datetime")
+    for i, column in enumerate(columns):
+        value = core.clean_text(column)
+        ask += [
+            value.approx_n_unique().alias(f"{i}|unique"),
+            value.count().alias(f"{i}|any"),
+            (pl.col(column).str.strip_chars().ne("") & value.is_null()).sum().alias(f"{i}|words"),
+            value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
+            *(core.cast_expr(column, k, pl.String()).count().alias(f"{i}|{k}") for k in looks),
+        ]
+    seen = lf.select(ask).collect(engine="streaming").row(0, named=True)
+    types, notes = {}, []
+    for i, column in enumerate(columns):
+        few = seen[f"{i}|unique"] <= max(50, min(0.05 * rows, 1000))
+        types[column] = "category" if few else "text"
+        present = seen[f"{i}|any"]
+        like = next((k for k in looks if present and seen[f"{i}|{k}"] == present), None)
+        if like and not seen[f"{i}|zeros"]:
+            what = {"integer": "whole numbers", "number": "numbers", "date": "dates"}.get(like, "times")
+            notes.append(
+                f"'{column}' is text there, so it stays text. To use it as {what}, choose the type {like}."
+            )
+        if words := seen[f"{i}|words"]:
+            said = "1 text says" if words == 1 else f"{words:,} texts say"
+            notes.append(
+                f"'{column}': {said} that there is no value, such as N/A, NULL or -. They count as blanks."
+            )
+    return types, notes
 
 
 def _yes_and_no(value: pl.Expr) -> pl.Expr:
@@ -4134,6 +4180,8 @@ def locks(manifest: dict) -> dict[str, str]:
 def lock_of(store: Store, table: str) -> str | None:
     """The split whose test rows this table may not show: its own, that of a table with the very same rows, or one
     whose rows were found here by their values. Of several, the first."""
+    if _every_row.get():
+        return None
     found = locks(store.manifest())
     if table in found:
         return found[table]
@@ -4165,11 +4213,25 @@ def made_again(name: str) -> Iterator[None]:
         _made_again.reset(before)
 
 
+_every_row: ContextVar[bool] = ContextVar("every_row", default=False)
+
+
+@contextlib.contextmanager
+def every_row() -> Iterator[None]:
+    """While a pipeline makes its tables again, all of them give all rows. Test rows were set aside in a copy that no
+    pipeline changes, and the new tables lock those that they hold, too, before anybody sees them."""
+    before = _every_row.set(True)
+    try:
+        yield
+    finally:
+        _every_row.reset(before)
+
+
 def held_rows(store: Store, table: str) -> dict | None:
     """What `locked.find` kept about test rows of other tables in this one. None for a table with test rows of its own,
     or with the very same rows as another: there the row numbers of the split count."""
     found = locks(store.manifest())
-    if table in found or any(rows_alike(store, table, other) for other in found):
+    if _every_row.get() or table in found or any(rows_alike(store, table, other) for other in found):
         return None
     held = store.table_entry(table).get("locked")
     if held and {*held["from"], *held.get("unclear", []), *held.get("ask", [])} == {_made_again.get()}:

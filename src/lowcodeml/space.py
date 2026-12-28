@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import data, editions, registry, training, watch
+from . import data, editions, pipelines, registry, training, watch
 from . import portable as core
 from .jobs import busy_elsewhere
 from .portable import PipelineError
@@ -108,7 +108,7 @@ def _free_space(store: Store, items: list[str], accept_losses: bool) -> dict:
 
 def _unused(store: Store) -> list[dict]:
     manifest = store.manifest()
-    live = {entry["snapshot"] for entry in manifest["tables"].values()}
+    live = {entry["snapshot"] for entry in manifest["tables"].values()} | pipelines.kept_rows(store, manifest)
     # Splits whose test rows were found in another table: the next version of the file is compared with them again.
     held = {
         f["split"] for e in manifest["tables"].values() for f in e.get("locked", {}).get("from", {}).values()
@@ -276,6 +276,16 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
         if path.stem not in stems
     ]
     return sorted(old, key=lambda p: (p.suffix != ".json", p.name))
+
+
+def tidy(project: Path) -> None:
+    """Delete what uploads and stopped programs left behind more than a day ago."""
+    for path in (project / ".tmp").glob("*"):
+        if time.time() - path.stat().st_mtime > ABANDONED:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
 
 
 def _abandoned(store: Store) -> list[Path]:
