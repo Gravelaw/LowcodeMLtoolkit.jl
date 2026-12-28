@@ -16,6 +16,21 @@ Your original file is never touched. To bring rows back, import the same file an
 
 To remove a table, press the bin beside its name in the menu. You see what uses it before you confirm.
 
+## Delete a project
+
+Open **Project settings and log**, then **Delete this project**. Or:
+
+```
+ithax-ml delete -p titanic
+```
+
+You first see its size, what goes and what still uses it, such as a live model or a daily update. The command asks you to type the project's name. **This can't be undone.** To keep a copy, copy the folder first.
+
+- **Goes**: tables, charts, runs, models, the report, the test rows set aside and the log. The exports folder goes too, unless you tick **Keep the exports folder** (`--keep-exports`).
+- **Stays**: your original files, what you saved for all projects, connections to databases, and every file you put into the project's folder yourself, such as `steps.py`.
+
+Cancel running work first. Stop a service or stream that uses one of its models: it may go on for a while, but can't be started again. An AI assistant has no tool to delete a project.
+
 ## DuckDB or Parquet
 
 New projects store their tables as DuckDB files, older ones as Parquet. Results are the same. Parquet is quicker to write for tables with millions of rows; DuckDB files open in any program with DuckDB 1.4 or newer.

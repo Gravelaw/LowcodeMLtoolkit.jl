@@ -28,7 +28,7 @@ ZENSICAL = "zensical==0.1.8"
 
 # What a command is for, in the order of the work. A command that is missing here stops the build.
 COMMANDS = {
-    "Projects": "ui create practice storage save-all space log runs saved again code",
+    "Projects": "ui create practice storage save-all space delete log runs saved again code",
     "Data": "add connect refresh pipeline accept-rows query combine reshape types roles names measures steps origin formula rules save clean blanks "
     "fills compare-tables profile check contract",
     "Explore": "overview about stands-out chart dashboard describe test clustermap groups unusual "
@@ -66,7 +66,7 @@ METHODS = {
     "Use a model": "predict register models model_card compare_versions promote rollback renew renewals export "
     "drift live_use collect_live_use add_outcomes outcomes_arrive lineage beside",
     "Report and keep": "report add_to_report summary save_result save_for_all saved use_fixes again assistants "
-    "disk_space free_space",
+    "disk_space free_space delete",
 }
 
 

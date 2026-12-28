@@ -1,6 +1,6 @@
 // The network builder: blocks at the left, the drawing in the middle, the settings of the chosen block at the right.
 // Also the part of the Model page that trains a network, and the picture of one in a run.
-import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when } from "./core.js";
+import { button, byProject, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when } from "./core.js";
 import { bars, chart } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
@@ -85,7 +85,7 @@ const sizesOf = (found) => Object.fromEntries((found?.layers ?? []).map((l) => [
 
 // ---- the page
 
-const drafts = new Map(); // by project and network, so nothing that was drawn is lost by looking at another page
+const drafts = byProject(new Map()); // by project and network, so nothing that was drawn is lost by looking at another page
 const draftKey = (app, name) => `${app.id}/${name}`;
 /** Whether a drawing has changes that are not saved. */
 export const unsavedNetwork = () => [...drafts.values()].some((d) => d.changed());

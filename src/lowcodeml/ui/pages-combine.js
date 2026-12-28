@@ -1,5 +1,5 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
-import { ApiError, button, checkbox, choice, empty, field, fold, form, goTo, h, input, jumps, notice, num, pct, plural, problem, s, section, select, split, steady, step, table, tell, tick, toast } from "./core.js";
+import { ApiError, button, byProject, checkbox, choice, empty, field, fold, form, goTo, h, input, jumps, notice, num, pct, plural, problem, s, section, select, split, steady, step, table, tell, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
 import { SUMMARIES } from "./builder.js";
 import { diagram } from "./diagram.js";
@@ -26,7 +26,7 @@ const tied = (l) => Boolean(l?.on && (l.on.length || byTime(l)));
 const span = (text) => (text.trim() === "" ? null : Number.isFinite(Number(text)) ? Number(text) : text.trim());
 const SAMPLE = { how: "first", rows: 100, seed: 0, column: null, values: [] }, FEWEST = 100, MOST = 10000, PAGE = 100;
 // What was chosen stays while the app is open, also when the page is drawn anew.
-const drafts = new Map();
+const drafts = byProject(new Map());
 /** Whether closing the tab would lose a combination that somebody began. */
 export const unsavedCombination = () => [...drafts.values()].some((one) => one.touched && (one.how === "rows" ? one.tables : one.links).length > 0);
 
