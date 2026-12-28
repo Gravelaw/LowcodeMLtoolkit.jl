@@ -13,7 +13,7 @@ from test_captions import faults
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import assistants, counted
+from lowcodeml import assistants, connections, counted
 
 
 def open_settings(page, workbench):
@@ -46,6 +46,16 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     assert line in assistants.how_to_connect(p.store.path.parent)
     for told in (assistants.how_to_connect(p.store.path.parent), assistants.in_words(p.assistants())):
         assert assistants.LIMITS in told and assistants.CONNECTED in told
+
+
+def test_the_page_says_what_can_be_read_in_a_database(page, workbench, tmp_path, monkeypatch):
+    p = lc.create(tmp_path / "projects" / "team")
+    open_settings(page, workbench)
+    expect(page.get_by_text(assistants.DATABASES)).to_be_hidden()
+    connections.save({"name": "shop", "kind": "clickhouse", "address": "db.test", "user": "reader"}, None)
+    page.reload()
+    expect(page.get_by_text(assistants.DATABASES)).to_be_visible()
+    assert assistants.DATABASES in assistants.in_words(p.assistants())
 
 
 def test_a_person_says_which_columns_name_people(page, workbench, tmp_path):

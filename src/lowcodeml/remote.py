@@ -22,13 +22,13 @@ from typing import Any, Literal
 
 import polars as pl
 
-from . import connections, new_rows, passwords
+from . import by_place, connections, new_rows, passwords
 from . import data as tables
 from . import store_files as files
 from .folds import kill_tree
 from .portable import PipelineError
 from .project import Progress, Store, silent, size_words
-from .sources import KINDS, OPS, UNITS, Rule, in_words, looks_personal, period
+from .sources import KINDS, OPS, UNITS, Rule, in_words, is_value, looks_personal, period
 
 IDLE = 300  # seconds without work after which the helper of a connection ends
 PREVIEW, ESTIMATE, COPY = 8, 60, 1800  # seconds
@@ -243,7 +243,26 @@ def list_columns(name: str, table: str) -> dict:
     for column in found["columns"]:
         column["personal"] = looks_personal(column["name"])
         column["usable"] = bool(column["target"])
+    # A name that is a value is told by its place, also in what is said about the copy.
+    by_place.note([c["name"] if is_value(c["name"]) else "" for c in found["columns"]])
     return {"connection": name, "table": place, **found}
+
+
+def by_name(name: str, table: str | dict, asked: list) -> list:
+    """What an assistant says about columns, with their names where it says "column 3": lists of columns, conditions, a
+    period. The place counts all columns of the table on the server."""
+    if "column " not in json.dumps(asked, default=str):
+        return asked
+    names = [c["name"] for c in list_columns(name, table)["columns"]]
+
+    def meant(one: Any) -> Any:
+        if isinstance(one, dict) and "column" in one:
+            return {**one, "column": by_place.meant([one["column"]], names)[0]}
+        if isinstance(one, list) and one and isinstance(one[0], dict):
+            return [meant(rule) for rule in one]
+        return by_place.meant(one, names)
+
+    return [meant(one) for one in asked]
 
 
 def split_name(name: str, table: str | dict) -> dict:
