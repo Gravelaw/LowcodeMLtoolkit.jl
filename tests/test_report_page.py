@@ -28,6 +28,7 @@ def team(tmp_path):
 
 def open_page(page, workbench, name="report"):
     page.goto(workbench)
+    page.wait_for_url(lambda now: "token=" not in now)  # in a tab with the app, the address loads the page again
     page.goto(f"{page.url.split('#')[0]}#/team/{name}")
     page.wait_for_load_state("networkidle")
 
