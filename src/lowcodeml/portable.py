@@ -1473,8 +1473,16 @@ STRATEGIES = {
 }
 
 
-def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
-    """Give each row a fold number, or TEST. Depends only on the data, the settings and the seed."""
+def assign_folds(
+    df: pl.DataFrame, split: dict, target: str, test: pl.Series | list[int] | None = None
+) -> np.ndarray:
+    """Give each row a fold number, or TEST. Depends only on the data, the settings and the seed. `test` are the numbers
+    of the test rows, when those of another table were kept."""
+    if test is not None:
+        held = df[ROW].is_in(pl.Series(test, dtype=df[ROW].dtype).implode()).to_numpy()
+        folds = np.full(df.height, TEST, dtype=np.int16)
+        folds[~held] = assign_folds(df.filter(pl.Series(~held)), {**split, "test_size": 0}, target)
+        return folds
     strategy, k, seed = split["strategy"], int(split["folds"]), int(split["seed"])
     share, n = float(split["test_size"]), df.height
     if strategy not in STRATEGIES:

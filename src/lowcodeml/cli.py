@@ -953,6 +953,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=ENDED_BY,
     )
     p.add_argument(
+        "--keep",
+        metavar="TABLE",
+        help="keep the test rows of another table with the same rows, such as an older version of the file",
+    )
+    p.add_argument(
         "--move-fills",
         action="store_true",
         help="undo blanks filled from all rows and let the preparation fill them from training rows",
@@ -2134,7 +2139,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             "gaps",
             "season",
         )
-        names += ("step", "delay", "level", "before_events", "after_events", "levels", "move_fills")
+        names += ("step", "delay", "level", "before_events", "after_events", "levels", "move_fills", "keep")
         options = {k: getattr(args, k) for k in names}
         if args.events:
             options["events"] = Path(args.events).read_text(encoding="utf-8-sig")
@@ -4026,6 +4031,8 @@ def show_split(split: dict) -> str:
         f"split {split['id'][:8]} of {split['table']}: {rows['test']:,} test rows, locked; {rows['dev']:,} rows to "
         f"learn from in {settings['folds']} folds ({settings['strategy']}, seed {settings['seed']})"
     ]
+    if settings.get("keep"):
+        lines.append(f"The test rows are those of {settings['keep']}.")
     if outcomes := split["outcome_rows"]:
         names = split["labels"] or split["classes"]
         rarest = min(
