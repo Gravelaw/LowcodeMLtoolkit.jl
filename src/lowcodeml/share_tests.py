@@ -73,7 +73,7 @@ def compare_shares(
         label = str(codes.codes_for(known.get(outcome), [str(label)])[0])
         label = {"true": "yes", "false": "no"}.get(label, label) if df[outcome].dtype == pl.Boolean else label
     wanted, others = _label(store, table, outcome, answers, label, where)
-    _enough_of_each(store, table, columns, where, answers.name, wanted, moment)
+    _enough_of_each(store, table, columns, where, answers.name, wanted, moment, chosen)
     said = codes.say(known, outcome, [wanted])[0]
     stored = stats._as_stored([wanted], df[outcome].dtype)[0]
     lost = 0
@@ -140,8 +140,9 @@ def _enough_of_each(
     outcome: str,
     wanted: str,
     moment: str | None,
+    moments: list[str] | None = None,
 ) -> None:
-    """An assistant gets no share that a few people make up, on either side."""
+    """An assistant gets no share that a few people make up, on either side. `moments` are the ones that are shown."""
     fewest = counted.least(store)
     if fewest is None:
         return
@@ -150,6 +151,8 @@ def _enough_of_each(
     who = [c for c in counted.people(store, table) if c in schema]
     yes = (stats._label(outcome, schema[outcome]) == wanted).alias("__yes")
     sizes = lf.group_by(yes, *([moment] if moment else [])).agg(n=counted.size(who)).collect()
+    if moments:
+        sizes = sizes.filter(stats.words(sizes[moment]).is_in(moments))
     if sizes["n"].min() < fewest:
         raise PipelineError(_FEW.format(fewest), "not_sent")
 

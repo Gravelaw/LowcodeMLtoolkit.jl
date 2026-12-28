@@ -12,7 +12,7 @@ import scipy.stats as sps
 from scipy.special import betaln
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, cli, decide
+from lowcodeml import PipelineError, cli, counted, decide
 
 
 def made(tmp_path, frame: pl.DataFrame, name: str = "rows"):
@@ -274,3 +274,26 @@ def test_on_the_command_line(tmp_path, capsys):
     assert "The chance that" in say("test", "groups", "visits", "spent", "version", "--chances")
     found = json.loads(say("test", "groups", "visits", "spent", "version", "--equal-within", "5", "--json"))
     assert found["limits"] == [-5, 5]
+
+
+# ---- groups without spread, and a few people with many rows
+
+
+def test_no_spread_is_no_proof_that_a_difference_is_small(tmp_path):
+    p = made(tmp_path, pl.DataFrame({"g": ["a"] * 5 + ["b"] * 5, "v": [1.0] * 10}))
+    with pytest.raises(PipelineError, match="no spread"):
+        p.compare_groups("rows", "v", "g", equal_within=1)
+
+
+def test_an_assistant_gets_no_share_that_three_people_with_many_rows_make_up(tmp_path, monkeypatch):
+    rows = [(i, "old" if i % 2 else "new", "no") for i in range(200)]
+    rows += [(1000 + i % 3, "new", "yes") for i in range(30)]
+    rows += [(2000 + i, "old", "yes") for i in range(30)] + [(3000, "third", "yes")]
+    p = made(tmp_path, pl.DataFrame(rows, schema=["person", "version", "bought"], orient="row"))
+    p.roles("rows", person="group")
+    ask = lambda: p.compare_ab("rows", "version", "bought", control="old", versions=["old", "new"])  # noqa: E731
+    assert ask()["estimate"] == pytest.approx(0)
+    monkeypatch.setattr(counted, "least", lambda store: 5)
+    with pytest.raises(PipelineError) as error:
+        ask()
+    assert error.value.code == "not_sent"

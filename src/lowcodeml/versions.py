@@ -10,7 +10,7 @@ import scipy
 from . import codes, counted, decide, explore, shares, stats
 from .portable import PipelineError
 from .project import Store
-from .share_tests import _label, _points
+from .share_tests import _enough_of_each, _label, _points
 from .testlog import logged, record
 from .verdicts import WEAK, sure
 
@@ -85,7 +85,7 @@ def compare_ab(
     # The plan is about both together, so an uneven sharing out does not make it look early.
     early = planned is not None and n["used"] < 2 * planned
     if share:
-        result = _shares(store, table, df, side, names, said, outcome, label, known, checks, chances)
+        result = _shares(store, table, df, side, names, said, outcome, label, known, checks, chances, where)
     else:
         result = _averages(df, side, names, said, outcome, chances)
     if early:
@@ -176,21 +176,15 @@ def _visitors(store: Store, table: str, version: str, outcome: str, names: list[
     return [int(rows[v]["known" if few else "rows"]) for v in names], few
 
 
-def _shares(store, table, df, side, names, said, outcome, label, known, checks, chances) -> dict:
+def _shares(store, table, df, side, names, said, outcome, label, known, checks, chances, where) -> dict:
     answers = stats.words(df[outcome])
-    wanted, others = _label(store, table, outcome, answers, label)
+    wanted, others = _label(store, table, outcome, answers, label, where)
     word = codes.say(known, outcome, [wanted])[0]
     if others > 1:
         checks.append(stats._check("answers", True, f"All other answers count together as not '{word}'."))
     yes = (answers == wanted).to_numpy()
     counts = [(int(yes[mine].sum()), int(mine.sum())) for mine in ((side == v).to_numpy() for v in names)]
-    fewest = counted.least(store)
-    if fewest and any(0 < x < fewest or 0 < k - x < fewest for x, k in counts):
-        raise PipelineError(
-            f"One of the answers comes from fewer than {fewest} people, so this share is not sent. A person can see it "
-            "on Explore.",
-            "not_sent",
-        )
+    _enough_of_each(store, table, [side.name, outcome], where, outcome, wanted, side.name, names)
     (x0, n0), (x1, n1) = counts
     result = {
         "kind": "share",

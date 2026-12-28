@@ -50,9 +50,12 @@ def small_enough(
         df = (
             sum(parts) ** 2 / sum(p**2 / (len(v) - 1) for p, v in zip(parts, (a, b), strict=True))
             if error
-            else 1
+            else 1  # refused below
         )
         call = "ttest_ind(a, b, equal_var=False"
+    if error == 0:
+        what = "Every pair has the same difference" if paired else "All values within the groups are the same"
+        raise PipelineError(f"{what}, so there is no spread to work with.")
     found = decide.close_enough(estimate, error, df, low, high, ALPHA)
     (start, end), p = found["interval"], found["p"]
     span = f"90% range {stats.show(start)} to {stats.show(end)}, {stats._p_text(p)}"
@@ -221,7 +224,13 @@ def _orders(found: dict) -> str:
 def order_checks(result: dict) -> list[dict]:
     """What few orders cannot show."""
     count, every = result["orders"]["count"], result["orders"]["every"]
-    if every and result["interval"] is None and "pairs" not in result:
+    if (
+        every
+        and count <= 40
+        and result["interval"] is None
+        and result["statistic"] is not None
+        and "pairs" not in result
+    ):
         text = f"There are only {count:,} orders, so the p-value cannot fall below 5% and there is no range."
         return [stats._check("few orders", False, text)]
     return []
