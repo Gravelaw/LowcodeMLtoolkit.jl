@@ -419,7 +419,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "describe_groups": lambda r: prune(r, "parts"),
     "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
     "compare_visits": lambda r: prune(r, "visit_covariance", "log_likelihood"),
-    "regression": lambda r: prune(r, "quantile_plot", "residuals"),
+    "regression": lambda r: prune(r, "quantile_plot", "residuals", "least_rows", "least_of"),
     "relate_numbers": lambda r: prune(r, "points"),
     "test_log": lambda r: prune(r, "*.asked", "*.versions", "*.fingerprint"),
     "test_again": lambda r: prune(r, *_TEST_CUT),
@@ -2858,6 +2858,26 @@ def _questions(app: Server) -> None:
             project, "compare_shares", table=table, outcome=outcome, **options, where=where, family=family
         )
 
+    @app.tool("Test a trend from step to step")
+    def compare_steps(
+        project: Project,
+        table: Table,
+        outcome: Annotated[str, Field(description="A number, or a column with answers such as yes and no")],
+        steps: Annotated[str, Field(description="Column with the steps: numbers such as doses, or words")],
+        label: Annotated[str | None, Field(description="The answer whose share is meant")] = None,
+        order: Annotated[
+            list[str] | None,
+            Field(description="Every step, the lowest first. For words; ask the user and never guess it"),
+        ] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Whether an outcome rises or falls with 3 to 20 steps in an order, such as doses or grades: shares by
+        Cochran-Armitage, numbers by Jonckheere-Terpstra. It is logged. For groups without an order use compare_groups or
+        relate_columns."""
+        options = {"steps": steps, "label": label, "order": order, "where": where, "family": family}
+        return app.act(project, "compare_steps", table=table, outcome=outcome, **options)
+
     @app.tool("Test two columns together")
     def relate_columns(
         project: Project,
@@ -2924,6 +2944,27 @@ def _questions(app: Server) -> None:
                 description="In averages the labels of other factors count the same, or as often as in the rows"
             ),
         ] = "equal",
+        model: Annotated[
+            Literal["poisson", "negative_binomial", "ordered", "huber"] | None,
+            Field(
+                description="Left out: linear, or logistic for yes/no. Counts: poisson first, negative_binomial if the spread "
+                "check says so. ordered: 3 to 10 steps. huber: rows far from the line count less"
+            ),
+        ] = None,
+        exposure: Annotated[
+            str | None,
+            Field(description="For counts: column with what each is out of, such as days or people"),
+        ] = None,
+        order: Annotated[
+            list[str] | None,
+            Field(description="For ordered: every step, the lowest first. Ask the user and never guess it"),
+        ] = None,
+        alike: Annotated[
+            bool,
+            Field(
+                description="With cluster: rows of a cluster resemble each other in the calculation too (GEE)"
+            ),
+        ] = False,
         where: Where = None,
         family: Family = "",
     ) -> dict:
@@ -2931,6 +2972,7 @@ def _questions(app: Server) -> None:
         logged. To predict new rows use train_model."""
         options = {"cluster": cluster, "references": references, "where": where, "family": family}
         options |= {"products": products, "averages": averages, "weights": weights}
+        options |= {"model": model, "exposure": exposure, "order": order, "alike": alike}
         return app.act(project, "regression", table=table, outcome=outcome, factors=factors, **options)
 
     @app.tool("Work out a time from dates")

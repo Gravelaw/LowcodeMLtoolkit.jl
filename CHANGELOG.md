@@ -13,6 +13,8 @@ A project made with one version opens in every later one. It may not open in an 
 - "How many rows do I need?" plans a test before you collect data, or says what your rows can show.
 - "Do groups differ?" can also say whether a difference is small enough to ignore, and how sure it is that one average is larger. Averages can be compared by shuffling the groups when there are few rows.
 - A regression can give the average of each group with the other factors held equal, and let the effect of one factor depend on another.
+- A regression also takes counts, steps in an order such as mild to severe, amounts with a few rows far from the rest, and rows in groups that resemble each other.
+- "Does it rise or fall from step to step?" on Explore looks for a trend over doses, grades or other steps in an order.
 - Omega squared, Cramér's V and Cohen's dz for pairs now come with a 95% range.
 
 **Do again:** tests of two labels with two values each and few rows. Until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you, so choose the exact test if you want it.

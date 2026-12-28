@@ -149,6 +149,7 @@ GROUPED = [
     ("add_to_dashboard", {**T, "name": "d", "settings": {"across": "ward", "up": "rare_flag"}}),
     ("read_dashboard", {**P, "name": "d"}),
 ]
+WARDS = ["East", "North", "South", "West", "Hill"]
 TESTED = [
     ("describe_groups", {**T, "columns": ["income", "rare_lab", "rare_flag"], "group": "left"}),
     ("describe_groups", {**T, "columns": ["income", "rare_flag"], "group": "ward", "figures": "both"}),
@@ -170,6 +171,12 @@ TESTED = [
     ("compare_ab", {**T, "version": "left", "outcome": "rare_lab", "control": "no"}),
     ("compare_ab", {**T, "version": "left", "outcome": "rare_flag", "control": "no"}),
     ("compare_ab", {**T, "version": "left", "outcome": "income", "control": "no", "chances": True}),
+    ("compare_steps", {**T, "outcome": "rare_lab", "steps": "ward", "order": WARDS}),
+    ("compare_steps", {**T, "outcome": "left", "steps": "ward", "order": WARDS}),
+    ("compare_steps", {**T, "outcome": "rare_flag", "steps": "ward", "order": WARDS}),
+    ("regression", {**T, "outcome": "ward", "factors": ["rare_lab"], "model": "ordered", "order": WARDS}),
+    ("regression", {**T, "outcome": "rare_lab", "factors": ["age", "ward"], "model": "huber"}),
+    ("regression", {**T, "outcome": "age", "factors": ["ward"], "model": "poisson"}),
     ("regression", {**T, "outcome": "rare_lab", "factors": ["age"]}),
     ("regression", {**T, "outcome": "income", "factors": ["rare_lab"]}),
     ("regression", {**T, "outcome": "income", "factors": ["age", "ward"]}),

@@ -139,36 +139,56 @@ function change(r) {
   return { title, text, periods, figures: [{ title, data, svg: bars(title, top), note: "Within one column, the parts add up to the whole change." }], plain: true };
 }
 
+/** What happens from step to step: the shares with their ranges, or the spread of the numbers. */
+function stepped(r, p) {
+  if (r.boxes) {
+    const title = `${p.outcome} by ${p.steps}`, columns = [{ key: "group", label: p.steps, head: true }, { key: "n", label: "rows", num: true }, { key: "mean", label: "average", num: true }, { key: "median", num: true }, { key: "sd", label: "spread (SD)", num: true }];
+    return { figures: [{ title, data: { columns, rows: r.groups }, svg: boxPlot(title, r.boxes, p.outcome, { by: p.steps }), note: "The steps from the lowest to the highest. The box holds the middle half of the rows, and the line in it is the middle value." }] };
+  }
+  const title = `Share of ${r.label} by ${p.steps}`, columns = [{ key: "group", label: p.steps, head: true }, { key: "n", label: "rows", num: true }, { key: "count", label: `said ${r.label}`, num: true }, ...[["share", "share"], ["low", "95% low"], ["high", "95% high"]].map(([key, label]) => ({ key, label, num: true, render: (g) => pct(g[key]) }))];
+  const drawn = r.groups.map((g) => ({ label: `${p.steps} = ${g.group}`, estimate: 100 * g.share, interval: [100 * g.low, 100 * g.high], tip: `${pct(g.share)} (${pct(g.low)} to ${pct(g.high)})\n${num(g.count)} of ${num(g.n)}` }));
+  return { figures: [{ title, data: { columns, rows: r.groups }, svg: intervals(title, drawn, { zero: null, label: "Share in %" }), note: "The steps from the lowest to the highest, each with its 95% range." }] };
+}
+
 /** The average outcome of each label with the other factors held equal, and which labels differ. */
 function averagesOf(r, p) {
-  const chance = r.positive != null, title = chance ? `Chance of "${r.positive}" by ${r.average_of}, others held equal` : `Average ${p.outcome} by ${r.average_of}, others held equal`;
+  const chance = r.positive != null, times = chance || r.terms.some((t) => t.rate_ratio != null), title = chance ? `Chance of "${r.positive}" by ${r.average_of}, others held equal` : `Average ${p.outcome} by ${r.average_of}, others held equal`;
   const say = (v) => (v == null ? "" : chance ? pct(v) : num(v)), name = (a) => (a.within ? `${a.group}, ${a.within}` : a.group), size = (v) => (v == null ? null : chance ? 100 * v : v);
   const rows = r.averages.map((a) => ({ label: name(a), estimate: a.estimate, low: a.interval?.[0], high: a.interval?.[1] })), shown = (key, label) => ({ key, label, num: true, render: (a) => (key === "estimate" && a.estimate == null ? "no such rows" : say(a[key])) });
   const pairs = r.pairs.map((t) => {
-    const value = chance ? t.odds_ratio : t.difference;
-    return { label: `${t.first} ${chance ? "/" : "−"} ${t.second}${t.within ? `, ${t.within}` : ""}`, value, estimate: chance ? Math.log(value) : value, interval: chance ? t.interval.map(Math.log) : t.interval, low: t.interval[0], high: t.interval[1], p: t.p, tip: `${ratioOr(chance, value)}\n${t.interval.map((v) => ratioOr(chance, v)).join(" to ")}\nadjusted p ${pText(t.p)}` };
+    const value = times ? t.odds_ratio ?? t.rate_ratio : t.difference;
+    return { label: `${t.first} ${times ? "/" : "−"} ${t.second}${t.within ? `, ${t.within}` : ""}`, value, estimate: times ? Math.log(value) : value, interval: times ? t.interval.map(Math.log) : t.interval, low: t.interval[0], high: t.interval[1], p: t.p, tip: `${ratioOr(times, value)}\n${t.interval.map((v) => ratioOr(times, v)).join(" to ")}\nadjusted p ${pText(t.p)}` };
   });
-  const which = `Which labels of ${r.average_of} differ`, told = (key, label) => ({ key, label, num: true, render: (t) => ratioOr(chance, t[key]) });
+  const which = `Which labels of ${r.average_of} differ`, told = (key, label) => ({ key, label, num: true, render: (t) => ratioOr(times, t[key]) });
   return [
     { title, data: { columns: [{ key: "label", label: r.average_of, head: true }, shown("estimate", chance ? "chance" : "average"), shown("low", "95% low"), shown("high", "95% high")], rows }, svg: intervals(title, rows.filter((a) => a.estimate != null).map((a) => ({ label: a.label, estimate: size(a.estimate), interval: [size(a.low), size(a.high)], tip: `${say(a.estimate)}\n${say(a.low)} to ${say(a.high)}` })), { zero: null, label: chance ? "Chance in %" : `Average ${p.outcome}` }), note: r.weights === "data" ? "The other labels count as often as they are in the rows." : "Each label of the other factors counts the same, and numbers stand at their average." },
-    pairs.length > 0 && { title: which, data: { columns: [{ key: "label", label: "pair", head: true }, told("value", chance ? "odds ratio" : "difference"), told("low", "low"), told("high", "high"), { key: "p", label: "p (adjusted)", num: true, render: (t) => pText(t.p) }], rows: pairs }, svg: intervals(which, pairs, { label: `${chance ? "Logarithm of the odds ratio" : `Difference in ${p.outcome}`}. A range across the dashed line may be chance.` }), note: "The ranges allow for the number of pairs." },
+    pairs.length > 0 && { title: which, data: { columns: [{ key: "label", label: "pair", head: true }, told("value", chance ? "odds ratio" : times ? "ratio" : "difference"), told("low", "low"), told("high", "high"), { key: "p", label: "p (adjusted)", num: true, render: (t) => pText(t.p) }], rows: pairs }, svg: intervals(which, pairs, { label: `${times ? `Logarithm of the ${chance ? "odds ratio" : "ratio"}` : `Difference in ${p.outcome}`}. A range across the dashed line may be chance.` }), note: "The ranges allow for the number of pairs." },
   ].filter(Boolean);
 }
 const ratioOr = (chance, v) => (chance ? ratio(v) : num(v));
 
+/** Counts are read as a ratio of averages, chances and steps as a ratio of odds. */
+const RATIOS = { rate: ["ratio", "How many times as many: the ratio of two averages"], odds: ["odds ratio", "Odds ratio"] };
+
 function factors(r, p) {
-  const terms = r.terms.filter((t) => t.term !== "(intercept)");
-  const data = { columns: [{ key: "term" }, { key: "estimate", label: r.positive != null ? "estimate (log-odds)" : "estimate", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }, ...(r.positive != null ? [{ key: "odds_ratio", label: "odds ratio (95% range)" }] : [])], rows: r.terms.map((t) => ({ ...t, low: t.interval[0], high: t.interval[1], odds_ratio: r.positive == null || t.term === "(intercept)" ? "" : `${ratio(t.odds_ratio)} (${t.odds_interval.map(ratio).join(" to ")})` })) };
+  const terms = r.terms.filter((t) => t.term !== "(intercept)"), kind = ["odds", "rate"].find((k) => r.terms.some((t) => t[`${k}_ratio`] != null)), beside = r.terms.some((t) => t.usual);
+  const data = { columns: [{ key: "term" }, { key: "estimate", label: kind ? `estimate (log${kind === "odds" ? "-odds" : ""})` : beside ? "estimate, far rows count less" : "estimate", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }, ...(kind ? [{ key: "ratio", label: `${RATIOS[kind][0]} (95% range)` }] : []), ...(beside ? [{ key: "plain", label: "usual regression (95% range)" }] : [])], rows: r.terms.map((t) => ({ ...t, low: t.interval[0], high: t.interval[1], ratio: !kind || t.term === "(intercept)" ? "" : `${ratio(t[`${kind}_ratio`])} (${t[`${kind}_interval`].map(ratio).join(" to ")})`, plain: t.usual ? `${num(t.usual.estimate)} (${range(t.usual.interval)})` : "" })) };
   const adjusted = r.averages && averagesOf(r, p);
   const effects = r.marginal_effects?.map((m) => ({ label: m.term, value: m.average_change_in_probability }));
   const figures = [
     ...(adjusted ?? []),
     { title: `Factors that go with ${p.outcome}`, tableFirst: true, data, svg: intervals("Factors", terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${num(t.estimate)}\n${range(t.interval)}\np ${pText(t.p)}` })), { label: r.estimand }) },
+    beside && { title: "With and without the pull of far rows", svg: intervals("Both regressions", terms.flatMap((t) => [{ label: `${t.term}, far rows count less`, estimate: t.estimate / size(t), interval: t.interval.map((v) => v / size(t)), tip: `${num(t.estimate)}\n${range(t.interval)}` }, { label: `${t.term}, usual`, estimate: t.usual.estimate / size(t), interval: t.usual.interval.map((v) => v / size(t)), tip: `${num(t.usual.estimate)}\n${range(t.usual.interval)}` }]), { label: "Each factor measured by the largest end of its two ranges" }), data: { columns: [data.columns[0], data.columns[1], data.columns.at(-1)], rows: data.rows }, note: "Where the two lines of a factor lie apart, a few far rows make the difference." },
+    r.least_rows?.length > 0 && { title: "Rows that count least", here: true, tableFirst: true, svg: bars("Weight of each row", r.least_rows.map((t, i) => ({ label: t.id ?? `Row ${i + 1}`, value: t.weight })), { format: pct }), data: { columns: [...(r.least_rows[0].id != null ? [{ key: "id", label: "ID", head: true }] : []), { key: "value", label: p.outcome, num: true }, { key: "expected", num: true }, { key: "weight", label: "counts as", num: true, render: (t) => pct(t.weight) }], rows: r.least_rows }, note: `${num(r.least_of)} rows count less than a whole row. These ${num(r.least_rows.length)} count least: look whether a value is wrong. They are not sent to assistants and stay out of reports.` },
+    r.by_step && r.one_effect_p < 0.05 && { title: "Odds ratio at each step", tableFirst: true, svg: intervals("Odds ratio at each step", r.by_step.flatMap((s) => s.odds_ratios.map((v, i) => ({ label: `${r.by_step_terms[i]}: ${s.step}`, estimate: Math.log(v), interval: null, tip: ratio(v) }))), { label: "Logarithm of the odds ratio" }), data: { columns: [{ key: "step", head: true }, ...r.by_step_terms.map((t, i) => ({ key: `f${i}`, label: t, num: true, render: (s) => ratio(s[`f${i}`]) }))], rows: r.by_step.map((s) => ({ step: s.step, ...Object.fromEntries(s.odds_ratios.map((v, i) => [`f${i}`, v])) })) }, note: "One effect for all steps would show about the same number in each column." },
     effects && { title: `Average change in the chance of "${r.positive}"`, svg: bars("Average change in chance", effects, { format: (v) => `${(100 * v).toFixed(1)} pts` }), data: { columns: [{ key: "label", label: "factor" }, { key: "value", label: "change", num: true }], rows: effects }, note: "Percentage points, for one more unit or compared with the reference label." },
     r.residuals && { title: "Is a straight line a fair description?", svg: scatterPlot("Errors against predictions", r.residuals.predicted.map((x, i) => ({ x, y: r.residuals.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.residuals.predicted.map((predicted, i) => ({ predicted, residual: r.residuals.residual[i] })) }, note: "A curve or a funnel here means the line misses something." },
   ].filter(Boolean);
   return { figures };
 }
+
+/** Factors have different units, so each is measured by its own widest end when they share a picture. */
+const size = (t) => Math.max(...t.interval.map(Math.abs), ...t.usual.interval.map(Math.abs)) || 1;
 
 /** The moment at which the curves are read. */
 export const momentOf = (r) => r.smooth?.at ?? r.curves.find((c) => c.at)?.at.time;
@@ -218,7 +238,7 @@ export function queryChart(rows, label, name) {
   return { title, svg: inTime ? line(title, ordered, { x: label, y: name }) : bars(title, points), data: { columns: [{ key: "label", label }, { key: "value", label: name, num: true }], rows: points } };
 }
 
-const DRAW = { compare_groups: groups, compare_visits: visits, relate_categories: labels, relate_numbers: together, compare_shares: sharesOf, compare_ab: versions, explain_change: change, regression: factors, survival_curves: curves, survival_table: paper, survival_factors: hazards };
+const DRAW = { compare_groups: groups, compare_visits: visits, relate_categories: labels, relate_numbers: together, compare_shares: sharesOf, compare_ab: versions, compare_steps: stepped, explain_change: change, regression: factors, survival_curves: curves, survival_table: paper, survival_factors: hazards };
 /** What is shown for an answer: `figures`, each with its numbers, and the table of the whole answer (`data`). `asked` are the inputs of the question. */
 export function drawAnswer(action, r, asked = {}) {
   const drawn = DRAW[action]?.(r, asked) ?? { figures: [] };

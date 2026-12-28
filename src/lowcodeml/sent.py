@@ -134,10 +134,12 @@ SENT: dict[str, dict[str, str]] = {
     "compare_visits": {GROUPS: f"{TEST} visits.** averages.** lines.**", SETTING: "number main_visit"},
     "compare_shares": {GROUPS: f"{TEST} groups.** pairs.**", SETTING: "number expected"},
     "compare_ab": {GROUPS: f"{TEST} groups.** visitors.** chance", SETTING: "number planned"},
+    "compare_steps": {GROUPS: f"{TEST} groups.**", SETTING: "number"},
     "plan_rows": {SETTING: "**"},
     "relate_columns": {GATE: "table.**", ALL: f"{TEST} name", SETTING: "number"},
     "regression": {
-        ALL: f"{TEST} averages.** pairs.** terms.** adjusted_r_squared r_squared references.**",
+        ALL: f"{TEST} averages.** pairs.** terms.** adjusted_r_squared r_squared references.** spread extra_spread alike "
+        "clusters one_effect_p by_step.**",
         SETTING: "number",
     },
     "time_from_dates": {ALL: "**"},

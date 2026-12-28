@@ -190,6 +190,10 @@ def tried_on(column: str) -> list[tuple[str, dict]]:
         ("compare_ab", {**T, "version": "left", "outcome": c, "control": "no", "planned": 5000}),
         ("compare_shares", {**T, "outcome": c}),
         ("compare_shares", {**P, "table": "visits", "outcome": c, "person": "badge", "moment": "visit"}),
+        ("compare_steps", {**T, "outcome": c, "steps": "ward", "order": ["East", "North", "South", "West"]}),
+        ("compare_steps", {**T, "outcome": "hours", "steps": c}),
+        ("regression", {**T, "outcome": c, "factors": ["hours"], "model": "huber"}),
+        ("regression", {**T, "outcome": c, "factors": ["ward"], "model": "poisson"}),
         ("regression", {**T, "outcome": c, "factors": ["hours"]}),
         ("regression", {**T, "outcome": other, "factors": [c]}),
         (

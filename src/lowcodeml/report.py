@@ -724,6 +724,7 @@ REPORTED = {
     "compare_visits": "compare_visits",
     "compare_shares": "compare_shares",
     "compare_ab": "compare_ab",
+    "compare_steps": "compare_steps",
     "relate_columns": "relate_columns",
     "regression": "regression",
     "survival_curves": "survival_curves",
@@ -860,6 +861,8 @@ def title_of(tool: str, asked: dict, found: dict) -> str:
         return f"{asked['value']} by {asked['group']}{held}{of}"
     if tool == "compare_ab":
         return f"{asked['outcome']} by {asked['version']}{of}"
+    if tool == "compare_steps":
+        return f"{asked['outcome']} from step to step of {asked['steps']}{of}"
     if tool == "compare_shares":
         return f"Share of {asked['outcome']}" + (f" by {asked['moment']}" if asked.get("moment") else "") + of
     if tool == "relate_columns":

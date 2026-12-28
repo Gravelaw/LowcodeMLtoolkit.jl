@@ -381,6 +381,7 @@ _OWN_ANSWER = {
         "compare_visits",
         "compare_shares",
         "compare_ab",
+        "compare_steps",
         "relate_columns",
         "regression",
     ),
@@ -427,9 +428,9 @@ _FIGURES_OF = {
     "compare_groups": ("value", "baseline"),
     "explain_change": ("value",),
     "value_spread": ("column",),
-    **dict.fromkeys(("compare_visits", "compare_shares", "compare_ab"), ("outcome",)),
+    **dict.fromkeys(("compare_visits", "compare_shares", "compare_ab", "compare_steps"), ("outcome",)),
     **dict.fromkeys(("survival_curves", "survival_table", "survival_factors"), ("time",)),
-    "regression": ("outcome",),
+    "regression": ("outcome", "exposure"),
 }
 # Answers with one entry for each column or input, and the key that names it.
 _REPORTS = ("add_to_report", "read_report", "update_report", "save_report", "test_again")
@@ -2822,6 +2823,7 @@ OF_VALUES = {
     *("about_column", "stands_out", "compare_tables"),
     "compare_shares",
     "compare_ab",
+    "compare_steps",
     *("overview", "compare_visits", "check_rules", "similar_spellings", "survival_table", "time_from_dates"),
     *("preview_table_step", "find_groups", "find_unusual", "split_data", "forecast", "check_drift"),
 }

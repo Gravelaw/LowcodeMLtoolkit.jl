@@ -747,6 +747,14 @@ class Project:
 
         return compare_shares(self.store, table, outcome, **options)
 
+    def compare_steps(self, table: str, outcome: str, steps: str, **options: Any) -> dict:
+        """Does the outcome rise or fall with the steps of a column, such as doses? A number is compared by ranks
+        (Jonckheere-Terpstra), and an answer such as yes by its share (Cochran-Armitage). Options: label, order (the steps,
+        the lowest first, needed for words), where, family."""
+        from .trends import compare_steps
+
+        return compare_steps(self.store, table, outcome, steps, **options)
+
     def relate(self, table: str, first: str, second: str, **options: Any) -> dict:
         """Test two columns together: a correlation for numbers, a chi-squared test for labels. Options: method and
         factors (held equal) for numbers, exact for labels, where, family."""
@@ -766,6 +774,10 @@ class Project:
         return test(self.store, table, first, second, **options)
 
     def regression(self, table: str, outcome: str, factors: list[str], **options: Any) -> dict:
+        """What goes with an outcome, the other factors held equal? Options: cluster, references, products, averages,
+        weights, where, family, and model: "poisson" or "negative_binomial" for counts (exposure: what a count is out of),
+        "ordered" for 3 to 10 steps (order: the lowest first), "huber" to let far rows count less. alike=True lets the
+        rows of a cluster resemble each other in the calculation (GEE)."""
         from .stats import regression
 
         return regression(self.store, table, outcome, factors, **options)

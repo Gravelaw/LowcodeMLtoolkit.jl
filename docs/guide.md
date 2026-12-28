@@ -649,7 +649,11 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | How long until something happens? | `p.survival_curves("patients", "days", "died", group="arm")` | Kaplan-Meier curves, log-rank test, hazard ratio for two groups |
 | The same as a table for a paper | `p.survival_table("patients", "days", "died", "arm")` | one row per group, with hazard ratios from Cox models |
 | What makes it happen sooner, others held equal? | `p.survival_factors("patients", "days", "died", ["age", "arm"])` | Cox regression with Efron's ties. Add `within="hospital"` to compare only inside each hospital |
-| Rows come in clusters? | add `cluster="ward"`, or several columns, to `regression` | cluster-robust errors |
+| Rows come in clusters? | add `cluster="ward"`, or several columns, to `regression` | cluster-robust errors. With `alike=True` the rows of a cluster also resemble each other in the calculation (GEE, exchangeable) |
+| The outcome is a count, such as falls or orders? | `p.regression("stays", "falls", ["arm"], model="poisson", exposure="days")` | Poisson with HC3 errors, or `model="negative_binomial"` for a wide spread |
+| The outcome is a step, such as mild to severe? | `p.regression("stays", "severity", ["arm"], model="ordered", order=["mild", "moderate", "severe"])` | proportional odds, with Brant's test whether one effect fits all steps |
+| A few rows lie far from the rest? | add `model="huber"` to `regression` | Huber's regression beside the usual one |
+| Does it rise or fall from step to step, such as with the dose? | `p.compare_steps("stays", "healed", "dose")` | Cochran-Armitage for a share, Jonckheere-Terpstra for a number |
 
 **Shares.** On Explore, "Is a share different?" asks what to compare with: nothing, a share you expected, other people, or the same people at another time. For the same people the table needs one row for each person and moment. Whoever missed a moment is left out and counted.
 
@@ -696,6 +700,22 @@ On the command line: `ithax-ml test ab visits version bought --control old --pla
 - A combination without any row gets no number, and the answer says so.
 
 On the command line: `ithax-ml test groups plants weight group --control ctrl`, `ithax-ml test groups trial pressure arm --baseline pressure_before` and `ithax-ml test regression passengers Fare Sex Pclass --product Sex,Pclass --averages Sex`.
+
+**What the outcome is.** The regression on Explore asks what the outcome is. Leave "An amount, or yes or no" unless one of these fits:
+
+- **A count**, such as falls, orders or visits. The answer says how many times as many each factor goes with. If the rows were watched for different times, or stand for different numbers of people, name that column under "Counted out of". Every value there must be above 0.
+- **A count with a wide spread.** When the counts vary far more than their average, a check says so and proposes this kind. The ranges of the plain kind allow for a wide spread, too, so both are fair.
+- **Steps in an order**, 3 to 10 of them. An odds ratio above 1 goes with a higher step. It takes one effect for all steps. If that does not fit, a check says so, and a table shows the effect at each step.
+- **An amount, and far rows count less.** Both regressions stand side by side. A list shows the 10 rows that count least, so that you can look for wrong values. It stays on this page: assistants and reports do not get it.
+
+If rows belong to groups, such as pupils in classes, choose the column under "Rows that are alike". With "resemble each other in the calculation, too" there must be 20 groups or more, and below 50 the ranges are corrected for few groups.
+
+**From step to step.** "Does it rise or fall from step to step?" uses the order of the steps, so it finds a steady trend with fewer rows than a comparison of all groups. Numbers have their own order. For words the app asks for it, because from A to Z is no order of mild, moderate and severe.
+
+- For a share the steps are as far apart as their numbers: from 20 to 40 is twice as far as from 0 to 10. Words count as equally far apart.
+- A check says when the steps differ in another way than a steady rise or fall.
+
+On the command line: `ithax-ml test regression stays falls arm --model poisson --exposure days`, `ithax-ml test regression stays severity arm --model ordered --order mild,moderate,severe` and `ithax-ml test steps stays healed dose`.
 
 **The first table of a study.** On Explore, "How do the groups compare at a glance?" puts one row per column beside one figure per group: median and quartiles, mean and SD, or both, and for labels the number and share of the rows.
 
@@ -1886,7 +1906,7 @@ This matters, because "Results only", the questions below and the list of what a
 | --- | --- |
 | Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `storage`, `change_storage`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
 | Data | `list_files`, `look_at_file`, `import_file`* (asks), `import_together`* (asks), `refresh_table`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `suggest_names`, `save_unmatched`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
-| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `compare_shares`*, `compare_ab`*, `plan_rows`, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
+| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `compare_shares`*, `compare_ab`*, `compare_steps`*, `plan_rows`, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
 | Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
 | Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `model_card`, `check_model`, `compare_versions`* (asks), `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `train_again`*, `origin_of_predictions`, `draft_contract` |
 | Report | `add_to_report`*, `read_report`, `write_report`*, `update_report`*, `save_report`* (asks) |

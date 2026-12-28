@@ -83,6 +83,7 @@ from . import (
     target,
     testlog,
     training,
+    trends,
     tryrow,
     versions,
     versus,
@@ -630,6 +631,7 @@ IMMEDIATE: dict[str, Callable] = {
     "compare_visits": visits.compare_visits,
     "compare_shares": share_tests.compare_shares,
     "compare_ab": versions.compare_ab,
+    "compare_steps": trends.compare_steps,
     "plan_rows": plans.plan_rows,
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
@@ -726,6 +728,7 @@ _FIRST_USE = threading.Lock()
 _STATISTICS = {
     "compare_shares",
     "compare_ab",
+    "compare_steps",
     "compare_visits",
     "describe_groups",
     "compare_groups",

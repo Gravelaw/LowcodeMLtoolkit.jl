@@ -38,6 +38,7 @@ _COUNTS = {
         "compare_groups": ("n",),
         "compare_shares": ("n", "count"),
         "compare_ab": ("n", "count"),
+        "compare_steps": ("n", "count"),
         "survival_curves": ("rows",),
         "survival_table": ("rows",),
     },
@@ -790,6 +791,7 @@ _COUNTED = {
     *("survival_curves", "survival_table", "describe_groups", "compare_visits", "explain_change"),
     "compare_shares",
     "compare_ab",
+    "compare_steps",
 }
 _OF_RUNS = {"compare_runs", "compare", "importance", "summary"}
 
@@ -802,6 +804,8 @@ def _cells(action: str, params: dict, schema: pl.Schema) -> list[str]:
         return [params["arm"], params["visit"]]
     if action == "compare_ab":
         return [params["version"], *([] if schema[params["outcome"]].is_numeric() else [params["outcome"]])]
+    if action == "compare_steps":
+        return [params["steps"], *([] if schema[params["outcome"]].is_numeric() else [params["outcome"]])]
     if action == "compare_shares":
         return [params["outcome"], *([params["moment"]] if params.get("moment") else [])]
     return list(params["segments"]) if action == "explain_change" else []

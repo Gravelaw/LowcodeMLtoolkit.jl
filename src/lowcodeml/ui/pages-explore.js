@@ -31,6 +31,7 @@ const QUESTIONS = {
   relate: ["Do two things go together?", relateForm, "Tests whether two columns are linked."],
   standout: ["What stands out for this number?", standoutForm, "Its largest groups, how it changed against an earlier time, and the group that moved it."],
   change: ["Why did a number change?", changeForm, "Which parts moved a total or an average between two periods."],
+  steps: ["Does it rise or fall from step to step?", stepsForm, "For steps in an order, such as doses or grades: whether a number or a share goes up or down with them."],
   regression: ["What goes with an outcome, all else equal?", regressionForm, "What each factor does while the others stay the same."],
   howlong: ["How long until it happens?", (context) => curvesForm(context, answer), "Survival curves, for rows that were watched until something happened, or not yet."],
   paper: ["How long, as a table for a paper?", (context) => paperForm(context, answer), "One row per group: events, time watched, half by, shares by some moments, and hazard ratios."],
@@ -53,7 +54,7 @@ export async function explorePage(app) {
     holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     const asked = QUESTIONS[q][1](context);
     // These answer on a button, so a change beside an answer makes it an older one.
-    if (["glance", "groups", "versions", "plan", "visits", "share", "relate", "change", "regression", "howlong", "paper", "sooner"].includes(q)) {
+    if (["glance", "groups", "versions", "plan", "visits", "share", "relate", "change", "steps", "regression", "howlong", "paper", "sooner"].includes(q)) {
       const choices = () => JSON.stringify([...asked.querySelectorAll("input:not([type=search]), select, textarea")].map((n) => (n.type === "checkbox" ? n.checked : n.value)));
       const shown = { answer: null, choices: "" };
       let sent = "";
@@ -466,6 +467,45 @@ function changeForm({ app, name, columns, was = {}, holder, log }) {
   }, field("Explain", how), field("Of", value), months, own, segments), { ready });
 }
 
+/** The steps of a column, the lowest first. Numbers have their own order, so it is only asked for words. */
+function stepOrder(app, name, column, wanted, start) {
+  const box = h("div", { class: "form" });
+  let picked = null;
+  const fill = async () => {
+    const of = column.value, [known, { values }] = await Promise.all([app.act("kinds", { table: name }), app.act("column_values", { table: name, column: of })]).catch(() => [{}, { values: [] }]);
+    if (of !== column.value) return; // another column was chosen in the meantime
+    const asked = wanted() && known[column.value] === "text", labels = values.map((v) => String(v.value));
+    box.hidden = !asked;
+    picked = asked && labels.length <= 20 ? chain("Lowest step", labels, listed(start).map(String), { none: "Choose a step", then: "The next step", hint: "Name every step, from the lowest to the highest. From A to Z is no order." }) : null;
+    box.replaceChildren(...(picked ? [picked.node] : asked ? [h("small", null, `${column.value} has too many different values to be steps.`)] : []));
+  };
+  column.addEventListener("change", () => { start = null; return fill(); });
+  return { box, fill, get chosen() { return picked?.chosen.length ? picked.chosen : null; } };
+}
+
+function stepsForm({ app, name, columns, was = {}, ...rest }) {
+  const outcome = select([...new Set([...columns.values, ...columns.labels])], columns.values[0] ?? columns.labels[0]), steps = select(columns.all, columns.all.find((c) => /dose|grade|stage|level|step|severity|class/i.test(c)) ?? columns.labels.find((c) => c !== outcome.value)), label = select([], "");
+  const [family, familyBox] = belongs(app, was), [where, whereBox] = whereField(was.where ? { query: was } : app);
+  put(outcome, was.outcome);
+  put(steps, was.steps);
+  const labelField = field("Share of", label, "The answer whose share is meant."), order = stepOrder(app, name, steps, () => true, was.order);
+  const fill = async () => {
+    const of = outcome.value, [known, { values }] = await Promise.all([app.act("kinds", { table: name }), app.act("column_values", { table: name, column: of })]).catch(() => [{}, { values: [] }]);
+    if (of !== outcome.value) return;
+    const words = ["text", "yes/no"].includes(known[outcome.value]), yes = values.find((v) => /^(yes|true|1|y|ja|oui|s[ií])$/i.test(v.value)) ?? values[0];
+    labelField.hidden = !words;
+    label.replaceChildren(...(words ? values.slice(0, 100).map((v) => h("option", { value: v.value, selected: v === yes }, { true: "yes", false: "no" }[v.value] ?? v.value)) : []));
+  };
+  outcome.addEventListener("change", fill);
+  const ready = Promise.all([fill().then(() => was.label && put(label, was.label)), order.fill()]);
+  return Object.assign(form("Answer", async () => {
+    const asked = { table: name, outcome: outcome.value, steps: steps.value, label: labelField.hidden ? null : label.value || null, order: order.chosen, where: where(), family: family() }, r = await app.act("compare_steps", asked);
+    return answer({ app, name, ...rest }, r, drawAnswer("compare_steps", r, asked));
+  }, field("Outcome", outcome, "A number, or answers such as yes and no."), labelField, field("Steps", steps), order.box, fold("Options", familyBox, whereBox)), { ready });
+}
+
+const MODELS = [["", "An amount, or yes or no"], ["huber", "An amount, and far rows count less"], ["poisson", "A count"], ["negative_binomial", "A count with a wide spread"], ["ordered", "Steps in an order"]];
+
 function regressionForm({ app, name, columns, was = {}, ...rest }) {
   const outcome = select([...new Set([...columns.labels, ...columns.values])], columns.labels[0] ?? columns.values[0]);
   put(outcome, was.outcome);
@@ -500,14 +540,27 @@ function regressionForm({ app, name, columns, was = {}, ...rest }) {
       return tick(two.join(" and "), box);
     }));
   };
+  const model = select(MODELS, was.model ?? ""), exposure = select([["", "Every row counts the same time or people"], ...columns.values], was.exposure ?? ""), alike = checkbox(!!was.alike);
+  put(exposure, was.exposure);
+  const exposureField = field("Counted out of", exposure, "Such as the days or the people behind each count. It must be above 0."), alikeLine = tick("Rows that are alike resemble each other in the calculation, too (GEE, from 20 groups on)", alike), order = stepOrder(app, name, outcome, () => model.value === "ordered", was.order), counts = () => ["poisson", "negative_binomial"].includes(model.value);
+  /** Which other fields a kind of outcome needs. */
+  const fit = () => {
+    exposureField.hidden = !counts();
+    cluster.node.hidden = ["negative_binomial", "huber"].includes(model.value);
+    alikeLine.hidden = cluster.node.hidden || !cluster.chosen.length || model.value === "ordered";
+    if (model.value === "ordered") averagesField.hidden = weightsField.hidden = true;
+    else averagesField.hidden = averages.options.length === 1;
+  };
+  model.addEventListener("change", () => { fit(); order.fill(); });
+  for (const box of [cluster.node, factors]) box.addEventListener("change", fit);
   const products = () => [...crossed].map((k) => JSON.parse(k)).filter((two) => two.every((f) => factors.chosen.includes(f)));
   averages.addEventListener("change", offerMore);
   for (const box of [factors, outcome]) for (const act of [offer, offerMore]) box.addEventListener("change", act);
-  const ready = Promise.all([offer(), offerMore()]);
+  const ready = Promise.all([offer(), offerMore(), order.fill()]).then(fit);
   return Object.assign(form("Estimate", async () => {
-    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.chosen.length ? cluster.chosen : null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), products: products().length ? products() : null, averages: averages.value || null, weights: averages.value ? weights.value : "equal", where: where(), family: family() });
+    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: !cluster.node.hidden && cluster.chosen.length ? cluster.chosen : null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), products: products().length ? products() : null, averages: averagesField.hidden ? null : averages.value || null, weights: averages.value ? weights.value : "equal", model: model.value || null, exposure: counts() && exposure.value ? exposure.value : null, order: model.value === "ordered" ? order.chosen : null, alike: !alikeLine.hidden && alike.checked, where: where(), family: family() });
     answer({ app, name, ...rest }, r, drawAnswer("regression", r, { outcome: outcome.value }));
-  }, field("Outcome", outcome), factors, bases, averagesField, weightsField, fold("Options", crossings, cluster.node, familyBox, whereBox)), { ready });
+  }, field("Outcome", outcome), field("What the outcome is", model), exposureField, order.box, factors, bases, averagesField, weightsField, fold("Options", crossings, cluster.node, alikeLine, familyBox, whereBox)), { ready });
 }
 
 /** The shared layout of every test: the answer first, then what to check, the charts, and the method folded away. */
@@ -515,7 +568,7 @@ function answer({ app, name, holder, log }, r, drawn, ...more) {
   const failed = r.checks.filter((c) => !c.ok);
   const { figures } = drawn, method = howItWas(r), { notes, method: whole, ...finding } = findingOf(r, drawn), shared = { from: r, table: name, scope: r.scope.note, method: whole, notes, code: r.code };
   const keep = () => app.keep({ ...shared, ...finding });
-  for (const f of figures) f.keep = (extra) => app.keep({ ...shared, title: f.title, text: r.question, ...extra });
+  for (const f of figures) if (!f.here) f.keep = (extra) => app.keep({ ...shared, title: f.title, text: r.question, ...extra });
   aged(holder);
   holder.replaceChildren(
     section(r.question, button("Add to report", keep), h("p", { class: "lead" }, r.sentence), r.verdict && h("p", null, h("b", null, r.verdict)), compared(r),

@@ -1414,6 +1414,10 @@ def regression(
     products: list[list[str]] | None = None,
     averages: str | None = None,
     weights: str = "equal",
+    model: str | None = None,
+    exposure: str | None = None,
+    order: list[str] | None = None,
+    alike: bool = False,
     where: str | None = None,
     family: str = "",
 ) -> dict:
@@ -1426,8 +1430,15 @@ def regression(
     `products`, pairs of factors, let the effect of one depend on the other. `averages` names a factor with labels:
     the answer then has the average outcome of each label with the others held equal, and every pair of them (Tukey).
     With `weights="equal"` each label of the other factors counts the same, with "data" as often as it is in the rows.
+
+    `model` asks for another kind: "poisson" or "negative_binomial" for counts, with `exposure` for the time or the
+    number of people behind each count, "ordered" for 3 to 10 steps (`order` names them, the lowest first), or "huber",
+    in which rows far from the line count less. `alike` lets the rows of a cluster resemble each other in the
+    calculation itself (GEE), and not only in its errors.
     """
     import statsmodels.api as sm
+
+    from . import kinds
 
     if not factors or outcome in factors:
         raise PipelineError("Choose at least one factor, different from the outcome.")
@@ -1437,9 +1448,13 @@ def regression(
     if averages and averages not in factors:
         raise PipelineError(f"'{averages}' is not one of the factors, so it has no averages here.")
     cluster = core.as_names(cluster)
-    names = [outcome, *factors, *cluster]
+    kinds.allowed(model, exposure, order, alike, cluster, averages, [outcome, *factors])
+    names = [outcome, *factors, *cluster, *([exposure] if exposure else [])]
     known = codes.codes_of(store, table)
-    df, n, checks, scope = _rows(store, table, names, where, independent=not cluster)
+    ids = kinds.id_column(store, table) if model == "huber" else None
+    df, n, checks, scope = _rows(
+        store, table, names, where, independent=not cluster, carry=[ids] if ids else []
+    )
     checks += _code_checks(df, factors)
     if not cluster:
         checks += _repeated_check(store, table, [outcome, *factors], where)
@@ -1447,13 +1462,13 @@ def regression(
     if stored[outcome] == pl.Boolean:
         df = df.with_columns(words(df[outcome]))
     values = sorted(df[outcome].cast(pl.String).unique().to_list())
-    yes_no = len(values) == 2
+    yes_no = len(values) == 2 and model is None
     if yes_no and values[0] == _said_yes(store, table, outcome):
         values.reverse()
     y = (
         (df[outcome].cast(pl.String) == values[1]).cast(pl.Float64).to_numpy()
         if yes_no
-        else _numeric(df, outcome)
+        else kinds.outcome_of(store, table, df, outcome, model, order, known, where)
     )
     terms, x, compared = factor_matrix(df, factors, references, known)
     terms, x = ["(intercept)", *terms], np.column_stack([np.ones(df.height), x])
@@ -1479,24 +1494,25 @@ def regression(
         _every_group_has_both(
             df, factors, y, codes.say(known, outcome, values), compared, known, counted.least(store) is None
         )
-    covariance = (
-        {
-            "cov_type": "cluster",
-            "cov_kwds": {"groups": np.unique(core.alike(df, cluster).to_numpy(), return_inverse=True)[1]},
-        }
-        if cluster
-        else {}
-    )
-    if cluster:
-        count = core.alike(df, cluster).n_unique()
+    sides = np.unique(core.alike(df, cluster).to_numpy(), return_inverse=True)[1] if cluster else None
+    covariance = {"cov_type": "cluster", "cov_kwds": {"groups": sides}} if cluster else {}
+    if cluster and not alike:
+        count = int(sides.max()) + 1
         checks.append(
             _check("clusters", count >= 30, f"{count} clusters; below about 30 the intervals are too narrow.")
         )
-    if yes_no:
+    other = None
+    if model or alike:
+        other = kinds.fitted(store, table, df, y, x, terms, sides, outcome, factors, model, exposure, alike, yes_no, compared, known)  # fmt: skip
+        fit, extra = other.fit, other.extra
+        terms = other.terms
+        checks += other.checks
+    elif yes_no:
         fit, extra = _logistic(sm, y, x, terms, covariance, values, checks)
     else:
         fit = sm.OLS(y, x).fit(**(covariance or {"cov_type": "HC3"}), use_t=True)
         extra = _linear_extras(fit, x, terms, checks)
+        checks += kinds.looks_like_counts(y, np.asarray(fit.fittedvalues), outcome)
     bounds, table_rows = fit.conf_int(), []
     for i, term in enumerate(terms):
         row = {
@@ -1506,19 +1522,31 @@ def regression(
             "interval": bounds[i].tolist(),
             "p": _finite(fit.pvalues[i]),
         }
-        if yes_no:
-            row |= {"odds_ratio": float(np.exp(fit.params[i])), "odds_interval": np.exp(bounds[i]).tolist()}
+        if ratio := "odds" if yes_no else other and other.ratio:
+            with np.errstate(over="ignore"):
+                row |= {
+                    f"{ratio}_ratio": float(np.exp(fit.params[i])),
+                    f"{ratio}_interval": np.exp(bounds[i]).tolist(),
+                }
+        if other and other.beside:
+            row["usual"] = other.beside[i]
         table_rows.append(row)
     if averages:
-        middles, pairs, more = _adjusted_averages(design, averages, fit, yes_no, weights, known)
+        middles, pairs, more = _adjusted_averages(
+            design, averages, fit, "odds" if yes_no else other and other.ratio, weights, known
+        )
         checks += more
     answer = _as_stored(values[1:], stored[outcome])[0] if yes_no else None
     spread = "clustered" if cluster else "maximum likelihood" if yes_no else "robust (HC3)"
     result = {
         "question": f"How does each factor go with {outcome}, holding the others equal?",
-        "method": f"{'Logistic' if yes_no else 'Linear'} regression, {spread} standard errors",
+        "method": other.method
+        if other
+        else f"{'Logistic' if yes_no else 'Linear'} regression, {spread} standard errors",
         "estimand": f"Change in the log-odds of '{codes.say(known, outcome, values)[1]}'"
         if yes_no
+        else other.estimand
+        if other
         else f"Change in the mean of {outcome} per unit of each factor",
         "estimate": None,
         "interval": None,
@@ -1529,6 +1557,7 @@ def regression(
         "scope": scope,
         "checks": checks,
         "sentence": ("" if not averages else _average_words(middles, averages, outcome, yes_no and values[1]))
+        + (other.sentence if other else "")
         + "Each row shows one factor with the others held equal."
         + (
             f" Compared with: {', '.join(f'{f} = {v}' for f, v in codes.say_labels(known, compared).items())}."
@@ -1549,6 +1578,10 @@ def regression(
             products,
             averages,
             weights,
+            model=model,
+            exposure=exposure,
+            steps=other.steps if other else None,
+            alike=alike,
         ),
         **(
             {"averages": middles, "pairs": pairs, "average_of": averages, "weights": weights}
@@ -1569,6 +1602,10 @@ def regression(
             "averages": averages,
             "weights": weights if averages and weights != "equal" else None,
             "cluster": ", ".join(cluster),
+            "model": model,
+            "exposure": exposure,
+            "order": order,
+            "alike": alike or None,
             "where": where,
         },
         family,
@@ -1652,10 +1689,12 @@ def _enough_together(store: Store, table: str, both: list[str], where: str | Non
     return rows == kept
 
 
-def _adjusted_averages(design, factor: str, fit, yes_no: bool, weights: str, known: dict[str, dict]) -> tuple:
-    """The averages of a factor's labels, and their pairs. In a product with another factor that has labels, once for
+def _adjusted_averages(
+    design, factor: str, fit, ratio: str | None, weights: str, known: dict[str, dict]
+) -> tuple:
+    """The averages of a factor's labels, and their pairs. `ratio` is odds for a chance and rate for counts. In a product with another factor that has labels, once for
     each of those, because one average over them would hide what the product is for."""
-    from . import adjusted
+    from . import adjusted, families
 
     partner = next(
         (
@@ -1665,7 +1704,8 @@ def _adjusted_averages(design, factor: str, fit, yes_no: bool, weights: str, kno
         ),
         None,
     )
-    df = math.inf if yes_no else float(fit.df_resid)
+    back = {"odds": scipy.special.expit, "rate": np.exp, None: float}[ratio]
+    df = math.inf if ratio == "odds" and not isinstance(fit, families.Fit) else float(fit.df_resid)
     middles, pairs, checks = [], [], []
     for level in design.levels(partner) if partner else [None]:
         within = {partner: level} if partner else {}
@@ -1675,14 +1715,14 @@ def _adjusted_averages(design, factor: str, fit, yes_no: bool, weights: str, kno
         place = f"{partner} = {codes.say(known, partner, [level])[0]}" if partner else None
         for one in some:
             one["group"] = codes.say(known, factor, [one["group"]])[0]
-            if yes_no and one["estimate"] is not None:  # from log-odds to chances
-                one["estimate"] = float(scipy.special.expit(one["estimate"]))
-                one["interval"] = [float(scipy.special.expit(v)) for v in one["interval"]]
+            if ratio and one["estimate"] is not None:  # from log-odds to chances, or to counts
+                one["estimate"] = float(back(one["estimate"]))
+                one["interval"] = [float(back(v)) for v in one["interval"]]
             middles.append(one | {"within": place})
         for one in both:
             one |= {k: codes.say(known, factor, [one[k]])[0] for k in ("first", "second")}
-            if yes_no:
-                one["odds_ratio"] = math.exp(one.pop("difference"))
+            if ratio:
+                one[f"{ratio}_ratio"] = math.exp(one.pop("difference"))
                 one["interval"] = [math.exp(v) for v in one["interval"]]
             pairs.append(one | {"within": place})
     others = [f for f, labels in design.mains.items() if labels is not None and f not in (factor, partner)]
@@ -1865,6 +1905,11 @@ def _regression_code(
     products: Sequence[list[str]] = (),
     averages: str | None = None,
     weights: str = "equal",
+    *,
+    model: str | None = None,
+    exposure: str | None = None,
+    steps: list[str] | None = None,
+    alike: bool = False,
 ) -> str:
     """`answer` is the one whose chance is modelled, when the outcome has two."""
 
@@ -1893,8 +1938,41 @@ def _regression_code(
     if cluster:
         lines.append(f"clusters = {same_code(cluster)}.rank('dense').to_numpy()")
         fit = f'fit(cov_type="cluster", cov_kwds={{"groups": clusters}}, use_t={answer is None})'
-    names = list(dict.fromkeys([outcome, *factors]))
-    head = _load(store, table, [outcome, *factors, *cluster], where)
+    if steps:
+        places = {name: i for i, name in enumerate(steps)}
+        lines.append(
+            f"df = df.with_columns(pl.col({outcome!r}).cast(pl.String).replace_strict({places!r}, return_dtype=pl.Int64))"
+        )
+    more = [exposure] if exposure else []
+    names = list(dict.fromkeys([outcome, *factors, *more]))
+    head = _load(store, table, list(dict.fromkeys([outcome, *factors, *cluster, *more])), where)
+    if model or alike:
+        from . import kinds
+
+        return (
+            head.replace(
+                "from scipy import stats\n",
+                "import pandas as pd\nimport patsy\n\nfrom lowcodeml import families\n",
+            )
+            + "\n".join([*lines, f"data = pd.DataFrame(df.select({names!r}).to_dict(as_series=False))", ""])
+            + kinds.code(
+                f"{left} ~ " + " + ".join(terms), model, exposure, bool(cluster), alike, answer is not None
+            )
+            + (
+                _averages_code(
+                    averages,
+                    factors,
+                    references,
+                    weights,
+                    answer,
+                    products,
+                    own=True,
+                    counts=model in ("poisson", "negative_binomial"),
+                )
+                if averages
+                else ""
+            )
+        )
     head = head.replace(
         "from scipy import stats\n", "import pandas as pd\nimport statsmodels.formula.api as smf\n"
     )
@@ -1914,6 +1992,8 @@ def _averages_code(
     weights: str,
     answer: str | None,
     products: Sequence[list[str]],
+    own: bool = False,
+    counts: bool = False,
 ) -> str:
     """The averages again, from what the model says of made-up rows with every combination."""
     labels = [f for f in factors if f in references]
@@ -1930,11 +2010,12 @@ def _averages_code(
         out += f"rows = rows.merge(data[{by!r}].drop_duplicates())  # only combinations that some row has\n"
     if numbers:
         out += f"for c in {numbers!r}:\n    rows[c] = data[c].mean()\n"
-    out += (
-        f"rows['average'] = model.predict(rows{', which=' + repr('linear') if answer is not None else ''})\n"
-    )
-    turn = "1 / (1 + np.exp(-means))" if answer is not None else "means"
-    out = ("import numpy as np\n" if answer is not None else "") + out
+    if own:
+        out += "rows['average'] = np.asarray(patsy.dmatrix(x.design_info, rows)) @ fit.params\n"
+    else:
+        out += f"rows['average'] = model.predict(rows{', which=' + repr('linear') if answer is not None else ''})\n"
+    turn = "np.exp(means)" if counts else "1 / (1 + np.exp(-means))" if answer is not None else "means"
+    out = ("import numpy as np\n" if answer is not None or own else "") + out
     return out + f"means = rows.groupby({by!r})['average'].mean()\nprint({turn})\n"
 
 

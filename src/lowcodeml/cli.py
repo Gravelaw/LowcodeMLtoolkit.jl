@@ -910,6 +910,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--averages", metavar="FACTOR", help=text)
     text = "in averages the labels of other factors count the same, or as often as they are in the rows"
     p.add_argument("--weights", choices=["equal", "data"], default="equal", help=text)
+    text = "counts (poisson, negative_binomial), steps in an order (ordered), or far rows count less (huber)"
+    p.add_argument("--model", choices=["poisson", "negative_binomial", "ordered", "huber"], help=text)
+    p.add_argument(
+        "--exposure", metavar="COLUMN", help="for counts: what each is out of, such as days or people"
+    )
+    p.add_argument("--order", type=_names, metavar="a,b,c", help="for ordered: the steps, the lowest first")
+    text = "with --cluster: rows of a cluster resemble each other in the calculation, too (GEE)"
+    p.add_argument("--alike", action="store_true", help=text)
+    belongs(p)
+
+    p = command("steps", "Does something rise or fall from step to step, such as with the dose?", kinds)
+    p.add_argument("table")
+    p.add_argument("outcome", help="a number, or answers such as yes and no")
+    p.add_argument("steps", help="column with the steps: numbers, or words with an order")
+    p.add_argument("--label", help="the answer whose share is meant (default: yes)")
+    p.add_argument("--order", type=_names, metavar="a,b,c", help="the steps, the lowest first")
     belongs(p)
 
     p = command("log", "Every test done so far, with p-values that allow for how many there were", kinds)
@@ -3944,11 +3960,16 @@ def _test(project: Project, args: argparse.Namespace) -> Any:
     if args.test == "shares":
         shared |= {k: getattr(args, k) for k in ("label", "expected", "person", "moment")}
         return project.compare_shares(args.table, args.outcome, moments=args.only, **shared)
+    if args.test == "steps":
+        return project.compare_steps(
+            args.table, args.outcome, args.steps, label=args.label, order=args.order, **shared
+        )
     pairs = [r.partition("=") for r in args.reference]
     if wrong := next((r for r, (_, sign, _) in zip(args.reference, pairs, strict=True) if not sign), None):
         raise PipelineError(f"'{wrong}' is not a reference. Write arm=placebo.", "usage")
     references = {factor: label for factor, _, label in pairs}
     shared |= {"products": args.product or None, "averages": args.averages, "weights": args.weights}
+    shared |= {k: getattr(args, k) for k in ("model", "exposure", "order", "alike")}
     return project.regression(
         args.table, args.outcome, args.factors, cluster=args.cluster, references=references or None, **shared
     )
@@ -3970,7 +3991,10 @@ def show_test(result: dict) -> str:
             lines.append(f"  {name[:32]:32} {one['estimate']:10.4g}  ({low:.4g} to {high:.4g})")
     for one in result.get("pairs", []):
         name = f"{one['first']} - {one['second']}" + (f", {one['within']}" if one.get("within") else "")
-        size = next((one[k] for k in ("difference", "odds_ratio", "estimate", "chance") if k in one), None)
+        size = next(
+            (one[k] for k in ("difference", "odds_ratio", "rate_ratio", "estimate", "chance") if k in one),
+            None,
+        )
         span = "({:.4g} to {:.4g})".format(*one["interval"]) if one["interval"] else ""
         said = "" if one["p"] is None else f"  adjusted p {one['p']:.3g}"
         lines.append(f"  {name[:32]:32} {size:+10.4g}  {span}{said}")
