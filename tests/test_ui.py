@@ -1850,7 +1850,7 @@ def test_a_project_for_analysis_shows_and_offers_the_uses_that_count_there(page,
     expect(shown("value").locator("option", has_text="Weight")).to_have_count(0)
     shown("day").select_option("time")
     page.keyboard.press("Control+s")
-    expect(page.get_by_role("button", name="Save Ctrl S")).to_have_count(0)
+    expect(page.locator(".savebar")).to_have_count(0)  # gone only once the save is done
     expect(shown("day").locator("option:checked")).to_have_text("Time: the date of the row")
     assert project.store.manifest()["tables"]["visits"]["roles"]["day"] == "time"
 
@@ -1919,6 +1919,34 @@ def test_a_table_is_removed_from_the_menu(page, workbench, csv, tmp_path):
     expect(page.get_by_role("region", name="Think before you delete")).to_contain_text("third")
     assert not tables()
     assert not problems
+
+
+@pytest.mark.parametrize("sure", [True, False])
+def test_repeated_rows_beside_a_row_number_are_removed(page, workbench, tmp_path, sure):
+    """The row number differs in every row, so the other columns say which rows are the same."""
+    rng = np.random.default_rng(5)
+    if sure:
+        x = pl.DataFrame({c: rng.normal(size=300).round(4) for c in "abc"})
+    else:  # more equal rows than chance makes, and not many more
+        x = pl.DataFrame({c: rng.integers(0, high, 1000) for c, high in (("a", 40), ("b", 40), ("c", 9))})
+    df = pl.concat([x, x.sample(200, seed=2)]).with_row_index("nr", offset=1)
+    df.write_csv(tmp_path / "mix.csv")
+    p = lc.create(tmp_path / "projects" / "mix", task="analysis")
+    p.add(tmp_path / "mix.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="mix").first.click()
+    page.get_by_role("button", name="Clean this table").click()
+    page.get_by_role("button", name=re.compile("^Found")).click()
+    if sure:  # shows what changes at once
+        page.get_by_role("button", name=re.compile("^Fix: 200 rows are exact copies")).click()
+    else:
+        expect(page.get_by_text("If they are different things with the same values")).to_be_visible()
+        page.get_by_role("button", name=re.compile("^Remove them: ")).click()
+        page.get_by_role("button", name="Show what changes").click()
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.locator(".clean-state")).to_contain_text("Saved in mix as fix 1")
+    entry = lc.open(tmp_path / "projects" / "mix").store.table_entry("mix")
+    assert entry["steps"] == [{"op": "dedupe", "columns": ["a", "b", "c"]}]
 
 
 def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
@@ -5194,13 +5222,16 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     expect(tip).to_contain_text("of its rows up to here")
     # Another width draws the chart again, and the value that somebody reads stays.
     wide, read = "document.querySelector('.says .stage-plot svg').viewBox.baseVal.width", tip.inner_text()
+    # Drawn at the size of its place. A few pixels don't count, such as those of a scroll bar on Windows.
+    fits = f"Math.abs({wide} - document.querySelector('.says .stage-plot svg').clientWidth) < 16"
+    page.wait_for_function(f"() => {fits}")
     was = page.evaluate(wide)
     page.set_viewport_size({"width": 1100, "height": 860})
-    page.wait_for_function(f"(was) => {wide} < was - 16", arg=was)
+    page.wait_for_function(f"(was) => {wide} < was - 16 && {fits}", arg=was)
     expect(tip).to_be_visible()
     assert tip.inner_text() == read
     page.set_viewport_size({"width": 1360, "height": 860})
-    page.wait_for_function(f"(was) => {wide} === was", arg=was)
+    page.wait_for_function(f"(narrow) => {wide} > narrow + 16 && {fits}", arg=page.evaluate(wide))
     choose("Colour", "city")
     choose("Kind of chart", "cumulative")
     expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ = \w+ and \d+% for \w+ = \w+"))

@@ -20,7 +20,7 @@ from .measures import LIMIT
 from .portable import ROW, PipelineError
 from .profile import describe, known_facts
 from .project import Store
-from .related import alike_by_chance
+from .related import equal_rows
 from .words import listed
 
 # Words and numbers that people type when they do not know a value. The import already blanks "NA" and "null".
@@ -125,17 +125,33 @@ def suggest(
     apart = [c for c in tables.beside_rows(store, table) if c in schema]
     compared = [c for c in names if c not in apart]
     repeated = _copies(lf, compared, facts, total) if compared and not about else 0
-    if repeated and not (apart and alike_by_chance(store, table, repeated)):
+    kind = equal_rows(store, table, repeated) if repeated else None
+    if kind == "unsure":  # no `steps`: only somebody who knows the rows can say what they are
         found.append(
             {
                 "kind": "repeated rows",
                 "columns": [],
                 "rows": repeated,
-                "text": f"{repeated:,} rows are exact copies of another row"
+                "text": f"{repeated:,} {'row is' if repeated == 1 else 'rows are'} the same as another row"
+                + (f", apart from {listed(apart)}" if apart else ""),
+                "why": "If they are copies, they count twice in every total, and a model may be tested on rows it has seen: "
+                "remove them. If they are different things with the same values, such as two people with the same answers, "
+                "leave them.",
+                **({"same": compared} if apart else {}),
+            }
+        )
+    elif kind:
+        found.append(
+            {
+                "kind": "repeated rows",
+                "columns": [],
+                "rows": repeated,
+                "text": f"{repeated:,} {'row is an exact copy' if repeated == 1 else 'rows are exact copies'} of another row"
                 + (f", apart from {listed(apart)}" if apart else ""),
                 "why": "Copies count twice in every total, and a model may be tested on rows it has seen. Leave them if they "
                 "are different things with the same values, such as two people or two sales.",
                 "steps": [{"op": "dedupe", **({"columns": compared} if apart else {})}],
+                **({"same": compared} if apart else {}),
             }
         )
     totals = _total_row(file, lf, schema, fixed) if not about or schema[about] == pl.String else []
@@ -965,10 +981,8 @@ def _in_units(name: str, values: pl.Series, schema: pl.Schema) -> list[dict]:
 def _in_currencies(name: str, values: pl.Series, schema: pl.Schema) -> list[dict]:
     """Amounts in several currencies. They are never converted, because the rate depends on the day."""
     money = [m for m in core.SIGNS if m != "%"]
-    signed = values.str.extract(f"([{''.join(money)}])")
-    counts = (
-        signed.drop_nulls().value_counts(sort=True).sort(["count", signed.name], descending=[True, False])
-    )
+    signed = values.str.extract(f"([{''.join(money)}])").drop_nulls().alias("sign")  # it may be named "count"
+    counts = signed.value_counts(name="rows").sort(["rows", "sign"], descending=[True, False])
     if counts.height < 2 or f"{name}_currency" in schema or f"{name}_amount" in schema:
         return []
     if pl.select(core._amount(pl.lit(values))).to_series().null_count() > 0.1 * values.len():
@@ -983,7 +997,7 @@ def _in_currencies(name: str, values: pl.Series, schema: pl.Schema) -> list[dict
         {
             "kind": "currencies",
             "columns": [name],
-            "rows": int(counts["count"].sum()),
+            "rows": int(counts["rows"].sum()),
             "text": f"{name} holds amounts in several currencies: {shown}",
             "why": "The fix makes one column with the sign and one with the amount. Nothing is converted, so do not add "
             "up amounts with different signs.",

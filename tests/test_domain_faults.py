@@ -6,12 +6,13 @@ import pytest
 
 import lowcodeml as lc
 from lowcodeml import portable as core
-from lowcodeml import summary
+from lowcodeml import related, summary
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import ACTOR
 
 
 def _project(tmp_path, df, name="t", task="classification", **roles):
+    tmp_path.mkdir(exist_ok=True)
     df.write_csv(tmp_path / f"{name}.csv")
     p = lc.create(tmp_path / "p", task=task)
     p.add(tmp_path / f"{name}.csv", name)
@@ -56,6 +57,58 @@ def test_a_column_that_counts_rows_hides_no_copies(tmp_path, name):
     assert any("are the same as" in w for w in p.split("t")["warnings"])
     p.steps("t", found["steps"])
     assert p.related_rows("t")["copies"] == 0 and p.frame("t", scope="all").height == 300
+
+
+OWN_NAMES = [
+    "count",
+    "counts",
+    "len",
+    "n",
+    "told",
+    "rows",
+    "index",
+    "value",
+    "v",
+    "h",
+    "d",
+    "s",
+    "0",
+    "1",
+    "literal",
+]
+
+
+@pytest.mark.parametrize("apart", [True, False])
+def test_columns_may_have_the_names_that_the_app_counts_with(tmp_path, apart):
+    """Such as "count" and "n", which many tables have. Copies are found all the same."""
+    rng = np.random.default_rng(1)
+    df = _rows().with_columns(pl.Series(c, rng.integers(0, 9, 300)) for c in OWN_NAMES)
+    df = pl.concat([df, df.head(60), df.head(60)]).sample(fraction=1, shuffle=True, seed=1)
+    p = _project(tmp_path, df.with_row_index("nr", offset=1) if apart else df, y="target")
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    assert found["rows"] == p.related_rows("t")["copies"] == 120
+    assert any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+@pytest.mark.parametrize("name", OWN_NAMES)
+def test_what_holds_still_may_have_such_a_name(tmp_path, name):
+    rng = np.random.default_rng(1)
+    school = np.repeat(np.arange(1, 61), 10)
+    town = [f"town {v}" for v in rng.integers(0, 30, 61)[school]]
+    df = pl.DataFrame({"schoolNR": school * 7, name: town, "ses": rng.normal(size=61).round(3)[school]})
+    df = df.with_columns(
+        iq=pl.Series(rng.normal(size=600).round(2)), y=pl.Series(rng.choice(["a", "b"], 600))
+    )
+    [asked] = _project(tmp_path, df, y="target").related_rows("t")["questions"]
+    assert asked["column"] == "schoolNR" and name in asked["steady"]
+
+
+@pytest.mark.parametrize("name", ["count", "rows", "sign"])
+def test_amounts_in_two_currencies_may_have_such_a_name(tmp_path, name):
+    amounts = [f"{'$' if i % 3 else '€'}{i + 1}.50" for i in range(90)]
+    p = _project(tmp_path, pl.DataFrame({name: amounts, "x": range(90)}), task="analysis")
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if name in f["columns"] and "$" in f["text"]]
+    assert "60 $" in found["text"] and "30 €" in found["text"]
 
 
 def test_names_that_r_gives_to_rows_are_no_input(tmp_path):
@@ -490,3 +543,136 @@ def test_a_list_of_names_stays_one_column(tmp_path):
 def test_an_old_model_with_a_column_called_true_goes_on():
     rows = pl.DataFrame({"true": [1, 2], "TRUE": [5, 6]})
     assert rows.select(v=core.compile_formula("true + TRUE", rows.schema))["v"].to_list() == [6, 8]
+
+
+# ---- copies that nobody can be sure of, and names that the app uses itself
+
+
+def _marks(n=1200):
+    """Sites judged by nine marks with two or three values, so that many of them are the same."""
+    rng = np.random.default_rng(3)
+    kind = rng.integers(0, 2, n)
+    marks = {f"mark {i}": np.clip(rng.integers(0, 2, n) + (kind if i % 2 else 0), 0, 2) for i in range(8)}
+    return pl.DataFrame({**marks, "bad": np.where(kind + rng.normal(0, 0.5, n) > 0.5, "yes", "no")})
+
+
+def test_the_split_tells_what_cleaning_tells(tmp_path):
+    """Nothing numbers the rows, so cleaning counts equal ones. The split and the result give the number as well."""
+    df = _marks()
+    p = _project(tmp_path, df, bad="target")
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    split = p.split("t")
+    assert found["rows"] == split["related"]["copies"] == df.height - df.unique().height > 100
+    [said] = [w for w in split["warnings"] if "are the same as" in w]
+    assert "If they are different things with the same values" in said
+    cautions = [c["text"] for c in summary.cautions(p.store, p.train("logistic"))]
+    assert cautions.count(said) == 1
+
+
+def test_beside_a_row_number_what_may_be_chance_is_told_and_not_claimed(tmp_path, monkeypatch):
+    """A few mixtures were tested twice with the same result: more than chance makes, but not ten times as many."""
+    df = _rows()
+    df = pl.concat([df, df.head(60)]).sample(fraction=1, shuffle=True, seed=1).with_row_index("nr", offset=1)
+    p = _project(tmp_path, df, y="target")
+    monkeypatch.setattr(related, "_times_chance", lambda *_: 5.0)
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    assert found["text"] == "60 rows are the same as another row, apart from nr" and "steps" not in found
+    seen = p.related_rows("t")
+    assert (seen["copies"], seen["unsure"], seen["beside"]) == (60, True, ["nr"])
+    split = p.split("t")
+    [said] = [w for w in split["warnings"] if "are the same as" in w]
+    assert "If they are copies" in said and split["related"]["unsure"]
+    p.steps("t", [{"op": "dedupe", "columns": found["same"]}])  # what the button opens
+    assert p.frame("t", scope="all").height == 300
+    p.steps("t", [])
+    monkeypatch.setattr(related, "_times_chance", lambda *_: 1.9)  # as people with the same answers
+    assert not [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    assert p.related_rows("t")["copies"] == 0 and not any(
+        "the same as" in w for w in p.split("t")["warnings"]
+    )
+
+
+@pytest.mark.parametrize("apart", [True, False])
+@pytest.mark.parametrize("kind", ["copies", "between", "marks", "chance", "few kinds"])
+def test_cleaning_count_split_and_result_agree(tmp_path, kind, apart):
+    rng = np.random.default_rng(5)
+    x = pl.DataFrame({c: rng.integers(0, high, 1000) for c, high in (("a", 40), ("b", 40), ("c", 9))})
+    x = {
+        "copies": lambda: pl.concat([_rows(1000).drop("y"), _rows(1000).drop("y").head(200)]),
+        "between": lambda: pl.concat([x, x.sample(200, seed=2)]),
+        "marks": lambda: _marks().drop("bad"),
+        "chance": lambda: x,
+        "few kinds": lambda: x.with_columns(a=pl.col("a") % 5, b=pl.col("b") % 4),
+    }[kind]()
+    df = x.with_columns(y=pl.concat_str(pl.all()).hash(1) % 2).sample(fraction=1, shuffle=True, seed=1)
+    df = df.with_columns(pl.col("y").replace_strict({0: "no", 1: "yes"}))
+    p = _project(tmp_path, df.with_row_index("nr", offset=1) if apart else df, y="target")
+    found = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    seen, split = p.related_rows("t"), p.split("t")
+    said = [w for w in split["warnings"] if "are the same as" in w]
+    cautions = [c["text"] for c in summary.cautions(p.store, p.train("logistic"))]
+    assert [c for c in cautions if "are the same as" in c] == said
+    assert split["related"]["copies"] == seen["copies"] == (found[0]["rows"] if found else 0)
+    assert bool(found) == bool(said) == (not apart or kind in ("copies", "between"))
+    if found:
+        unsure = kind != "copies"
+        assert ("steps" not in found[0]) == ("exact copies" not in found[0]["text"]) == unsure
+        assert seen.get("unsure", False) == ("If they are copies" in said[0]) == unsure
+        assert ("same" in found[0]) == apart
+
+
+def test_how_often_chance_makes_equal_rows(tmp_path):
+    rng = np.random.default_rng(5)
+    x = pl.DataFrame(
+        {"a": rng.integers(0, 40, 1000), "b": rng.integers(0, 40, 1000), "c": rng.integers(0, 9, 1000)}
+    )
+    more = pl.concat([x, x.sample(200, seed=2)])
+    for df, low, high in ((x, 0.1, 2), (more, 2, 10)):
+        p = _project(tmp_path / str(df.height), df.with_row_index("nr"), task="analysis")
+        times = related._times_chance(p.store, "t", df.height - df.unique().height)
+        assert low < times < high
+    assert p.related_rows("t")["unsure"]
+
+
+@pytest.mark.parametrize("name", ["count", "len", "rows", "sum"])
+def test_every_part_takes_columns_with_the_names_of_counts(tmp_path, name):
+    rng = np.random.default_rng(1)
+    n, x = 240, rng.normal(size=240).round(3)
+    labels = [None if i % 17 == 0 else f"w{v}" for i, v in enumerate(rng.integers(0, 3, n))]
+    two = rng.choice(["yes", "no"], n)
+    df = pl.DataFrame(
+        {name: labels, "x": x, "y": two, "z": [None if i % 9 == 0 else i / 7 for i in range(n)]}
+    )
+    p = _project(tmp_path / "input", df, y="target")
+    for look in (p.profile, p.overview, p.blanks, p.stands_out, p.suggest_cleaning):
+        look("t")
+    p.describe_groups("t", ["x", name], "y")
+    p.regression("t", "x", [name])
+    p.split("t", folds=3)
+    run = p.train("logistic")
+    assert p.try_row(run) and p.weak_spots(run) and p.final_evaluation(run)["scores"]
+    p.register(run, "m")
+    p.predict(run, tmp_path / "input" / "t.csv", tmp_path / "out.csv")
+    # As what is predicted, in words.
+    df = pl.DataFrame({name: rng.choice(["a", "b", "c"], n), "x": x, "z": x + 1, "other": two})
+    p = _project(tmp_path / "target", df, **{name: "target"})
+    assert p.outcomes("t")
+    p.split("t", folds=3)
+    assert p.summary(p.train("logistic"))
+    # As the series of a forecast.
+    days = [f"2024-0{1 + i // 28}-{1 + i % 28:02}" for i in range(80)]
+    df = pl.DataFrame({"day": days * 3, name: np.repeat(["a", "b", "c"], 80), "v": x})
+    p = _project(tmp_path / "ahead", df, task="forecasting", day="time", v="target", **{name: "group"})
+    p.overview("t")
+    p.split("t", horizon=5)
+    p.train("ridge")
+
+
+def test_a_result_with_two_columns_of_one_name_says_what_to_do(tmp_path):
+    df = pl.DataFrame({"rows": ["a", "b"] * 20, "missing": ["c", "d"] * 20, "x": range(40)})
+    p = _project(tmp_path, df, task="analysis")
+    with pytest.raises(PipelineError, match="column of its own that is called 'rows'"):
+        p.summarize("t", "rows")
+    with pytest.raises(PipelineError, match="called 'missing'"):
+        p.summarize("t", "missing", how="mean", value="x")
+    assert p.summarize("t", "missing")["groups"] == 2

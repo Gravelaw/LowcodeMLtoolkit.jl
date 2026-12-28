@@ -24,6 +24,7 @@ from .explore import (
     filtered,
     groups_of,
     has_order,
+    not_named,
     part_of,
     period_name,
     with_parts,
@@ -549,6 +550,7 @@ def grouped_bars(
             raise PipelineError(f"'{value}' is not a number, so its {how} cannot be computed.")
         measure = f"{how} of {value}"
         figures += [AGGREGATES[how](pl.col(value)).alias("figure")]
+    not_named([by, split], [measure, *(["n"] if how != "rows" else [])])
     lf, scope = groups_of(store, table, lf, scope, [by, split], value if how != "rows" else None)
     df = lf.group_by(a=pl.col(by), b=pl.col(split)).agg(figures).collect(engine="streaming")
     if how == "rows":
@@ -594,7 +596,7 @@ def grouped_bars(
         pl.col("a").alias(by),
         pl.col("b").alias(split),
         pl.col("figure").alias(measure),
-        pl.col("rows").alias("n"),
+        *([pl.col("rows").alias("n")] if how != "rows" else []),
     )
     notes = []
     if others and not whole:
