@@ -433,6 +433,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
             "practice": bool(manifest.get("practice")),
+            "who_is_who": assistants.open_question(store),
             "tables": {
                 name: _table(store, name) | workspace.place(entry)
                 for name, entry in manifest["tables"].items()

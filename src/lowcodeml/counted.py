@@ -151,6 +151,35 @@ def _plain(name: str) -> str:
 _LETTERS = str.maketrans({"ß": "ss", "ø": "o", "ł": "l", "æ": "ae", "œ": "oe", "đ": "d", "ı": "i"})
 
 
+# The whole name of a column, because in many languages the first word says what it is.
+_THINGS_IN_WORDS = (
+    # German, Dutch
+    "Abteilung Station Stadt Ort Land Bundesland Region Klinik Krankenhaus Filiale Produkt Artikel Marke Kategorie "
+    "Art Typ Gruppe Geschlecht Farbe Größe Grund Diagnose Behandlung Maschine Gerät Standort Straße Branche "
+    "Afdeling Stad Plaats Provincie Regio Ziekenhuis Winkel Merk Categorie Soort Groep Geslacht Kleur Reden "
+    # French, Spanish, Portuguese, Italian
+    "service département ville pays région hôpital clinique magasin produit marque catégorie sexe couleur motif "
+    "departamento servicio ciudad país región provincia hospital clínica tienda producto marca categoría tipo grupo "
+    "sexo motivo diagnóstico serviço cidade região estado loja produto categoria reparto dipartimento città paese "
+    "regione ospedale clinica negozio prodotto gruppo sesso colore diagnosi "
+    # Danish, Norwegian, Swedish, Finnish, Polish, Czech, Turkish, Indonesian
+    "afdeling avdeling avdelning sygehus sykehus sjukhus butik butikk kategori produkt osasto kaupunki maa sairaala "
+    "oddział dział miasto kraj szpital sklep kategoria oddělení město země nemocnice bölüm şehir ülke hastane ürün "
+    "departemen kota negara "
+    # Chinese, Japanese, Korean
+    "部门 部門 科室 科別 病区 病房 医院 醫院 城市 省份 地区 地區 国家 國家 门店 商店 产品 產品 商品 品牌 类别 類別 类型 種類 性别 "
+    "性別 诊断 原因 部署 課 診療科 科 病棟 病院 都市 市区町村 都道府県 県 国 地域 店舗 支店 製品 カテゴリ カテゴリー 診断 色 "
+    "부서 진료과 과 병동 병원 도시 지역 국가 매장 지점 제품 상품 종류 성별 진단 "
+    # Russian, Arabic, Hebrew, Hindi
+    "отдел отделение город страна регион область больница клиника магазин продукт товар категория тип группа пол "
+    "диагноз причина القسم قسم الإدارة الجناح جناح المستشفى مستشفى المدينة مدينة البلد الدولة المنطقة المتجر المنتج "
+    "الفئة النوع الجنس التشخيص מחלקה עיר מדינה אזור חנות מוצר विभाग शहर देश राज्य अस्पताल"
+)
+_THINGS_ELSEWHERE = {_plain(word) for word in _THINGS_IN_WORDS.split()}
+# "Name of the department", in languages that write it in one word with the thing, or before it.
+_NAME_ELSEWHERE = re.compile(r"(?<=.)(?:名称|名稱|名|代码|代碼|コード|명)$|^(?:اسم|رمز) ")
+
+
 def _is_code(name: str) -> bool:
     """Whether a column called this holds codes of people."""
     return bool(_BY_CODE.search(name) or _BY_CODE_ELSEWHERE.search(_plain(name)))
@@ -161,8 +190,14 @@ def _is_amount(name: str) -> bool:
 
 
 def _is_thing(name: str) -> bool:
-    """Whether a column is called after a kind of thing. The last word says it: a ticket_holder is no ticket."""
-    return bool(_THINGS.search(re.sub(rf"(?: (?:name|{_NUMBER_OF}))+$", "", _plain(name))))
+    """Whether a column is called after a kind of thing. The last word says it: a ticket_holder is no ticket. With "of"
+    the first one does: a head of department is a person."""
+    name = _plain(name)
+    if re.sub(_NAME_ELSEWHERE, "", name) in _THINGS_ELSEWHERE:
+        return True
+    name = re.sub(rf"^(?:name|{_NUMBER_OF}) of (?:the )?", "", name)
+    name = name.partition(" of ")[0]
+    return bool(_THINGS.search(re.sub(rf"(?: (?:name|{_NUMBER_OF}))+$", "", name)))
 
 
 def _is_word(name: str) -> bool:
@@ -400,12 +435,14 @@ def candidates(store: Store, table: str) -> dict[str, bool]:
                     (one < 0).any().alias("below"),
                     (one == 0).any().alias("none"),
                     one.filter(one > 0).min().cast(pl.Float64).alias("first"),
+                    one.max().cast(pl.Float64).alias("last"),
                 ]
             else:
                 each = one.cast(pl.String).unique()
                 facts += [
                     each.str.contains(_MEASURED).mean().alias("measured"),
                     (each.str.contains(_FULL_NAME) | each.str.contains(_CODE)).mean().alias("called"),
+                    (each.str.contains(_SHORT) & ~each.str.contains(_MEASURED)).mean().alias("short"),
                 ]
             asked.append(pl.struct(facts).alias(c))
         about = lf.select(asked).collect(engine="streaming").row(0, named=True)
@@ -418,6 +455,10 @@ def candidates(store: Store, table: str) -> dict[str, bool]:
     likely = likely or {
         c for c in (*_open_names(lf, set()), *people(store, table, unknown=True)) if not _is_thing(c)
     }
+    # Beside one of them there can be a second: the pupil beside the teacher, the admission beside the doctor.
+    if likely:
+        others = [c for c in columns if c not in likely and about[c]["different"] >= _MANY]
+        likely |= {c for c in others if _could_be_second(about[c], c)}
     likely = (likely | {*columns_of_people(store, table)}) - things(store, table)
     settled = {*stands_for(store, table), *said}
     found = {
@@ -437,6 +478,16 @@ ASKED = "people_said"  # in the entry of a table: the columns of its file that a
 
 def _is_text(kind: pl.DataType) -> bool:
     return kind == pl.String or isinstance(kind, pl.Categorical | pl.Enum)
+
+
+def _could_be_second(about: dict, column: str) -> bool:
+    """Whether a column holds many names or codes. Numbers are codes where they lie close together, unlike amounts."""
+    if _is_thing(column) or not _names_rows(about, column):
+        return False
+    if "whole" not in about:
+        return about["called"] > 0.5 or about["short"] > 0.5
+    first, last = about["first"] or 0, about["last"] or 0
+    return first >= 100 and last - first < 3 * about["different"]
 
 
 def _names_rows(about: dict, column: str) -> bool:
@@ -710,6 +761,7 @@ def answer(store: Store, people_: Iterable[str] = (), things_: Iterable[str] = (
         counts = [(pl.col(c).count() == pl.col(c).drop_nulls().n_unique()).alias(c) for c in once]
         found = lf.select(counts).collect(engine="streaming").row(0, named=True) if once else {}
         rows = {c for c, yes in found.items() if yes}
+        rows -= {c for t, c in persons | no if t == table}  # a person spoke about these already
         seen[table] = [c for c in data.table_meta(store, table)["types"] if now.get(c, c) not in rows]
 
     def change(manifest: dict) -> None:
@@ -769,6 +821,25 @@ def things(store: Store, table: str) -> set[str]:
 COUNTS: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar("COUNTS", default=None)
 
 
+def in_file(store: Store, columns: list[str]) -> list[str]:
+    """The columns of a file, not yet imported, that name people, by what a person said about tables with such columns.
+    A file with a column that nobody said anything about is refused: nobody knows who its rows are about."""
+    known, found = set(), set()
+    for table in store.manifest()["tables"]:
+        if not is_waiting(store, table):
+            known |= {*data.table_types(store, table), *data.table_meta(store, table)["types"]}
+            now = who(store, table)
+            found |= now | {old for old, name in data.names_now(store, table).items() if name in now}
+    if new := [c for c in columns if c not in known]:
+        raise PipelineError(
+            f"Nobody said yet which columns of this file name people: {len(new):,} of its {len(columns):,} columns "
+            f"{'is' if len(new) == 1 else 'are'} in no table that a person answered for. Import the file first. Then "
+            "ask the user: they answer once, under Project settings and log.",
+            "not_sent",
+        )
+    return [c for c in columns if c in found]
+
+
 def note(table: str, by: Iterable[Any] = (), left_out: bool = False) -> None:
     """The people behind the numbers of this call were counted: in `by` groups, or all of them."""
     if (counts := COUNTS.get()) is not None:
@@ -801,7 +872,7 @@ def size(people: Iterable[str], known: pl.Expr | None = None) -> pl.Expr:
     found = different(people, known).cast(pl.Int64)
     for p in people:
         there = pl.col(p).is_not_null() if known is None else pl.col(p).is_not_null() & known
-        most = pl.col(p).filter(there).value_counts().struct.field("count").max().fill_null(0)
+        most = pl.col(p).filter(there).value_counts(name="__n").struct.field("__n").max().fill_null(0)
         found = pl.when(most.cast(pl.Int64) * 2 > rows).then(1).otherwise(found)
     return found.cast(pl.Int64)
 
@@ -853,6 +924,51 @@ def on_both_sides(
     ]
 
 
+def ends(store: Store, table: str) -> dict[str, tuple[Any, Any, pl.Series]]:
+    """For each column of numbers or dates: from where on enough people lie below, up to where enough lie above, and
+    the values outside of that. Each of those is known of one of the few people at an end."""
+    fewest = least(store) or 5
+    lf = data.scoped_scan(store, table, "all")[0]
+    schema = lf.collect_schema()
+    measured = [c for c, kind in schema.items() if c != ROW and (kind.is_numeric() or kind.is_temporal())]
+    if not measured:
+        return {}
+    values = [pl.col(c).fill_nan(None) if schema[c].is_float() else pl.col(c) for c in measured]
+    marks: dict[str, tuple[Any, Any]] = {}
+    few: set[str] = set()
+    for who_ in [[p] for p in people(store, table) if p in schema] or [[]]:
+        one = lf.select(*who_, *(v for c, v in zip(measured, values, strict=True) if c not in who_))
+        lows, highs = one, one
+        if who_:  # the lowest and the highest value of each person, and then those of the fifth
+            lows = one.group_by(who_).agg(pl.exclude(who_).min())
+            highs = one.group_by(who_).agg(pl.exclude(who_).max())
+        own = [c for c in measured if c not in who_]
+        if not own:
+            continue
+        low = lows.select(pl.col(c).drop_nulls().bottom_k(fewest).max() for c in own)
+        high = highs.select(pl.col(c).drop_nulls().top_k(fewest).min() for c in own)
+        low, high = (x.collect(engine="streaming").row(0, named=True) for x in (low, high))
+        behind = one.select(
+            different(who_, pl.col(c).is_not_null()).alias(c) if who_ else pl.col(c).count() for c in own
+        )
+        behind = behind.collect(engine="streaming").row(0, named=True)
+        for c in own:
+            if low[c] is None:
+                continue
+            if behind[c] < fewest:  # every value is that of one of a few
+                few.add(c)
+            old = marks.get(c, (low[c], high[c]))
+            marks[c] = (max(old[0], low[c]), min(old[1], high[c]))
+    out = {}
+    for c, (low, high) in marks.items():
+        value = pl.col(c)
+        far = lf.select(c).filter(pl.lit(True) if c in few else (value < low) | (value > high))
+        far = far.unique().head(MANY_ENDS)
+        out[c] = (low, high, far.collect(engine="streaming")[c].drop_nulls())
+    return out
+
+
+MANY_ENDS = 100_000
 ROUNDED = 5e-4  # four digits, as in "missing filled with 3070"
 
 
