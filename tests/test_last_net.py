@@ -193,8 +193,19 @@ def test_a_second_column_of_people_is_ticked_too(tmp_path):
     assert ward["admission"] and not ward.get("cost")
 
 
-async def test_a_new_file_brings_a_ward_with_one_person(tmp_path):
-    """A label that is new and rare stays here: in the look before, in what was made again and in the project."""
+@pytest.mark.parametrize("told", [False, True])
+async def test_a_new_file_brings_a_ward_with_one_person(tmp_path, monkeypatch, told):
+    """A label that is new and rare stays here: in the look before, in what was made again and in the project. Also
+    when a message about the progress was looked at after the tables changed (`told`)."""
+    if told:
+        clean = gate.Gate.clean
+
+        def later(self, tool, *others):
+            said = self.words(f"Columns that 'wards' did not have: hours_{ALONE}.")
+            assert tool != "do_again" or ALONE not in said
+            return clean(self, tool, *others)
+
+        monkeypatch.setattr(gate.Gate, "clean", later)
     for name in ("work", "shared"):
         (tmp_path / name).mkdir()
     staff().with_columns(ward=pl.col("ward").replace(ALONE, "North")).write_csv(tmp_path / "staff.csv")
