@@ -1399,7 +1399,7 @@ _OF_FILE: dict[str, list[tuple[re.Pattern, str]]] = {
         key: [(re.compile(r"((?:could|can)(?: not|not) be read|valid JSON)\b.*", re.S), r"\1.")]
         for key in ("unreadable", "schema")
     },
-    **{key: [] for key in ("title_rows", "parts_differ", "decimal_mark")},
+    **{key: [] for key in ("title_rows", "parts_differ", "decimal_mark", "two_ways")},
 }
 
 
@@ -1437,8 +1437,25 @@ def _updated(gate: Gate, asked: dict, result: dict) -> dict:
 def _looked(gate: Gate, asked: dict, result: dict) -> dict:
     """A file that is in no project yet, so nobody has said who its rows are about: its columns, what is in doubt, and
     roughly how many rows it has."""
-    questions = []
+    questions, names = [], {*gate._may_name(c["name"] for c in result["columns"])}
+    unsure = (
+        any(q["code"] == "names_or_data" for q in result["questions"]) and asked.get("header_row") is None
+    )
+    if (
+        unsure or asked.get("header_row") or asked.get("name_rows") == 2
+    ):  # a row that the assistant has chosen
+        names = set()
     for one in result["questions"]:
+        if types := one["setting"].get("types"):  # its words show a value
+            if types.keys() <= names:
+                what = (
+                    "The day or the month first"
+                    if one["code"] == "day_or_month"
+                    else "A dot for thousands or decimals"
+                )
+                said = f"{what}, in {', '.join(types)}? Ask the user, then give the type of these columns."
+                questions.append({"code": one["code"], "text": said, "setting": one["setting"]})
+            continue
         asks = gate.plainly(PipelineError(one["text"], one["code"], one.get("details", [])))
         questions.append({"code": one["code"], "text": str(asks), "setting": one["setting"]})
     gate.held += 1
@@ -1446,17 +1463,15 @@ def _looked(gate: Gate, asked: dict, result: dict) -> dict:
     out["settings"] = {k: v for k, v in result["settings"].items() if k != "sql"}
     if _whole(rows := result["rows_in_file"]):
         out["rows"] = _about(rows) if rows >= gate.judge.smallest else f"fewer than {gate.judge.smallest}"
-    names = {*gate._may_name(p["name"] for p in result["parts"])}
+    inside = {*gate._may_name(p["name"] for p in result["parts"])}
     out["parts"] = [
         {"name": p["name"]}
         | ({"rows": _about(p["rows"])} if _whole(p["rows"]) and p["rows"] >= gate.judge.smallest else {})
         for p in result["parts"]
-        if p["name"] in names
+        if p["name"] in inside
     ]
-    doubt = any(q["code"] == "names_or_data" for q in questions) and asked.get("header_row") is None
-    if doubt or asked.get("header_row") or asked.get("name_rows") == 2:  # a row that the assistant has chosen
+    if not names and result["columns"]:
         return out | {"columns": f"{len(result['columns'])} columns. Their names may be the values of a row."}
-    names = {*gate._may_name(c["name"] for c in result["columns"])}
     out["columns"] = [{k: c[k] for k in ("name", "type")} for c in result["columns"] if c["name"] in names]
     out["does_not_fit"] = [c for c in result["misfits"] if c in names]
     return out
