@@ -130,17 +130,16 @@ def test_values_around_zero_have_a_step_on_each_side(atlas, tmp_path):
         tmp_path / "c.parquet"
     )
     atlas.add(tmp_path / "c.parquet", "c")
-    for classes, limits in (("places", [-4.5, 0, 0.75]), ("width", [-4, 0, 4])):
+    for classes, limits in (("places", [-4.5, 0, 0.25, 3.5]), ("width", [-8 * 2 / 3, -8 / 3, 0, 3])):
         asked = {"kind": "map", "summary": "mean", "options": {"classes": classes}}
         r = atlas.chart("c", "county", "change", **asked)["result"]
-        assert r["limits"] == limits and r["turns"]
+        assert r["limits"] == pytest.approx(limits) and r["turns"]
         step = {p["name"]: p["step"] for p in r["places"]}
+        assert step["Oslo"] == 0 and step["Innlandet"] == 4
+        zero = r["limits"].index(0) + 1
         assert (
-            step["Oslo"] == 0
-            and step["Agder"] == step["Nordland"] == 1
-            and step["Troms"] == 2
-            and step["Innlandet"] == 3
-        )
+            step["Agder"] < zero == step["Nordland"] <= step["Troms"]
+        )  # nothing is on the side of zero and above
     assert not drawn(atlas)["result"]["turns"]
 
 

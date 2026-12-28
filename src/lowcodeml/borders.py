@@ -100,7 +100,10 @@ def _flat(rings: list[np.ndarray]) -> tuple[list[np.ndarray], bool]:
     if low[0] < -360 or high[0] > 360 or low[1] < -90.001 or high[1] > 90.001:
         return [r * [1, -1] for r in rings], False
     turned = _turned(rings)
-    middle = math.cos(math.radians(min(60.0, abs((low[1] + high[1]) / 2))))
+    middle = abs(low[1] + high[1]) / 2
+    if high[1] - low[1] > 90:  # a map of the world, which would be very flat with its middle at the equator
+        middle = max(middle, 37.5)
+    middle = math.cos(math.radians(min(60.0, middle)))
     return [
         np.column_stack(
             (np.radians(r[:, 0]) * middle, -np.sin(np.radians(np.clip(r[:, 1], -90, 90))) / middle)
@@ -306,35 +309,35 @@ def _matched(held: dict, labels: list[str], names_in: str | None) -> tuple[str, 
 # ---- the map
 
 
-def _between(values: list[float], usual: float) -> float:
-    """The place that parts the values into two halves, or `usual` where they are all the same."""
-    each = sorted(set(values))
-    if len(each) < 2:
-        return usual
-    middle = sorted(values)[len(values) // 2]
-    after = middle if middle > each[0] else each[1]
-    return (after + max(v for v in each if v < after)) / 2
-
-
-def _limits(values: list[float], classes: str) -> list[float]:
-    """The ends between the colours, at most four of them, each between two values that there are."""
-    each = sorted(set(values))
-    if each[0] < 0 < each[-1]:  # two colours, each in two steps, so that the sign can be seen
-        below, above = [v for v in values if v < 0], [v for v in values if v > 0]
-        far = max(-each[0], each[-1])
-        ends = (-far / 2, far / 2) if classes == "width" else (_between(below, 0), _between(above, 0))
-        return sorted({0.0} | {e for e in ends if e})
-    if len(each) <= STEPS:
+def _parts(values: list[float], count: int) -> list[float]:
+    """The ends between `count` groups of as many values each, or fewer: each end lies between two different values."""
+    each, ordered, out = sorted(set(values)), sorted(values), []
+    if len(each) <= count:
         return [(a + b) / 2 for a, b in itertools.pairwise(each)]
-    if classes == "width":
-        return [each[0] + (each[-1] - each[0]) * k / STEPS for k in range(1, STEPS)]
-    ordered, out = sorted(values), []
-    for k in range(1, STEPS):
-        after = ordered[min(len(ordered) - 1, round(k * len(ordered) / STEPS))]
+    for k in range(1, count):
+        after = ordered[min(len(ordered) - 1, round(k * len(ordered) / count))]
         before = max((v for v in each if v < after), default=None)
         if before is not None and (not out or (before + after) / 2 > out[-1]):
             out.append((before + after) / 2)
     return out
+
+
+def _limits(values: list[float], classes: str) -> list[float]:
+    """The ends between the colours, at most four of them. Where values lie on both sides of zero, one of them is zero,
+    and each side gets its share of the steps."""
+    low, high = min(values), max(values)
+    if low < 0 < high:
+        below, above = [v for v in values if v < 0], [v for v in values if v >= 0]
+        part = -low / (high - low) if classes == "width" else len(below) / len(values)
+        steps = min(STEPS - 1, max(1, round(STEPS * part)))
+        if classes == "width":
+            return [low * k / steps for k in range(steps - 1, 0, -1)] + [
+                high * k / (STEPS - steps) for k in range(STEPS - steps)
+            ]
+        return [*_parts(below, steps), 0.0, *_parts(above, STEPS - steps)]
+    if classes == "width" and len(set(values)) > STEPS:
+        return [low + (high - low) * k / STEPS for k in range(1, STEPS)]
+    return _parts(values, STEPS)
 
 
 def _named(names: list[str]) -> str:
@@ -416,7 +419,7 @@ def places_map(
             one["near"] = spare[near[0]]
     limits = _limits([f["value"] for f in found], classes)
     for one in found:
-        one["step"] = sum(one["value"] > limit for limit in limits)
+        one["step"] = sum(one["value"] > limit or one["value"] == limit == 0 for limit in limits)
     share = value is not None and schema[value] == pl.Boolean and how == "mean"
     called = f"share of {value}" if share else amounts._called(how, value)
     say = (lambda v: f"{v:.1%}") if share else show

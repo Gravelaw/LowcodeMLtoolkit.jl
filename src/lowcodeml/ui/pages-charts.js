@@ -24,7 +24,7 @@ function shown(app, name, r, s, title, { more = [], action, numbers = false, ...
   const keep = (extra) => app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
   const drawn = chart({ title, note, keep, board: app.board && (() => app.board(name, s)), choose: app.choose, notes: s.notes ?? [], onNotes: app.noted && ((notes) => app.noted(s, notes)), ...rest });
   // On a dashboard there is no room for the numbers beside a picture; there they are behind “Table”.
-  return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), numbers && !app.choose ? h("div", { class: "with-numbers" }, drawn, table(rest.data.columns.filter((c) => c.key !== "step"), rest.data.rows, { label: `Numbers of ${title}` })) : drawn)];
+  return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), numbers && !app.choose ? h("div", { class: "with-numbers" }, drawn, table(rest.data.columns.filter((c) => c.key !== "step"), rest.data.rows, { label: `Numbers of ${title}`, few: 100 })) : drawn)];
 }
 const others = (r, column) => r.left_out_count > 0 && `Not drawn: ${plural(r.left_out_rows, "row")} with ${num(r.left_out_count)} other ${r.left_out_count === 1 ? "value" : "values"} of ${column} (${r.left_out.join(", ")}${r.left_out_count > r.left_out.length ? " and more" : ""}).`;
 /** A column, or a part of a date, in words: "weekday of signup", "signup by month". */

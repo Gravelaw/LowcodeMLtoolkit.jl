@@ -1,5 +1,6 @@
 """A map on borders that somebody brought, and notes on charts, as a person uses them in the browser."""
 
+import json
 import re
 
 import polars as pl
@@ -67,9 +68,14 @@ def test_a_map_from_the_file_to_the_dashboard(page, atlas):  # noqa: F811
     expect(page.get_by_text("counties has 9 places.")).to_be_visible()
     # An average is proposed, never a total.
     expect(field(page, "Summary")).to_have_value("mean")
-    land = drawn(page).locator("path.land")
-    expect(land).to_have_count(9)
-    expect(drawn(page).locator("path.empty")).to_have_count(2)  # one without rows, one with another spelling
+    # One shape for each step, and one for the places without a value.
+    expect(drawn(page).locator("path.land")).to_have_count(6)
+    places = "document.querySelector('.chart-box svg.plot').plot.made.targets.map((t) => t.tip)"
+    tips = page.evaluate(places)
+    assert len(tips) == 9 and sorted(t for t in tips if "no value" in t) == [
+        "Rogaland\nno value",
+        "Vestland\nno value",
+    ]
     expect(page.locator(".with-numbers table").last).to_contain_text("Oslo")
     expect(page.locator("main")).to_contain_text("Rogalnd")
     # The keys go from place to place, from the highest value down.
@@ -124,6 +130,41 @@ def test_a_change_has_one_colour_for_each_sign(page, atlas, tmp_path):  # noqa: 
         "(all) => all.map((n) => [getComputedStyle(n).fill, getComputedStyle(n).fillOpacity])"
     )
     assert len({colour for colour, _ in styles}) == 2 and len({str(s) for s in styles}) == 4
+
+
+def test_a_map_of_many_places_has_a_short_table_with_a_way_to_all_rows(page, atlas, tmp_path):  # noqa: F811
+    p, _ = atlas
+    places = [
+        {
+            "type": "Feature",
+            "properties": {"name": f"Place {i}"},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1], [x, y]]],
+            },
+        }
+        for i in range(150)
+        for x, y in [(i % 15, 40 + i // 15)]
+    ]
+    file = tmp_path / "many.geojson"
+    file.write_text(json.dumps({"type": "FeatureCollection", "features": places}))
+    p.add_borders(file)
+    pl.DataFrame({"place": [f"Place {i}" for i in range(150)], "rate": range(150)}).write_parquet(
+        tmp_path / "many.parquet"
+    )
+    p.add(tmp_path / "many.parquet", "many")
+    kept = p.save_chart("many", p.chart("many", "place", "rate", kind="map", summary="mean"))
+    page.goto(f"{page.url.split('#')[0]}#/atlas/explore?table=many&chart={kept['id']}")
+    numbers = page.locator(".with-numbers table").last
+    expect(numbers.locator("tbody tr")).to_have_count(101)
+    expect(numbers).to_contain_text("The first 100 of 150 rows.")
+    expect(numbers.locator("tbody tr").first).to_contain_text("Place 149")
+    # A heading sorts all rows, not only those that are drawn.
+    numbers.get_by_role("button", name="Average of rate").click()
+    expect(numbers.locator("tbody tr").first).to_contain_text("Place 0")
+    numbers.get_by_role("button", name="Show all").click()
+    expect(numbers.locator("tbody tr")).to_have_count(150)
+    expect(numbers.locator("tbody tr").first).to_contain_text("Place 0")
 
 
 def test_notes_on_a_line_move_with_zoom_and_say_when_their_day_is_gone(page, atlas):  # noqa: F811

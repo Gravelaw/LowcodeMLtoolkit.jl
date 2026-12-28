@@ -8,13 +8,13 @@ import { axis, plot, short } from "./chart-plot.js";
 
 const PALE = [0.18, 0.38, 0.58, 0.79, 1], FOOT = 44, LEAST = 220, USUAL = 520;
 /** The colour of a step. With fewer steps the palest and the darkest stay. */
-const pale = (step, count) => shade(PALE[count < 2 ? 2 : Math.round((step * 4) / (count - 1))]);
+const pale = (step, count, tone) => shade(PALE[count < 2 ? 2 : Math.round((step * 4) / (count - 1))], tone);
 
 /** Around zero there are two colours, each stronger the further it is from zero. */
 function colouring({ limits, turns }) {
   const count = limits.length + 1, zero = limits.indexOf(0) + 1;
   if (!turns) return (step) => pale(step, count);
-  return (step) => (step < zero ? shade(step === 0 ? 1 : 0.4, "--c2") : shade(step === count - 1 ? 1 : 0.4));
+  return (step) => (step < zero ? pale(zero - 1 - step, zero, "--c2") : pale(step - zero, count - zero));
 }
 
 const extent = (rings) => {
@@ -68,13 +68,19 @@ export function placesMap(title, r, { say = num, brief = short, measure, by }) {
     const seen = places.filter(({ box: [left, top, right, bottom] }) => right >= x.low && left <= x.high && bottom >= y.low && top <= y.high);
     const drawn = (p) => p.rings.map((ring) => {
       let d = "";
-      for (let i = 0; i < ring.length; i += 2) d += `${i ? "L" : "M"}${f(x(ring[i]))},${f(y(ring[i + 1]))}`;
+      for (let i = 0, last = [-9, -9]; i < ring.length; i += 2) {
+        const at = [x(ring[i]), y(ring[i + 1])];
+        if (i && Math.abs(at[0] - last[0]) + Math.abs(at[1] - last[1]) < 0.4) continue; // nobody would see this corner
+        d += `${i ? "L" : "M"}${f(at[0])},${f(at[1])}`;
+        last = at;
+      }
       return `${d}z`;
     }).join("");
-    const targets = [], marks = [], words = [];
+    const targets = [], words = [], same = new Map(); // all places of a colour are one shape, or thousands of them would be slow
     for (const p of seen) {
       const d = drawn(p), [cx, cy] = [x(p.heart[0]), y(p.heart[1])], [left, top, right, bottom] = p.box;
-      marks.push(s("path", { class: p.value == null ? "empty land" : "land", d, "fill-rule": "evenodd", ...(p.value == null ? {} : { style: colour(p.step) }) }));
+      const step = p.value == null ? "none" : p.step;
+      same.has(step) ? same.get(step).push(d) : same.set(step, [d]);
       targets.push({
         x: Math.max(box[0], Math.min(box[2], cx)), y: Math.max(box[1], Math.min(box[3], cy)), row: p.row, col: p.col, path: d, tone: r.turns && p.value < 0 ? "--c2" : "--c1", pick: p.value == null ? undefined : p.pick,
         tip: `${p.name}\n${p.value == null ? "no value" : `${say(p.value)}\n${num(p.rows)} row${p.rows === 1 ? "" : "s"}`}`,
@@ -86,6 +92,7 @@ export function placesMap(title, r, { say = num, brief = short, measure, by }) {
       const text = p.value == null ? "" : brief(p.value);
       if (view.values && text && text.length * LETTER * t < p.heart[2] / unit && 12 * t < (bottom - top) / unit) words.push(s("text", { class: "value halo", x: cx, y: cy + 4 * t, "text-anchor": "middle" }, text));
     }
+    const marks = [...same].map(([step, shapes]) => s("path", { class: step === "none" ? "empty land" : "land", d: shapes.join(""), "fill-rule": "evenodd", ...(step === "none" ? {} : { style: colour(step) }) }));
     const ends = stepsOf(r.limits, brief), field = 18 * t, base = tall + 14;
     let at = 4;
     const key = [...ends.map((end, k) => [end, { style: colour(k) }]), ...(places.some((p) => p.value == null) ? [["no value", { class: "empty land" }]] : [])].map(([end, look]) => {
