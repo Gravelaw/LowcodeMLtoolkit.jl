@@ -30,7 +30,26 @@ ithax-ml serve --model titanic.lcml
 ithax-ml model dockerfile --model titanic.lcml > Dockerfile
 ```
 
+To take the file into another project instead, see [versions](versions.md#bring-in-a-model-from-another-project).
+
 `verify` checks every file and 20 rows with known answers. These rows are mixed from real values, so the file can hold single real ids. Open models only from people you trust. A model with its own Python code runs only with `--allow-code`.
+
+## Keep it running
+
+A service that you start by hand ends with its window. On **Deploy**, under **For programmers**, "Always, on this computer" shows a file that starts the model with the computer and again after a fault, with the commands to install it and take it away. The same on the command line:
+
+```
+ithax-ml model autostart titanic
+ithax-ml model autostart titanic --stream --in "events-*.jsonl" --out scored.jsonl
+```
+
+It is made for Linux (systemd), as a scheduled task for Windows, or as a Windows service with WinSW (`--system`). Ithax-ML only writes the text, because installing needs an administrator. Make it on the computer that runs the model, and for WSL inside WSL, because it holds the paths of that computer.
+
+**The Windows task** needs no password and also runs when nobody is signed in.
+
+- It asks for a password only if files are on another computer or encrypted, or if it runs as another user.
+- A PIN is not that password. A computer where you only sign in with a PIN, your face or a fingerprint may refuse even the right one. Sign in with the password once and try again, or move the project to a normal folder.
+- While the model runs, "Last Result" can be 2147946720 (0x800710E0). That is no fault: Windows looks every five minutes and doesn't start the model twice.
 
 ## As a Python project
 
@@ -52,6 +71,7 @@ ithax-ml stream --model titanic --in events.jsonl --out scored.jsonl
 
 - It waits for more records. `--once` stops at the end of the file.
 - After a crash, the last batch may appear twice. Drop duplicates by `source` and `offset`. From standard input, nothing can be repeated.
+- For a new file every day, give a pattern in quotes: `--in "events-*.jsonl"`. The files are read in the order of their names, and `events-9` comes before `events-10`. A file is finished when a later one exists. Rows written to it after that are not read, and neither is a new file with an earlier name; a warning names the file. Put them in a file with a later name. Don't rename files that were read, or they are scored again.
 - Records that can't be scored go to `scored.jsonl.rejects.jsonl`, with the reason.
 - Blanks aren't filled from the record before, because the answer would depend on where a batch ends. If the records are a history in order, add `--fill-from-batch`.
 - For Kafka or another broker, write a class like `FileSource` in `stream.py`. None is included.

@@ -867,6 +867,7 @@ class Gate:
         if not self.on:
             return result
         self.held += sum(one["left_out"] for one in counted.COUNTS.get() or ())
+        result = self._without_twins(result)
         self._as_made = (
             result  # `result` loses what a person typed, and a filter without its values finds no rows
         )
@@ -894,6 +895,19 @@ class Gate:
                 f"{self.judge.smallest}. {ALLOW}"
             )
         return out
+
+    def _without_twins(self, node: Any) -> Any:
+        """An answer without the number of test rows that are the same as a row to learn from, wherever it is said:
+        after a split, beside a run or in the card of a model."""
+        if isinstance(node, dict):
+            return {k: self._without_twins(v) for k, v in node.items()}
+        if isinstance(node, list | tuple):
+            return [self._without_twins(v) for v in node]
+        if not isinstance(node, str):
+            return node
+        said, times = _TWINS.subn(lambda m: f"{'some' if m['start'] is None else 'Some'} test rows", node)
+        self.held += times
+        return said
 
     def _places(self) -> dict[str, str]:
         """The names that nobody has confirmed, and the place of each: of tables that wait for a person's answer, and
@@ -1204,7 +1218,7 @@ class Gate:
         )  # the engine may name a value
         # A day that the assistant did not name can be that of one row, such as the latest in a table.
         text = _DAY.sub(lambda d: d[0] if set(d[0].split("-")) <= self.said else "YYYY-MM-DD", text)
-        said = self._caught(self._sentences(_OF_ONE_ROW.sub("", text)))
+        said = self._caught(self._sentences(_OF_ONE_ROW.sub("", self._without_twins(text))))
         return (
             said or f"This did not work. The reason names a value from a table, and it is not sent. {ALLOW}"
         )
@@ -1486,6 +1500,8 @@ class Gate:
 
     def _enough_behind(self, asked: dict) -> bool:
         """Whether every table that a question is about holds enough people."""
+        if self._from_elsewhere(asked):
+            return False  # nobody here can count the people that such a model learned from
         tables = self._named_tables(asked) or self._split_table()
         if not tables or not all(self.judge.few(t) is None for t in tables):
             return False
@@ -1495,6 +1511,20 @@ class Gate:
         one = [asked[k] for k in _OF_ONE if isinstance(asked.get(k), str)]
         known = [pl.col(c).is_not_null() for c in one if c in lf.collect_schema()]
         return not known or counted.is_enough(self.judge.store, table, lf, pl.all_horizontal(known))
+
+    def _from_elsewhere(self, asked: dict) -> bool:
+        """Whether a question names a version of a model that was added from a file."""
+        store = self.judge.store
+        named = [str(asked[k]) for k in ("model", "first", "second") if asked.get(k) is not None]
+        if asked.get("name") is not None and asked.get("version") is not None:
+            named.append(f"{asked['name']}@{asked['version']}")
+        for one in named:
+            with contextlib.suppress(PipelineError, OSError):
+                folder = registry.resolve(store, one)
+                manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
+                if not registry.trained_here(store, folder, manifest):
+                    return True
+        return False
 
     # ---- words
 
@@ -1779,7 +1809,11 @@ def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
 # How many people have two rows of the same moment, see `portable_sources.same_moment`.
 _AT_ONE_MOMENT = re.compile(r"\b\d[\d,]* (value|moment)s?((?: of .{1,200}?)?) (?:has|have) several rows in")
 _FEW_ROWS = re.compile(
-    r"(?<='none' in )[\d,]+ rows\b|(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
+    r"(?<='none' in )[\d,]+ rows\b|(?<=real blanks there, in )[\d,]+ rows\b|(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
+)
+# With rows kept together by a person, their number can be that of the rows of one person.
+_TWINS = re.compile(
+    r"(?P<start>^|(?<=[.!?:] ))?\b[\d,]+ of [\d,]+ test rows(?= are the same as a row that models learn from)"
 )
 _LONG_NUMBER = re.compile(r"(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{4,}")
 # What an error about a file shows of its rows, and what stands there instead.

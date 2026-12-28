@@ -63,8 +63,8 @@ METHODS = {
     "Forecasts": "forecast backtest last_periods keep_forecast kept_forecast kept_forecasts correct_forecast "
     "write_forecast compare_forecast delete_forecast",
     "Time until something happens": "watched survival_curves survival_factors survival_table",
-    "Use a model": "predict register models model_card compare_versions promote rollback renew renewals export "
-    "drift live_use collect_live_use add_outcomes outcomes_arrive lineage beside",
+    "Use a model": "predict register models model_card compare_versions promote rollback package add_model withdraw put_back renew renewals export "
+    "drift live_use keep_live_use collect_live_use add_outcomes outcomes_arrive lineage beside",
     "Report and keep": "report add_to_report summary save_result save_for_all saved use_fixes again assistants "
     "disk_space free_space delete",
 }
