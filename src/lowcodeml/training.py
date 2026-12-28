@@ -334,11 +334,14 @@ def make_split(
                 f"Only {len(those):,} of {df.height:,} rows are test rows, because those of {keep} were kept. The score on "
                 "them rests on few rows."
             )
-        test = folds_of_rows == TEST
+        test, copied = folds_of_rows == TEST, 0
         if rows_apart["copies"] and test.any():
             copied = related.copied_tests(store, table, used, test)
-            if copied >= related.COPIED * test.sum():
-                warnings.append(related.copied_words(copied, int(test.sum()), "unsure" in rows_apart))
+        if copied and copied >= related.COPIED * test.sum():
+            warnings.append(related.copied_words(copied, int(test.sum()), "unsure" in rows_apart))
+        elif strategy == "group":
+            said = related.under_new_numbers(store, table, used, test, by_role["group"])
+            warnings += [said] if said else []
     again = locked.repeats(store, table, view, df[ROW].filter(pl.Series(folds_of_rows == TEST)))
     if again is not None and again.height > (folds_of_rows == TEST).sum():
         warnings.append(
