@@ -256,7 +256,9 @@ def read_file(path: Path, work: Path, settings: dict, progress: Progress = silen
     before = path.stat() if path.is_file() else None
     source, meta = _copy_in(path, work, options, progress)
     if source.suffix == ".parquet":  # a file of text said its names where it was read
-        by_place.note(c for c in pl.scan_parquet(source, glob=False).collect_schema() if c != ROW)
+        by_place.note(
+            c for c in store_files.scan_source(source, meta["dialect"]).collect_schema() if c != ROW
+        )
     if before and not options.get("rows"):
         after = path.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
