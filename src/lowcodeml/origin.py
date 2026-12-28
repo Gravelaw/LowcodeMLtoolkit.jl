@@ -61,7 +61,7 @@ class _Trail:
     across: dict[tuple[str, str], set[tuple[str, str]]] = field(
         default_factory=dict
     )  # what a typed query used, with the columns that can be its date because they are from the same row
-    past: dict[tuple[str, int | None], set[tuple[str, str]]] = field(
+    past: dict[tuple, set[tuple[str, str]]] = field(
         default_factory=dict
     )  # by table and link that looked at earlier rows: what this column holds of them, see `past_answers.py`
     kept: set[tuple[str, str]] = field(
@@ -101,7 +101,7 @@ class _Trail:
         self.mix(other.across)
         self.remember(other.past)
 
-    def remember(self, past: dict[tuple[str, int | None], set[tuple[str, str]]]) -> None:
+    def remember(self, past: dict[tuple, set[tuple[str, str]]]) -> None:
         """The part of `also` that says which earlier rows this column knows."""
         for key, was in past.items():
             self.past[key] = self.past.get(key, set()) | was
@@ -180,9 +180,12 @@ class Origins:
             links = recipe.get("links", [recipe] if recipe.get("how") == "columns" else [])
             chose = [self._chose(table, link, recipe.get("named") or {}) for link in links]
             for column, trail in out.items():  # which link looked at the earlier rows
-                if was := trail.past.pop((table, None), None):
+                if was := trail.past.pop(None, None):
                     behind = {name for name, _ in made[column]["from"]}
-                    trail.remember({(table, i): was for i, x in enumerate(links) if behind & {*x["tables"]}})
+                    for i, link in enumerate(links):
+                        if behind & {*link["tables"]}:
+                            again = link["tables"] == [recipe["base"]]  # its own rows once more
+                            trail.remember({(table, i, again): was[again]})
             for link, by in zip(links, chose, strict=True):
                 behind = set(link["tables"])  # and what is linked to these tables
                 for _ in links:
@@ -375,7 +378,8 @@ class Origins:
         if made.get("earlier") == "before" or (
             made.get("earlier") and "not on the day itself" in (rule or "")
         ):
-            trail.past[table, None] = trail.earlier | trail.reads | trail.kept
+            before = trail.earlier | trail.reads
+            trail.past[None] = {True: before | trail.kept, False: before}
             trail.earlier, trail.reads, trail.computed = trail.earlier | trail.reads, set(), set()
             trail.kept = set()
         return trail

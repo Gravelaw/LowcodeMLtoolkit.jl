@@ -475,6 +475,14 @@ def test_a_query_does_not_hide_earlier_answers(answered, how):
     assert answers_refused(answered, name, "group", patient="group") != by_person
 
 
+def test_a_query_that_cannot_be_followed_is_said(answered):
+    p = answered
+    p.save_query(QUERIES["in steps"][0], "steps")
+    p.roles("steps", ill="target")
+    with pytest.raises(PipelineError, match="steps was made with a query that Ithax-ML cannot follow"):
+        p.split("steps", strategy="random")
+
+
 def test_earlier_answers_are_followed_into_other_tables(answered):
     p = answered
     p.combine("t", "people", on="patient", save="joined")

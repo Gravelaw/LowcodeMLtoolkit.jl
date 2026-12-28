@@ -23,7 +23,9 @@ if TYPE_CHECKING:
     from .origin import Origins
     from .project import Store
 
-Key = tuple[str, int]  # a combined table, and which of its links looked at earlier rows
+Key = tuple[
+    str, int, bool
+]  # a combined table, which of its links looked at earlier rows, and if at its own rows
 UNUSED = ("ignore", "id", "target", "event", "weight")
 
 
@@ -53,6 +55,7 @@ class _Links:
 
     def __init__(self, origins: Origins):
         self.origins, self.store, self.known = origins, origins.store, {}
+        self.lost: list[str] = []  # tables of queries that cannot be followed
 
     def of(self, table: str, steps: list[dict] | None = None) -> dict[Key, _Link]:
         """With `steps`, as the table was after these fixes."""
@@ -104,7 +107,9 @@ class _Links:
         for i, link in enumerate(links):
             if link.get("known_by"):
                 base = link.get("to") or recipe["base"]
-                out[table, i] = _Link(at(base, link["known_by"]), [at(base, a) for a, _ in link["on"] or []])
+                out[table, i, link["tables"] == [recipe["base"]]] = _Link(
+                    at(base, link["known_by"]), [at(base, a) for a, _ in link["on"] or []]
+                )
         for name in dict.fromkeys(name for m in made.values() for name, _ in m["from"]):
             whole = [x for x in links if name in x["tables"] and x.get("repeats") != "summary"]
             once = (
@@ -129,7 +134,10 @@ class _Links:
         if not query or not any(before.values()):
             return {}
         trails = {n: self.origins.of(n) for n in before}
-        behind = sql.rows_behind(query, columns, {n: list(t) for n, t in trails.items()}) or {}
+        behind = sql.rows_behind(query, columns, {n: list(t) for n, t in trails.items()})
+        if behind is None:
+            self.lost.append(table)
+            behind = {}
         spelled = {(n, c.lower()): c for n, t in trails.items() for c in t}
         out: dict[Key, _Link] = {}
         for column, trail in self.origins.raw(table).items():
@@ -209,15 +217,20 @@ def check_split(
     origins = Origins(store)
     known, roles = origins.of(table), store.table_entry(table)["roles"]
     answers = [by_role[r] for r in ("target", "event") if by_role.get(r) in known]
-    itself = origins.says_the_same(table).union(
-        *(known[a].reads - known[a].sources | known[a].kept for a in answers)
-    )
+    itself = set().union(*(known[a].reads - known[a].sources | known[a].kept for a in answers))
+    alike = itself | origins.says_the_same(
+        table
+    )  # for another table, combine.py and the run warn about these
     used = (
         [c for c in known if roles.get(c) not in UNUSED]
         if inputs is None
         else [c for c in inputs if c in known]
     )
-    found = {c: keys for c in used if (keys := {k for k, was in known[c].past.items() if was & itself})}
+    found = {
+        c: keys
+        for c in used
+        if (keys := {k for k, was in known[c].past.items() if was & (alike if k[2] else itself)})
+    }
     if strategy == "horizon":
         ahead = [c for c in used if roles.get(c) == "ahead" and known[c].past]
         if ahead:
@@ -231,12 +244,21 @@ def check_split(
         return
     if not found:
         return
-    links = _Links(origins).of(table)
+    follow = _Links(origins)
+    links = follow.of(table)
     needed = [links.get(key, _Link()) for key in sorted(set().union(*found.values()))]
     if strategy == "time" and all(by_role["time"] in link.dates for link in needed):
         return
     if strategy == "group" and all(_stays_inside(store, table, by_role["group"], link) for link in needed):
         return
+    if follow.lost and not all(link.dates for link in needed):
+        raise PipelineError(
+            f"{in_time.few(follow.lost)} was made with a query that Ithax-ML cannot follow, on a table with earlier values "
+            f"of {by_role['target']}. So any of its columns may hold them, and the answers of the test rows would reach "
+            "the rows to learn from. Write the query as one plain SELECT, without WITH and without a query inside FROM, or "
+            "set test rows aside in the table that it reads.",
+            "past_answers",
+        )
     one = len(found) == 1
     it = "it" if one else "them"
     dates = sorted(set.intersection(*(link.dates for link in needed)))
