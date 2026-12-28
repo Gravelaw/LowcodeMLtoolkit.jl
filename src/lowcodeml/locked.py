@@ -375,7 +375,7 @@ def learned(store: Store, split: dict) -> dict | None:
                 {f["split"], *(_record(store, f["split"]) or {}).get("kept", [])},
             )
     if there:
-        files.append(file_of(store, held["id"]))
+        files.append(file_of(store, held.get("tests", held["id"])))
     for one in _alike(store, split["table"]):
         if one != split["id"] and (other := _record(store, one)) and other["table"] not in there:
             there[other["table"]], same[other["table"]] = other["rows"]["test"], {one, *other.get("kept", [])}
@@ -557,12 +557,15 @@ def find(
             )
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
         usual = of / max(total, 1)
+        # The other table can also hold the rows that the steps left out before the split.
+        least = min(usual, of / max(tables.snapshot_meta(store, split["snapshot"])["rows"], 1))
         uses = taken.Held()
         if related:
             uses = taken.uses(store, meta, split, {v.target for v in _variants(store, split, True)})
         elif not (found and found.alike) and (behind := _through(store, meta, split)):
             # The table was made from one that is another file, but holds these test rows too.
             found, related, uses, usual = None, True, *behind
+            least = usual
         if "after_prepared" in meta["source"] and uses.columns:
             doubt(name)  # other values stand in it than in the file, so rows that are not found prove nothing
         if found is None:
@@ -581,13 +584,13 @@ def find(
         share = here.len() / max(meta["rows"], 1)
         if related and uses.stacked:
             # Parts below each other can hide that in one of them nothing was found.
-            fewest = usual - 3 * (usual * (1 - usual) / max(meta["rows"], 1)) ** 0.5
+            fewest = least - 3 * (least * (1 - least) / max(meta["rows"], 1)) ** 0.5
             if (not uses.mixed and share < fewest) or _unclear_part(store, meta, name, split_id):
                 doubt(name)
         if related and not (found.clear and seen >= APART * of and here.len() * APART <= of):
             # A filter keeps about the same share of the test rows as of the others. Far from it, values were changed.
             slack = 5 / max(meta["rows"], 1)
-            if not usual / TOO_MANY - slack <= share <= max(TOO_MANY * usual, 0.5) + slack:
+            if not least / TOO_MANY - slack <= share <= max(TOO_MANY * usual, 0.5) + slack:
                 if own is not None:
                     doubt(name)
                     continue
@@ -618,8 +621,12 @@ def find(
             unclear.append(name)
             facts[name] = {"split": split_id, "found": seen, "of": of, "unclear": True}
             continue
+        if with_repeats and split.get(REPEATS):
+            more += [here, _repeats_here(store, rows, split, related, back)]
+            here = here.sort().head(
+                max(seen, 1)
+            )  # the rest repeats them, and of equal rows any can be the test row
         parts.append(here)
-        more.append(_repeats_here(store, rows, split, related, back))
         facts[name] = {"split": split_id, "found": seen, "of": of, "related": related}
         facts[name] |= {} if split_id in in_use else {"ended": True}
     if not (facts or hidden or ask or maybe):
@@ -630,7 +637,11 @@ def find(
         "id": _keep(store, every),
         "rows": rows_.len(),
         "from": facts,
-        **({REPEATS: every.len() - rows_.len()} if every.len() > rows_.len() else {}),
+        **(
+            {REPEATS: every.len() - rows_.len(), "tests": _keep(store, rows_)}
+            if every.len() > rows_.len()
+            else {}
+        ),
         **({"hidden": sorted(hidden)} if hidden else {}),
         **({"unclear": unclear} if unclear else {}),
         **({"ask": ask} if ask else {}),
@@ -1379,6 +1390,8 @@ def for_others(store: Store, table: str, split_id: str) -> tuple[dict[str, dict 
     here = {s for name, s in candidates(manifest, table, entry["snapshot"], past).items() if name in names}
     ends = {e.split for e in past if e.table == table and e.split in here}
     ends |= {tables.locks(manifest).get(table)} - {None, split_id}
+    # Two tables with the same rows can have the very same split. It goes on for the other one.
+    ends -= {s for name, s in tables.locks(manifest).items() if name != table}
     after = {**manifest, "locks": {**tables.locks(manifest), table: split_id}}
     after["active_split"] = {"id": split_id, "table": table}
     line = {"event": "split created", "split": split_id, "table": table, "ends": sorted(ends)}

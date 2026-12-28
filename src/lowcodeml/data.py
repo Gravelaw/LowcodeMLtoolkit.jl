@@ -4074,12 +4074,17 @@ def test_count(store: Store, table: str, split: dict) -> int:
     """How many rows of this table are locked test rows."""
     if held := held_rows(store, table):
         return held["rows"]
-    others, alike = _of_other_splits(store, table), alike_splits(store, table)
-    if not others and len(alike) < 2:
+    if not _of_other_splits(store, table) and len(alike_splits(store, table)) < 2:
         return split["rows"]["test"]
-    files = [split_file(store, s, "test") for s in dict.fromkeys([split["id"], *alike])]
-    every = _locked_rows([*files, *([others] if others else [])]).select(pl.len()).collect().item()
-    return every - (store.table_entry(table)["locked"].get(locked.REPEATS, 0) if others else 0)
+    return _locked_rows(_test_files(store, table, split["id"])).select(pl.len()).collect().item()
+
+
+def _test_files(store: Store, table: str, split_id: str) -> list[Path]:
+    """The same as `locked_files` without the rows that repeat test rows, for a table with a split of its rows."""
+    files = [split_file(store, s, "test") for s in dict.fromkeys([split_id, *alike_splits(store, table)])]
+    if others := _of_other_splits(store, table):
+        files.append(locked.file_of(store, store.table_entry(table)["locked"].get("tests", others.name)))
+    return files
 
 
 def repeats_count(store: Store, table: str, split: dict, rows: pl.LazyFrame | None = None) -> int:
@@ -4087,16 +4092,13 @@ def repeats_count(store: Store, table: str, split: dict, rows: pl.LazyFrame | No
     among `rows`, when these are given: a step can leave them out anyway."""
     if held := held_rows(store, table):
         return held.get(locked.REPEATS, 0)
-    splits = dict.fromkeys([split["id"], *alike_splits(store, table)])
-    others = store.table_entry(table).get("locked", {}).get(locked.REPEATS, 0)
-    if not (files := _repeats_files(store, splits)):
-        return others
-    again = _locked_rows(files).join(
-        _locked_rows([split_file(store, s, "test") for s in splits]), on=ROW, how="anti"
-    )
+    every = locked_files(store, table, split["id"])
+    if every == (tests := _test_files(store, table, split["id"])):
+        return 0
+    again = _locked_rows(every).join(_locked_rows(tests), on=ROW, how="anti")
     if rows is not None:
         again = again.join(rows.select(pl.col(ROW).cast(pl.UInt32)), on=ROW, how="semi")
-    return again.select(pl.len()).collect().item() + others
+    return again.select(pl.len()).collect().item()
 
 
 def aside_words(test: int, again: int, what: str = "test rows") -> str:

@@ -248,3 +248,30 @@ def test_moving_a_project_to_another_form_takes_them_along(tmp_path, form):
     assert file.suffix == store_files.FORMS[form]
     p.steps("t", [])
     assert p.frame("t").height == 317
+
+
+def test_two_tables_can_have_the_very_same_split(tmp_path):
+    """The same file twice, split with the same settings: a new split of one does not end that of the other."""
+    p = project(tmp_path, people(300, 0), steps=())
+    p.add(tmp_path / "t.csv", "twin")
+    p.roles("twin", y="target")
+    held = values(held_rows(p))
+    assert p.split("twin")["id"] == split_of(p)["id"]
+    p.split("t", seed=7)
+    actions.run_action(p.store, "remove_table", {"table": "twin"})
+    p.add(tmp_path / "t.csv", "more")
+    assert not held & seen(p, "more")
+
+
+def test_a_table_made_before_with_more_rows_than_the_split_saw(tmp_path):
+    """Its share of test rows is far smaller than in the split, because a step left out most rows there."""
+    p = project(tmp_path, visits(100, 8), steps=(), split=False)
+    p.save_query("SELECT * FROM t WHERE x > -3", "made")
+    p.roles("made", y="target")
+    p.steps("t", [{"op": "dedupe", "columns": ["person"]}])
+    p.split("made")
+    p.split("t")
+    held = values(held_rows(p), ["person"])
+    assert not p.store.table_entry("made")["locked"].get("maybe")
+    assert not values(held_rows(p), ["x", "z"]) & values(p.frame("made"), ["x", "z"])
+    assert not held & values(p.frame("made"), ["person"])
