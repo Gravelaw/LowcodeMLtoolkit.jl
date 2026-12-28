@@ -91,11 +91,58 @@ def sha256_file(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+DEEP = (
+    3  # so many levels of fields inside a field become columns of their own, what lies deeper stays together
+)
+
+
+def opened(lf: pl.LazyFrame) -> tuple[pl.LazyFrame, dict[str, list[str]]]:
+    """Fields inside a field as columns of their own, such as `address.city`. Lists become text such as ["a", "b"], and an
+    empty list a blank. Also says which columns were made from which."""
+    schema = lf.collect_schema()
+    if not any(kind.is_nested() for kind in schema.values()):
+        return lf, {}
+    taken, out, made = {n.lower() for n, kind in schema.items() if not kind.is_nested()}, [], {}
+
+    def take(value: pl.Expr, kind: pl.DataType, name: str, level: int) -> None:
+        if isinstance(kind, pl.Struct) and kind.fields and level < DEEP:
+            for one in kind.fields:
+                take(value.struct.field(one.name), one.dtype, f"{name}.{one.name}", level + 1)
+            return
+        wanted, number = name, 2
+        while name.lower() in taken:
+            name, number = f"{wanted}_{number}", number + 1
+        taken.add(name.lower())
+        made[column].append(name)
+        if kind.is_nested():
+            value = value.arr.to_list() if isinstance(kind, pl.Array) else value
+            text = pl.struct(value.alias("v")).struct.json_encode().str.slice(5).str.head(-1)
+            value = pl.when(~text.is_in(["null", "[]", "{}"])).then(text)
+        out.append(value.alias(name))
+
+    for column, kind in schema.items():
+        if not kind.is_nested():
+            out.append(pl.col(column))
+            continue
+        if _holds_bytes(kind):
+            raise PipelineError(f"Column '{column}' holds raw bytes, which is not supported.", "unsupported")
+        made[column] = []
+        take(pl.col(column), kind, column, 0)
+    return lf.select(out), made
+
+
+def _holds_bytes(kind: pl.DataType) -> bool:
+    if isinstance(kind, pl.Struct):
+        return any(_holds_bytes(one.dtype) for one in kind.fields)
+    return _holds_bytes(kind.inner) if kind.is_nested() else kind == pl.Binary
+
+
 def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
     """Lazily read a CSV (every column as text) or Parquet file and number its rows from 0."""
     path = Path(path)
     if path.suffix.lower() == ".parquet":
-        return pl.scan_parquet(path, glob=False).with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64))
+        lf, _ = opened(pl.scan_parquet(path, glob=False))
+        return lf.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64))
     dialect = dialect or {}
     return pl.scan_csv(
         path,
@@ -790,6 +837,7 @@ FUNCTIONS = {
     "part_by": lambda a, pattern, n: _nth_part(
         _text(a).str.split(_readable_pattern(pattern), literal=False), n
     ),
+    "entry": lambda a, n: _text(a).str.json_path_match(f"$[{_from_one(n) - 1}]"),
     "rest": lambda a, mark, n: _text_or_blank(
         _text(a).str.split(_between_parts(mark)).list.slice(_from_one(n) - 1).list.join(_between_parts(mark))
     ),
@@ -801,7 +849,7 @@ FUNCTIONS = {
 }
 _PLAIN_ARGUMENTS = {"date": {0}, "round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
 _PLAIN_ARGUMENTS |= {name: {1, 2} for name in ("part", "part_by", "rest", "cut", "inside", "number_in")}
-_PLAIN_ARGUMENTS |= {"join": {0}, "join_all": {0}}
+_PLAIN_ARGUMENTS |= {"join": {0}, "join_all": {0}, "entry": {1}}
 _PLAIN_ARGUMENTS["read_date"] = {1}
 _PLAIN_ARGUMENTS["in_unit"] = {1, 2}
 # These give a blank for text they cannot read. While scoring, that is an error and not a missing value.

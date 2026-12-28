@@ -60,6 +60,7 @@ HELP = {
     "lower": ("lower({text})", "the text in small letters"),
     "max": ("max({number}, {number2})", "the highest of several values in a row"),
     "min": ("min({number}, {number2})", "the lowest of several values in a row"),
+    "entry": ("entry({text}, 1)", 'the first entry of a list such as ["a", "b"]'),
     "month": ("month({date})", "the month, 1 to 12"),
     "months_between": ("months_between({date}, {date2})", "full months from the first date to the second"),
     "number": ("number({text})", "a text as a number, blank where it is none"),

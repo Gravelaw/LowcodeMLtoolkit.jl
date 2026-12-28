@@ -99,3 +99,22 @@ def test_the_highest_of_the_repeated_rows_stays(page, staff):  # noqa: F811
     save(page, 1)
     table = staff.frame("staff")
     assert len(table) == 3 and set(table["weight"]) == {99}
+
+
+def test_lists_are_opened_and_a_table_is_swapped(page, workbench, staff, tmp_path):  # noqa: F811
+    lists = pl.DataFrame({"code": ["a", "b"], "size": [1, 2], "tags": [["x", "y"], []]})
+    lists.write_parquet(tmp_path / "lists.parquet")
+    staff.add(tmp_path / "lists.parquet")
+    page.goto(workbench.split("#")[0] + "#/trial/data?view=combine&how=reshape&table=lists")
+    page.reload()
+    page.get_by_role("radio", name=re.compile("^Make one row per entry")).check()
+    page.get_by_label("Column with the lists").select_option("tags")
+    expect(page.get_by_text("2 rows and 3 columns become 3 rows and 5 columns.")).to_be_visible()
+    page.get_by_role("radio", name=re.compile("^Swap rows")).check()
+    page.get_by_label("Column that names the new columns").select_option("code")
+    expect(page.get_by_text("The new columns would hold").first).to_be_visible()
+    page.get_by_label("Make all of them text").check()
+    expect(page.get_by_text("2 rows and 3 columns become 2 rows and 3 columns.")).to_be_visible()
+    page.get_by_role("button", name="Save as a new table").click()
+    expect(page.get_by_text("Saved lists_swapped with 2 rows.")).to_be_visible()
+    assert staff.frame("lists_swapped")["a"].to_list() == ["1", '["x","y"]']

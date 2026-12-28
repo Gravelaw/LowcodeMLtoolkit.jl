@@ -302,28 +302,29 @@ export const FIXES = {
   split: { group: "New column", title: "Split a column", needs: ["text"], make(context, start) {
     const away = checkbox(false);
     const { app } = context, column = pickOne(context, of(context, "text"), start.columns, () => fresh()), said = h("small", { role: "status" });
-    const way = select([["mark", "At a mark"], ["at", "After so many letters"], ["pattern", "By a pattern"]], "mark", () => {
+    const way = select([["mark", "At a mark"], ["at", "After so many letters"], ["pattern", "By a pattern"], ["entries", "A list, by its entries"]], "mark", () => {
       where.value = "";
       fresh();
     }), where = input(""), places = field("Which mark", where), words = places.firstElementChild, count = input("", { type: "number", min: 2, max: 20 }), names = h("textarea", { rows: 3 });
     let named = false, wait, asked = 0;
-    const HINTS = { mark: ["Which mark", "found by itself"], at: ["After how many letters", "3, 5"], pattern: ["Which pattern", "[,;] *"] };
+    const HINTS = { mark: ["Which mark", "found by itself"], at: ["After how many letters", "3, 5"], pattern: ["Which pattern", "[,;] *"], entries: ["", ""] };
     const find = (own) => app.act("split_column", { table: context.name, column: column.value, ...asks(), ...(own && named ? { into: names.value.split("\n").map((n) => n.trim()).filter(Boolean) } : count.value ? { into: Number(count.value) } : {}) });
     const asks = () => {
       const text = where.value;
+      if (way.value === "entries") return { entries: true };
       if (text === "") return way.value === "mark" ? {} : refuse(`Say ${HINTS[way.value][0].toLowerCase()}.`);
       return way.value === "at" ? { at: text.split(",").map((n) => (/^\s*\d+\s*$/.test(n) ? Number(n) : refuse("Write whole numbers with commas, such as 3, 5."))) } : { [way.value]: text };
     };
     const tellParts = (seen) => {
-      const left = way.value === "mark" ? "The last column keeps what is left over." : way.value === "pattern" ? "What is left over is not kept." : "";
+      const left = way.value === "mark" && !seen.entries ? "The last column keeps what is left over." : way.value === "at" ? "" : "What is left over is not kept.";
       const more = seen.more > 0 && `${plural(seen.more, "row")} ${seen.more === 1 ? "has" : "have"} more parts. ${left}`, fewer = seen.fewer > 0 && `${plural(seen.fewer, "row")} ${seen.fewer === 1 ? "has" : "have"} fewer, so the last columns are blank there.`;
-      said.textContent = [seen.mark !== undefined && where.value === "" && `Split at ${JSON.stringify(seen.mark)}.`, more, fewer, !more && !fewer && "Every row has as many parts."].filter(Boolean).join(" ");
+      said.textContent = [seen.entries && way.value === "mark" && "These are lists, so each entry gets a column.", seen.mark !== undefined && where.value === "" && `Split at ${JSON.stringify(seen.mark)}.`, more, fewer, !more && !fewer && "Every row has as many parts."].filter(Boolean).join(" ");
     };
     /** Look again after a pause: how many columns there would be, and what they are called. */
     const look = () => {
       const mine = ++asked;
       clearTimeout(wait);
-      if (!column.value || (way.value !== "mark" && where.value === "")) return void (said.textContent = "");
+      if (!column.value || (["at", "pattern"].includes(way.value) && where.value === "")) return void (said.textContent = "");
       wait = setTimeout(async () => {
         try {
           const seen = await find(false);
@@ -338,6 +339,7 @@ export const FIXES = {
     };
     const fresh = () => {
       [words.textContent, where.placeholder] = HINTS[way.value];
+      places.hidden = way.value === "entries";
       named = false;
       count.value = "";
       look();

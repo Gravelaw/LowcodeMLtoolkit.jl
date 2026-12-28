@@ -1,4 +1,4 @@
-"""One column of text as several: split at a mark, at places counted in letters, or by a pattern.
+"""One column of text as several: split at a mark, at places counted in letters, by a pattern, or a list by its entries.
 
 It only proposes. Each new column is an ordinary formula, so it is worked out again for next month's file and for new rows
 to predict. How many columns there are is fixed when they are saved.
@@ -17,6 +17,7 @@ from .project import Store
 
 MOST = 20  # columns
 MARKS = (", ", "; ", " - ", " / ", " | ", ",", ";", "|", "/", "\t", ":", "-", "_", " ")
+LIST = r"^\s*\[(?s:.*)\]\s*$"  # a text that holds a list
 USUAL = 0.05  # share of the rows that need so many parts before the app proposes as many columns
 EXAMPLES = 6
 
@@ -29,13 +30,17 @@ def split_column(
     *,
     pattern: str | None = None,
     at: list[int] | None = None,
+    entries: bool = False,
     into: int | list[str] | None = None,
 ) -> dict:
     """The steps that split a column, and how many rows have more or fewer parts than there are columns. `at` says after
-    how many letters to cut. Without any of the three, the mark that most rows hold is taken. `into` is a number of
-    columns or their names. With a mark the last column keeps what is left over, so nothing is lost."""
-    if sum(x is not None for x in (mark, pattern, at)) > 1:
-        raise PipelineError("Split at a mark, by a pattern or at places: choose one of them.", "usage")
+    how many letters to cut, and `entries` takes a list such as ["a", "b"] apart. Without any of the four, the mark that
+    most rows hold is taken, or the entries where the rows are lists. `into` is a number of columns or their names. With a
+    mark the last column keeps what is left over, so nothing is lost."""
+    if sum(x is not None for x in (mark, pattern, at, entries or None)) > 1:
+        raise PipelineError(
+            "Split at a mark, by a pattern, at places or a list by its entries: choose one of them.", "usage"
+        )
     lf, scope = data.scoped_scan(store, table)
     schema = lf.collect_schema()
     if column not in schema:
@@ -44,9 +49,14 @@ def split_column(
         raise PipelineError(f"'{column}' does not hold text, so it cannot be split.")
     texts = lf.select(pl.col(column).alias("value")).drop_nulls()
     text, out = pl.col("value"), {"table": table, "column": column, "note": scope["note"]}
-    if mark is None and pattern is None and at is None:
-        mark = _usual_mark(texts)
-    if at is not None:
+    if mark is None and pattern is None and at is None and not entries:
+        entries = _are_lists(texts)
+        mark = None if entries else _usual_mark(texts)
+    if entries:
+        there = [text.str.json_path_match(f"$[{n}]").is_not_null() for n in range(MOST + 1)]
+        places = [pl.when(one).then(n) for n, one in enumerate(there, 1)]
+        count, out["entries"] = pl.max_horizontal(pl.lit(0), *places), True
+    elif at is not None:
         if (
             not at
             or any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in at)
@@ -85,6 +95,11 @@ def split_column(
 
 def _beside(columns: int) -> dict[str, pl.Expr]:
     return {"more": pl.col("parts") > columns, "fewer": pl.col("parts") < columns}
+
+
+def _are_lists(texts: pl.LazyFrame) -> bool:
+    share = pl.col("value").str.contains(LIST).mean()
+    return (texts.select(share).collect(engine="streaming").item() or 0) >= 0.95
 
 
 def _usual_mark(texts: pl.LazyFrame) -> str:
@@ -139,6 +154,8 @@ def _formulas(column: str, how: dict, names: list[str]) -> list[str]:
             f"cut({source}, {start + 1}{'' if end is None else f', {end}'})"
             for start, end in zip([0, *how["at"]], ends, strict=True)
         ]
+    if "entries" in how:
+        return [f"entry({source}, {n})" for n in places]
     if "pattern" in how:
         return [f"part_by({source}, {json.dumps(how['pattern'], ensure_ascii=False)}, {n})" for n in places]
     mark = json.dumps(how["mark"], ensure_ascii=False)

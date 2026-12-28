@@ -225,7 +225,8 @@ class Project:
     def reshape(self, table: str, save: str | None = None, **options: Any) -> dict:
         """Columns to rows, or back. `p.reshape("t")` lists numbered columns such as visit_1 to visit_40;
         `families=["visit"]` gives each of them a row. `way="columns"` with `names` and `values` makes one column
-        per value again. With `save` the result is kept as a table, else five rows of it are shown."""
+        per value again, `way="swap"` turns the table on its side and `way="entries"` gives each entry of the lists in the
+        column `names` a row. With `save` the result is kept as a table, else five rows of it are shown."""
         from . import reshape
 
         return (

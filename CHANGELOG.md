@@ -13,6 +13,8 @@ A project made with one version opens in every later one. It may not open in an 
 - "Choose these rows" beside a picture on "Clean this table": keep or remove the rows you clicked on, or save a fix for them only.
 - "Remove repeated rows…" asks which one stays: the first, the last, the one with the highest or lowest value, or none.
 - "Correct one value…" changes one cell, with the reason in the log. The row is found by its ID, so sorting or a new file never moves the correction to another row.
+- Parquet files with lists or fields inside fields can be imported. "Combine tables" gives each entry of a list a row, and "Split a column…" gives it a column.
+- "Swap rows and columns" on "Combine tables" turns a table on its side.
 - "Order or leave out columns…" changes the order for tables, files and SQL, and hides columns without deleting them.
 
 ## 0.2.0b1

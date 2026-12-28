@@ -696,13 +696,14 @@ class Recipe(InTime):
 
 
 class Shape(BaseModel):
-    """How to turn columns into rows, or rows into columns."""
+    """How to turn columns into rows, or rows into columns, and take lists apart."""
 
     table: str
     way: Annotated[
-        Literal["rows", "columns"],
+        Literal["rows", "columns", "swap", "entries"],
         Field(
-            description="rows: one row for each of visit_1 to visit_40. columns: one new column per value of `names`"
+            description="rows: one row for each of visit_1 to visit_40. columns: one new column per value of `names`. "
+            "swap: each row becomes a column. entries: one row per entry of a list"
         ),
     ] = "rows"
     families: Annotated[
@@ -711,17 +712,28 @@ class Shape(BaseModel):
             description="With rows: numbered columns to fold, as listed in `found`, or {new name: [columns]}"
         ),
     ] = None
-    counter: Annotated[str | None, Field(description="With rows: name of the column with the number")] = None
+    counter: Annotated[
+        str | None, Field(description="With rows or entries: name of the column with the number")
+    ] = None
     drop_blank: Annotated[
-        bool, Field(description="With rows: leave out rows where all folded values are blank")
+        bool, Field(description="With rows or entries: leave out rows where all new values are blank")
     ] = False
     row: Annotated[
         list[str] | None, Field(description="With columns: what names one row of the new table")
     ] = None
     names: Annotated[
-        str | None, Field(description="With columns: the column whose values become column names")
+        str | None,
+        Field(
+            description="With columns or swap: the column whose values become column names. With entries: the column "
+            "with the lists"
+        ),
     ] = None
-    values: Annotated[list[str] | None, Field(description="With columns: what fills the new columns")] = None
+    values: Annotated[
+        list[str] | None,
+        Field(
+            description="With columns: what fills the new columns. With swap: which to turn, all if left out"
+        ),
+    ] = None
     summary: Annotated[
         Literal["first", "average", "total", "lowest", "highest"] | None,
         Field(description="With columns, when several values fall into one place. Ask the user which"),
@@ -729,6 +741,9 @@ class Shape(BaseModel):
     most: Annotated[
         int, Field(ge=1, le=reshape.HIGHEST, description="With columns: how many new ones are allowed")
     ] = reshape.MOST_COLUMNS
+    as_text: Annotated[
+        bool, Field(description="With swap: numbers and text in one column become text. Ask the user")
+    ] = False
 
 
 class Sample(BaseModel):
@@ -1951,6 +1966,9 @@ def _projects_and_data(app: Server) -> None:
             list[int] | None,
             Field(description="In place of a mark: after how many letters to cut, such as [3, 5]"),
         ] = None,
+        entries: Annotated[
+            bool, Field(description='In place of a mark: the column holds lists such as ["a", "b"]')
+        ] = False,
         into: Annotated[
             int | list[str] | None, Field(description="How many columns, 2 to 20, or their names")
         ] = None,
@@ -1958,7 +1976,7 @@ def _projects_and_data(app: Server) -> None:
         """The steps that split a column of text into several, for set_table_steps. Nothing is changed. With a mark the last
         column keeps what is left over. To put columns together, or to take a number or a part out of a text, write a
         derive step with join, number_in, inside or cut."""
-        options = {"mark": mark, "pattern": pattern, "at": at, "into": into}
+        options = {"mark": mark, "pattern": pattern, "at": at, "entries": entries, "into": into}
         return app.act(project, "split_column", table=table, column=column, **options)
 
     @app.tool("Overview of a table", reads=True)

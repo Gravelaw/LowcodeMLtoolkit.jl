@@ -187,7 +187,7 @@ def add_rows(
         target = work / "source.parquet"
         frame.lazy().sink_parquet(target) if isinstance(frame, pl.LazyFrame) else frame.write_parquet(target)
         sha, size = core.sha256_file(target), target.stat().st_size
-        return target, new_meta(words, sha, size, {}, [])
+        return _with_columns_only(target, new_meta(words, sha, size, {}, []))
 
     return add_table(
         store,
@@ -1168,6 +1168,37 @@ def _likely_header(widths: list[int], header_row: int) -> int | None:
 
 
 def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent) -> tuple[Path, dict]:
+    return _with_columns_only(*_copied(path, work, options, progress))
+
+
+def _with_columns_only(file: Path, meta: dict) -> tuple[Path, dict]:
+    """Rows with fields inside a field, or lists, are written again with a column for each. See `core.opened`."""
+    if file.suffix != ".parquet":
+        return file, meta
+    try:
+        kinds = pl.scan_parquet(file, glob=False).collect_schema()
+    except (pl.exceptions.PolarsError, OSError):
+        return file, meta  # a damaged file is refused with its own words, where it is read
+    if any(kind.is_nested() for kind in kinds.values()):
+        original = file.rename(file.with_name("given.parquet"))
+        lf, made = core.opened(pl.scan_parquet(original, glob=False))
+        lf.sink_parquet(file)
+        del lf
+        with contextlib.suppress(OSError):  # Windows can hold on to a file that was just read
+            original.unlink()
+        meta["source"]["opened"] = made
+        for column, columns in made.items():
+            if columns != [column]:
+                shown = ", ".join(columns[:5]) + (f" and {len(columns) - 5:,} more" if columns[5:] else "")
+                meta["notes"].append(f"The fields inside '{column}' are columns now: {shown}.")
+        if lists := [c for c, columns in made.items() if columns == [c]]:
+            meta["notes"].append(
+                f'{", ".join(lists)}: lists, kept as text. "Combine tables" can give each entry a row of its own.'
+            )
+    return file, meta
+
+
+def _copied(path: Path, work: Path, options: dict, progress: Progress = silent) -> tuple[Path, dict]:
     suffix = path.suffix.lower()
     pattern = str(path)
     if not path.is_file() and ("*" in pattern or path.is_dir()):
@@ -1281,7 +1312,7 @@ def given(meta: dict) -> bool:
     """Whether the stored rows of a snapshot are a Parquet file just as somebody imported it. Such a file is never
     written again, also not in another form. What the app made, or put together from several files, says so."""
     source = meta["source"]
-    made = {"files", "inputs", "origins", "copied", "collected", "rows_sha256"}
+    made = {"files", "inputs", "origins", "copied", "collected", "rows_sha256", "opened"}
     if (
         "prepared" in source
     ):  # a file of ours that came back, which knows its origins, see `locked.known_file`

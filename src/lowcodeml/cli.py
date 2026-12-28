@@ -552,7 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     fit_options(p, "with --save: ")
 
-    p = command("reshape", "Columns to rows (visit_1 to visit_40), or one column per value")
+    p = command("reshape", "Columns to rows (visit_1 to visit_40), one column per value, swap, open lists")
     p.add_argument("table")
     p.add_argument(
         "families", nargs="*", metavar="family", help="numbered columns to put in rows, or name=column,column"
@@ -567,6 +567,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WHICH",
         help="with --names, when several values fall together: first, average, total, lowest or highest",
     )
+    p.add_argument("--entries", metavar="COLUMN", help='one row per entry of its lists, such as ["a", "b"]')
+    p.add_argument(
+        "--swap", metavar="COLUMN", help="turn the table on its side; this column names the new columns"
+    )
+    p.add_argument("--as-text", action="store_true", help="with --swap: numbers beside text become text")
     p.add_argument("--most", type=int, help="with --names: new columns allowed, up to 1000 (default: 200)")
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     fit_options(p, "with --save: ")
@@ -668,6 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     way.add_argument("--pattern", metavar="REGEX", help="a pattern that finds what stands between them")
     way.add_argument("--after", metavar="LETTERS", help="cut after so many letters, such as 3,5")
+    way.add_argument("--entries", action="store_true", help='the column holds lists such as ["a", "b"]')
     p.add_argument("--into", metavar="COLUMNS", help="how many columns, or their names with commas")
     p.add_argument("--save", action="store_true", help="add the new columns to the table")
 
@@ -2067,7 +2073,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if into:
             into = int(into) if into.isdigit() else [n.strip() for n in into.split(",")]
         found = project.split_column(
-            args.table, args.column, args.at, pattern=args.pattern, at=after, into=into
+            args.table, args.column, args.at, pattern=args.pattern, at=after, entries=args.entries, into=into
         )
         if args.save:
             data.set_steps(store, args.table, [*store.table_entry(args.table)["steps"], *found["steps"]])
@@ -4184,6 +4190,7 @@ def show_reshaped(result: dict) -> str:
             f"{f['name']}: {len(f['columns'])} columns, {f['columns'][0]} to {f['columns'][-1]}"
             for f in result.get("found", [])
         ]
+        lines += [", ".join(result[k]) for k in ("lists", "naming") if result.get(k)]
         return "\n".join(lines)
     now = f"{result['rows']:,} rows and {result['columns_after']:,} columns"
     lines.append(f"{result['rows_before']:,} rows and {result['columns_before']:,} columns become {now}.")
@@ -4203,7 +4210,26 @@ def _words(text: str) -> list[str]:
 def _reshape(store, args) -> dict:
     from . import reshape
 
-    if args.names:
+    if sum(map(bool, (args.names, args.entries, args.swap))) > 1:
+        raise PipelineError("Choose one of --names, --entries and --swap.", "usage")
+    if args.as_text and not args.swap:
+        raise PipelineError("--as-text needs --swap.", "usage")
+    if args.entries or args.swap:
+        wrong = args.families or args.row or args.summary or args.most is not None
+        if wrong or (args.swap and (args.counter or args.drop_blank)) or (args.entries and args.values):
+            raise PipelineError(
+                "--entries goes with --counter and --drop-blank, and --swap with --values and --as-text.",
+                "usage",
+            )
+        recipe = {
+            "way": "entries",
+            "names": args.entries,
+            "counter": args.counter,
+            "drop_blank": args.drop_blank,
+        }
+        if args.swap:
+            recipe = {"way": "swap", "names": args.swap, "values": args.values, "as_text": args.as_text}
+    elif args.names:
         if args.families or args.counter or args.drop_blank:
             raise PipelineError(
                 "--names goes the other way. Leave out the families, --counter and --drop-blank.", "usage"

@@ -551,6 +551,7 @@ A column of numbers, dates or yes and no stays what it is, so 98 in place of 99 
 | `part(name, ", ", 1)`, `rest(name, ", ", 2)` | the first part; the second part and all after it |
 | `part_by(name, "[,;] *", 1)`, `cut(code, 1, 3)` | the first part by a pattern; the first three letters |
 | `join(" ", first, last)`, `join_all(",", a, b, c)` | one text, without the blank ones; the same, where a blank between two values keeps its place |
+| `entry(tags, 1)` | the first entry of a list such as `["a", "b"]` |
 | `number_in(dose, 1)`, `inside(name, "(", ")")` | the first number in a text; what stands between two marks |
 
 In Python, `p.split_column("people", "name", ", ", into=["last", "first"])` gives the steps, and `ithax-ml split-column people name --into last,first --save` makes the columns.
@@ -1676,6 +1677,20 @@ p.reshape(
 ```
 ithax-ml reshape study weight pain --counter visit --save visits
 ithax-ml reshape visits --names visit --values weight,pain --row patient_id --save study_again
+```
+
+**Lists.** A Parquet or JSON file can hold lists and fields inside fields. At import, a field inside a field becomes a column such as `address.city`, and a list becomes text such as `["a", "b"]`. "Make one row per entry of a list" gives each entry a row and says which place it had. A row with an empty list stays, with a blank. Fields inside the entries become columns, such as `orders.item`. If each list is short, "Split a column…" on Clean gives each entry a column instead, up to 20, and new files get the same columns.
+
+**Swap rows and columns.** Each row becomes a column and each column a row, up to 1,000 rows. Choose the column that names the new columns; it has to be different in every row. When text and numbers would meet in one column, the app asks whether all of them should become text. A table with test rows set aside is not swapped. Swapping twice gives the same cells.
+
+```python
+p.reshape("orders", save="items", way="entries", names="tags", counter="place")
+p.reshape("results", save="turned", way="swap", names="measure")
+```
+
+```
+ithax-ml reshape orders --entries tags --counter place --save items
+ithax-ml reshape results --swap measure --save turned
 ```
 
 Columns with other names: `families={"weight": ["first_kg", "last_kg"]}`, or `weight=first_kg,last_kg` on the command line. They are counted in that order.

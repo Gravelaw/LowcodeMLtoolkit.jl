@@ -1,9 +1,11 @@
-"""Columns to rows, and rows to columns, without SQL.
+"""Columns to rows, rows to columns, a table turned on its side and lists taken apart, without SQL.
 
 A file with visit_1 to visit_40 cannot be charted by visit. "rows" gives each visit a row of its own; "columns" is the
-way back. Both write one DuckDB query, which is saved with the new table and can be made again from newer rows.
+way back. "swap" makes every row a column, and "entries" gives each entry of a list such as ["a", "b"] a row. Each writes
+one DuckDB query, which is saved with the new table and can be made again from newer rows.
 """
 
+import json
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -11,10 +13,14 @@ from pathlib import Path
 
 import duckdb
 
-from . import data, renames, sql
-from .portable import PipelineError
-from .project import Store
+from . import counted, data, renames, sql
+from .portable import DEEP, NULL_TOKENS, PipelineError
+from .project import ACTOR, Store
 from .sql import quoted
+
+WAYS = ("rows", "columns", "swap", "entries")
+MOST_SWAPPED = 1_000  # rows of a table that is turned on its side
+EXACT = 2**53  # whole numbers above this change when they stand in a column with decimals
 
 TOO_MANY = 50_000_000  # rows
 MOST_COLUMNS, HIGHEST = 200, 1_000  # new columns, and as far as `most` can raise that
@@ -76,6 +82,7 @@ def check(
     values: list[str] | None = None,
     summary: str | None = None,
     most: int = MOST_COLUMNS,
+    as_text: bool = False,
     named: dict | None = None,
 ) -> dict:
     """What the new table would be, before anything is stored: its size, five rows before and after, and the SQL.
@@ -85,12 +92,21 @@ def check(
 
     way="columns" makes one column per value of `names`, filled from `values`. `row` are the columns that say what one
     row is about. `summary` (first, average, total, lowest or highest) is needed when several values fall into one
-    place. At most `most` new columns, 200 unless you say more, up to 1,000. `named` belongs to a saved shape and says
-    which columns its names meant.
+    place. At most `most` new columns, 200 unless you say more, up to 1,000.
+
+    way="swap" makes every column a row and every row a column, which gets its name from the column `names`. `values` are
+    the columns to turn, all others if left out. Text and numbers in one column become text, with `as_text`.
+
+    way="entries" makes one row per entry of the lists in the column `names`. An empty list keeps its row with a blank,
+    unless `drop_blank`. Fields inside the entries become columns. `counter` names the column with the place in the list.
+
+    `named` belongs to a saved shape and says which columns its names meant.
     """
-    if way not in ("rows", "columns"):
-        raise PipelineError('way must be "rows" or "columns".')
+    if way not in WAYS:
+        raise PipelineError(f"way must be one of: {', '.join(WAYS)}.")
     entry = store.table_entry(table)
+    if way == "swap":
+        _may_swap(store, table)
     now = _by_new_names(store, table, named, families=families, row=row, names=names, values=values)
     families, row, names, values = now.values()
     with (
@@ -101,6 +117,20 @@ def check(
         rows = connection.sql(f"SELECT count(*) FROM {quoted(table)}").fetchall()[0][0]
         if way == "rows":
             plan = _to_rows(kinds, table, rows, families, counter, drop_blank, entry["roles"])
+        elif way == "swap":
+            plan = _swapped(connection, kinds, table, rows, names, values, as_text)
+        elif way == "entries":
+            plan = _to_entries(
+                connection,
+                kinds,
+                table,
+                rows,
+                names,
+                counter,
+                drop_blank,
+                entry["roles"],
+                counted.least(store),
+            )
         else:
             plan = _to_columns(connection, kinds, table, row, names, values, summary, most, entry["roles"])
         out = {"way": way, "rows_before": rows, "columns_before": len(kinds), "ready": "sql" in plan, **plan}
@@ -184,7 +214,7 @@ def save(
         store,
         found["sql"],
         name,
-        label=f"{table}, {'one row' if found['way'] == 'rows' else 'one column'} per {found['per']}",
+        label=f"{table}, {'one column' if found['way'] in ('columns', 'swap') else 'one row'} per {found['per']}",
         options={"reshape": found["recipe"] | {"named": {table: renames.names_kept(store, table)}}},
         warnings=[sql.TOTALS] if found["recipe"].get("summary") else [],
         defaults={"types": types, "roles": roles},
@@ -315,6 +345,254 @@ def _chosen(families, found: dict[str, dict[int, str]], kinds: dict[str, str]) -
             f"There is already a column called {', '.join(taken)}. Choose another name.", "exists"
         )
     return chosen
+
+
+# ---- each entry of a list in a row of its own
+
+
+def _to_entries(
+    connection: duckdb.DuckDBPyConnection,
+    kinds: dict[str, str],
+    table: str,
+    rows: int,
+    column: str | None,
+    counter: str | None,
+    drop_blank: bool,
+    roles: dict[str, str],
+    few: int | None,
+) -> dict:
+    source, texts = quoted(table), [c for c, kind in kinds.items() if kind == "text"]
+    recipe = {"table": table, "way": "entries", "names": column, "drop_blank": drop_blank}
+    if not column:
+        held = ", ".join(f"count(*) FILTER (WHERE {_is_list(quoted(c))})" for c in texts)
+        seen = connection.sql(f"SELECT {held} FROM {source}").fetchall()[0] if texts else ()
+        lists = [c for c, n in zip(texts, seen, strict=True) if n]
+        say = (
+            "Choose the column with the lists." if lists else 'No column here holds lists such as ["a", "b"].'
+        )
+        return {"lists": lists, "sentence": say, "rows": rows, "recipe": recipe}
+    if column not in kinds:
+        raise PipelineError(f"No column named {column}.", "column_missing")
+    list_ = _is_list(quoted(column))
+    lists, bare, size, empty = (
+        connection.sql(
+            f"SELECT count(*) FILTER (WHERE {list_}), count({quoted(column)}) FILTER (WHERE NOT {list_}), "
+            f"sum(greatest(coalesce(CASE WHEN {list_} THEN json_array_length({quoted(column)}) END, 1), 1)), "
+            f"count(*) FILTER (WHERE {quoted(column)} IS NULL OR CASE WHEN {list_} THEN "
+            f"json_array_length({quoted(column)}) = 0 END) FROM {source}"
+        ).fetchall()[0]
+        if kinds[column] == "text"
+        else (0, 0, 0, 0)
+    )
+    if not lists:
+        raise PipelineError(f'{column} holds no lists such as ["a", "b"].')
+    if size > TOO_MANY:
+        raise PipelineError(
+            f"The result would have {size:,} rows. At most {TOO_MANY:,} are possible. Leave some rows out first.",
+            "too_large",
+        )
+    items = (
+        f"CASE WHEN {list_} AND json_array_length({quoted(column)}) > 0 THEN from_json({quoted(column)}, "
+        f"'[\"JSON\"]') WHEN {list_} OR {quoted(column)} IS NULL THEN [NULL] ELSE [to_json({quoted(column)})] END"
+    )
+    [[found]] = connection.sql(
+        f"SELECT json_group_structure(e) FROM (SELECT unnest({items}) AS e FROM {source}) WHERE e IS NOT NULL"
+    ).fetchall()
+    fields = _fields(json.loads(found)) if found else []
+    kept = [c for c in kinds if c != column]
+    if len(fields) > MOST_COLUMNS:
+        raise PipelineError(
+            f"The entries of {column} have {len(fields):,} fields, and {MOST_COLUMNS} are allowed.",
+            "too_large",
+        )
+    warnings, person, parts = [], _person(kept, roles), [quoted(c) for c in kept]
+    taken = {*kept}
+    counter = _free(counter or "number", taken)
+    taken.add(counter)
+    extra = []
+    if person is None:
+        extra = [_free("source_row", taken)]
+        person = extra[0]
+        taken.add(person)
+        parts.insert(0, f"{quoted(person)}")
+        warnings.append(f"No column says whose row it is, so {person} counts the rows of {table}.")
+    if bare:
+        warnings.append(
+            f"{_so_many(bare, few)} without a list in {column}: what is written there stays, in one row."
+        )
+    if empty and not drop_blank:
+        warnings.append(f"{_so_many(empty, few)} with nothing in the list: kept, with a blank.")
+    new = {}
+    for path in fields or [()]:
+        name = _free(".".join([column, *path]), taken)
+        taken.add(name)
+        at = "".join("/" + p.replace("~", "~0").replace("/", "~1") for p in path)
+        new[name] = f'json_extract_string("__entry", {_literal(at or "$")})'
+    inside = (
+        f'SELECT *, unnest(range(1, len("__items") + 1)) AS "__place", unnest("__items") AS "__entry"\n'
+        f'FROM (SELECT *, {items} AS "__items"{f", row_number() OVER () AS {quoted(extra[0])}" if extra else ""} '
+        f"FROM {source})"
+    )
+    shown = [*parts, f'"__place" AS {quoted(counter)}', *(f"{e} AS {quoted(n)}" for n, e in new.items())]
+    text = f"SELECT {', '.join(shown)}\nFROM (\n{inside}\n)"
+    if drop_blank:
+        text += '\nWHERE "__entry" IS NOT NULL'
+    many = f" The {len(new):,} fields inside them become columns." if fields else ""
+    return {
+        "sentence": f"Each entry of {column} gets a row of its own, counted in {counter}.{many}",
+        "per": f"entry of {column}",
+        "rows": size,
+        "sql": text,
+        "warnings": warnings,
+        "roles": {person: "group"},
+        "came_from": {c: c for c in kept},
+        "made": {c: {"from": [c], "how": []} for c in kept}
+        | {n: {"from": [column], "how": [f"one row per entry of {column}"]} for n in new}
+        | {counter: {"from": [column], "how": ["place in the list"]}}
+        | {c: {"from": [], "how": ["number of the row"]} for c in extra},
+        "reads": [*([person] if not extra else []), column, *kept[:3]],
+        "recipe": recipe | {"counter": counter},
+    }
+
+
+def _so_many(rows: int, few: int | None) -> str:
+    """A number of rows, which an assistant does not get when it is about a few people."""
+    if few and rows < few:
+        return "A few rows"
+    return f"{rows:,} row{'' if rows == 1 else 's'}"
+
+
+def _is_list(column: str) -> str:
+    """SQL for whether a text is a list. Blanks are none."""
+    return f"coalesce(starts_with(ltrim({column}), '[') AND json_valid({column}), false)"
+
+
+def _fields(shape, before: tuple[str, ...] = ()) -> list[tuple[str, ...]]:
+    """The paths to all fields of entries that hold fields, none for plain entries."""
+    if not isinstance(shape, dict) or not shape or len(before) == DEEP:
+        return [before] if before else []
+    return [path for key, inner in shape.items() for path in _fields(inner, (*before, key))]
+
+
+# ---- rows and columns swapped
+
+
+def _may_swap(store: Store, table: str) -> None:
+    if data.lock_of(store, table):
+        raise PipelineError(
+            f"Test rows of {table} are set aside. In a swapped table each row is a column, so nothing could keep them "
+            "apart. Swap the table first, or a copy of it from before.",
+            "locked",
+        )
+    if ACTOR.get() and (counted.lone(store, table) or counted.is_unsure(store, table)):
+        raise PipelineError(
+            f"Rows of {table} can be about people, and a swap turns each of them into a column with a name. Only a person "
+            "can do this, on the page 'Combine tables'.",
+            "people",
+        )
+
+
+def _swapped(
+    connection: duckdb.DuckDBPyConnection,
+    kinds: dict[str, str],
+    table: str,
+    rows: int,
+    names: str | None,
+    values: list[str] | None,
+    as_text: bool,
+) -> dict:
+    recipe = {"table": table, "way": "swap", "names": names, "values": values, "as_text": as_text}
+    if gone := [c for c in [*([names] if names else []), *(values or [])] if c not in kinds]:
+        raise PipelineError(f"No column named {', '.join(gone)}.", "column_missing")
+    if rows > MOST_SWAPPED:
+        raise PipelineError(
+            f"{table} has {rows:,} rows, and each would become a column. At most {MOST_SWAPPED:,} are possible. Leave "
+            'rows out first, or choose "one column per value".',
+            "too_large",
+        )
+    source = quoted(table)
+    if not names:
+        every = ", ".join(f"count(DISTINCT CAST({quoted(c)} AS VARCHAR))" for c in kinds)
+        seen = connection.sql(f"SELECT {every} FROM {source}").fetchall()[0]
+        naming = [c for c, n in zip(kinds, seen, strict=True) if n == rows]
+        say = "Choose the column that gives the new names."
+        if not naming:
+            say = "No column is different in every row, so nothing here can name the new columns."
+        return {"naming": naming, "sentence": say, "rows": rows, "recipe": recipe}
+    key = quoted(names)
+    called = [v for (v,) in connection.sql(f"SELECT CAST({key} AS VARCHAR) FROM {source}").fetchall()]
+    if blank := sum(v is None or not v.strip() for v in called):
+        raise PipelineError(
+            f"{names} is blank in {blank:,} rows, so {'they have' if blank > 1 else 'it has'} no name."
+        )
+    # SQL does not tell Visit from visit.
+    if twice := [v for v, n in Counter(v.lower() for v in called).items() if n > 1]:
+        raise PipelineError(
+            f"{len(twice):,} values of {names} are there more than once, so they cannot name a column each. Choose a "
+            'column that is different in every row, or "one column per value".'
+        )
+    turned = [c for c in values or kinds if c != names]
+    if not turned:
+        raise PipelineError("Choose at least one column to turn.")
+    if lost := [c for c in turned if c.strip().lower() in NULL_TOKENS]:
+        raise PipelineError(
+            f"'{lost[0]}' as a value means a blank, so the name of this column would be lost. Rename it first."
+        )
+    of = {k: [c for c in turned if kinds[c] == k] for k in dict.fromkeys(kinds[c] for c in turned)}
+    if names.lower() in {v.lower() for v in called}:
+        raise PipelineError(
+            f"A row is called {names}, like the column itself. Rename the column first.", "exists"
+        )
+    whole = _whole(connection, source, turned) if list(of) == ["numbers"] else []
+    if (len(of) > 1 or whole) and not as_text:
+        mixed = (
+            f"{_and([f'{kind} ({_short(columns)})' for kind, columns in of.items()])}"
+            if len(of) > 1
+            else f"decimals and whole numbers with more than 15 digits ({_short(whole)})"
+        )
+        return {
+            "sentence": f"The new columns would hold {mixed}. Make all of them text, or turn fewer columns.",
+            "mixed": of if len(of) > 1 else {"long numbers": whole},
+            "rows": rows,
+            "recipe": recipe,
+        }
+    kind = "VARCHAR" if as_text and (len(of) > 1 or whole) else None
+    cells = [f"CAST({quoted(c)} AS {kind})" if kind else quoted(c) for c in turned]
+    columns = [f'any_value("__value") FILTER (WHERE "__name" = {_literal(v)}) AS {quoted(v)}' for v in called]
+    text = (
+        f'SELECT "__column" AS {key}, {", ".join(columns)}\n'
+        f'FROM (SELECT CAST({key} AS VARCHAR) AS "__name", unnest(range({len(turned)})) AS "__at", '
+        f'unnest([{", ".join(map(_literal, turned))}]) AS "__column", unnest([{", ".join(cells)}]) AS "__value" '
+        f'FROM {source})\nGROUP BY "__column", "__at"\nORDER BY "__at"'
+    )
+    return {
+        "sentence": f"Each of the {rows:,} rows becomes a column with its name from {names}, and each column a row.",
+        "per": "row, turned on its side",
+        "rows": len(turned),
+        "sql": text,
+        "warnings": ["All new columns hold text."] if kind else [],
+        "roles": {},
+        "came_from": {},
+        "made": {names: {"from": [], "how": ["the names of the columns"]}}
+        | {v: {"from": turned, "how": [f"the row where {names} is {v}"]} for v in called},
+        "reads": [names, *turned[:6]],
+        "recipe": recipe,
+    }
+
+
+def _whole(connection: duckdb.DuckDBPyConnection, source: str, columns: list[str]) -> list[str]:
+    """Columns of whole numbers that decimals beside them would round."""
+    types = dict(connection.execute(f"SELECT column_name, column_type FROM (DESCRIBE {source})").fetchall())
+    integers = [c for c in columns if "INT" in types[c]]
+    if len(integers) == len(columns) or not integers:
+        return []
+    far = ", ".join(f"coalesce(max(abs(CAST({quoted(c)} AS HUGEINT))), 0) > {EXACT}" for c in integers)
+    seen = connection.sql(f"SELECT {far} FROM {source}").fetchall()[0]
+    return [c for c, yes in zip(integers, seen, strict=True) if yes]
+
+
+def _short(names: list[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3:,} more" if names[3:] else "")
 
 
 # ---- rows to columns

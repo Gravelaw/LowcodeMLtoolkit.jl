@@ -259,7 +259,7 @@ class Judge:
         found = {c for c in found if c in before or json.dumps(c, ensure_ascii=False)[1:-1] in written}
         whose = {t: counted.people(self.store, t, unknown=True) for t in inputs}
         shape = (meta.get("options") or {}).get("reshape") or {}
-        if shape.get("way") == "columns" and (
+        if shape.get("way") in ("columns", "swap") and (
             self.unsure.intersection(inputs)
             or any(
                 shape.get("names") in {*columns, *counted.who(self.store, t)} for t, columns in whose.items()
