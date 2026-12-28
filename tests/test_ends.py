@@ -12,16 +12,17 @@ import polars as pl
 import pytest
 import xlsxwriter
 from test_gate import anyio_backend, ask, server  # noqa: F401
-from test_mcp import NO
+from test_mcp import NO, YES
 
 import lowcodeml as lc
-from lowcodeml import counted, doors, gate, sent
+from lowcodeml import counted, data, doors, gate, sent
 from lowcodeml.project import ACTOR
 
 FIRST, LAST = dt.date(1931, 3, 7), dt.date(2025, 11, 23)
 PLANTED = re.compile(
     r"(?<![\w.,])(?:9[78]\d,?\d{3}|-7[67],?\d{3}|9\.[78]\d*e\+?0?5|-7\.[67]\d*e\+?0?4)(?![\w]|,\d)"  # pay
     r"|(?<![\w.,-])(?:61\.7\d*|-17\.\d+)(?![\w])"  # hours
+    r"|\b04/09/1931|\b07-03-1931|(?<![\w.,])9\.871\b"  # in files without names
     r"|1931-03|2025-11|2026-03|\b(?:7 March 1931|23 November 2025)\b"
     r"|Zabrinski|Nurse[a-z]+|\b48\d{4}\b|\b48\d,\d{3}\b"
 )
@@ -92,6 +93,33 @@ def bare_files(made: pl.DataFrame, folder) -> None:
     made.write_csv(folder / "bare.csv", include_header=False)
     made.select("nurse", "ward", "left").write_csv(folder / "bare_text.csv", include_header=False)
     made.select("nurse", "hired").write_csv(folder / "bare_dates.csv", include_header=False)
+    # Each can be read in two ways, and that question names the columns.
+    two_ways = made.select(
+        "nurse",
+        slash=pl.lit("04/09/1931"),
+        dash=pl.lit("07-03-1931"),
+        dot=pl.lit("9.871"),
+        euro=pl.lit("€987,654"),
+        none=pl.lit(None, pl.Int64),
+    ).with_row_index("row")
+    late = pl.col("row") > 0
+    two_ways = two_ways.with_columns(
+        slash=pl.when(late).then(pl.format("0{}/05/2001", pl.col("row") % 9 + 1)).otherwise("slash"),
+        dash=pl.when(late).then(pl.format("0{}-05-2001", pl.col("row") % 9 + 1)).otherwise("dash"),
+        dot=pl.when(late)
+        .then(pl.format("{}.{}", pl.col("row") % 9 + 1, pl.col("row") % 800 + 100))
+        .otherwise("dot"),
+        euro=pl.when(late).then(pl.format("€{}", pl.col("row") + 100)).otherwise("euro"),
+        none=pl.when(late).then("row"),
+    ).drop("row")
+    two_ways.write_csv(folder / "bare_two_ways.csv", include_header=False, separator=";")
+    for name in ("slash", "dash", "dot", "euro"):
+        two_ways.select("nurse", name, "none").write_csv(
+            folder / f"bare_{name}.csv",
+            include_header=False,
+            separator=";",  # 9.871 is clear between commas
+        )
+    two_ways.select("nurse", "none").write_csv(folder / "bare_none.csv", include_header=False)
     made.write_excel(folder / "bare.xlsx", include_header=False)
     text = (folder / "bare_text.csv").read_bytes()
     (folder / "bare_packed.csv.gz").write_bytes(gzip.compress(text))
@@ -103,6 +131,12 @@ def bare_files(made: pl.DataFrame, folder) -> None:
     (folder / "bare_folder").mkdir(exist_ok=True)
     for name in ("first.csv", "second.csv"):
         (folder / "bare_folder" / name).write_bytes(text)
+    ways = (folder / "bare_two_ways.csv").read_bytes()
+    (folder / "bare_ways").mkdir(exist_ok=True)
+    with zipfile.ZipFile(folder / "bare_ways.zip", "w") as packed:
+        for name in ("first.csv", "second.csv"):
+            (folder / "bare_ways" / name).write_bytes(ways)
+            packed.writestr(name, ways)
     with xlsxwriter.Workbook(folder / "bare_sheets.xlsx") as book:
         for name in ("first", "second"):
             made.select("nurse", "ward", "left").write_excel(book, name, include_header=False)
@@ -337,8 +371,16 @@ BEFORE = [
 ]
 BARE = (
     *("bare.csv", "bare_text.csv", "bare_dates.csv", "bare.xlsx", "bare_packed.csv.gz", "bare_packed.zip"),
+    *(
+        "bare_two_ways.csv",
+        "bare_slash.csv",
+        "bare_dash.csv",
+        "bare_dot.csv",
+        "bare_euro.csv",
+        "bare_none.csv",
+    ),
 )
-SEVERAL = ("bare_folder", "bare_parts.zip", "bare_sheets.xlsx")
+SEVERAL = ("bare_folder", "bare_parts.zip", "bare_sheets.xlsx", "bare_ways", "bare_ways.zip")
 
 
 def calls(part: str, columns: tuple[str, ...] = COLUMNS) -> list[tuple[str, dict]]:
@@ -460,7 +502,7 @@ def test_a_wrong_tool_cannot_tell_the_ends(tmp_path, monkeypatch, people):
 @pytest.mark.anyio
 @pytest.mark.parametrize("file", [*BARE, *SEVERAL])
 async def test_a_first_row_of_data_waits_for_a_person(tmp_path, file):
-    """The user says no, so no value of the first row comes back as the name of a column."""
+    """The user says no, or there is nobody to ask, so no value of the first row comes back as the name of a column."""
     for name in ("work", "shared"):
         (tmp_path / name).mkdir()
     bare_files(staff(19), tmp_path / "shared")
@@ -472,8 +514,60 @@ async def test_a_first_row_of_data_waits_for_a_person(tmp_path, file):
         else ("import_file", {**shared, "file": file}),
         ("describe_project", P),
     ]
-    for _, _, text in await ask(server(tmp_path), asked, reply=NO):
+    for reply in (NO, None):
+        for _, _, text in await ask(server(tmp_path), asked, reply=reply):
+            assert not PLANTED.search(text), text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reply", [NO, YES, None])
+@pytest.mark.parametrize("name", ["slash", "dash", "dot", "two_ways", "euro", "none"])
+async def test_a_column_that_can_be_read_in_two_ways_is_told_without_a_value(tmp_path, name, reply):
+    """Also where a person said that the first row has the names, or the file is to look like another table."""
+    for folder in ("work", "shared"):
+        (tmp_path / folder).mkdir()
+    bare_files(staff(19), tmp_path / "shared")
+    staff(19).write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(tmp_path / "staff.csv", "staff")
+    file = {**P, "folder": "shared", "file": f"bare_{name}.csv"}
+    ways = ({}, {"like": "staff"}, {"table": "staff", "replace": True})
+    asked = [("look_at_file", file), *(("import_file", {**file, "table": "new", **how}) for how in ways)]
+    for _, _, text in await ask(server(tmp_path), asked, reply=reply):
         assert not PLANTED.search(text), text
+    said = [("import_file", {**file, "table": "said", "header_row": 1})]
+    [(_, error, text)] = await ask(server(tmp_path), said, reply=reply)
+    assert not re.search(r"04/09/1931|07-03-1931|9\.871", text) or (reply == YES and not error), text
+    if name in ("slash", "dash", "dot") and reply == YES:
+        assert error and "column 2: " in text and "set header_row to 0" in text, text
+    bare = {**file, "table": "bare", "header_row": 0}
+    [(_, error, text)] = await ask(server(tmp_path), [("import_file", bare)], reply=reply)
+    assert not PLANTED.search(text), text
+    assert not error or "column 2" in text, text
+
+
+@pytest.mark.parametrize(
+    "header, measured, asked",
+    [
+        (["land", "2021", "2022", "2023"], [1, 2, 3], False),
+        (["1931", "1958", "1990"], [0, 1, 2], True),
+        (["who", "pay", "1931-03-07"], [1, 2], True),
+        (["who", "pay", "hired"], [1, 2], False),
+        (["who", "", "n/a"], [1, 2], True),
+        (["who", "", "pay"], [1, 2], False),
+        (["0", "1", "2"], [0, 1, 2], False),
+        (["5", "1", "2"], [0, 1, 2], True),
+        (["who", "€8,437"], [1], True),
+        (["who", "ward"], [], False),
+    ],
+)
+def test_which_first_rows_can_be_data(header, measured, asked):
+    types = {str(i): "number" if i in measured else "text" for i in range(len(header))}
+    who = ACTOR.set("an assistant")
+    try:
+        assert data._header_is_data(header, types) is asked
+    finally:
+        ACTOR.reset(who)
 
 
 @pytest.mark.anyio
@@ -494,8 +588,9 @@ async def test_a_file_that_came_back_without_names_is_not_read(tmp_path):
     made.head(200).write_csv(shared / "text.csv")
     made.head(200).write_csv(shared / "few" / "c.csv")
     assert [error for _, error, _ in await ask(server(tmp_path), both)] == [False, False]
-    for name in ("text.csv", "few/c.csv"):
-        (shared / name).write_bytes((shared / "bare_text.csv").read_bytes())
-    for _, error, text in await ask(server(tmp_path), [*both, ("describe_project", P)]):
-        assert not PLANTED.search(text), text
-        assert not error or "that row can be one of data" in text, text
+    for bare in ("bare_text.csv", "bare_two_ways.csv", "bare_slash.csv"):
+        for name in ("text.csv", "few/c.csv"):
+            (shared / name).write_bytes((shared / bare).read_bytes())
+        for _, error, text in await ask(server(tmp_path), [*both, ("describe_project", P)]):
+            assert not PLANTED.search(text), text
+            assert not error or "that row can be one of data" in text, text

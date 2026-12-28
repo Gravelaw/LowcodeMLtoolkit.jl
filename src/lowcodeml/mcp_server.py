@@ -4171,8 +4171,11 @@ def _operations(app: Server) -> None:
         ctx: Context,
     ) -> Approval | Elicit[Approval]:
         """New rows in the place of the old ones, and all that hangs on them. A person says yes once for the whole."""
-        store = app.store(project)
-        hangs = again.hanging(store, table)
+        try:
+            store = app.store(project)
+            hangs = again.hanging(store, table)
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
         parts = [f"make {listed(t['table'] for t in hangs['tables'])} again"] if hangs["tables"] else []
         if hangs["results"]:
             where = "in the place of the old ones" if same_report else "into a new report"

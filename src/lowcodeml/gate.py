@@ -1779,7 +1779,8 @@ def _updated(gate: Gate, asked: dict, result: dict) -> dict:
 
 
 def _all_unknown_text(gate: Gate, result: dict) -> bool:
-    """Whether the first row of a file can be one of data: every column holds text, and none has a name known here."""
+    """Whether the row that a file takes its names from can be one of data: every column holds text, and none has a name
+    known here."""
     if not data.may_lack_names(result["file"]) or not data._all_text(
         {c["name"]: c["type"] for c in result["columns"]}
     ):
@@ -1794,8 +1795,12 @@ def _looked(gate: Gate, asked: dict, result: dict) -> dict:
     """A file that is in no project yet, so nobody has said who its rows are about: its columns, what is in doubt, and
     roughly how many rows it has."""
     questions, names = [], {*gate._may_name(c["name"] for c in result["columns"])}
-    unsure = asked.get("header_row") is None and any(
-        q["code"] == "names_or_data" for q in result["questions"]
+    # The row can also be a guess, below what looks like titles.
+    called = ["" if re.fullmatch(r"column \d+", c["name"]) else c["name"] for c in result["columns"]]
+    above = [n for n, c in zip(called, result["columns"], strict=True) if not data._all_text({n: c["type"]})]
+    unsure = asked.get("header_row") is None and (
+        any(q["code"] == "names_or_data" for q in result["questions"])
+        or (data.may_lack_names(result["file"]) and bool(above) and data.can_be_data(called, above))
     )
     if not unsure and asked.get("header_row") is None and _all_unknown_text(gate, result):
         unsure = True

@@ -1193,6 +1193,13 @@ def way_out(store: Store, table: str, column: str | None = None) -> str:
     known = [c for c in named(store).get(table, ()) if c in counted_by and c not in closed(store)]
     if not known:
         return ALLOW
+    # Never the one that is called after people while another can be meant: a yes would open that one to assistants.
+    known = [c for c in known if _is_thing(c)] or [c for c in known if not _is_word(c)] or known
+    if len(known) > 1:
+        return (
+            f"If the values of {', '.join(known[:-1])} or {known[-1]} are things, such as shops or machines, and not "
+            "people, the user can say so for that column under Project settings and log."
+        )
     return (
         f"If each {known[0]} is a thing, such as a shop or a machine, and not a person, the user can say so under "
         f"Project settings and log, or with: ithax-ml assistants --things {table}.{known[0]}"

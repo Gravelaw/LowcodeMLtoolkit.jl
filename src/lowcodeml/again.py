@@ -206,6 +206,7 @@ def _runs_on(store: Store, names: set[str]) -> tuple[list[dict], int]:
 
 def hanging(store: Store, table: str) -> dict:
     """Everything that was made from a table: tables, charts, results of the report and runs."""
+    store.table_entry(table)  # says which tables there are
     tables = in_order(store, table)
     names = {table, *tables}
     runs, others = _runs_on(store, names)

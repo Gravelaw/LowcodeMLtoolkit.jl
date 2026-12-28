@@ -1616,6 +1616,37 @@ async def test_no_day_of_a_single_row_is_named(tmp_path):
         assert not any(str(d) in text for d in days), (tool, text)
 
 
+@pytest.mark.parametrize(
+    "ticked, named, never",
+    [
+        (["shop", "customer"], "--things orders.shop", "customer"),
+        (["round", "customer"], "--things orders.round", "customer"),
+        (["round", "lane", "customer"], "of round or lane are things", "customer"),
+        (["customer"], "--things orders.customer", "round"),
+    ],
+)
+async def test_a_refusal_does_not_offer_to_open_the_customers(tmp_path, ticked, named, never):
+    for folder in ("work", "shared"):
+        (tmp_path / folder).mkdir()
+    rows = [{"customer": f"c{i % 4}", "shop": f"s{i % 3}", "round": i % 3, "lane": i % 4} for i in range(200)]
+    pl.DataFrame(rows).with_columns(pay=pl.int_range(200) * 7 % 90).write_csv(tmp_path / "orders.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(tmp_path / "orders.csv", "orders")
+    p.assistants(people=[f"orders.{c}" for c in ticked])
+    said = counted.way_out(p.store, "orders")
+    assert named in said and never not in said, said
+
+
+async def test_a_table_that_is_not_there_is_named(tmp_path):
+    for folder in ("work", "shared"):
+        (tmp_path / folder).mkdir()
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(pl.DataFrame({"a": [1, 2]}), "known")
+    asked = {**P, "table": "other"}
+    for _, error, text in await ask(server(tmp_path), [("do_again", asked), ("look_at_new_file", asked)]):
+        assert error and "No table named 'other'. Tables: known." in text, text
+
+
 async def test_shops_are_no_people_once_somebody_says_so(tmp_path):
     (tmp_path / "work").mkdir()
     (tmp_path / "shared").mkdir()
