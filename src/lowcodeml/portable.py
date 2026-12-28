@@ -411,14 +411,14 @@ def compare(
             if count and (not before or (count == rows and before < 1)):
                 found["blanks"][column] = {"count": count, "of": rows}
     for column in [c for c, k in known.items() if "labels" in k]:
-        counts = typed.select(pl.col(column).cast(pl.String)).drop_nulls().group_by(column).len()
+        counts = typed.select(pl.col(column).cast(pl.String)).drop_nulls().group_by(column).len("__rows")
         fresh = counts.filter(~pl.col(column).is_in(known[column]["labels"] or [""]))
-        fresh = fresh.sort(["len", column], descending=[True, False]).collect(engine="streaming")
+        fresh = fresh.sort(["__rows", column], descending=[True, False]).collect(engine="streaming")
         if fresh.height:
             few = max(fresh.height, len(known[column]["labels"])) <= NAMED_LABELS
             found["labels"][column] = {
                 "count": fresh.height,
-                "rows": int(fresh["len"].sum()),
+                "rows": int(fresh["__rows"].sum()),
                 "labels": fresh[column].head(20).to_list() if few else [],
             }
     return found
@@ -1501,7 +1501,7 @@ def assign_folds(
     elif strategy == "stratified":
         labels = df[target].cast(pl.String).to_numpy()
         offset = 0
-        sizes = sorted(df[target].cast(pl.String).value_counts().iter_rows())
+        sizes = sorted(df[target].cast(pl.String).value_counts(name="__rows").iter_rows())
         rare = [f"'{label}' ({size})" for label, size in sizes if size - round(size * share) < k]
         if rare:
             raise PipelineError(

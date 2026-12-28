@@ -1013,15 +1013,15 @@ def alike_within(lf: pl.LazyFrame, person: str | None, facts: list[dict]) -> dic
     each = (
         lf.filter(pl.col(person).is_not_null())
         .group_by(person)
-        .agg(pl.len().alias("rows"), *(marks[k].sum().alias(f"m{i}") for i, k in enumerate(names)))
+        .agg(pl.len().alias("__rows"), *(marks[k].sum().alias(f"__m{i}") for i, k in enumerate(names)))
         .collect(engine="streaming")
     )
-    rows = each["rows"].to_numpy().astype(float)
+    rows = each["__rows"].to_numpy().astype(float)
     if len(rows) < 2:
         return {}
     most, out = float((rows**2).sum() / rows.sum()), {}
     for i, name in enumerate(names):
-        marked = each[f"m{i}"].to_numpy().astype(float)
+        marked = each[f"__m{i}"].to_numpy().astype(float)
         share = marked.sum() / rows.sum()
         if 0 < share < 1:
             apart = ((marked - share * rows) ** 2).sum() / (share * (1 - share) * rows.sum())

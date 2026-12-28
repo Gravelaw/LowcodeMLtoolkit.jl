@@ -288,7 +288,7 @@ def make_split(
         event, ended = without_chances(df, event)
         warnings += [*found, *ended]
         if chosen is None and strategy == "stratified":  # too few of one kind to spread them over the folds
-            fewest = df[event["column"]].cast(pl.String).value_counts()["count"].min()
+            fewest = df[event["column"]].cast(pl.String).value_counts(name="__rows")["__rows"].min()
             strategy = "stratified" if fewest * (1 - test_size) >= settings["folds"] + 1 else "random"
             settings["strategy"] = strategy
     if task in ("regression", "forecasting") and not df[target].dtype.is_numeric():
@@ -337,10 +337,14 @@ def make_split(
         test = folds_of_rows == TEST
         if rows_apart["copies"] and test.any():
             copied = related.copied_tests(store, table, used, test)
-            if copied >= related.COPIED * test.sum() and not related.alike_by_chance(
-                store, table, rows_apart["copies"]
-            ):
-                warnings.append(related.copied_words(copied, int(test.sum())))
+            if copied >= related.COPIED * test.sum():
+                warnings.append(related.copied_words(copied, int(test.sum()), "unsure" in rows_apart))
+    again = locked.repeats(store, table, view, df[ROW].filter(pl.Series(folds_of_rows == TEST)))
+    if again is not None and again.height > (folds_of_rows == TEST).sum():
+        warnings.append(
+            f"{again.height:,} rows that your steps left out repeat one of the {int((folds_of_rows == TEST).sum()):,} test "
+            "rows. They stay locked with them until you set test rows aside again."
+        )
     outcome_rows = per_class = None
     if classes:
         warnings += _missing_classes(df[target], classes, folds_of_rows, settings, labels)
@@ -421,6 +425,7 @@ def make_split(
         "excluded": before - df.height,
         "warnings": warnings,
         **({"kept": _same_test(_split_record(store, kept))} if kept else {}),
+        **({locked.REPEATS: again.height} if again is not None else {}),
     }
     with store.new_folder("splits", split_id, key="dev") as work:
         every = pl.Series(FOLD, folds_of_rows)
@@ -439,11 +444,16 @@ def make_split(
             )
         store_files.write(store, dev, work / "dev")
         store_files.write(store, test, work / "test")
+        if again is not None:
+            store_files.write(store, again, work / locked.REPEATS)
         write_json(work / "split.json", record)
     kept_as = store.path / "splits" / split_id / "split.json"
     if "related" not in (old := read_json(kept_as)):  # the same rows were set aside before anybody looked
         more = {"related": rows_apart, "outcome_rows": outcome_rows, "came_from": came_from}
         write_json(kept_as, {**old, **more})
+    elif again is not None and locked.REPEATS not in old:  # an older version of the app made it
+        store_files.write(store, again, kept_as.with_name(locked.REPEATS))
+        write_json(kept_as, {**old, "warnings": warnings, locked.REPEATS: again.height})
     elif (
         old["warnings"] != warnings
     ):  # somebody has answered a question since, or the app has learned to ask it

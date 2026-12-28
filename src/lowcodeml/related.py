@@ -21,6 +21,7 @@ STEADY = 0.9  # of the spread of a column that lies between the values, not with
 MOST_NAMES, MOST_COLUMNS = 20, 60  # columns that are looked at when no name says what a row is about
 FEWEST_MOMENTS = 10
 SURELY = 10  # times as many equal rows as chance makes, or nobody is called a copy
+PERHAPS = 2  # times as many, and their number is told, because the table alone cannot say what they are
 ENOUGH_PAIRS = 100  # pairs of rows that are the same in some columns, to say how often they are in one more
 USUAL = (
     0.02  # of the rows have a value that says nothing about one of them, when no other value is more common
@@ -45,7 +46,8 @@ _BIRTH = re.compile(r"birth|born|dob([^a-z]|$)", re.IGNORECASE)
 
 def related_rows(store: Store, table: str, progress=lambda stage, share=None: None) -> dict:
     """What may put rows that belong together on both sides of a split: `questions` in the order to answer them, and
-    `copies`, the number of rows that repeat another one in all but the columns `beside`. Only the first question needs
+    `copies`, the number of rows that repeat another one in all but the columns `beside`. With `unsure` they may as well
+    be different things with the same values. Only the first question needs
     an answer now: "Yes" is a use for the column (`use`), "No" is `set_independent`."""
     entry = store.table_entry(table)
     roles, said = entry["roles"], entry.get("independent", [])
@@ -61,8 +63,9 @@ def related_rows(store: Store, table: str, progress=lambda stage, share=None: No
     sums = _checksums(store, table)
     out = {"table": table, "questions": questions, "independent": said}
     out["copies"] = 0 if sums is None else len(sums) - sums.n_unique()
-    if out["copies"] and tables.beside_rows(store, table) and alike_by_chance(store, table, out["copies"]):
-        out["copies"] = 0
+    if out["copies"]:
+        kind = equal_rows(store, table, out["copies"])
+        out |= {"copies": 0} if kind is None else {"unsure": True} if kind == "unsure" else {}
     there = lf.collect_schema()
     beside = [c for c in tables.beside_rows(store, table) if c in there]
     return out | ({"beside": beside} if beside and out["copies"] else {})
@@ -78,9 +81,19 @@ def _checksums(store: Store, table: str) -> pl.Series | None:
     return lf.select(pl.struct(columns).hash().alias("h")).collect(engine="streaming")["h"]
 
 
-def alike_by_chance(store: Store, table: str, repeated: int) -> bool:
-    """Whether about so many rows can be the same by chance, as in a survey with three questions: then they are other
-    people with the same answers, and no copies.
+def equal_rows(store: Store, table: str, repeated: int) -> str | None:
+    """What to say of so many rows that repeat another one, for cleaning, the split and the result alike: "copies", or
+    "unsure" when only a person can know, or None. Without a column that numbers the rows nothing says that they are
+    different things, so their number is always told."""
+    times = _times_chance(store, table, repeated)
+    if times >= SURELY:
+        return "copies"
+    return "unsure" if times >= PERHAPS or not tables.beside_rows(store, table) else None
+
+
+def _times_chance(store: Store, table: str, repeated: int) -> float:
+    """How many times as many rows are the same as chance makes, up to `SURELY`. In a survey with three questions many
+    people give the same answers. 0 where so many are the same that they are kinds of rows, and no copies.
 
     Columns go together, such as age and year of birth, or two marks and their total. So each column counts with its
     highest chance of being the same in two rows that are the same in some columns before it. Only the different rows
@@ -90,13 +103,13 @@ def alike_by_chance(store: Store, table: str, repeated: int) -> bool:
     columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
     rows = lf.select(pl.len()).collect().item()
     if 2 * repeated > rows:  # a few kinds of rows over and over, such as sales with only product and price
-        return True
+        return 0.0
     # Under numbers, because a table can have a column named "len" or "count", as the counts below are.
     lf = lf.select(pl.col(c).alias(f"{i}") for i, c in enumerate(columns))
     columns = [f"{i}" for i in range(len(columns))]
     repeated = _telling(lf, columns, rows)
     if not repeated:
-        return True
+        return 0.0
     some = lf.select(columns).gather_every(rows // SAMPLE + 1).collect(engine="streaming").unique()
 
     every = max(some.height * (some.height - 1), 1)
@@ -106,8 +119,8 @@ def alike_by_chance(store: Store, table: str, repeated: int) -> bool:
         counts = some.group_by(by).len()["len"].cast(pl.Float64)
         return float((counts * (counts - 1)).sum()) / every
 
-    def by_chance(same: float) -> bool:
-        return repeated <= SURELY * rows * -np.expm1(-same * rows)
+    def times(same: float) -> float:
+        return repeated / max(rows * -np.expm1(-same * rows), 1e-9)
 
     alone = {c: pairs([c]) for c in columns}
     both, before = 1.0, []
@@ -121,10 +134,10 @@ def alike_by_chance(store: Store, table: str, repeated: int) -> bool:
             chance, name = max(tried)
             known.append(name)
         both *= min(chance, 1.0)
-        if not by_chance(both):
-            return False
+        if times(both) >= SURELY:
+            return float(SURELY)
         before.append(c)
-    return True
+    return float(times(both))
 
 
 def _telling(lf: pl.LazyFrame, columns: list[str], rows: int) -> int:
@@ -176,9 +189,15 @@ def told_copies(warnings: list[str]) -> list[str]:
     return [w for w in warnings if "test rows are the same as a row that models learn from" in w]
 
 
-def copied_words(copied: int, tested: int) -> str:
+def copied_words(copied: int, tested: int, unsure: bool) -> str:
+    said = f"{copied:,} of {tested:,} test rows are the same as a row that models learn from"
+    if unsure:
+        return (
+            f"{said}. If they are copies, scores look too good: remove repeated rows on the Data page and split again. If "
+            "they are different things with the same values, such as two people with the same answers, leave them."
+        )
     return (
-        f"{copied:,} of {tested:,} test rows are the same as a row that models learn from, so scores can look too good. "
+        f"{said}, so scores can look too good. "
         "Remove repeated rows on the Data page and split again, unless different things can really have the same values."
     )
 
