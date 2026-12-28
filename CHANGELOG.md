@@ -29,6 +29,7 @@ A project made with one version opens in every later one. It may not open in an 
 - A count over a time or a size, such as visits in some days, can be predicted for one of it, with every kind of model.
 - Forecasts say what a number of periods is in real time, such as "5 periods = 5 seconds", while you type it and in the results. The length of one period that was found from your dates is shown too.
 - XGBoost comes with every installation. Before, it needed the extra `gpu`; that name still works. The download grows by about 56 MB on Windows, 3 MB on a Mac and 270 MB on Linux, where it brings a library for graphics cards.
+- With Python 3.11, XGBoost could move against a direction that you set for a column when it aimed for the middle, for small errors in percent or for a level. The app now says that this needs Python 3.12 or newer.
 - When PyTorch or the part for AI assistants is missing, the app gives the command that fits how it was installed and keeps the parts you have. Forecasts, unusual rows and the preparation say it before you start, too.
 - If you close a column to assistants or take rows back while one is at work, its messages follow at once.
 - Test rows are also found when a formula, two dates or a query made what you predict, such as visits for each day. Before, another file with the same rows showed them, and a newer version of the file was refused.
@@ -49,6 +50,8 @@ If a formula, two dates or a query made what you predict, and another table hold
 If your table has a column with row numbers and you removed its repeated rows with "Fix…", look at the Data page once more: they may still be there. Remove them, set test rows aside again and train again.
 
 If your target was cut at a highest or lowest value, or a row can be there twice under different numbers, look at the notes on the Data page and set test rows aside again. If a new note is there, follow it and train again.
+
+If you use Python 3.11 and trained XGBoost with a direction for a column, and it aimed for the middle, for small errors in percent or for a level, train again with Python 3.12 or newer, or aim for the average.
 
 ## 0.2.0b1
 

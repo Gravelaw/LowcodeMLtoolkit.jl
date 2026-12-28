@@ -60,7 +60,7 @@ ithax-ml train stack --param models=logistic+random_forest+svm
 
 **An average of several.** One boosted tree model depends a little on luck. `--seeds 10` averages ten, which helps most with a rare outcome and takes ten times as long. Set `subsample` and `colsample_bytree` to 0.8, or they hardly differ.
 
-**One direction per column.** If a higher price never sells more, say so, and the model can't learn the opposite from chance: `--direction price=down`. Works with LightGBM, XGBoost and the random forest.
+**One direction per column.** If a higher price never sells more, say so, and the model can't learn the opposite from chance: `--direction price=down`. Works with LightGBM, XGBoost and the random forest. For the middle, for small errors in percent or for a level it needs XGBoost and Python 3.12 or newer.
 
 ## Rows that count more or less
 
