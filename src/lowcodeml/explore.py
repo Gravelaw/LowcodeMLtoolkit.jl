@@ -74,6 +74,15 @@ def _key(item: str, schema: pl.Schema) -> tuple[str, pl.Expr]:
     raise PipelineError(f"No column named '{item}'.", "column_missing")
 
 
+def not_named(columns: list[str], own: list[str]) -> None:
+    """Refuse a column that has the name of one that the result has itself."""
+    if taken := next((c for c in columns if c in own), None):
+        raise PipelineError(
+            f"The result has a column of its own that is called '{taken}'. Make a new column with the formula "
+            f"{taken} and another name, and use that one."
+        )
+
+
 def groups_of(
     store: Store,
     table: str,
@@ -270,6 +279,7 @@ def summarize(
     lf, scope = groups_of(store, table, lf, scope, by, value if how != "rows" else None)
     keys = [_key(b, schema) for b in by]
     name = "rows" if how == "rows" else f"{how} of {value}"
+    not_named(by, [name, *(("rows", "missing") if how != "rows" else ())])
     figures = [pl.len().alias("rows")]
     if how != "rows":
         figures += [AGGREGATES[how](pl.col(value)).alias(name), pl.col(value).null_count().alias("missing")]

@@ -1121,8 +1121,8 @@ def factor_matrix(
             continue
         levels = (
             column.cast(pl.String)
-            .value_counts(sort=True)
-            .sort(["count", f], descending=[True, False])[f]
+            .value_counts(name="__rows")
+            .sort(["__rows", f], descending=[True, False])[f]
             .to_list()
         )
         if len(levels) > 30:

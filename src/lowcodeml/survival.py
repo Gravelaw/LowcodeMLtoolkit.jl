@@ -777,7 +777,7 @@ def survival_curves(
         if groups
         else sorted(side.unique().to_list())
     )
-    counts = dict(side.value_counts().iter_rows())
+    counts = dict(side.value_counts(name="__rows").iter_rows())
     if absent := [g for g in names if g not in counts]:
         raise PipelineError(f"'{group}' has no value {', '.join(absent)} in these rows.")
     if len(names) > MOST_GROUPS:

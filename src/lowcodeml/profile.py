@@ -300,7 +300,9 @@ def _target_numbers(column: pl.Series) -> np.ndarray:
     if core._is_numeric(column.dtype):
         return core._as_float(column)[:, None]
     text = column.cast(pl.String)
-    counts = text.drop_nulls().value_counts().sort(["count", column.name], descending=[True, False])
+    counts = (
+        text.drop_nulls().value_counts(name="__rows").sort(["__rows", column.name], descending=[True, False])
+    )
     names = counts[column.name].head(10 if counts.height > 2 else 1)
     return np.column_stack([(text == name).cast(pl.Float64).to_numpy() for name in names])
 
@@ -575,7 +577,7 @@ def _single_values(column: pl.Series, outcome: pl.Series, columns: int) -> str |
     values = column.cast(pl.String).replace(_YES_NO) if column.dtype == pl.Boolean else column.cast(pl.String)
     filled = values.is_not_null()
     pairs = pl.DataFrame({"value": values, "outcome": outcome})
-    share = dict(outcome.value_counts(normalize=True).iter_rows())
+    share = dict(outcome.value_counts(normalize=True, name="__rows").iter_rows())
     enough = max(20, 0.01 * len(outcome))
     kept = pairs.with_columns(pl.when(pl.len().over("value") >= enough).then("value").alias("value"))
     groups = [((f'the {n:,} rows with "{v}"'), n, o) for v, n, o in _pure(kept.drop_nulls("value"), "value")]
