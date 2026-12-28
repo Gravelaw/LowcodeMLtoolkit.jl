@@ -2799,6 +2799,12 @@ dialog.large {
 .evidence:empty {
   display: none;
 }
+/* The first column stays in place, so a long name must not cover the next one. */
+.quality th:first-child .column > a {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .quality small {
   display: block;
 }

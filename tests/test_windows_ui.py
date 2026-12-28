@@ -279,6 +279,16 @@ def test_the_longest_names_break_and_move_no_page(page, workbench, csv, tmp_path
             resize(page, width)
             assert page.evaluate(fits), (view, width)
 
+    # In the list of the columns the name ends early, so that it does not cover the values beside it.
+    resize(page, 1366)
+    page.goto(f"{home}/explore?table={table}")
+    link = page.get_by_role("region", name=f"Columns of {table}").get_by_role("link", name=column)
+    expect(link).to_have_attribute("title", column)
+    cell = link.locator("xpath=ancestor::th")
+    expect(cell.locator("xpath=following-sibling::td[1]")).not_to_have_text("…")
+    # Moved sideways, the first column stays: it has to leave most of the list to the others.
+    assert cell.evaluate("(n) => n.offsetWidth / n.closest('[role=region]').clientWidth") < 0.4
+
     # A line on what is going on, with the name of a table in it.
     resize(page, 390)
     page.locator("#main").evaluate(
