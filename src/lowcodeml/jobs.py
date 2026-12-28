@@ -4,6 +4,7 @@ take the app down. Each job is a folder with request.json and status.json, so it
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import queue
 import subprocess
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import psutil
 
-from . import counted, kept
+from . import by_place, connections, counted, kept, passwords
 from .folds import MEMORY_LIMIT, kill_tree, kill_workers, tree
 from .portable import PipelineError
 from .project import ACTOR, Store, now, read_json, write_json
@@ -29,7 +30,7 @@ CLOSED = {"message": "The app closed while this was running."}
 TOLD_TO_STOP = {-1, -2, -15, 0xC000013A, 0xC000013A - 2**32}
 ENOUGH = "enough"  # a file in the folder of a tuning that should end now and keep its best trial
 CANCELLED = "cancelled"  # a file in the folder of a job that somebody stopped
-BESIDE = {"overview"}  # kinds of jobs that do not wait for a training, but run small beside it
+BESIDE = {"overview", "look"}  # kinds of jobs that do not wait for a training, but run small beside it
 BESIDE_MEMORY = 2 * 2**30
 ONE_THREAD = dict.fromkeys(
     ("POLARS_MAX_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"), "1"
@@ -196,18 +197,27 @@ class JobRunner:
 
     def _run(self, store: Store, job_id: str, small: bool = False) -> None:
         folder = store.path / "jobs" / job_id
+        request = read_json(folder / "request.json")
+        needed = connections.needed(store, request["kind"], request["params"])
+        # Passwords go to the job through its input. They stand in no file, no command line and no environment.
+        given = passwords.for_job(needed, connections.load()) if needed else None
         with open(folder / "log.txt", "wb") as log:
             process = subprocess.Popen(
-                [sys.executable, "-P", "-m", "lowcodeml.jobs", str(store.path), job_id],
+                [sys.executable, "-P", "-m", "lowcodeml.jobs", str(store.path), job_id]
+                + (["--input"] if needed else []),
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if needed else subprocess.DEVNULL,
                 env={
-                    **os.environ,
+                    **passwords.clean_environment(),
                     MEMORY_LIMIT: str(self.limit),
                     **(ONE_THREAD if small and self._busy.is_set() else {}),
                 },
             )
+        if needed:
+            with contextlib.suppress(OSError):  # it ended already, and says why itself
+                process.stdin.write(json.dumps(given).encode() + b"\n")
+                process.stdin.close()
         self._running[job_id] = process
         if small:
             self._small, self._small_job = process, job_id
@@ -355,6 +365,7 @@ def work(project: str, job_id: str) -> int:
     progress("Starting")
     ACTOR.set(request.get("by"))
     counted.COUNTS.set(counts := [])
+    by_place.SEEN.set(seen := [])
     try:
         status |= {
             "state": "succeeded",
@@ -375,10 +386,12 @@ def work(project: str, job_id: str) -> int:
         traceback.print_exc()
         message = f"Unexpected problem: {type(error).__name__}: {str(error)[:300]}"
         status |= {"state": "failed", "error": {"message": message, "code": "internal", "details": []}}
-    status |= {"finished": now(), "share": None}
+    status |= {"finished": now(), "share": None} | ({"seen": seen} if seen else {})
     write_json(folder / "status.json", status)
     return 0 if status["state"] == "succeeded" else 1
 
 
 if __name__ == "__main__":
+    if "--input" in sys.argv:
+        passwords.given(json.loads(sys.stdin.readline() or "{}"))
     sys.exit(work(sys.argv[1], sys.argv[2]))

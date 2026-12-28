@@ -134,7 +134,7 @@ def train_again(
     table = _free_name(store, save, split["table"])
     progress(f"Adding {plural(fresh.height, 'row')} to those of {split['table']}", None)
     _keep_table(store, table, split, base, fresh, name, source)
-    made = training.make_split(store, table, **training.split_options(split))
+    made, _ = training.repeat_split(store, table, split)
     from .renewal import training_again
 
     new = training_again(store, run, progress, training.get_split(store, made["id"]))
@@ -200,8 +200,7 @@ def _origin(store: Store, scorer: Scorer, name: str) -> tuple[dict, dict]:
 
 def _learned_rows(store: Store, split: dict) -> pl.LazyFrame:
     """All rows of the table behind a version as they were imported, in the types they had then."""
-    meta = data.snapshot_meta(store, split["snapshot"])
-    lf = store_files.scan_source(data.source_file(store, split["snapshot"]), meta["dialect"])
+    lf = data.source_rows(store, split["snapshot"])
     schema, types = lf.collect_schema(), split["types"]
     return lf.select(ROW, *(_as_kept(c, k, schema[c]) for c, k in types.items()))
 
@@ -219,6 +218,11 @@ def _in_file(split: dict, column: str | None) -> str | None:
     return core.names_before(split["steps"], split["types"]).get(column, column) if column else None
 
 
+def _answer_in_file(split: dict) -> str | None:
+    """The column of the file with the outcome: the count itself, where it is learned for one of a time or size."""
+    return _in_file(split, (split.get("counted") or {}).get("count", split["target"]))
+
+
 def _new_rows(
     store: Store,
     scorer: Scorer,
@@ -234,9 +238,12 @@ def _new_rows(
     spec, types = scorer.spec, split["types"]
     schema = lf.collect_schema()
     lf = lf if ROW in schema else lf.with_row_index(ROW)
-    ids, target = _in_file(split, spec["id"]), _in_file(split, split["target"])
+    per = split.get("counted")
+    ids, target = _in_file(split, spec["id"]), _answer_in_file(split)
+    over = _in_file(split, per["over"]) if per else None
     if target not in types or (
         spec["task"] == "regression"
+        and not per
         and any(
             s["op"] != "rename" and split["target"] in (s.get("name"), s.get("column"))
             for s in split["steps"]
@@ -250,7 +257,7 @@ def _new_rows(
     key = next((k for k in (key, ids, spec["id"]) if k and k in schema), key or ids)
     needed = [split["settings"].get(k) for k in ("group", "time")]
     needed = [_in_file(split, c) for n in needed for c in core.as_names(n)] + [
-        _in_file(split, spec.get("weight")) if not spec.get("once") else None
+        _in_file(split, c) for c in (() if spec.get("once") else core.counts_by(spec))
     ]
     wanted = {*core.read_inputs(spec), *filter(None, needed)} - {target}
     if missing := sorted(c for c in {key, *wanted} if c not in schema):
@@ -300,6 +307,13 @@ def _new_rows(
         )
         counts["with a value that does not fit its column"] = int((~keep).sum())
         rows = rows.filter(keep)
+    if per:  # the outcome is for one day, and the file holds the count
+        size = pl.col(over).cast(pl.Float64)
+        left = rows.filter(size > 0)
+        counts[f"where {over} is blank, 0 or less"] = rows.height - left.height
+        rows = left.with_columns(what=pl.col("what").cast(pl.Float64) * size)
+        if types[target] in core.WHOLE_TYPES:
+            rows = rows.with_columns(pl.col("what").round())
     kind = "text" if types[target] in core.YES_NO_TYPES else types[target]
     answer = (
         pl.col("what").cast(pl.Float64)
@@ -316,7 +330,7 @@ def _keep_table(
     store: Store, table: str, split: dict, base: pl.LazyFrame, fresh: pl.DataFrame, model: str, source: str
 ) -> None:
     """The rows of the table behind the version, with the new ones under them, under a name of their own."""
-    ids, target = _in_file(split, _role(store, split, "id")), _in_file(split, split["target"])
+    ids, target = _in_file(split, _role(store, split, "id")), _answer_in_file(split)
 
     def fetch(work: Path) -> tuple[Path, dict]:
         schema = base.collect_schema()

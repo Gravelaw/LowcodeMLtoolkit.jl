@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import networks, originals, own_code, portable_network, sql, store_files
+from . import locked, networks, originals, own_code, portable_network, sql, store_files
 from . import portable as core
 from . import rules as table_rules
 from .folds import usable_cores
@@ -325,6 +325,7 @@ def _find(
             params["network"] = f"{drawn['name']}@{drawn['version']}"
     prep, mark = reuse.split_prep(prep)
     prep = dict(core.AUTO_PREP) if prep == "auto" else prep
+    locked.may_learn(store, table)
     source = _source(store, table)
     tables.wait_for_yes(store, table)
     lf, scope = tables.scoped_scan(store, table)
@@ -697,7 +698,7 @@ def _label_shares(
     if rows is not None:
         text, weight = text.filter(rows), None if weight is None else weight.filter(rows)
     if weight is None:
-        return dict(text.value_counts(normalize=True).iter_rows())
+        return dict(text.value_counts(normalize=True, name="__rows").iter_rows())
     sums = pl.DataFrame({"v": text, "w": weight}).group_by("v").agg(pl.col("w").sum() / weight.sum())
     return dict(sums.iter_rows())
 

@@ -11,6 +11,7 @@ from test_ui import page, take, workbench  # noqa: F401  (the fixtures of the ot
 
 import lowcodeml as lc
 from lowcodeml import portable_network as pn
+from lowcodeml.training import get_run
 
 FIELDS = (Path(lc.__file__).parent / "ui" / "pages-network.js").read_text(encoding="utf-8")
 FIELDS = FIELDS[FIELDS.index("const FIELDS = {") : FIELDS.index("const FIELD_HINTS")]
@@ -72,6 +73,7 @@ def test_a_network_is_drawn_with_the_mouse_and_trained(builder, page, torch):  #
     block(page, "Dense 1").click()
     parts.get_by_role("button", name=re.compile("^Dropout")).click()
     assert arrows(page)["Dense 2"] == "Dropout 1"
+    parts.get_by_role("button", name=re.compile("^Join")).scroll_into_view_if_needed()
     low, high = block(page, "Dense 2").bounding_box(), block(page, "Answer").bounding_box()
     gap = (middle(low)[0], (low["y"] + low["height"] + high["y"]) / 2)
     drag(page, middle(parts.get_by_role("button", name=re.compile("^Join")).bounding_box()), gap)
@@ -291,11 +293,19 @@ def test_the_settings_of_blocks_are_searched_from_the_model_page(builder, page, 
     page.get_by_text("Where to look", exact=True).click()
     page.get_by_label("Dense 1: units: from").fill("4")
     page.get_by_label("Dense 1: units: to").fill("8")
+    # Any other setting can be searched too, of a block and of the training.
+    more = page.get_by_label(re.compile("^Search another setting"))
+    more.select_option(label="Dense 1: activation")
+    page.get_by_label("Dense 1: activation: values to try").fill("relu, gelu")
+    more.select_option("warm_up")
+    page.get_by_label("Rounds of small steps first, 0 for none: to").fill("3")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     expect(page.get_by_role("heading", name="What the search found in 2 trials")).to_be_visible()
     run = builder.runs()[1]  # the boosted tree beside it came first
     assert run["tuning"]["space"]["custom_network"]["dense_1.units"] == {"from": 4, "to": 8}
+    assert run["tuning"]["space"]["custom_network"]["dense_1.activation"] == ["relu", "gelu"]
+    assert run["tuning"]["space"]["custom_network"]["warm_up"] == {"from": 0, "to": 3}
 
 
 def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # noqa: F811
@@ -324,6 +334,15 @@ def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # n
     form = page.locator(".panel")
     step = form.get_by_label(re.compile("^Size of a step"))
     expect(step).to_have_value("0.05")
+    # Training like this keeps the reason with the new run.
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_text("This run follows what run 0001 said: “The error jumps")).to_be_visible()
+    expect(page.get_by_text("It used size of a step 0.05 instead of 5.")).to_be_visible()
+    [last] = [r["id"] for r in builder.runs() if r["model"] == "custom_network" and r["id"] != "0001"]
+    assert get_run(builder.store, last)["because"]["run"] == "0001"
+    page.go_back()
+    page.go_back()
+    page.get_by_role("button", name="Try size of a step 0.05 instead of 5").click()
     page.get_by_role("button", name="Put the old value back").click()
     expect(step).to_have_value("5")
 
@@ -383,6 +402,58 @@ def test_the_run_shows_where_numbers_were_cut(builder, page):  # noqa: F811
     found = page.get_by_role("region", name="Ranges of the numbers")
     expect(found.get_by_role("row", name=re.compile("^age"))).to_contain_text("5")
     assert found.locator(".net-cuts").first.locator("line").count() == 6
+
+
+def test_the_run_shows_what_attention_looks_at_and_what_stands_still(builder, page):  # noqa: F811
+    builder.save_network("looks", builder.network("attention"))
+    run = builder.train("custom_network", params={"network": "looks", "max_epochs": 2})
+    # A run whose units have died, which training alone does not make for sure.
+    place = builder.store.path / "runs" / run["id"] / "run.json"
+    told = json.loads(place.read_text(encoding="utf-8"))
+    told["network"]["inside"]["idle"] = [
+        {"step": "custom_1#2.dense_1", "node": "custom_1", "kind": "dense", "idle": 30, "units": 32}
+    ]
+    place.write_text(json.dumps(told), encoding="utf-8")
+    page.reload()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_text("round 2: 30 of 32 units always give 0")).to_be_visible()
+    expect(page.locator(".net-picture .net-mark")).to_have_count(1)
+    page.get_by_text("What Attention looks at", exact=True).click()
+    chart = page.locator(".chart-box", has=page.get_by_role("figure", name="Which lines look at which"))
+    expect(chart).to_contain_text("Average of all heads")
+    expect(chart).to_contain_text("no proof that a column causes the outcome")
+    page.get_by_label(re.compile("^Head")).select_option("2")
+    expect(chart).to_contain_text("Head 3")
+
+
+def test_the_network_as_a_list(builder, page):  # noqa: F811
+    """Everything that the drawing says and does, without the drawing: at 400% zoom or with a screen reader."""
+    page.get_by_role("link", name="Short and long way", exact=True).click()
+    page.get_by_role("button", name="As a list").click()
+    expect(page.locator(".net-canvas")).to_be_hidden()
+    lines = page.get_by_role("list", name="The blocks in order")
+    names = [n.get_by_role("button").inner_text() for n in lines.get_by_role("listitem").all()]
+    assert names[0].startswith("Columns") and names[-1] == "Answer"
+    join = lines.get_by_role("listitem").filter(has=page.get_by_role("button", name="Join 1"))
+    expect(join).to_contain_text("Reads Dense 2 and")
+    expect(join).to_contain_text("Gives on")
+
+    lines.get_by_role("button", name="Dropout 1").press("Enter")
+    expect(page.locator(".net-side").get_by_role("heading", name="Dropout 1")).to_be_visible()
+    lines.get_by_role("button", name="Dropout 1").press("Delete")
+    expect(lines.get_by_role("button", name="Dropout 1")).to_have_count(0)
+    page.locator(".net-list").get_by_role("button", name=re.compile("^Factor")).click()
+    expect(lines.get_by_role("button", name="Factor per column 1")).to_be_focused()
+
+    page.get_by_role("button", name="As a drawing").click()
+    expect(block(page, "Factor per column 1")).to_be_visible()
+
+    # In a window as narrow as one at 400% zoom, it begins as a list, and nothing has to be moved sideways.
+    page.set_viewport_size({"width": 340, "height": 700})
+    page.reload()
+    expect(page.get_by_role("button", name="As a drawing")).to_be_visible()
+    wide = page.locator(".net-builder").evaluate("e => [e.scrollWidth, e.clientWidth]")
+    assert wide[0] <= wide[1] + 1
 
 
 def test_the_loss_is_chosen_in_the_answer_and_seen_on_the_drawing_and_the_run(builder, page, torch):  # noqa: F811
@@ -492,4 +563,54 @@ def test_readings_over_time_are_set_in_words(page, workbench, tmp_path):  # noqa
     page.get_by_role("combobox", name="Gives on").select_option(label="What it knows at every line")
     expect(memory).to_contain_text("LSTM, 64 units")
     expect(page.get_by_text("Changed. Usual: GRU, the usual one")).to_be_visible()
+    assert not problems
+
+
+def test_a_network_is_exported_for_other_programs(builder, page, tmp_path):  # noqa: F811
+    # Only the ready-made one that suits this table is marked, and it stands first.
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.goto(page.url.split("?")[0] + "?view=network")
+    cards = page.locator(".cards > li", has_text="Recommended here")
+    expect(cards).to_have_count(1)
+    expect(cards.get_by_role("link", name="Eight at once")).to_be_visible()
+
+    builder.save_network("small", builder.network("simple"))
+    builder.train("custom_network", params={"network": "small", "max_epochs": 2})
+    page.reload()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="0001", exact=True).click()
+    expect(page.get_by_role("heading", name="Model", level=1)).to_be_focused()
+    page.get_by_role("button", name="More", exact=True).first.click()
+    page.get_by_role("button", name="Export…").click()
+    window = page.get_by_role("dialog")
+    expect(window.get_by_label("It reproduces")).to_be_visible()
+    for way, name in (("pytorch", "network.py"), ("onnx", "network.onnx")):
+        window.get_by_label(re.compile("^As")).select_option(way)
+        expect(window.get_by_label("It reproduces")).to_be_hidden()
+        window.get_by_role("button", name="Export", exact=True).click()
+        expect(window.get_by_text(f"run-0001-{way}")).to_be_visible()
+        assert (builder.store.path / "exports" / f"run-0001-{way}" / name).is_file()
+
+
+def test_the_run_shows_what_its_range_held(page, workbench, tmp_path):  # noqa: F811
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rows = [{"a": i % 50, "b": i % 7, "y": 3 * (i % 50) + (i * 37) % 11} for i in range(240)]
+    pl.DataFrame(rows).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "projects" / "demo", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=3)
+    graph = p.network("simple")
+    graph["nodes"][-1]["settings"]["loss"] = "range"
+    p.save_network("wide", graph)
+    p.train("custom_network", params={"network": "wide", "max_epochs": 3})
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="0001", exact=True).click()
+    expect(page.get_by_role("heading", name="Does the range hold what it should?")).to_be_visible()
+    expect(
+        page.get_by_text(re.compile("The range should hold 80% of the real values, and held"))
+    ).to_be_visible()
     assert not problems

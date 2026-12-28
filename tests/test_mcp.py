@@ -265,6 +265,28 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
     assert p.frame("people").width == 8  # with the row number
 
 
+async def test_the_question_says_which_test_rows_come(home):
+    p = lc.create(home / "work" / "demo", task="classification")
+    for name in ("people", "copy"):
+        p.add(home / "shared" / "people.csv", name)
+        p.roles(name, left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        made = await call("split_data", project="demo", table="copy", keep="people")
+        assert (
+            "They stay locked, and the test rows of 'people' become the test rows of 'copy' too." in asked[0]
+        )
+        assert made["settings"]["keep"] == "people"
+        await call("split_data", project="demo", table="copy", seed=7)
+        assert "They are unlocked, and new ones are chosen in 'copy'" in asked[1]
+    client, _ = connect(server(home).mcp)
+    async with client:
+        said = await Assistant(client, []).refused("split_data", project="demo", table="copy", keep="people")
+        assert 'ithax-ml split "copy" --keep "people" -p' in said
+
+
 async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
     p = lc.create(home / "work" / "demo", task="classification")
     p.add(home / "shared" / "people.csv", "people")
@@ -794,6 +816,59 @@ async def test_a_second_app_leaves_waiting_jobs_alone(split):
     assert len(split.runs()) == 1
 
 
+async def test_a_table_of_a_database_needs_a_yes(home, monkeypatch):
+    from standin import StandIn
+
+    from lowcodeml import connections, remote
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(home / "own"))
+    shop = StandIn("a-secret")
+    connections.save(shop.connection(), "a-secret")
+    lc.create(home / "work" / "demo")
+    take = {"project": "demo", "connection": "shop", "source": "shop.orders", "table": "orders"}
+    take |= {"where": [{"column": "amount", "op": ">", "value": 8}]}
+    try:
+        for reply in (None, NO, YES):
+            client, asked = connect(server(home).mcp, reply)
+            async with client:
+                call = Assistant(client, asked)
+                known = await call("list_databases")
+                assert known == [{"name": "shop", "kind": "clickhouse"}]
+                assert (await call("list_database_tables", connection="shop", search="buys"))["tables"] == [
+                    {"table": "shop.customers", "rows": "about 50", "about": "Who buys"}
+                ]
+                columns = (await call("describe_database_table", connection="shop", table="shop.orders"))[
+                    "columns"
+                ]
+                assert [c["name"] for c in columns if c.get("looks_personal")] == ["email"]
+                if reply is not YES:
+                    await call.refused("copy_database_table", **take)
+                    assert lc.open(home / "work" / "demo").store.manifest()["tables"] == {}
+                    continue
+                made = await call("copy_database_table", **take)
+                assert made["rows"] == 44 and "email" not in made["types"]
+                assert "Copy shop.orders from shop" in asked[0] and "amount is above 8" in asked[0]
+                assert "Columns: id, day, amount, state." in asked[0]
+                assert not any(s in json.dumps([made, known]) for s in ("a-secret", "127.0.0.1", "reader"))
+                await call.refused("copy_database_table", **take)  # the table exists now
+                asked.clear()
+                name = take["table"]
+                made = await call("make_pipeline", project="demo", table=name, expected="1 day")
+                assert made["late"] and "Copy shop.orders from shop" in asked[0]
+                shop.changed = lambda df: df.head(90)
+                await call.refused("refresh_pipeline", project="demo", name=name)
+                found = (await call("list_pipelines", project="demo"))["pipelines"][0]
+                shop.changed = lambda df: df.with_columns(id=pl.lit("a private word"))
+                said = await call.refused("refresh_pipeline", project="demo", name=name)
+                assert "column id" in said and "a private word" not in said
+                assert found["stopped"]["unmet"][0]["rule"] == "At least half of the last rows"
+                assert found["runs"][0]["who"] == "assistant" and "a-secret" not in json.dumps(found)
+    finally:
+        remote.close_all()
+        connections.remove("shop")
+        shop.close()
+
+
 async def test_what_the_assistant_reads_is_short(home):
     client, _ = connect(server(home).mcp)
     async with client:
@@ -872,6 +947,63 @@ async def test_rows_that_belong_together_are_answered_through_the_assistant(home
         assert not (await call("split_data", project="demo", table="people"))["related"]["questions"]
         await call("set_columns", project="demo", table="people", not_independent=["day"])
         assert p.store.table_entry("people")["independent"] == []
+
+
+async def test_a_file_is_looked_at_and_its_parts_become_one_table(home):
+    """Names, types and what is in doubt, without a value from the file; then a folder as one table."""
+    (home / "shared" / "title.csv").write_text("Zanzibar report\n\nid,town\n1,Quito\n2,Lima\n")
+    folder = home / "shared" / "months"
+    folder.mkdir()
+    (folder / "jan.csv").write_text("id,Qty\n1,2\n")
+    (folder / "feb.csv").write_text("id,Quantity\n2,3\n")
+    (folder / "mar.csv").write_text("id,Qty\n3,4\n")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await call("create_project", name="demo")
+        seen = await call("look_at_file", project="demo", folder="shared", file="title.csv")
+        assert seen["questions"][0]["setting"] == {"header_row": 3}
+        assert [c["name"] for c in seen["columns"]] == ["id", "town"] and seen["rows_in_file"] == 2
+        assert "Quito" not in json.dumps(seen) and "rows" not in seen
+        into = {"project": "demo", "folder": "shared", "table": "towns", "file": "title.csv"}
+        assert "seem to be in row 3" in await call.refused("import_file", **into)
+        added = await call("import_file", **into, header_row=3, types={"id": "text"})
+        assert added["types"]["id"] == "text"
+        many = {"project": "demo", "folder": "shared", "path": "months", "table": "months"}
+        said = await call.refused("import_together", **many)
+        assert "feb.csv" in said and "Quantity" in said
+        one = await call("import_together", **many, same={"Quantity": "Qty"})
+        assert one["rows"] == 3
+    assert not list((home / "work" / "demo" / ".tmp").glob("*"))
+
+
+async def test_a_table_is_read_again_from_its_file(home, monkeypatch):
+    """An unchanged file changes nothing; a longer one replaces the rows, and only after the user agreed."""
+    path = home / "shared" / "towns.csv"
+    path.write_text("id,town\n1,Quito\n2,Lima\n")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await call("create_project", name="demo")
+        await call("import_file", project="demo", folder="shared", table="towns", file="towns.csv")
+        said = await call("describe_project", project="demo")
+        assert said["tables"]["towns"]["can_refresh"] and str(home / "shared") not in json.dumps(said)
+        same = await call("refresh_table", project="demo", table="towns")
+        assert not same["fresh"]
+        path.write_text("id,town\n1,Quito\n2,Lima\n3,Cusco\n")
+        more = await call("refresh_table", project="demo", table="towns")
+        assert more["fresh"] and "3 rows now, 2 before" in more["said"]
+        # The same file as the source of a pipeline. Outside the approved folders nothing is read.
+        await call("make_pipeline", project="demo", table="towns", name="nightly")
+        path.write_text("id,town\n1,Quito\n2,Lima\n3,Cusco\n4,Piura\n")
+        assert (await call("refresh_pipeline", project="demo", name="nightly"))["result"] == "done"
+        store = lc.Project(home / "work" / "demo").store
+        # What to do about lost test rows is for a person to say.
+        with monkeypatch.context() as m:
+            m.setattr("lowcodeml.locked.question", lambda store, table: {"says": "Some are lost."})
+            assert "until a person" in await call.refused("split_data", project="demo", table="towns")
+        store.update(lambda m: m["tables"]["towns"]["place"].update(path=str(home / "elsewhere.csv")))
+        assert "outside the folders" in await call.refused("refresh_pipeline", project="demo", name="nightly")
 
 
 async def test_an_assistant_reuses_work_from_another_project(home, user_folder):

@@ -2,6 +2,7 @@
 import { busy, button, chain, dialog, field, fold, h, input, madeDates, notice, num, plural, problem, progress, select, table as list, tell, toast, typeWords, isType } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { rareWords } from "./limit.js";
+import { thenNext } from "./keys.js";
 import { likelyEvent } from "./pages-survival.js";
 import { datesLink } from "./pages-watched.js";
 import { splitForm } from "./pages-model.js";
@@ -25,7 +26,7 @@ export const targetOf = (info) => Object.keys(info.roles).find((c) => info.roles
 /** The columns a model learns from when nobody says otherwise. `feature_choice` in training.py does the same. */
 export const inputsOf = (info) => [...Object.keys(info.types), ...info.derived].filter((c) => info.roles[c] === "feature" || (!info.roles[c] && !isType(info.types[c], "text") && !info.left_out[c]));
 /** Why a column is no input by itself. The reasons come from `left_out` in data.py. */
-const LEFT_OUT = { empty: "empty", "names rows": "names the rows", "row number": "counts the rows", "same rows": "worked out from the same rows as the answer" };
+const LEFT_OUT = { empty: "empty", "names rows": "names the rows", "row number": "counts the rows", "table name": "names the table", "same rows": "worked out from the same rows as the answer" };
 
 /**
  * Columns that may give the answer away, each as a question with two answers. found: [{column, evidence}];
@@ -53,14 +54,14 @@ const knownFor = (app, name, goal) => (app.view.known_before[name]?.target === g
  * Whether rows belong together, one question at a time, or that some are copies. `seen`: the answer of `related_rows`;
  * yes(column, use) and no(column) save an answer, change(columns) takes one back, clean() goes to the copies.
  */
-function rowQuestions({ questions, independent, copies }, { yes, no, change, clean }) {
+function rowQuestions({ questions, independent, copies, beside, unsure }, { yes, no, change, clean }) {
   const [q] = questions, lines = [], tools = (...all) => h("div", { class: "tools" }, all);
   if (q) {
     const pick = q.choices?.length > 1 && select(q.choices, q.column, () => {}, { "aria-label": "Column that says which rows are later" });
     lines.push(h("li", { "data-does": "rows-answer", tabindex: -1 }, h("div", null, h("b", null, q.question), h("small", null, q.text)),
       tools(pick, button(q.use === "group" ? "Yes, keep them together" : "Yes, on later rows", () => yes(pick ? pick.value : q.column, q.use)), button(q.use === "group" ? "No, these rows are independent" : "No, the order does not matter", () => no(q.column)))));
   }
-  if (copies) lines.push(h("li", null, h("div", null, h("b", null, `${plural(copies, "row")} ${copies === 1 ? "is an exact copy" : "are exact copies"}`), h("small", null, "A copy can end up on both sides, so that a model is tested on a row it has seen.")), tools(button("Look at them", clean))));
+  if (copies) lines.push(h("li", null, h("div", null, h("b", null, `${plural(copies, "row")} ${copies === 1 ? (unsure ? "is the same as" : "is an exact copy of") : unsure ? "are the same as" : "are exact copies of"} another row${beside ? `, apart from ${brief(beside)}` : ""}`), h("small", null, unsure ? "If they are copies, a model may be tested on a row it has seen. If they are different things with the same values, leave them." : "A copy can end up on both sides, so that a model is tested on a row it has seen.")), tools(button("Look at them", clean))));
   if (independent.length) lines.push(h("li", null, h("p", null, `You said that the rows do not belong together by ${brief(independent)}. `, button("Change", () => change(independent), "text", { "aria-label": `Change the answer about ${brief(independent)}` }))));
   return lines;
 }
@@ -156,15 +157,20 @@ export function targetDialog(app, name, at = "target") {
     const guess = h("div", { class: "form" }), picked = h("b"), scarce = h("p", { "aria-live": "polite", hidden: true }), { node: stage, say } = progress();
     const happened = Object.keys(info.roles).find((c) => info.roles[c] === "event"), event = select([["", "Choose a column"], ...columns], happened ?? "", () => show());
     let facts = new Map();
+    // A count of visits in 3 days says something else than the same count in 30.
+    const counted = app.view.counted_over[name], sizes = app.view.task === "regression" && columns.filter((c) => ["number", "integer"].includes(info.types[c]) && c !== (counted?.count ?? before) && !(counted?.weight && info.roles[c] === "weight"));
+    const over = sizes && select([["", "No, or every row covers the same"], ...sizes.map((c) => [c, `Yes, over ${c}`])], counted?.over ?? "", () => show(), { "data-does": "counted-over" });
     const store = async () => {
       const [chosen] = picker.chosen, unfit = facts.get(chosen)?.unfit_target;
       if (unfit) throw new Error(`${chosen} cannot be predicted here. ${unfit}`);
       if (survival && chosen && !event.value) throw new Error("Choose the column that says if it happened.");
       if (survival && chosen === event.value) throw new Error("Choose two different columns: one for the time and one for whether it happened.");
       await roles({ ...(chosen && chosen !== before ? { [chosen]: "target" } : {}), ...(survival && event.value !== (happened ?? "") ? { [event.value]: "event" } : {}) });
+      const now = app.view.counted_over[name]?.over ?? "";
+      if (over && over.value !== now) await save("count_over", { over: over.value || null });
     };
     keep = store;
-    pending = () => (picker.chosen[0] && picker.chosen[0] !== before ? `${picker.chosen[0]} as the column to predict is` : survival && event.value !== (happened ?? "") ? "Your choice of the event is" : "");
+    pending = () => (over && over.value !== (counted?.over ?? "") ? "What it is counted over is" : picker.chosen[0] && picker.chosen[0] !== before ? `${picker.chosen[0]} as the column to predict is` : survival && event.value !== (happened ?? "") ? "Your choice of the event is" : "");
     const { next, node } = onward("Next", async () => {
       await store();
       go("inputs");
@@ -176,8 +182,8 @@ export function targetDialog(app, name, at = "target") {
     };
     const show = () => {
       const [chosen] = picker.chosen;
-      picked.textContent = !chosen ? "Nothing chosen yet" : survival ? `Predict how long until ${event.value || "…"}, from ${chosen}` : `Predict ${chosen}`;
-      next.disabled = !chosen || (survival && !event.value);
+      picked.textContent = !chosen ? "Nothing chosen yet" : survival ? `Predict how long until ${event.value || "…"}, from ${chosen}` : over?.value && chosen !== counted?.target ? `Predict ${chosen} for one of ${over.value}` : `Predict ${chosen}`;
+      next.disabled = !chosen || over?.value === chosen || (survival && !event.value);
       const f = app.view.task === "classification" && facts.get(chosen);
       const few = f && f.top && f.unique <= f.top.length ? rareWords(Object.fromEntries(f.top.map((t) => [t.value, t.count]))) : null;
       scarce.hidden = !few;
@@ -188,7 +194,7 @@ export function targetDialog(app, name, at = "target") {
       stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", survival ? datesLink(app, name, async () => {
         await app.reload();
         go("target");
-      }) : "", picker.node,
+      }) : "", picker.node, over ? field("Is it a count or an amount over a time or a size?", over, "Such as visits over a number of days, or claims over an area. Models then learn the number for one day, and a row that covers more days counts more. If rows also have a weight of their own, both count. That column is no input.") : "",
       h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), scarce, outdates());
     show();
     const seen = await factsOf(app, name, say);
@@ -392,10 +398,12 @@ export function targetDialog(app, name, at = "target") {
 
   async function rows(body, here) {
     const now = app.view.split?.table === name && !app.view.split.stale ? app.view.split : null;
-    const aside = splitForm(app, name, table(), () => {
+    const aside = splitForm(app, name, table(), async () => {
+      const next = thenNext(".go");
       close();
-      app.reload();
       toast("The test rows are set aside. Next: train a model.", false, app.address("model"));
+      await app.reload();
+      next();
     }), found = h("div"), look = async (say) => {
       await lookThrough(app, name, say);
       if (here() && cleanFirst(app, name)) found.replaceChildren(notice("warn", `${foundWords(app, name)} Clean first: after a change you have to set test rows aside again.`, button("Look at them", () => {

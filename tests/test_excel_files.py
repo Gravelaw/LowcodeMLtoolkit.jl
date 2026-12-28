@@ -5,12 +5,14 @@ import datetime as dt
 import zipfile
 
 import fastexcel
+import openpyxl
 import polars as pl
 import pytest
 
 import lowcodeml as lc
 from lowcodeml import data
 from lowcodeml.cli import main
+from lowcodeml.look import look
 from lowcodeml.portable import PipelineError
 
 FRAME = pl.DataFrame(
@@ -72,6 +74,8 @@ def test_every_door_writes_the_same_cells(kept, tmp_path):
 
     python = cells(kept.save_file("t", "one.xlsx")["path"])
     assert main(["save", "t", "--file", "two.xlsx", "-p", str(kept.store.path)]) == 0
+
+    kept.assistants(people=["t"])  # none of its columns names people
 
     async def ask():
         client, answers = connect(Server(Workspace(tmp_path / "work", [])).mcp)
@@ -146,7 +150,95 @@ def test_excel_days_keep_the_type_of_the_table_before(tmp_path):
     p.add(book, "orders")
     for name in ("june", "orders"):
         assert data.file_types(p.store, name)["bought"] == kind
-        assert p.frame(name)["bought"].to_list() == old["bought"].to_list()
+        assert p.frame(name).height < rows  # the test rows of before are known by their id
+        with data.every_row():
+            assert p.frame(name)["bought"].to_list() == old["bought"].to_list()
     p.predict(run, tmp_path / "orders.csv", tmp_path / "csv.csv")
     p.predict(run, book, tmp_path / "xlsx.csv")
     assert (tmp_path / "csv.csv").read_bytes() == (tmp_path / "xlsx.csv").read_bytes()
+
+
+SMALL = [7.826218347350036e-08, 1e-12, 0.12345678901234, 0.5]
+
+
+def cut_digits(patch) -> None:
+    """Read as before PR 214: numbers have 9 decimals."""
+    patch.setattr(data, "_all_digits", lambda book, sheet, skip, cells: cells)
+
+
+def test_a_file_that_an_older_version_cut_is_read_again(tmp_path, monkeypatch):
+    book = openpyxl.Workbook()
+    for row in (["n", "w"], *([i, w] for i, w in enumerate(SMALL))):
+        book.active.append(row)
+    book.save(tmp_path / "lab.xlsx")
+    p = lc.create(tmp_path / "p")
+    with monkeypatch.context() as older:
+        cut_digits(older)
+        old = p.add(tmp_path / "lab.xlsx")
+        p.add(tmp_path / "lab.xlsx", "kept")
+    assert p.frame("lab")["w"].to_list() == [0.000000078, 0.0, 0.123456789, 0.5]
+    new = p.add(tmp_path / "lab.xlsx", "other")
+    assert p.frame("other")["w"].to_list() == SMALL and new["id"] != old["id"]
+    assert not any("older version" in n for n in new["notes"])
+    again = p.add(tmp_path / "lab.xlsx")
+    assert p.frame("lab")["w"].to_list() == SMALL and again["id"] == new["id"]
+    assert any("cut its numbers after 9 decimals" in n for n in again["notes"])
+    assert p.frame("kept")["w"].to_list()[1] == 0.0  # nothing that is there changes by itself
+    assert not any("older version" in n for n in p.add(tmp_path / "lab.xlsx")["notes"])
+
+
+def test_test_rows_stay_locked_when_an_older_version_cut_the_file(tmp_path, monkeypatch):
+    book = openpyxl.Workbook()
+    book.active.append(["nr", "x", "y"])
+    for i in range(100):
+        x = (i * 37 % 101 + 0.123456) * 1e-8  # the first 9 decimals leave one digit or two
+        book.active.append([i, x, i % 7 + x])
+    book.save(tmp_path / "lab.xlsx")
+    p = lc.create(tmp_path / "p", task="regression")
+    with monkeypatch.context() as older:
+        cut_digits(older)
+        p.add(tmp_path / "lab.xlsx")
+    p.roles("lab", y="target", nr="id")
+    p.split("lab")
+    seen = set(p.query("SELECT nr FROM lab")["nr"])
+    assert len(seen) == 80
+    for name in ("copy", "lab"):  # under another name, then in place of the table
+        p.add(tmp_path / "lab.xlsx", name)
+        rows = p.query(f"SELECT nr, x FROM {name}")
+        assert set(rows["nr"]) == seen
+        assert rows["x"].to_list() == pytest.approx(
+            [(i * 37 % 101 + 0.123456) * 1e-8 for i in rows["nr"]], rel=1e-12
+        )
+
+
+def test_a_file_without_long_numbers_stays_the_same_table(tmp_path, monkeypatch):
+    book = openpyxl.Workbook()
+    for row in (["n", "w"], [1, 0.5], [2, 1.25]):
+        book.active.append(row)
+    book.save(tmp_path / "t.xlsx")
+    p = lc.create(tmp_path / "p")
+    with monkeypatch.context() as older:
+        cut_digits(older)
+        old = p.add(tmp_path / "t.xlsx")
+    assert p.add(tmp_path / "t.xlsx")["id"] == old["id"]
+
+
+def test_merged_cells_are_told(tmp_path):
+    book = openpyxl.Workbook()
+    sheet = book.active
+    for row in (["site", "w", "x"], *([f"S{i}", i, i] for i in range(6))):
+        sheet.append(row)
+    sheet.merge_cells("A2:A4")
+    sheet.merge_cells("B5:C5")  # within one row nothing is missing below
+    book.save(tmp_path / "t.xlsx")
+    notes = look(tmp_path / "t.xlsx")["notes"]
+    assert [n.split(":")[0] for n in notes if "merged" in n] == ["site"]
+
+
+def test_errors_and_empty_formulas_are_still_counted(tmp_path):
+    book = openpyxl.Workbook()
+    for row in (["a", "b"], ["=1/0", 1], [2, "#DIV/0!"], [3, "=1+1"]):
+        book.active.append(row)
+    book.save(tmp_path / "t.xlsx")
+    notes = " ".join(look(tmp_path / "t.xlsx")["notes"])
+    assert "b: 1 cell holds an Excel error" in notes and "a: 1 cell holds a formula" in notes

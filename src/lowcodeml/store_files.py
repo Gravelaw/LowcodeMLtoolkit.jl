@@ -48,6 +48,7 @@ MEMORY = 2**30  # what DuckDB may use while it writes
 MORE_MEMORY = 4 * MEMORY  # the same where the computer has it to spare. It halves the time for a large table
 _PLACE = "__place"
 SMALL = 500_000  # bytes. Below this a file gets small blocks, else 100 rows would take 0.8 MB
+FEW = 2_000_000  # values. Up to here a small file is written by the DuckDB that already runs
 
 
 # ---- where rows lie
@@ -61,6 +62,15 @@ def form(store: Store) -> str:
 def is_changed(file: Path, sha256: str) -> bool:
     """Whether a file is another one than its checksum says. Read once, and again only when it was written since."""
     return _sum(*_state(file)) != sha256
+
+
+def rows_changed(file: Path, sha256: str) -> bool:
+    """The same for a file that the app wrote, by its rows, because a conversion writes the file anew."""
+    refuse_log(file)
+    try:
+        return rows_sha256(file) != sha256
+    except (pl.exceptions.PolarsError, duckdb.Error, PipelineError):  # cut off, or a file of somebody else
+        return True
 
 
 @functools.lru_cache(maxsize=256)
@@ -291,7 +301,8 @@ def _opened(path: Path) -> Iterator[_Rows]:
 
 # Starting DuckDB takes about 17 ms, opening one more file in it 1 ms. So each process starts it once.
 _engines: dict[int, duckdb.DuckDBPyConnection] = {}
-_STARTING = threading.Lock()
+_writers: dict[int, duckdb.DuckDBPyConnection] = {}
+_STARTING, _WRITING = threading.Lock(), threading.Lock()
 _numbers = itertools.count()
 
 
@@ -518,7 +529,7 @@ def _to_duckdb(file: Path, work: Path) -> Path | None:
 def _in_pieces(file: Path, size: int, work: Path) -> Path:
     """The same rows in pieces as large as those of the DuckDB file. DuckDB fills its own pieces from other ones twice:
     that takes more than twice the time and leaves a file of twice the size."""
-    with duckdb.connect(config=_settings()) as connection:
+    with contextlib.closing(_engine()) as connection:
         pieces = connection.execute(
             f"SELECT DISTINCT row_group_id, row_group_num_rows FROM parquet_metadata({text(file)}) ORDER BY 1"
         ).fetchall()
@@ -538,32 +549,57 @@ def is_full(error: BaseException) -> bool:
 
 
 def _fill(file: Path, made: Path, types: pl.Schema, height: int, work: Path, threads: int) -> None:
-    from .folds import free_memory
-
-    least = min(MEMORY, psutil.virtual_memory().total // 2)
-    memory = int(max(least, min(MORE_MEMORY, free_memory() / 2))) // 2**20
+    small = file.stat().st_size < SMALL
     empty = io.BytesIO()
     pl.DataFrame(schema=types).write_ipc(empty)
     names = _inside(list(types))
     columns = ", ".join(f"#{i} AS {quoted(name)}" for i, name in enumerate(names, 1))
     # The older version of the format costs nothing, and DuckDB from 1.4 on can open the file.
     options = [f"ROW_GROUP_SIZE {together(len(types))}", "STORAGE_VERSION 'v1.4.0'"]
-    if file.stat().st_size < SMALL:
+    if small:
         options.append("BLOCK_SIZE 16384")
-    settings = _settings(memory_limit=f"{memory}MiB", threads=threads, temp_directory=str(work / "spill"))
-    with duckdb.connect(config=settings) as connection:
+    # A small file can still hold many equal rows, and those need memory.
+    started = small and height * len(types) <= FEW
+    with _writer() if started else _own_engine(work, threads) as connection:
         connection.execute(f"ATTACH {text(made)} AS made ({', '.join(options)})")
-        connection.execute(
-            f"CREATE TABLE made.table_rows AS SELECT {columns} FROM read_parquet({text(file)})"
-        )
-        connection.execute(
-            "CREATE TABLE made.ithax_rows (version INTEGER, types BLOB, names VARCHAR, height BIGINT)"
-        )
-        connection.execute(
-            "INSERT INTO made.ithax_rows VALUES (1, ?, ?, ?)",
-            [empty.getvalue(), json.dumps(names, ensure_ascii=False), height],
-        )
-        connection.execute("DETACH made")
+        try:
+            connection.execute(
+                f"CREATE TABLE made.table_rows AS SELECT {columns} FROM read_parquet({text(file)})"
+            )
+            connection.execute(
+                "CREATE TABLE made.ithax_rows (version INTEGER, types BLOB, names VARCHAR, height BIGINT)"
+            )
+            connection.execute(
+                "INSERT INTO made.ithax_rows VALUES (1, ?, ?, ?)",
+                [empty.getvalue(), json.dumps(names, ensure_ascii=False), height],
+            )
+        finally:
+            connection.execute("DETACH made")
+
+
+@contextlib.contextmanager
+def _writer() -> Iterator[duckdb.DuckDBPyConnection]:
+    """A DuckDB that keeps running and writes one small file after the other. It has a single connection: with others
+    beside it, DuckDB can put off closing a file, and then leaves changes beside it."""
+    with _WRITING:
+        me = os.getpid()
+        if me not in _writers:
+            _writers[me] = duckdb.connect(config=_settings(threads=pl.thread_pool_size()))
+        try:
+            yield _writers[me]
+        except BaseException:  # after some faults, such as a full disk, it refuses everything
+            _writers.pop(me).close()
+            raise
+
+
+def _own_engine(work: Path, threads: int) -> duckdb.DuckDBPyConnection:
+    """DuckDB with a limit for its memory, for one large file."""
+    from .folds import free_memory
+
+    least = min(MEMORY, psutil.virtual_memory().total // 2)
+    memory = int(max(least, min(MORE_MEMORY, free_memory() / 2))) // 2**20
+    settings = _settings(memory_limit=f"{memory}MiB", threads=threads, temp_directory=str(work / "spill"))
+    return duckdb.connect(config=settings)
 
 
 def _inside(names: list[str]) -> list[str]:
@@ -614,6 +650,15 @@ def rows_sha256(rows: Path | pl.DataFrame) -> str:
     the pieces changes it. A table that the app made is known by it.
 
     What goes in is written down here and starts with a version, because the ids of tables depend on it."""
+    return _rows_sum(*_state(rows)) if isinstance(rows, Path) else _sum_of(rows)
+
+
+@functools.lru_cache(maxsize=256)
+def _rows_sum(path: str, _changed: int, _size: int) -> str:
+    return _sum_of(Path(path))
+
+
+def _sum_of(rows: Path | pl.DataFrame) -> str:
     types = schema(rows) if isinstance(rows, Path) else rows.schema
     height = count(rows) if isinstance(rows, Path) else rows.height
     names, sums = list(types), []

@@ -263,7 +263,7 @@ def test_a_missing_folder_is_refused(tmp_path):
 
 
 def test_old_leftovers_are_removed_at_start(home):
-    from lowcodeml.api import _tidy
+    from lowcodeml.space import tidy
 
     left = home / "work" / "demo" / ".tmp"
     (left / "abc").mkdir()
@@ -272,7 +272,7 @@ def test_old_leftovers_are_removed_at_start(home):
     (left / "fresh").mkdir()
     for name in ("abc", "view.parquet"):
         os.utime(left / name, (1, 1))
-    _tidy(home / "work" / "demo")
+    tidy(home / "work" / "demo")
     assert [p.name for p in left.iterdir()] == ["fresh"]
 
 

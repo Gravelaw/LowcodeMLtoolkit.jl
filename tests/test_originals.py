@@ -1,19 +1,25 @@
 """Predict from the original tables of a combination (FE-19)."""
 
 import asyncio
+import datetime as dt
 import json
 import os
+import random
 import re
 import subprocess
 import sys
 import zipfile
+from datetime import datetime, timedelta
+from pathlib import Path
 
+import duckdb
 import numpy as np
 import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import networks, one_row, originals
+from lowcodeml import data, networks, one_row, originals
+from lowcodeml import portable_sources as ps
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.registry import lineage
@@ -310,12 +316,233 @@ def test_equal_moments_in_another_table_are_refused(tmp_path, query):
     # A new file with two visits at the last moment of one person.
     last = times.sort("id", "day").tail(1)
     pl.concat([times, last.with_columns(cost=pl.col("cost") + 50)]).write_csv(files["visits"])
-    with pytest.raises(PipelineError, match="cost changes with their order"):
+    with pytest.raises(PipelineError, match="differ in cost"):
         p.predict(run, files, tmp_path / "c.csv")
     # The same at training.
     p.add(files["visits"], "visits")
     p.save_query(query, "all")
-    assert "cost changes with their order" in ready(p).train("logistic")["originals"]["why"]
+    assert "differ in cost" in ready(p).train("logistic")["originals"]["why"]
+
+
+def tied(tmp_path, query, visits, needed=("kind",)):
+    """The guarded queries, and the column in which visits at the same place differ."""
+    files = {"patients": tmp_path / "p.parquet", "visits": tmp_path / "v.parquet"}
+    pl.DataFrame({"id": [1, 2], "day": [9, 9]}).write_parquet(files["patients"])
+    pl.DataFrame(visits, schema=["id", "day", "kind", "cost", "nr"], orient="row").write_parquet(
+        files["visits"]
+    )
+    recipe = {"query": query, "first": "patients", "columns": ["id", *needed], "read": [*needed]}
+    ties = originals._guarded(recipe, files)
+    return ties, ps.equal_places({**recipe, "ties": ties}, files, tmp_path)
+
+
+CHOICES = {
+    "arg_max": "SELECT p.id, v.kind FROM patients p LEFT JOIN "
+    "(SELECT id, arg_max(kind, day) AS kind FROM visits GROUP BY id) v ON v.id = p.id",
+    "arg_min of a count": """WITH n AS (SELECT id, kind, count(*) AS n FROM visits GROUP BY ALL)
+    SELECT p.id, arg_min(n.kind, -n.n) AS kind FROM patients p LEFT JOIN n ON n.id = p.id GROUP BY p.id""",
+    "last": "SELECT p.id, last(v.kind ORDER BY v.day) AS kind FROM patients p LEFT JOIN visits v ON v.id = p.id "
+    "GROUP BY p.id",
+    "row_number": "SELECT p.id, v.kind FROM patients p LEFT JOIN visits v ON v.id = p.id "
+    "QUALIFY row_number() OVER (PARTITION BY p.id ORDER BY v.day DESC) = 1",
+    "row_number over all": """WITH l AS (SELECT * FROM visits QUALIFY row_number() OVER
+    (PARTITION BY id ORDER BY day DESC) = 1) SELECT p.id, l.kind FROM patients p LEFT JOIN l ON l.id = p.id""",
+    "limit": "SELECT p.id, (SELECT kind FROM visits v WHERE v.id = p.id ORDER BY day DESC LIMIT 1) AS kind FROM patients p",
+    "distinct on": """SELECT p.id, l.kind FROM patients p LEFT JOIN
+    (SELECT DISTINCT ON (id) * FROM visits ORDER BY id, day DESC) l ON l.id = p.id""",
+    "asof": "SELECT p.id, v.kind FROM patients p ASOF LEFT JOIN visits v ON v.id = p.id AND v.day <= p.day",
+    "asof using": "SELECT p.id, v.kind FROM patients p ASOF LEFT JOIN visits v USING (id, day)",
+    "first_value": """SELECT p.id, v.kind FROM patients p LEFT JOIN (SELECT DISTINCT id, first_value(kind) OVER
+    (PARTITION BY id ORDER BY day DESC) AS kind FROM visits) v ON v.id = p.id""",
+}
+
+
+@pytest.mark.parametrize("name", CHOICES)
+@pytest.mark.parametrize("kinds", ["abba", "baab", "aabb", "bbab"])
+def test_equal_places_are_found_in_every_order_of_the_file(tmp_path, name, kinds):
+    last = [(1, 9, k, 5.0, n) for n, k in enumerate(kinds)]
+    earlier = [(1, 1, "c", 5.0, 9), (2, 9, "a", 1.0, 10), (2, 8, "b", 1.0, 11)]
+    if "count" in name:  # as many of a as of b
+        last, earlier = [(1, n, k, 5.0, n) for n, k in enumerate("abba")], [(2, 1, "a", 1.0, 9)]
+    assert tied(tmp_path, CHOICES[name], last + earlier)[1] == "kind"
+    # The same kind twice at the last moment is one answer, also when a column that nobody reads differs.
+    same = [(1, 9, "a", 5.0, 1), (1, 9, "a", 7.0, 2), (1, 9, "a", 5.0, 3)]
+    if "count" not in name:
+        assert tied(tmp_path, CHOICES[name], same + earlier)[1] is None
+
+
+PICKED = [  # one row, or one value `x`, `y` per person: `{k}` is the place, `{o}` the order, `{f}` the frame
+    "(SELECT id, arg_max(kind, day) AS x, max(cost) AS y FROM visits GROUP BY id)",
+    "(SELECT id, first(kind ORDER BY {o}) AS x, last(cost ORDER BY {o}) AS y FROM visits GROUP BY id)",
+    "(SELECT id, string_agg(kind, ',' ORDER BY {o}) AS x, any_value(cost ORDER BY {o}) AS y FROM visits GROUP BY id)",
+    "(SELECT id, mode(kind ORDER BY {o}) AS x, count(*) AS y FROM visits GROUP BY id)",
+    "(SELECT id, kind AS x, cost AS y FROM visits QUALIFY row_number() OVER (PARTITION BY id ORDER BY {o}) = {k})",
+    """(SELECT id, x, y FROM (SELECT id, kind AS x, cost AS y, row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn
+    FROM visits) WHERE rn = {k})""",
+    """(SELECT id, max(x) AS x, sum(y) AS y FROM (SELECT id, kind AS x, cost AS y,
+    row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) WHERE rn <= {k} GROUP BY id)""",
+    """(SELECT id, max(x) AS x, sum(y * rn) AS y FROM (SELECT id, kind AS x, cost AS y,
+    row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) GROUP BY id)""",
+    """(SELECT id, max(x) AS x, sum(y) AS y FROM (SELECT id, kind AS x, cost AS y,
+    row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) WHERE rn < {k} + 0 OR rn < 3 GROUP BY id)""",
+    """(SELECT id, max(kind) AS x, sum(cost) AS y FROM (FROM visits
+    QUALIFY row_number() OVER (PARTITION BY id ORDER BY {o}) BETWEEN {k} AND 3) GROUP BY id)""",
+    "(SELECT DISTINCT ON (id) id, kind AS x, cost AS y FROM visits ORDER BY id, {o})",
+    "(SELECT DISTINCT ON (id) id, kind AS x, * EXCLUDE (id, kind), cost AS y FROM visits ORDER BY 1, {o})",
+    """(SELECT DISTINCT id, first_value(kind) OVER (PARTITION BY id ORDER BY {o}) AS x,
+    nth_value(cost, {k}) OVER (PARTITION BY id ORDER BY {o} ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS y
+    FROM visits)""",
+    """(SELECT id, max(x) AS x, max(y) AS y FROM (SELECT id, lag(kind, {k}) OVER (PARTITION BY id ORDER BY {o}) AS x,
+    sum(cost) OVER (PARTITION BY id ORDER BY {o} {f}) AS y FROM visits) GROUP BY id)""",
+    """(SELECT id, max(t) AS y, max(kind) AS x FROM (SELECT *, sum(cost) OVER (PARTITION BY id ORDER BY {o} {f}) AS t
+    FROM visits) WHERE kind = 'b' GROUP BY id)""",
+    """(SELECT id, max(p) AS x, count(*) AS y FROM (SELECT *, lead(kind) OVER (PARTITION BY id ORDER BY {o}) AS p
+    FROM visits) WHERE cost > 5 GROUP BY id)""",
+    """(SELECT id, kind AS x, n AS y FROM (SELECT id, kind, count(*) AS n FROM visits GROUP BY ALL)
+    QUALIFY row_number() OVER (PARTITION BY id ORDER BY n DESC) = {k})""",
+    """(SELECT id, max(q) AS y, max(kind) AS x FROM (SELECT id, kind, ntile(2) OVER (PARTITION BY id ORDER BY {o}) AS q
+    FROM visits) WHERE q = 1 GROUP BY id)""",
+    """(SELECT id, count(*) AS y, max(kind) AS x FROM (SELECT DISTINCT * EXCLUDE (nr) FROM (SELECT *,
+    row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits)) GROUP BY id)""",
+]
+BESIDE = [  # the same without a table of its own
+    "(SELECT kind FROM visits v WHERE v.id = p.id ORDER BY {o} LIMIT 1)",
+    "(SELECT kind FROM visits v WHERE v.id = p.id ORDER BY {o} LIMIT 1 OFFSET {k})",
+    "(SELECT sum(cost)::VARCHAR FROM (SELECT * FROM visits v WHERE v.id = p.id ORDER BY {o} LIMIT {k}))",
+]
+MADE = [
+    "v.x AS a, v.y AS b",
+    "v.x = 'b' AS a, abs(v.y - 5) AS b",
+    "coalesce(v.x, 'none') || p.day AS a, greatest(v.y, 5) AS b",
+    "CASE WHEN v.x IN ('a', 'c') THEN 1 ELSE 0 END AS a, 1 AS b",
+    "1 AS a, v.y > 1 AS b",
+]
+
+
+WHOLE = [  # the row as one value, which reads every column
+    "struct_extract(v, 'kind') AS a, 1 AS b",
+    "to_json(v) AS a, 1 AS b",
+    "1 AS a, length(v::VARCHAR) AS b",
+]
+LAST = [
+    "(SELECT * FROM visits QUALIFY row_number() OVER (PARTITION BY id ORDER BY {o}) = {k})",
+    "(SELECT DISTINCT ON (id) * FROM visits ORDER BY id, {o})",
+]
+
+
+def any_query(draw) -> str:
+    places = {
+        "o": draw.choice(
+            ["day", "day DESC", "day DESC, cost", "day // 2, kind DESC", "cost NULLS FIRST, day, kind"]
+        ),
+        "k": draw.choice([1, 1, 2, 3]),
+        "f": draw.choice(["", "ROWS UNBOUNDED PRECEDING", "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"]),
+    }
+    made, kind = draw.choice(MADE), draw.random()
+    if kind < 0.12:
+        limit = draw.choice(BESIDE).format(**places)
+        return f"SELECT p.id, {made.replace('v.x', limit).replace('v.y', 'p.day')} FROM patients p"
+    if kind < 0.3:
+        on = draw.choice(["ON v.id = p.id AND v.day <= p.day", "USING (id, day)"])
+        made = made.replace("v.x", "v.kind").replace("v.y", "v.cost")
+        return f"SELECT p.id, {made} FROM patients p ASOF LEFT JOIN visits v {on}"
+    if kind < 0.4:
+        last = draw.choice(LAST).format(**places)
+        return f"SELECT p.id, {draw.choice(WHOLE)} FROM patients p LEFT JOIN {last} v ON v.id = p.id"
+    return f"SELECT p.id, {made} FROM patients p LEFT JOIN {draw.choice(PICKED).format(**places)} v ON v.id = p.id"
+
+
+def in_all_orders(folder, seed: int, orders: int = 30) -> tuple[str, str | None, bool]:
+    """A random query over random visits with ties: the query, why it is refused, and whether the order of the file
+    changes what it gives."""
+    draw = random.Random(seed)
+    query = any_query(draw)
+    days = draw.choice([3, 6, 12])
+    rows = [
+        (p, draw.randrange(days), draw.choice("abc"), draw.choice([1, 5, 9, None]), n)
+        for p in range(4)
+        for n in range(draw.randrange(5))
+    ]
+    visits = pl.DataFrame(
+        rows, schema=["id", "day", "kind", "cost", "nr"], orient="row", infer_schema_length=None
+    )
+    visits = visits.cast(
+        {"id": pl.Int64, "day": pl.Int64, "kind": pl.String, "cost": pl.Int64, "nr": pl.Int64}
+    )
+    files = {"patients": folder / "p.parquet", "visits": folder / "v.parquet"}
+    pl.DataFrame({"id": range(5), "day": [2, 9, 4, 0, 5]}).write_parquet(files["patients"])
+    visits.write_parquet(files["visits"])
+    recipe = {"query": query, "first": "patients", "columns": ["id", "a", "b"], "read": ["a", "b"]}
+    one_row.check(query, ["patients", "visits"], ["a", "b"], lambda columns: "id" in columns)
+    recipe["ties"] = originals._guarded(recipe, files)
+    why = ps.equal_places(recipe, files, folder)
+    seen = []
+    with duckdb.connect(":memory:") as tables:
+        for name, path in files.items():
+            tables.execute(f"CREATE TABLE {name} AS SELECT * FROM read_parquet({ps.as_text(path)})")
+        for at in range(orders):
+            seen.append(tables.execute(f"SELECT * FROM ({query}) ORDER BY id").fetchall())
+            tables.execute(f"CREATE OR REPLACE TABLE visits AS FROM visits ORDER BY hash(id, nr, {at})")
+    return query, why, any(one != seen[0] for one in seen)
+
+
+def test_no_answer_depends_on_the_order_of_a_file(tmp_path):
+    found = [in_all_orders(tmp_path, seed) for seed in range(40)]
+    assert [query for query, why, differs in found if differs and not why] == []
+    assert sum(why is None for _, why, _ in found) > 15  # and it does not simply refuse everything
+
+
+@pytest.mark.parametrize("asked", ["rn < 3", "rn <= 2", "rn BETWEEN 1 AND 2"])
+def test_only_ties_at_the_places_asked_for_count(tmp_path, asked):
+    query = f"""SELECT p.id, v.kind FROM patients p LEFT JOIN (SELECT id, max(kind) AS kind FROM (SELECT *, row_number()
+    OVER (PARTITION BY id ORDER BY day DESC) AS rn FROM visits) WHERE {asked} GROUP BY id) v ON v.id = p.id"""
+    known = [(1, 9, "a", 5.0, 1), (1, 8, "b", 5.0, 2)]
+    assert tied(tmp_path, query, [*known, (1, 1, "a", 5.0, 3), (1, 1, "b", 5.0, 4)])[1] is None
+    assert tied(tmp_path, query, [*known, (1, 8, "c", 5.0, 3)])[1] == "kind"
+
+
+def test_ranks_and_running_totals_take_equal_places_together(tmp_path):
+    rows = [(1, 9, "a", 5.0, 1), (1, 9, "b", 7.0, 2), (2, 9, "a", 1.0, 3)]
+    query = """SELECT p.id, v.r, v.t FROM patients p LEFT JOIN (SELECT id, rank() OVER (PARTITION BY id ORDER BY day) AS r,
+    sum(cost) OVER (PARTITION BY id ORDER BY day{}) AS t FROM visits) v ON v.id = p.id"""
+    assert tied(tmp_path, query.format(""), rows, ("r", "t"))[0] == []
+    assert tied(tmp_path, query.format(" ROWS UNBOUNDED PRECEDING"), rows, ("r", "t"))[1] == "cost"
+
+
+@pytest.mark.parametrize(
+    ("query", "words"),
+    [
+        (
+            "SELECT * FROM patients p ASOF JOIN visits v ON id = v.id AND v.day <= p.day",
+            "ASOF JOIN whose conditions",
+        ),
+        (
+            "SELECT p.*, v.n FROM patients p LEFT JOIN (SELECT id, last_value(kind) OVER (PARTITION BY id ORDER BY day) AS n "
+            "FROM visits) v ON v.id = p.id",
+            "ROWS BETWEEN",
+        ),
+        (
+            "SELECT p.id, arg_max(v.kind, v.day, 2) AS n FROM patients p JOIN visits v ON v.id = p.id GROUP BY p.id",
+            "several values",
+        ),
+    ],
+)
+def test_orders_that_cannot_be_looked_through_are_refused(query, words):
+    with pytest.raises(PipelineError, match=words):
+        one_row.check(query, ["patients", "visits"], ["n"], lambda columns: "id" in columns)
+
+
+def test_not_a_number_is_a_blank_in_new_files_too(tmp_path):
+    people = patients(300).with_columns(
+        weight=pl.when(pl.col("id") % 7 == 0).then(float("nan")).otherwise(pl.col("age") * 2)
+    )
+    people.write_parquet(tmp_path / "patients.parquet")
+    p = lc.create(tmp_path / "clinic", task="classification")
+    p.add(tmp_path / "patients.parquet")
+    run = ready(p, "patients").train("logistic")
+    p.predict(run, "patients", tmp_path / "a.csv")
+    p.predict(run, tmp_path / "patients.parquet", tmp_path / "b.csv")
+    same(tmp_path / "a.csv", tmp_path / "b.csv")
 
 
 @pytest.mark.parametrize("again", ["{}.0", "{} "])
@@ -542,6 +769,184 @@ def test_a_packed_model_and_the_command(clinic, tmp_path, monkeypatch, capsys):
     assert "is not a Parquet file" in capsys.readouterr().err
 
 
+DAY = 86400
+
+
+@pytest.fixture(scope="module")
+def cards(tmp_path_factory):
+    """Payments of 60 cards over 60 days, and the ones from 27 February on as new rows."""
+    folder, rng = tmp_path_factory.mktemp("cards"), random.Random(1)
+    start, rows = datetime(2025, 1, 1), []
+    for card in range(60):
+        for day in range(60):
+            busy = rng.random() < 0.05
+            for _ in range(rng.randint(5, 9) if busy else rng.randint(0, 2)):
+                moment = start + timedelta(days=day, seconds=rng.randrange(DAY))
+                fraud = "yes" if busy and rng.random() < 0.7 else "no"
+                rows.append((card, moment, round(rng.uniform(5, 50), 2), fraud))
+    rows.sort(key=lambda r: r[1])
+    full = pl.DataFrame(rows, schema=["card", "moment", "amount", "fraud"], orient="row").with_row_index(
+        "payment"
+    )
+    new = pl.col("moment") >= datetime(2025, 2, 27)
+    full.write_csv(folder / "full.csv")
+    full.filter(~new).write_csv(folder / "hist.csv")
+    full.filter(new).drop("fraud").write_csv(folder / "new.csv")
+    full.filter(new).write_csv(folder / "only new.csv")
+    return folder
+
+
+def by_time(folder, where, **settings):
+    p = lc.create(where, task="classification")
+    p.add(folder / "hist.csv", "payments")
+    p.add(folder / "hist.csv", "earlier")
+    p.combine("payments", "earlier", save="ready", on="card", known_by="moment", dated="moment", **settings)
+    p.roles("ready", payment="id", fraud="target", moment="time", card="ignore")
+    p.split("ready", strategy="time", folds=3)
+    run = p.train("logistic")
+    assert run["originals"]["ready"], run["originals"]
+    return p, run
+
+
+SUMMARY = {"repeats": "summary", "measures": {"amount": ["total", "average"]}}
+
+
+@pytest.mark.parametrize(
+    ("settings", "begins"),
+    [
+        (SUMMARY | {"back": "1 days"}, "rows from 26 February 2025, 0"),
+        (SUMMARY | {"back": "7 days"}, "rows from 20 February 2025, 0"),
+        (SUMMARY | {"back": "30 days"}, "rows from 28 January 2025, 0"),
+        (SUMMARY, "rows from 1 January 2025, 0"),
+        ({"repeats": "latest"}, None),
+    ],
+)
+def test_a_table_that_ends_before_the_new_rows_is_named(cards, tmp_path, settings, begins):
+    p, run = by_time(cards, tmp_path / "p", **settings)
+
+    def said(**files) -> str:
+        given = {"payments": cards / "new.csv"} | {k: cards / f"{v}.csv" for k, v in files.items()}
+        return " ".join(p.predict(run, given, tmp_path / "out.csv")["notes"])
+
+    count = pl.read_csv(cards / "new.csv").height
+    for notes in (said(), said(earlier="hist")):
+        assert "earlier ends on 26 February 2025, 23:" in notes
+        assert f"All {count} rows of payments are later" in notes and "earlier begins" not in notes
+    notes = said(earlier="only new")
+    assert "earlier ends" not in notes
+    assert begins in notes if begins else "earlier begins" not in notes
+    notes = said(earlier="full")
+    assert "earlier ends" not in notes and "earlier begins" not in notes
+
+
+def test_every_way_to_predict_says_that_a_table_ends_too_early(cards, tmp_path, capsys):
+    p, run = by_time(cards, tmp_path / "p", **SUMMARY, back="7 days")
+    out = p.export(run, tmp_path / "exported")
+    folder = Path(out["path"] if isinstance(out, dict) else out)
+    given = [f"payments={cards / 'new.csv'}", f"earlier={cards / 'hist.csv'}"]
+    done = subprocess.run(
+        [sys.executable, "predict.py", *given], cwd=folder, capture_output=True, text=True, encoding="utf-8"
+    )
+    assert done.returncode == 0, done.stderr
+    assert "earlier ends on 26 February 2025" in done.stdout
+
+    p.register(run, "fraud")
+    line = ["score", "--project", str(p.store.path), "--model", "fraud@1", "--in", str(cards / "new.csv")]
+    line += ["--table", f"earlier={cards / 'hist.csv'}", "--out", str(tmp_path / "b.csv")]
+    capsys.readouterr()
+    assert main(line) == 0
+    told = capsys.readouterr()
+    assert "earlier ends on 26 February 2025" in told.out + told.err
+
+    # A model from before says that it cannot tell.
+    path = p.store.path / "runs" / run["id"] / "sources.json"
+    recipe = json.loads(path.read_text(encoding="utf-8"))
+    del recipe["times"]
+    path.write_text(json.dumps(recipe), encoding="utf-8")
+    files = {"payments": cards / "new.csv", "earlier": cards / "hist.csv"}
+    assert "trained before the app could notice" in " ".join(
+        p.predict(run, files, tmp_path / "a.csv")["notes"]
+    )
+
+
+def test_the_nearest_row_a_period_and_numbers_that_count_up(tmp_path):
+    rng = np.random.default_rng(2)
+    at = np.arange(400)
+    people = pl.DataFrame({"nr": at, "step": at * 10, "ill": rng.choice(["yes", "no"], 400)})
+    people.write_csv(tmp_path / "people.csv")
+    people.with_columns(pl.col("step") + 4000).drop("ill").write_csv(tmp_path / "new.csv")
+    other = pl.DataFrame({"begin": at * 10, "end": at * 10 + 9, "heat": rng.normal(0, 1, 400).round(2)})
+    other.write_csv(tmp_path / "heat.csv")
+    for settings in ({"repeats": "nearest"}, {"repeats": "period", "until": "end"}):
+        p = lc.create(tmp_path / settings["repeats"], task="classification")
+        p.add(tmp_path / "people.csv")
+        p.add(tmp_path / "heat.csv")
+        p.combine("people", "heat", save="ready", on=[], known_by="step", dated="begin", **settings)
+        p.roles("ready", nr="id", ill="target")
+        p.split("ready")
+        run = p.train("logistic")
+        assert run["originals"]["ready"], run["originals"]
+        notes = " ".join(p.predict(run, {"people": tmp_path / "people.csv"}, tmp_path / "a.csv")["notes"])
+        assert "heat ends" not in notes and "heat begins" not in notes
+        if settings["repeats"] == "nearest":
+            notes = " ".join(p.predict(run, {"people": tmp_path / "new.csv"}, tmp_path / "a.csv")["notes"])
+            assert (
+                "heat ends on 3,990. All 400 rows of people are later, so what they get may be out of date"
+                in notes
+            )
+        else:  # nothing covers any of the new rows, and that is why
+            with pytest.raises(
+                PipelineError, match=r"No row of people finds anything in heat\. heat ends on 3,999"
+            ):
+                p.predict(run, {"people": tmp_path / "new.csv"}, tmp_path / "a.csv")
+
+
+def test_one_hole_in_the_past_does_not_silence_the_note(tmp_path):
+    def at(days):
+        return pl.Series([float(d * DAY) for d in days])
+
+    daily = [d for d in range(400) if d % 7 < 5]
+    assert ps.quiet(at(daily)) == 3 * DAY
+    assert ps.quiet(at([d for d in daily if not 100 < d < 160])) == 3 * DAY
+    assert ps.quiet(at([d for d in daily if not (100 < d < 160 or 200 < d < 230)])) == 3 * DAY
+    assert ps.quiet(at([0, 31, 59, 90, 120, 151] * 3)) == 31 * DAY  # many rows on one day are one moment
+    assert ps.quiet(at([5])) is None
+
+    # Of a few stretches nobody can say which are usual.
+    assert ps.quiet(at([0, 40, 60, 62, 63])) == 40 * DAY
+
+    # Monthly results that arrive on time are enough for daily rows. When two months are missing, they are not.
+    months = [datetime(2024 + m // 12, m % 12 + 1, 1) for m in range(14)]
+    days = [datetime(2025, 2, 3) + timedelta(days=d) for d in range(24)]
+    files = {"days": tmp_path / "d.parquet", "results": tmp_path / "r.parquet"}
+    pl.DataFrame({"day": days}).write_parquet(files["days"])
+    pl.DataFrame({"day": months}).write_parquet(files["results"])
+    time = {
+        "tables": ["results"],
+        "to": "days",
+        "known_by": "day",
+        "dated": "day",
+        "until": None,
+        "rows_back": None,
+    }
+    time |= {"repeats": "summary", "dates": True, "back": 90 * DAY, "delay": 0}
+    recipe = {"times": ps.learn_times([time], files)}
+    assert ps.late_words(recipe, files) == {}
+    pl.DataFrame({"day": months[:-2]}).write_parquet(files["results"])
+    said = ps.late_words(recipe, files)["results"]
+    assert said.startswith("results ends on 1 December 2024. All 24 rows of days are later")
+    # The last value needs one earlier row, not all of them. Rows without a date are no later rows.
+    pl.DataFrame({"day": [*days, *[None] * 6]}).write_parquet(files["days"])
+    said = ps.late_words(recipe, files)["results"]
+    assert "24 of 30 rows of days are later" in said
+    recipe["times"][0]["repeats"] = "latest"
+    pl.DataFrame({"day": [datetime(2025, 1, d) for d in range(1, 30)]}).write_parquet(files["results"])
+    recipe["times"][0]["quiet"] = float(DAY)
+    assert "begins" not in ps.late_words(recipe, files).get("results", "")
+    recipe["times"][0]["repeats"] = "summary"
+    assert "results begins on 1 January 2025" in ps.late_words(recipe, files)["results"]
+
+
 def test_ids_that_match_nothing_are_noticed(clinic, tmp_path):
     run = combined(clinic).train("logistic")
     clinic.register(run, "ill")
@@ -648,6 +1053,7 @@ def test_drift_and_an_assistant(clinic, tmp_path):
     from test_mcp import Assistant, connect
 
     from lowcodeml.api import Workspace
+    from lowcodeml.counted import as_it_looks
     from lowcodeml.mcp_server import Server
 
     run = combined(clinic).train("logistic")
@@ -661,6 +1067,7 @@ def test_drift_and_an_assistant(clinic, tmp_path):
     clinic.add(files["patients"], "patients new")
     clinic.add(files["visits"], "visits new")
     clinic.predict(run, files, tmp_path / "a.csv", with_ids=True)
+    as_it_looks(clinic.store)
 
     async def ask():
         client, asked = connect(Server(Workspace(tmp_path / "work", [])).mcp)
@@ -711,3 +1118,59 @@ def test_a_forecast_from_the_original_tables(tmp_path):
     p.predict(run, {"sales": tmp_path / "sales.csv"}, tmp_path / "b.csv")
     a, b = pl.read_csv(tmp_path / "a.csv"), pl.read_csv(tmp_path / "b.csv")
     assert a.equals(b) and a.height == 7
+
+
+def test_several_rows_at_the_same_moment_are_said(tmp_path):
+    rng = np.random.default_rng(2)
+    base = dt.datetime(2026, 1, 1)
+    n = 200
+    people = pl.DataFrame(
+        {"row": range(n), "who": range(n), "at": [base + dt.timedelta(days=9)] * n, "y": rng.normal(size=n)}
+    )
+    lab = pl.DataFrame({"who": range(n), "seen": [base] * n, "x": rng.normal(size=n)})
+    people.write_csv(tmp_path / "people.csv")
+    lab.write_csv(tmp_path / "lab.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "people.csv")
+    p.add(tmp_path / "lab.csv")
+    p.combine("people", "lab", on="who", known_by="at", dated="seen", repeats="latest", save="t")
+    p.roles("t", y="target", row="id", who="ignore", at="ignore")
+    p.split("t")
+    run = p.train("linear")
+    assert run["originals"]["ready"], run["originals"]
+    more = lab.head(3).with_columns(pl.col("x") + 1)
+    pl.concat([lab, more, lab[5:9]]).write_csv(tmp_path / "again.csv")
+    folder = p.store.path / "runs" / run["id"]
+    with originals.rows_of(
+        p.store, folder, {"people": tmp_path / "people.csv", "lab": tmp_path / "again.csv"}
+    ) as (_, said):
+        found = [w for w in said["notes"] if "at the same moment" in w]
+        assert len(found) == 1 and found[0].startswith("3 values of who have several rows in lab"), found
+        assert not said["unusual"]
+    with originals.rows_of(
+        p.store, folder, {"people": tmp_path / "people.csv", "lab": tmp_path / "lab.csv"}
+    ) as (_, said):
+        assert not any("at the same moment" in w for w in said["notes"])
+
+
+@pytest.mark.parametrize("way", ["capitals", "zeros"])
+def test_the_same_moment_is_counted_as_the_match_compares(tmp_path, way):
+    base, n = dt.datetime(2026, 1, 1), 60
+    mine = [f"p{i}" for i in range(n)] if way == "capitals" else list(range(n))
+    theirs = [f"P{i}" for i in range(n)] if way == "capitals" else [f"{i:05}" for i in range(n)]
+    again = [f"p{i} " for i in range(4)] if way == "capitals" else [str(i) for i in range(4)]
+    lc_people = pl.DataFrame({"who": mine, "at": [base + dt.timedelta(days=9)] * n})
+    lab = pl.DataFrame(
+        {"who": theirs + again, "seen": [base] * (n + 4), "x": [float(i) for i in range(n + 4)]}
+    )
+    p = lc.create(tmp_path / "p", task="regression")
+    for name, table in (("people", lc_people), ("lab", lab)):
+        table.write_parquet(tmp_path / f"{name}.parquet")
+        p.add(tmp_path / f"{name}.parquet")
+    way = {"on": "who", "known_by": "at", "dated": "seen", "repeats": "latest", "loose": way == "capitals"}
+    found = p.combine("people", "lab", **way)
+    p.combine("people", "lab", save="t", **way)
+    said = [w for w in found["warnings"] if "at the same moment" in w]
+    assert said and said[0].startswith("4 values of who")
+    recipe, _ = originals._recipe(p.store, data.table_meta(p.store, "t"))
+    assert ps.moment_words(recipe, {t: tmp_path / f"{t}.parquet" for t in ("people", "lab")}) == said

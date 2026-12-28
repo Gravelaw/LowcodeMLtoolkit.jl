@@ -21,10 +21,10 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from . import blocks, captions, data, figures, holds, scores, sql, training, weak
+from . import blocks, captions, data, figures, holds, scores, sql, training, units, weak
 from . import portable as core
 from .portable import PipelineError
-from .project import Store, digest, file_lock, now, read_json, write_json
+from .project import ACTOR, Store, digest, file_lock, now, read_json, write_json
 from .words import listed, num, plural
 
 FILE = "findings.json"
@@ -84,6 +84,41 @@ def step_words(step: dict) -> str:
     if op == "dedupe":
         return "remove repeated rows" + (f" (same {listed})" if listed else "")
     return f"run {step.get('function')}() from steps.py"
+
+
+_TYPED = re.compile(
+    r"""(?P<name>col\(\s*(?:"[^"]*"|'[^']*')\s*\)|\[[^\]]*\])"""
+    r"""|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
+)
+
+
+def told(formula: str, store: Store | None = None) -> str:
+    """A formula for whoever asks. An assistant that gets results only sees a sign in place of each value that somebody
+    typed: `income != 9310190` names the income of one person."""
+    if not _is_careful(store):
+        return formula
+    return _TYPED.sub(lambda found: found[0] if found["name"] else "…", formula)
+
+
+def _is_careful(store: Store | None) -> bool:
+    from . import counted
+
+    return bool(ACTOR.get()) if store is None else counted.least(store) is not None
+
+
+def step_told(step: dict, store: Store | None = None) -> str:
+    """A step of a table in words for whoever asks: see `told`. Without a project, such as for what is saved for all of
+    them, no assistant gets the values."""
+    if not _is_careful(store):
+        return step_said(step)
+    out = {**step, **{k: "…" for k in ("value", "below", "above") if k in step}}
+    if "formula" in step:
+        out["formula"] = told(step["formula"], store)
+    if step.get("values"):
+        out["values"] = {"…": "…"} if isinstance(step["values"], dict) else ["…"]
+    if "until" in step.get("watched", {}):
+        out["watched"] = {**step["watched"], "until": "…"}
+    return step_said(out)
 
 
 def step_said(step: dict) -> str:
@@ -172,7 +207,9 @@ def held_back(store: Store, table: str) -> str | None:
 
 
 def changed(store: Store, finding: dict) -> str | None:
-    """One line about a result whose table is not the same any more."""
+    """One line about a result whose table is not the same any more, or older than it should be."""
+    from . import pipelines
+
     known, now = store.manifest()["tables"], []
     for name, was in (finding.get("made") or {}).items():
         if name not in known:
@@ -182,6 +219,8 @@ def changed(store: Store, finding: dict) -> str | None:
         elif older := data.outdated(store, name):
             verb = "has" if len(older) == 1 else "have"
             now.append(f"{' and '.join(older)} {verb} changed since the table {name} was made.")
+        if name in known and (late := pipelines.late_words(store, name)):
+            now.append(late)
         if finding.get("run"):
             continue
         if "held" not in was:  # kept by a version that did not write it down
@@ -208,8 +247,16 @@ def _locked_later(store: Store, table: str, finding: dict) -> bool:
 
 
 def before_the_lock(store: Store, finding: dict) -> bool:
+    """Whether a result may include rows that are locked as test rows now."""
     known = {} if finding.get("run") else store.manifest()["tables"]
-    return any(_locked_later(store, t, finding) for t in finding.get("made") or {} if t in known)
+
+    def includes(name: str, was: dict) -> bool:
+        if "held" not in was:  # kept by a version that did not write it down
+            return _locked_later(store, name, finding)
+        held = held_back(store, name)
+        return bool(held) and held != was["held"]
+
+    return any(includes(name, was) for name, was in (finding.get("made") or {}).items() if name in known)
 
 
 def same(a: dict, b: dict) -> bool:
@@ -406,6 +453,7 @@ def keep_finding(
             finding["request"] = asked
         if found := holds.facts(store, finding):
             finding["facts"] = found
+        finding = units.mark(store, finding)
         if "answer" in finding and not (answer := figures.main_of(finding["answer"])):
             finding.pop("answer")
         elif "answer" in finding:
@@ -859,10 +907,11 @@ def _scores(store: Store, result: dict) -> dict:
     rows, lines = [], []
     for row, run in zip(result["runs"], runs, strict=True):
         score = row["score"] or {}
+        simple = (run.get("baseline") or {}).get(result["metric"])
         rows.append(
             {"run": f"{row['run']}, {row['label']}", "mean": score.get("mean"), "sd": score.get("sd")}
             | {"expected": row.get("expected")}
-            | {"simple": run["baseline"].get(result["metric"]) if run.get("baseline") else None}
+            | {"simple": simple.get("mean") if isinstance(simple, dict) else simple}
         )
         if "difference" in row:
             clear = "clear" if row.get("clear") else "within noise"

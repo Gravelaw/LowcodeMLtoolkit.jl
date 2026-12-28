@@ -8,9 +8,10 @@ kind of model, and also when the rows were deleted.
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from typing import Any
 
-from . import data, forecasting, scores, training, weak
+from . import data, forecasting, locked, scores, training, weak
 from .portable import (
     PATTERN_TASKS,
     PipelineError,
@@ -21,6 +22,7 @@ from .portable import (
     sha256_file,
 )
 from .project import Store
+from .related import told_copies
 from .report import groups_words
 from .side_by_side import beside_words
 from .words import listed, num, pct, plural
@@ -39,7 +41,7 @@ _ON_ITS_OWN = re.compile(r"^By .+?, this model is not better than .+?\.(\s+|$)")
 # How much a note of a run weighs. What nobody thought of here is read with care, so a new note cannot go unnoticed.
 _STOP = ("this model is not better than", "no clearer than in shuffled data", data.NOT_KNOWN_YET)
 _KNOW = re.compile(
-    r"left out: |was left out\b|^Used the (saved preparation|preparation saved)|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
+    r"left out: |was left out\b|^Used the (saved preparation|preparation saved)|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|^Continues |^Its settings were chosen among|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
     r"^Forecasts use past values|from the latest part of the history only|^Not used: |^This model does not use |^In this average, |^Left out of the average: |values to learn from lay more than|rows are flagged, more than asked|"
@@ -218,6 +220,12 @@ def cautions(store: Store, run: dict) -> list[dict]:
                 else "know"
             )
             found.append({"level": level, "about": "relies", "text": text})
+        if run["model"] != "baseline" and (learned := locked.learned_by(store, run)):
+            text = locked.learned_words(learned)
+            found.append({"level": "know", "about": "learned", "text": text})
+        with suppress(PipelineError):  # its split may be gone
+            for text in told_copies(training.get_split(store, run["split"])["warnings"]):
+                found.append({"level": "care", "about": None, "text": text})
     for note in notes:
         about = "worse" if _ON_ITS_OWN.match(note) else None
         found.append({"level": _weight(note), "about": about, "text": note})
@@ -266,7 +274,7 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
     run = training.get_run(store, run_id)
     # Groups and unusual rows only leave the test rows of a split alone. They have no test of their own.
     split = training.get_split(store, run["split"]) if run["task"] not in PATTERN_TASKS else None
-    tested = _tested(run, split)
+    tested = score_of(run, split)
     made: dict[str, Any] = {
         "tested": _how_tested(run, split, tested),
         "scores": _scores(run, tested),
@@ -299,7 +307,7 @@ def _needs(run: dict) -> str:
     return text
 
 
-def _tested(run: dict, split: dict | None) -> dict | None:
+def score_of(run: dict, split: dict | None) -> dict | None:
     """The final evaluation of a run, once it was done."""
     done = split["evaluations"] if split else []
     return next((e for e in done if e["run"] == run["id"] and "scores" in e), None)
@@ -312,7 +320,7 @@ def _opening(store: Store, run: dict, split: dict | None, tested: dict | None) -
     if not said["better"]:
         out.append(said["lead"])
     if split and split["rows"]["test"] and tested is None:
-        out.append("Not yet scored on the locked test rows.")
+        out.append(f"Not yet scored on the {'' if split['open'] else 'locked '}test rows.")
     if split and not split["rows"]["test"]:
         out.append("No rows were set aside for a final test.")
     out += [c["text"] for c in cautions(store, run) if c["about"] == "leak"]
@@ -334,11 +342,14 @@ def _how_tested(run: dict, split: dict | None, tested: dict | None) -> dict:
         )
     if not rows["test"]:
         return {"text": text}
-    times = "have not been opened" if not opened else f"opened {'once' if opened == 1 else f'{opened} times'}"
+    times = "not scored" if split["open"] else "have not been opened"
+    times = times if not opened else f"opened {'once' if opened == 1 else f'{opened} times'}"
     text += f" {num(rows['test'])} test rows were locked away and {times}."
     if tested:
         by = f" by {tested['by']}" if tested.get("by") else ""
         text += f" This run was scored on them on {tested['time'][:10]}{by}."
+    if said := locked.open_words(split["open"], tested):
+        text += f" {said}"
     return {"text": text, **({"note": tested["warning"]} if tested and tested.get("warning") else {})}
 
 

@@ -7,6 +7,7 @@ duckdb, and `portable.py` beside it.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -19,9 +20,26 @@ except ImportError:  # in an export both files stand on their own
 
 PipelineError = core.PipelineError
 EQUAL = (
-    "The query puts rows in an order in which some have the same place, such as two visits on one day, and {} "
-    "with their order in the file. Add a column to the ORDER BY that tells them apart, or keep one of them."
+    "The query puts rows in an order in which some have the same place, such as two visits on one day, but they differ "
+    "in {}. So their order in the file would decide. Add another column to the ORDER BY that tells them apart, or keep "
+    "one of them."
 )
+MOMENT = "rows at the same moment"  # under which `put_together` says what `moment_words` found
+TIED = "<same place>"  # as in one_row.py
+MONTHS = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+]
 KEPT_TYPES = {
     "boolean",
     "tinyint",
@@ -86,13 +104,12 @@ def read_table(name: str, lf: pl.LazyFrame, recipe: dict) -> pl.DataFrame:
     return core.apply_steps(df, table["steps"], scoring=name == recipe["first"])[0].drop(core.ROW)
 
 
-def combine(recipe: dict, files: dict[str, Path], out: Path, settings: tuple[str, ...] = ()) -> None:
-    """Run the query over these Parquet files, one per table. It can read them and write `out`, and nothing else. When
+def combine(recipe: dict, files: dict[str, Path], out: Path, only: list[str] | None = None) -> None:
+    """Run the query over these Parquet files, one per table, for all its columns or `only` some. It can read them and write `out`, and nothing else. When
     the query hands on the number of each row of the first table (`row`), the result is in that order, without it."""
     row = recipe.get("row")
     with duckdb.connect(":memory:") as connection:
         for setting in (
-            *settings,
             "python_enable_replacements = false",
             "autoinstall_known_extensions = false",
             "autoload_known_extensions = false",
@@ -117,7 +134,9 @@ def combine(recipe: dict, files: dict[str, Path], out: Path, settings: tuple[str
         try:
             result = connection.sql(recipe["query"])
             values = [v for v, c in zip(plain_types(result.types), result.columns, strict=True) if c != row]
-            values = zip(values, recipe["columns"], strict=True)
+            values = [
+                (v, c) for v, c in zip(values, recipe["columns"], strict=True) if only is None or c in only
+            ]
             if row:
                 result = result.order(f"{quoted(row)} NULLS LAST")
             result.project(", ".join(f"{v} AS {quoted(c)}" for v, c in values)).write_parquet(str(out))
@@ -148,25 +167,22 @@ def differ(one: pl.DataFrame, other: pl.DataFrame) -> str | None:
     return None
 
 
-def equal_places(recipe: dict, files: dict[str, Path], together: Path) -> str | None:
-    """What changes for the model (`read`: its columns) when the rows of the other tables lie in another order: two visits at the same
-    moment are both the last one, and nothing says which counts."""
-    folder, read = together.parent, recipe["read"]
-    now = pl.read_parquet(together, columns=read, glob=False, memory_map=False)
-    for turn in ("backwards", "mixed"):
-        moved = {}
-        for at, (name, path) in enumerate(files.items()):
-            moved[name] = path
-            if name != recipe["first"]:
-                df = pl.read_parquet(path, glob=False, memory_map=False)
-                df = df.reverse() if turn == "backwards" else df.sample(fraction=1, shuffle=True, seed=0)
-                moved[name] = folder / f"{turn}-{at}.parquet"
-                df.write_parquet(moved[name])
-        combine(recipe, moved, folder / f"{turn}.parquet", ("threads = 1",))
-        other = pl.read_parquet(folder / f"{turn}.parquet", columns=read, glob=False, memory_map=False)
-        if different := differ(now, other):
-            return different
-    return None
+def equal_places(recipe: dict, files: dict[str, Path], folder: Path) -> str | None:
+    """The column in which rows differ that have the same place in an order, so that the order of a file would decide
+    what the model reads (`read`): two visits at the same moment are both the last one, and nothing says which counts."""
+    found = None
+    for query in recipe.get("ties", []):  # see `one_row.guarded`; the second one names the column
+        try:
+            combine({**recipe, "query": query}, files, folder / "guarded.parquet", only=recipe["read"])
+        except PipelineError as error:
+            parts = str(error).split(TIED)
+            if len(parts) == 1:
+                raise
+            found = parts[1] if len(parts) > 2 else "a column that it reads"
+        (folder / "guarded.parquet").unlink(missing_ok=True)
+        if not found:
+            break
+    return found
 
 
 def one_row_each(recipe: dict, df: pl.DataFrame) -> None:
@@ -211,7 +227,180 @@ def unmatched(recipe: dict, files: dict[str, Path], together: Path, rows: int) -
     return out
 
 
-def match_words(recipe: dict, now: dict[str, int], rows: int) -> dict[str, str]:
+def same_moment(count: int, on: list[str], other: str, dated: str, later: bool = False) -> str:
+    """What to know if rows of `other` with the same match (`on`) and the same moment differ. Nothing but their order
+    in the file says which one counts. `later`: both count, but one of them as the last one."""
+    one = count == 1
+    who = f"value{'' if one else 's'} of {' and '.join(on)}" if on else f"moment{'' if one else 's'}"
+    return (
+        f"{count:,} {who} {'has' if one else 'have'} several rows in {other} at the same {f'moment ({dated})' if on else dated}"
+        f", and they differ. The one further down in the file counts{' as the later one' if later else ''}."
+    )
+
+
+def _comparable(name: str, types: tuple[str, str], loose: bool) -> str:
+    """A column to match on in the form in which "Combine tables" compares it with one of the other type."""
+    texts = [t == "VARCHAR" or t.startswith("ENUM") for t in types]
+    dates = [t == "DATE" or t.startswith("TIMESTAMP") for t in types]
+    if all(texts):
+        return f"lower(trim({quoted(name)}))" if loose else quoted(name)
+    if any(texts) and "BOOLEAN" not in types:
+        return f"TRY_CAST({quoted(name)} AS {'TIMESTAMP' if any(dates) else 'DECIMAL(38, 6)'})"
+    if all(dates):
+        return f"CAST({quoted(name)} AS TIMESTAMP)"
+    return (
+        quoted(name)
+        if types[0] == types[1] or not (any(texts) or any(dates))
+        else f"CAST({quoted(name)} AS VARCHAR)"
+    )
+
+
+def moment_words(recipe: dict, files: dict[str, Path]) -> list[str]:
+    """`same_moment` for new rows: a sentence for each table that was matched by time and has such rows."""
+    out = []
+    for link in recipe.get("moments", []):
+        read = [f"SELECT * FROM read_parquet({as_text(files[n])})" for n in link["tables"]]
+        source, base = f"({' UNION ALL BY NAME '.join(read)})", f"read_parquet({as_text(files[link['to']])})"
+        with duckdb.connect(":memory:") as connection:
+            here, there = (
+                {c: str(t) for c, t, *_ in connection.execute(f"DESCRIBE FROM {t}").fetchall()}
+                for t in (base, source)
+            )
+            on, dated = link["on"], link["dated"]
+            taken = [c for c in there if link["columns"] is None or c in link["columns"]]
+            columns = [c for c in taken if c != dated and c not in [b for _, b in on]]
+            if not columns or not {dated, *(b for _, b in on)} <= there.keys():
+                continue
+            # A column that has come from another match is not in the file, so its table names no match here.
+            asked, mine, theirs = all(a in here for a, _ in on), [], []
+            for i, (a, b) in enumerate(on):
+                types = here.get(a, there[b]), there[b]
+                mine.append(f"{_comparable(a, types, link['loose'])} AS __k{i}")
+                theirs.append(f"{_comparable(b, types, link['loose'])} AS __k{i}")
+            ks = [f"__k{i}" for i in range(len(on))]
+            differ = " OR ".join(
+                f"count(DISTINCT {quoted(c)}) > 1"
+                # Where the last value before goes on, a blank takes no place of a value. "last" skips blanks too.
+                + (
+                    ""
+                    if c in link.get("skips", [])
+                    or f"last_value({quoted(c)} IGNORE NULLS)" in recipe["query"]
+                    else f" OR count({quoted(c)}) BETWEEN 1 AND count(*) - 1"
+                )
+                for c in columns
+            )
+            rows = f"SELECT {', '.join([*theirs, f'{quoted(dated)} AS __at'])}, {', '.join(map(quoted, columns))} FROM {source}"
+            only = (
+                f" SEMI JOIN (SELECT {', '.join(mine)} FROM {base}) USING ({', '.join(ks)})"
+                if on and asked
+                else ""
+            )
+            filled = " AND ".join(f"{k} IS NOT NULL" for k in [*ks, "__at"])
+            matches = (
+                f"count(DISTINCT struct_pack({', '.join(f'{k} := {k}' for k in ks)}))" if on else "count(*)"
+            )
+            count = connection.execute(
+                f"SELECT {matches} FROM (SELECT {', '.join([*ks, '__at'])} FROM ({rows}){only} WHERE {filled} "
+                f"GROUP BY {', '.join([*ks, '__at'])} HAVING count(*) > 1 AND ({differ}))"
+            ).fetchone()[0]
+        if count:
+            names = [a for a, _ in on]
+            out.append(same_moment(count, names, " and ".join(link["tables"]), dated, link["later"]))
+    return out
+
+
+# ---- tables that were matched by time
+
+
+def _moments(files: dict[str, Path], names: list[str], column: str, open_end: bool = False) -> pl.Series:
+    """When the rows of tables under each other are from, in order: seconds since 1970 beside dates, else the numbers.
+    With `open_end`, a blank is an end that has not come yet."""
+    found = []
+    for name in names:
+        values = pl.read_parquet(files[name], columns=[column], glob=False, memory_map=False)[column]
+        if values.dtype.is_temporal():
+            values = values.cast(pl.Datetime("us")).dt.epoch("us") / 1e6
+        values = values.cast(pl.Float64)
+        found.append((values.fill_null(float("inf")) if open_end else values).rename("at"))
+    return pl.concat(found).drop_nulls().drop_nans().sort()
+
+
+def quiet(moments: pl.Series) -> float | None:
+    """The longest stretch without a row that is usual for a table: up to three that are more than five times as long as
+    the next one are holes, which must not hide that a new file ends early. Of fewer than 20 stretches nobody can say
+    which are usual, so there the longest one counts."""
+    stretches = moments.unique().sort().diff().drop_nulls().sort(descending=True)
+    between = stretches.head(4).to_list()
+    holes = [
+        at for at in range(1, len(between)) if between[at - 1] > 5 * between[at] and len(stretches) >= 20
+    ]
+    return between[holes[-1] if holes else 0] if between else None
+
+
+def learn_times(times: list[dict], files: dict[str, Path]) -> list[dict]:
+    """What new files are compared with: where each table began at training, and its longest usual quiet stretch."""
+    out = []
+    for time in times:
+        there = _moments(files, time["tables"], time["dated"])
+        stretch = quiet(there)
+        if stretch is not None:
+            out.append({**time, "quiet": stretch, "begins": there[0]})
+    return out
+
+
+def _when(at: float, dates: bool) -> str:
+    if not dates:
+        return f"{at:,.10g}"
+    moment = datetime(1970, 1, 1) + timedelta(seconds=at)
+    clock = f", {moment:%H:%M}" if at % 86400 else ""
+    return f"{moment.day} {MONTHS[moment.month - 1]} {moment.year}{clock}"
+
+
+def late_words(recipe: dict, files: dict[str, Path]) -> dict[str, str]:
+    """A sentence for each table that was matched by time and does not reach from the oldest to the newest new row. Rows
+    then find something, but not all that there is."""
+    out: dict[str, list[str]] = {}
+    for time in recipe.get("times", []):
+        there = _moments(files, time["tables"], time["dated"])
+        now = _moments(files, [time["to"]], time["known_by"])
+        if there.is_empty() or now.is_empty():
+            continue
+        name, to, dates = " and ".join(time["tables"]), time["to"], time["dates"]
+        ends = _moments(files, time["tables"], time["until"], open_end=True) if time.get("until") else there
+        end, summary = max(ends[-1], there[-1]), time["repeats"] == "summary"
+        result = "their figures may be too low" if summary else "what they get may be out of date"
+        if now[-1] - time["delay"] - end > time["quiet"]:
+            count, rows = (
+                int((now - time["delay"] > end).sum()),
+                pl.scan_parquet(files[to], glob=False).select(pl.len()).collect().item(),
+            )
+            many = f"All {rows:,} rows" if count == rows else f"{count:,} of {rows:,} rows"
+            many = f"The row of {to} is" if rows == 1 else f"{many} of {to} are"
+            out.setdefault(time["tables"][0], []).append(
+                f"{name} ends on {_when(end, dates)}. {many} later, so {result}. Give a file of {name} that reaches up "
+                "to the newest row."
+            )
+        # The last value needs only one earlier row. A summary needs all of them.
+        if not summary or (time["rows_back"] and time["back"] is None):
+            needed = now[0]
+        else:
+            needed = time["begins"] if time["back"] is None else now[0] - time["back"]
+        needed = max(needed, time["begins"])
+        if there[0] - needed > time["quiet"]:
+            why = (
+                f"rows from {_when(needed, dates)} on are needed"
+                if summary
+                else f"some rows of {to} are older"
+            )
+            out.setdefault(time["tables"][0], []).append(
+                f"{name} begins on {_when(there[0], dates)}, but {why}, so {'some figures may be too low' if summary else 'they may get nothing'}."
+            )
+    return {name: " ".join(dict.fromkeys(words)) for name, words in out.items()}
+
+
+def match_words(
+    recipe: dict, now: dict[str, int], rows: int, late: dict[str, str] | None = None
+) -> dict[str, str]:
     """A sentence for each table in which clearly more rows find nothing than at training. Refuses when none finds
     anything and that cannot be chance: the columns that connect the tables are then written in another way."""
     out, first = {}, recipe["first"]
@@ -221,6 +410,8 @@ def match_words(recipe: dict, now: dict[str, int], rows: int) -> dict[str, str]:
             continue
         usual, share = (before + 1) / (of + 2), count / rows
         if count >= rows and usual**rows < 0.01:
+            if late and name in late:
+                raise PipelineError(f"No row of {first} finds anything in {name}. {late[name]}", "sources")
             raise PipelineError(
                 f"No row of {first} finds anything in {name}. At training {1 - before / of:.0%} of them did. Look whether "
                 "the columns that connect the two are written in the same way: 12 is not 0000012.",
@@ -270,7 +461,12 @@ def put_together(
             "sources",
         )
     if said is not None:
-        if recipe.get("orders") and (column := equal_places(recipe, files, out)):
+        if column := equal_places(recipe, files, folder):
             raise PipelineError(EQUAL.format(column), "sources")
-        said |= match_words(recipe, unmatched(recipe, files, out, rows), rows)
+        if words := moment_words(recipe, files):
+            said[MOMENT] = " ".join(words)
+        late = late_words(recipe, files)
+        for name, words in match_words(recipe, unmatched(recipe, files, out, rows), rows, late).items():
+            late[name] = f"{late[name]} {words}" if name in late else words
+        said |= late
     return out

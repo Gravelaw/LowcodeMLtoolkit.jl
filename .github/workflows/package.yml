@@ -1,0 +1,69 @@
+name: Package
+
+# Builds the package once and tries that same file as a new user would, on each system. ci.yml and release.yml call it.
+on:
+  workflow_call:
+    inputs:
+      trial:
+        description: Give the version a number of its own, for TestPyPI
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+      # A version can be uploaded only once, so each trial gets its own, such as 0.2.0b1.dev12.
+      - if: inputs.trial
+        run: uv version --frozen "$(uv version --short).dev$GITHUB_RUN_NUMBER"
+      # The wheel is built from the source package, so this also shows that the source package is complete.
+      - run: uv build
+      - run: uvx twine@6.2.0 check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  try:
+    name: try (${{ matrix.os }}, ${{ matrix.python }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.13" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # The one thing a Mac lacks: LightGBM needs it, and the install page of the docs says so.
+      - if: runner.os == 'macOS'
+        run: brew install libomp
+      - shell: bash
+        run: uv tool install --python "${{ matrix.python }}" dist/*.whl
+      - shell: bash
+        run: |
+          export PATH="$(uv tool dir --bin):$PATH"
+          uv run --no-project python scripts/try_install.py

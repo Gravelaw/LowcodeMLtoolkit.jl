@@ -25,6 +25,7 @@ import polars as pl
 from . import (
     chartmaker,
     combine,
+    counted,
     dashboards,
     data,
     explore,
@@ -35,6 +36,7 @@ from . import (
     sql,
     testlog,
     training,
+    units,
 )
 from . import portable as core
 from .draft import Draft
@@ -127,16 +129,21 @@ def _dates(text: Any) -> list[str]:
     return list(dict.fromkeys(m[0] for m in _FIXED.finditer(text))) if isinstance(text, str) else []
 
 
+def _said(store: Store, dates: list[str]) -> str:
+    """The dates of a query, which an assistant does not get: somebody typed them."""
+    return listed(dates) if counted.least(store) is None else "…"
+
+
 def _dates_of(store: Store, table: str) -> list[str]:
     """What a table itself fixes to a date: in the filters and formulas of its steps, and in its SQL."""
     out = [
-        f"{'keeps the rows where' if step['op'] == 'filter' else 'has a fixed date in'} {step['formula']}"
+        f"{'keeps the rows where' if step['op'] == 'filter' else 'has a fixed date in'} {report.told(step['formula'], store)}"
         for step in store.table_entry(table)["steps"]
         if _dates(step.get("formula"))
     ]
     if kind_of(store, table) == "SQL table":
         found = _dates(data.table_meta(store, table)["options"]["sql"])
-        out += [f"has a fixed date in its SQL: {listed(found)}"] if found else []
+        out += [f"has a fixed date in its SQL: {_said(store, found)}"] if found else []
     return out
 
 
@@ -200,6 +207,7 @@ def _runs_on(store: Store, names: set[str]) -> tuple[list[dict], int]:
 
 def hanging(store: Store, table: str) -> dict:
     """Everything that was made from a table: tables, charts, results of the report and runs."""
+    store.table_entry(table)  # says which tables there are
     tables = in_order(store, table)
     names = {table, *tables}
     runs, others = _runs_on(store, names)
@@ -214,7 +222,8 @@ def hanging(store: Store, table: str) -> dict:
                 "title": f.get("title") or "Result",
                 "run": _about_a_run(f),
                 "stays": why,
-                "fixed": [x for x in _formulas(params).values() if _dates(x)] + _dates(params.get("sql")),
+                "fixed": [report.told(x, store) for x in _formulas(params).values() if _dates(x)]
+                + ([_said(store, days)] if (days := _dates(params.get("sql"))) else []),
             }
         )
     charts = _charts_on(store, names)
@@ -483,7 +492,9 @@ def _move_filters(draft: Draft, olds: list[Store], table: str) -> tuple[list[dic
         if not _dates(step.get("formula")):
             continue
         if step["op"] != "filter":
-            fixed.append(f"The fix of {table} has a fixed date in its formula: {step['formula']}")
+            fixed.append(
+                f"The fix of {table} has a fixed date in its formula: {report.told(step['formula'], draft)}"
+            )
             continue
         *then, today = [Draft(one) for one in (*olds, draft)]
         for one in (*then, today):
@@ -496,17 +507,18 @@ def _move_filters(draft: Draft, olds: list[Store], table: str) -> tuple[list[dic
                 {"what": f"The fix of {table}", "was": _name(step["formula"]), "now": _name(formula)}
             )
         elif not _is_last(today, table, step["formula"]):
-            fixed.append(f"The fix of {table} keeps the rows where {step['formula']}")
+            fixed.append(f"The fix of {table} keeps the rows where {report.told(step['formula'], draft)}")
     if moved:
         data.set_steps(draft, table, new)
     return moved, fixed
 
 
-def _set_aside_again(draft: Draft, table: str, split_id: str) -> dict:
-    """New test rows with the settings of the old ones, so that the results of the new table do not show them either."""
+def _set_aside_again(draft: Draft, table: str, split_id: str) -> str | None:
+    """New test rows with the settings of the old ones, so that the results of the new table do not show them either.
+    Gives what is different now."""
     old = read_json(draft.path / "splits" / split_id / "split.json")
     try:
-        return training.make_split(draft, table, **training.split_options(old))
+        return training.repeat_split(draft, table, old)[1]
     except PipelineError as error:
         raise PipelineError(
             f"Test rows of {table} were set aside, and that does not work with the new rows. {error} Nothing was changed.",
@@ -581,20 +593,41 @@ def look(
     was = data.table_meta(store, table)
     with _beside(store) as draft:
         new = _read(draft, table, file, options or {}, fits, progress)
-        units = _other_units(store, draft, table)
+        units, says = _other_units(store, draft, table), new["compared"]["says"]
+        if counted.least(store) is not None:
+            units, says = _of_enough_people(store, draft, table, units, says)
     return {
         "table": table,
         "file": Path(file).name,
         "same_file": new["source"]["sha256"] == was["source"]["sha256"],
         "before": {"file": was["source"]["name"], "rows": was["rows"]},
         "rows": new["rows"],
-        "says": new["compared"]["says"],
+        "says": says,
         "units": units,
         "missing": new["compared"]["missing"],
         "new": new["compared"]["new"],
         "fits": {k: v for k, v in fits.items() if v},
         "hangs": hanging(store, table),
     }
+
+
+def _of_enough_people(
+    old: Store, new: Store, table: str, units: list[str], says: list[str]
+) -> tuple[list[str], list[str]]:
+    """What may be said to an assistant about a file that is not in the project yet: nothing if a few people are in it,
+    or nobody can tell, and no label that only a few of them share."""
+    lf, _ = data.scoped_scan(new, table)
+    lost = counted.who(old, table) - {*lf.collect_schema()}
+    if lost or not counted.is_enough(new, table, lf):
+        return [], []
+    texts = [c for c, kind in lf.collect_schema().items() if kind in (pl.String, pl.Categorical, pl.Boolean)]
+    few = {str(v) for found in counted.rare(new, table, lf, texts).values() for v in found}
+    few |= {
+        str(v) for c in counted.who(new, table) & {*texts} for v in lf.select(pl.col(c).unique()).collect()[c]
+    }
+    return units, [
+        s for s in says if not any(re.search(rf"(?<!\w){re.escape(v)}(?!\w)", s) for v in few if v)
+    ]
 
 
 def _other_units(old: Store, new: Store, table: str) -> list[str]:
@@ -635,12 +668,12 @@ def _renew_result(
         if formulas[k] != f
     ]
     fixed = [
-        f"{title} keeps the rows where {f}"
+        f"{title} keeps the rows where {report.told(f, draft)}"
         for k, f in formulas.items()
         if k not in new and _dates(f) and not _is_last(draft, params.get("table"), f)
     ]
     if finding.get("query") and (days := _dates(asked["params"].get("sql"))):
-        fixed.append(f"{title} has a fixed date in its SQL: {listed(days)}")
+        fixed.append(f"{title} has a fixed date in its SQL: {_said(draft, days)}")
     now_title = title
     for k, f in new.items():
         now_title = now_title.replace(formulas[k], f).replace(_name(formulas[k]), f"\0{k}\0")
@@ -650,6 +683,7 @@ def _renew_result(
     made = renewal.ask(draft, pattern, progress)
     if found := facts(draft, made):
         made["facts"] = found
+    made = units.mark(draft, made)
     made |= {"created": now(), "made": report.made_from(draft, made)}
     if now_title != title:
         made["own"] = ["title"]
@@ -714,7 +748,7 @@ def _chart_filters(
             changes.append({**chart, "new": new})
             moved.append({"what": what, "was": _name(formulas["where"]), "now": _name(new["where"])})
         fixed += [
-            f"{what} keeps the rows where {f}"
+            f"{what} keeps the rows where {report.told(f, draft)}"
             for k, f in formulas.items()
             if k not in new and _dates(f) and not _is_last(draft, chart["table"], f)
         ]
@@ -991,12 +1025,14 @@ def _again(
                 )
             if name in locked and data.locks(draft.now).get(name) != locked[name]:
                 progress(f"Setting test rows of {name} aside", None)
-                _set_aside_again(draft, name, locked[name])
+                if other := _set_aside_again(draft, name, locked[name]):
+                    said[name].append(other)
                 draft.splits.add(data.locks(draft.now)[name])
 
         if file is not None:
-            _read(draft, table, file, options, fits, progress)
-            finish(table, _other_units(store, draft, table))
+            notes = _read(draft, table, file, options, fits, progress)["notes"]
+            hidden = [n for n in notes if n.startswith((data.CHANGED, data.locked.NOT_FOUND))]
+            finish(table, [*hidden, *_other_units(store, draft, table)])
         elif table in behind and table not in order:
             finish(table)
         # Which columns the person accepts was said for the file. A table made from it has names of its own.

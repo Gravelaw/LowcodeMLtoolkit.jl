@@ -11,6 +11,7 @@ import json
 
 import numpy as np
 import polars as pl
+import pyreadstat
 import pytest
 from fastapi.testclient import TestClient
 from test_export import execute
@@ -137,6 +138,7 @@ SETUPS = {
         "stratified",
     ),
     "few words, a share of the variation": ("three", {"prep": {"text": "words", "max_words": 5, "pca": 0.9}}, "random"),
+    "counted over a size": ("numbers", {"params": {"objective": "poisson"}}, "counted"),
     "a wider range, the same for all": ("numbers", {"range": {"share": 0.9, "width": "same"}, "prep": RICH}, "group"),
     "weights that only count in the scores": ("numbers", {"learn_weight": False}, "weight"),
     "weights of the rows, three classes": ("three", {}, "weight"),
@@ -173,6 +175,7 @@ NO_SETUP = {
     "split_id": "which split",
     "label": "a name",
     "beside": "in the test of the goals below",
+    "advice_from": "only the reason that is kept",
     "progress": "only shown",
     "at": "survival, which networks refuse",
     "within": "survival, which networks refuse",
@@ -181,6 +184,7 @@ NO_SETUP = {
     "from_trial": "in test_networks.py, for a drawing that was deleted since",
     "continue_from": "in test_networks.py, for a drawing that was deleted since",
     "link": "set by the two above",
+    "settings_from": "set when a run is trained again",
 }
 GOALS = ["absolute", "percentage", "quantile", "poisson", "tweedie"]
 
@@ -228,7 +232,7 @@ def with_readings(rows, many=5):
     )
 
 
-def project(folder, kind, strategy, steps=None, network="simple"):
+def project(folder, kind, strategy, steps=None, arrive=None, network="simple"):
     task, target = TARGETS[kind]
     others = [t for _, t in TARGETS.values() if t != target]
     more = with_readings if network == "over_time" else lambda rows: rows
@@ -245,7 +249,7 @@ def project(folder, kind, strategy, steps=None, network="simple"):
     fresh.write_csv(folder / "happened.csv")
     fresh.drop(target).write_csv(folder / "new.csv")
     shop = lc.create(folder / "shop", task=task)
-    shop.add(folder / "orders.csv")
+    (arrive or lc.Project.add)(shop, folder / "orders.csv")
     role = {
         "group": {"client": "group"},
         "once": {"client": "group"},
@@ -265,9 +269,13 @@ def project(folder, kind, strategy, steps=None, network="simple"):
         shop.rules("orders", [{"formula": "income > 0", "level": "stop"}, {"formula": "[Score a] < 2"}])
     if strategy == "once":
         shop.roles("orders", each_id_once=True)
+    if strategy == "counted":
+        shop.count_over("orders", "income")
     shop.split(
         "orders",
-        None if strategy in ("random", "weight", "once", "copies", "names", "cleaned") else strategy,
+        None
+        if strategy in ("random", "counted", "weight", "once", "copies", "names", "cleaned")
+        else strategy,
         folds=3,
     )
     if "custom_network" in SWAPS:
@@ -275,6 +283,56 @@ def project(folder, kind, strategy, steps=None, network="simple"):
     if kind == "two":
         shop.add_metric("Cost 5:1", costs=COSTS)
     return shop
+
+
+def with_codes(shop, path):
+    """From a survey program: 1 and 2 in place of the plans, with their names beside them."""
+    codes = {"free": 1.0, "pro": 2.0}
+    for file in (path, path.with_name("happened.csv"), path.with_name("new.csv")):
+        rows = pl.read_csv(file, schema_overrides={"client": pl.String})
+        rows.with_columns(
+            plan=pl.col("plan").replace_strict(codes, default=None, return_dtype=int)
+        ).write_csv(file)
+    rows = pl.read_csv(path, schema_overrides={"client": pl.String}, try_parse_dates=True)
+    names = {"plan": {number: name for name, number in codes.items()}}
+    pyreadstat.write_sav(rows, str(path.with_suffix(".sav")), variable_value_labels=names)
+    shop.add(path.with_suffix(".sav"))
+
+
+def of_two_files(shop, path):
+    """One table of a folder, where the second file calls a column by another name."""
+    lines, months = path.read_text().splitlines(keepends=True), path.with_name("months")
+    months.mkdir()
+    (months / "a.csv").write_text("".join(lines[:200]))
+    (months / "b.csv").write_text("".join([lines[0].replace("income", "earned"), *lines[200:]]))
+    shop.add(months, "orders", as_one=True, same={"earned": "income"})
+
+
+def from_python(shop, path):
+    shop.add(pl.read_csv(path, try_parse_dates=True), "orders", origin="orders of the shop database")
+
+
+def with_the_rest_of_the_row(shop, path):
+    """Half of the columns are in another table, which was matched and saved."""
+    rows = pl.read_csv(path, schema_overrides={"client": pl.String})
+    there = ["income", "city", "plan"]
+    rows.select("id", *there).reverse().write_csv(path.with_name("rest.csv"))
+    rows.drop(there).write_csv(path.with_name("first.csv"))
+    shop.add(path.with_name("first.csv"))
+    shop.add(path.with_name("rest.csv"))
+    shop.combine("first", "rest", on="id", save="orders")
+
+
+def updated(shop, path):
+    """The file grew after it was added."""
+    whole = path.read_text()
+    path.write_text("".join(whole.splitlines(keepends=True)[:300]))
+    shop.add(path)
+    path.write_text(whole)
+    assert shop.refresh("orders")["fresh"]
+
+
+ARRIVALS = [with_codes, of_two_files, from_python, with_the_rest_of_the_row, updated]
 
 
 def params_of(model, params=None):
@@ -415,8 +473,17 @@ def walk(shop, run, folder, model, options):
         assert learned["spec"]["threshold"] == run["spec"]["threshold"]
     seen["beside the one before"] = shop.compare_versions(newer["model"], "orders@1")["rows"]
     known = pl.read_csv(folder / "orders.csv", infer_schema=False)
-    pl.concat([known, known.head(40).with_columns(id="9" + pl.col("id"))]).write_csv(folder / "next.csv")
-    again = shop.again("orders", folder / "next.csv", runs=[run["id"]])
+    first = (
+        pl.read_csv(folder / "first.csv", n_rows=0).columns
+        if "first" in shop.store.manifest()["tables"]
+        else known.columns
+    )
+    pl.concat([known, known.head(40).with_columns(id="9" + pl.col("id"))]).select(first).write_csv(
+        folder / "next.csv"
+    )  # a combination is made again from the new file of its first table
+    again = shop.again(
+        "orders" if len(first) == known.width else "first", folder / "next.csv", runs=[run["id"]]
+    )
     assert not again["runs_failed"] and len(again["runs"]) == 1, again["runs_failed"]
     seen["made again"] = again["tables"][0]["rows"], [r["title"] for r in again["results"]]
     return seen
@@ -471,6 +538,17 @@ def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_pa
         assert walked[model] == walked[TREE]
 
 
+@pytest.mark.parametrize("arrive", ARRIVALS)
+def test_however_the_rows_came_in_a_network_takes_the_place_of_a_tree(torch, tmp_path, arrive):
+    walked = {}
+    for model in [TREE, *SWAPS]:
+        folder = tmp_path / model
+        folder.mkdir()
+        shop = project(folder, "two", "random", arrive=arrive)
+        walked[model] = walk(shop, shop.train(model, params=params_of(model)), folder, model, {})
+    assert all(walked[model] == walked[TREE] for model in SWAPS)
+
+
 def test_a_network_that_reads_a_log_keeps_every_step_working(torch, tmp_path):
     walked = {}
     for model in (TREE, "custom_network"):
@@ -479,6 +557,42 @@ def test_a_network_that_reads_a_log_keeps_every_step_working(torch, tmp_path):
         shop = project(folder, "two", "random", network="over_time")
         walked[model] = walk(shop, shop.train(model, params=params_of(model)), folder, model, {})
     assert walked[TREE] == walked["custom_network"]
+
+
+LEARNS = {
+    "eight": {"warm_up": 2, "average_weights": "yes", "optimizer": "muon", "output.smoothing": 0.1, "output.starts_at": "share"},
+    "ranges": {"second_memory": 0.95},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("way", LEARNS)
+def test_the_ways_of_learning_keep_every_step_working(torch, tmp_path, way):
+    walked = {}
+    for model in (TREE, "custom_network"):
+        folder = tmp_path / model
+        folder.mkdir()
+        shop = project(folder, "two", "random", network="eight")
+        if way == "ranges":
+            graph = networks.template("eight")
+            graph["nodes"][0] = {"id": "input_1", "kind": "tokens", "settings": {"numbers": "ranges"}}
+            graph["nodes"].insert(1, {"id": "row", "kind": "pool", "settings": {"how": "all"}})
+            graph["edges"] = [["input_1", "row"], ["row", "dense_1"], *graph["edges"][1:]]
+            shop.save_network("own", graph)
+        own = LEARNS[way] if model == "custom_network" else {}
+        walked[model] = walk(shop, shop.train(model, params=params_of(model, own)), folder, model, {})
+    assert walked[TREE] == walked["custom_network"]
+
+
+def test_a_range_keeps_every_step_working(torch, tmp_path):
+    shop = project(tmp_path, "numbers", "random")
+    graph = networks.template("eight")
+    graph["nodes"][-1]["settings"]["loss"] = "range"
+    shop.save_network("own", graph)
+    run = shop.train("custom_network", params=params_of("custom_network"))
+    walk(shop, run, tmp_path, "custom_network", {})
+    shop.predict(run, tmp_path / "new.csv", tmp_path / "said.csv", output="range")
+    said = pl.read_csv(tmp_path / "said.csv")
+    assert (said["amount_low"] <= said["amount"]).all() and (said["amount"] <= said["amount_high"]).all()
 
 
 @pytest.mark.parametrize("goal", GOALS)

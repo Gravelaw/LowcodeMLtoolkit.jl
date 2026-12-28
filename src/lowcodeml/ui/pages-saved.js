@@ -1,5 +1,5 @@
 // Where a table is saved: what was changed since the import, the way back, and keeping a version of its own.
-import { blob, button, closer, copyText, dialog, facts, field, fold, form, get, h, input, list, notice, num, picks, plural, problem, save, select, size, table, tick, checkbox, toast, typeWords, url, when } from "./core.js";
+import { blob, button, closer, copyText, dialog, facts, field, fold, form, get, h, input, inWords, list, notice, num, picks, plural, problem, save, select, size, table, tick, checkbox, toast, typeWords, url, when } from "./core.js";
 import { brief } from "./columns.js";
 import { describeStep } from "./pages-clean.js";
 import { ruleWords, rulesList } from "./pages-rules.js";
@@ -125,7 +125,7 @@ export async function whereDialog(app, name, remove) {
   const path = (...parts) => [folder, ...parts].join(bit), place = (text, where) => [text, " ", h("code", null, where)], { any } = changesOf(info), made = source.inputs || source.copied;
   const { close } = dialog(`Where ${name} is saved`, [
     facts([
-      [made ? "Made from" : "Your file", made ? source.name : `${source.name}. The app read it once and never changes it.`],
+      source.remote ? ["From a database", `${source.name}, ${source.remote.where || "all rows"}. Asked on ${when(source.remote.started)}. The app only reads there.`] : [made ? "Made from" : "Your file", made ? source.name : [info.place ? h("code", null, info.place.path) : source.name, ". The app reads it and never changes it."]],
       ["The rows as imported", place("Kept in the project and never changed.", path("data", info.id))],
       ["Size", `${size(audit.sizes[name])}, with the copies that the app makes to read them faster`],
       ["Your changes", any ? place("Saved each time you press Save, as a list that is applied to those rows.", path("project.toml")) : "None yet. They would be saved as a list that is applied to those rows."],
@@ -136,8 +136,9 @@ export async function whereDialog(app, name, remove) {
       saveAsDialog(app, name);
     })),
     source.copied?.steps.length > 0 && [h("h3", null, "Fixes that were already in it"), list(source.copied.steps.map((s) => describeStep(s)))],
+    source.remote && fold("The query that the database got", h("pre", null, source.remote.query)),
     source.inputs && [h("h3", null, "Query"), h("pre", null, options.sql)],
-    info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes)],
+    info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes.map(inWords))],
     h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),
     fold("For the record", facts([["Added", when(info.imported)], ["SHA-256", h("code", null, source.sha256)], ["Snapshot", h("code", null, info.id)], !source.inputs && Object.keys(options).length > 0 && ["Options", JSON.stringify(options)]])),
     h("p", null, button("Remove this table…", () => {

@@ -25,7 +25,7 @@ from .portable import (
     scale_of,
 )
 from .project import Store
-from .report import step_words
+from .report import step_told
 from .words import listed, num, plural
 
 OTHER_KIND = "Other kind of model"
@@ -317,7 +317,9 @@ def _around(asked: dict | None) -> str:
     if not asked:
         return "none"
     return f"{asked['share']:.0%} of the real values, " + (
-        "wider for hard rows" if asked["width"] == "row" else "the same width for every row"
+        {"row": "wider for hard rows", "same": "the same width for every row"}.get(
+            asked["width"], "both ends learned by the network"
+        )
     )
 
 
@@ -337,12 +339,19 @@ def _rows(store: Store, one: dict, other: dict, add: Any) -> None:
         add("Import", a["snapshot"], b["snapshot"], lambda s: s[:12])
     mine, theirs = a["steps"], b["steps"]
     if mine != theirs:
-        add("Steps of the table", *("; ".join(map(step_words, s)) or "none" for s in (mine, theirs)))
+        add(
+            "Steps of the table",
+            *(
+                "; ".join(step_told({**one, "saved": None}, store) for one in s) or "none"
+                for s in (mine, theirs)
+            ),
+        )
     add("Target", a["target"], b["target"])
     names = {
         "strategy": "Way to split",
         "folds": "Folds",
         "test_size": "Share of test rows",
+        "keep": "Test rows kept from",
         "seed": "Seed of the split",
     }
     for key, name in names.items():

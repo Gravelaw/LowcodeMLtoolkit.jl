@@ -6,12 +6,14 @@ import difflib
 import re
 import tempfile
 import tomllib
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import polars as pl
 import tomli_w
 
+from . import counted
 from . import data as tables
 from . import portable as core
 from . import rules as table_rules
@@ -120,10 +122,16 @@ def _known(given: dict, allowed: set[str], where: str) -> None:
             raise PipelineError(f"Unknown setting '{key}' in {where}. {hint}", "usage")
 
 
-def check_file(source: str | Path, contract_path: str | Path, options: dict | None = None) -> dict:
+def check_file(
+    source: str | Path,
+    contract_path: str | Path,
+    options: dict | None = None,
+    people: Callable[[list[str]], list[str]] | None = None,
+) -> dict:
     """Run every check and report all problems at once. Never changes or repairs the data.
 
-    `options` are the import options (sheet, header_row, separator, encoding, sql).
+    `options` are the import options (sheet, header_row, separator, encoding, sql). `people` says which of the columns
+    of the file name people: then each check that rows break also says how many people they are about.
     """
     contract = _read_contract(contract_path)
     checks: list[dict] = []
@@ -143,6 +151,18 @@ def check_file(source: str | Path, contract_path: str | Path, options: dict | No
         lf, origin = open_source(Path(source), Path(folder), options or {})
         schema = lf.collect_schema()
         present = [c for c in schema if c != ROW]
+        who = people(present) if people else None
+
+        def behind(rows: pl.LazyFrame, broken: pl.Expr) -> dict:
+            if who is None:
+                return {}
+            found = lf.join(rows.filter(broken).select(ROW), on=ROW, how="semi")
+            return {"people": found.select(counted.size(who)).collect(engine="streaming").item()}
+
+        def misfit(column: str, kind: str) -> pl.Expr:
+            there = core._had_value(column, schema[column])
+            return there & core.cast_expr(column, kind, schema[column]).is_null()
+
         wanted = contract.get("columns", {})
         missing = [c for c, rule in wanted.items() if c not in present and not rule.get("optional")]
         extra = [c for c in present if c not in wanted]
@@ -180,7 +200,7 @@ def check_file(source: str | Path, contract_path: str | Path, options: dict | No
                     not bad,
                     kind,
                     f"{bad:,} value(s) do not fit" if bad else kind,
-                    **({"rows": rows_at} if bad else {}),
+                    **({"rows": rows_at} | behind(lf, misfit(column, kind)) if bad else {}),
                 )
         empty = {
             c: lf.select(core._had_value(c, schema[c]).not_().mean())
@@ -190,20 +210,22 @@ def check_file(source: str | Path, contract_path: str | Path, options: dict | No
         for (column, _), frame in zip(empty.items(), pl.collect_all(list(empty.values())), strict=True):
             share = round(100 * (frame.item() or 0), 2)
             limit = wanted[column]["max_missing_pct"]
-            add(f"{column}.missing_pct", share <= limit, limit, share)
+            blank = core._had_value(column, schema[column]).not_()
+            add(f"{column}.missing_pct", share <= limit, limit, share, **(behind(lf, blank) if share else {}))
         key = contract.get("table", {}).get("key", [])
         if absent := [k for k in key if k not in present]:
             add("key.unique", False, 0, f"missing: {', '.join(absent)}")
         elif key:
             duplicates = rows - lf.select(pl.struct(key).n_unique()).collect(engine="streaming").item()
-            add("key.unique", duplicates == 0, 0, duplicates)
+            twice = behind(lf, pl.struct(key).is_duplicated()) if duplicates else {}
+            add("key.unique", duplicates == 0, 0, duplicates, **twice)
         for column in (c for c in known if c in present):
             new = compared["labels"].get(column, {"count": 0, "rows": 0, "labels": []})
             shown = (
                 f"{new['count']:,} new: {', '.join(new['labels'][:5])}" if new["count"] else "no new labels"
             )
             add(f"{column}.labels", not new["count"], "the labels known before", shown, level="warn")
-        _rules(core.cast_table(lf, types), contract, wanted, add)
+        _rules(core.cast_table(lf, types), contract, wanted, add, behind)
         fresh = contract.get("freshness")
         if fresh:
             _freshness(lf, schema, fresh, wanted.get(fresh["column"], {}).get("type"), add)
@@ -220,7 +242,7 @@ def check_file(source: str | Path, contract_path: str | Path, options: dict | No
     }
 
 
-def _rules(typed: pl.LazyFrame, contract: dict, wanted: dict, add) -> None:
+def _rules(typed: pl.LazyFrame, contract: dict, wanted: dict, add, behind) -> None:
     """Rows that break a rule, counted in the types of the contract. Only a rule that says stop makes a file fail."""
     named = [*_column_rules(contract), *((None, r) for r in contract.get("rules", []))]
     schema = typed.collect_schema()
@@ -228,7 +250,7 @@ def _rules(typed: pl.LazyFrame, contract: dict, wanted: dict, add) -> None:
     named = [(n, r) for n, r in named if n is None or r["column"] in schema]
     if not named:
         return
-    for (name, _), found in zip(named, core.check_rules(typed, [r for _, r in named], 5), strict=True):
+    for (name, rule), found in zip(named, core.check_rules(typed, [r for _, r in named], 5), strict=True):
         name, level = name or f"rule: {found['rule']}", "fail" if found["level"] == "stop" else "warn"
         if "not_checked" in found:
             free = all(wanted.get(c, {}).get("optional") for c in found["columns"] if c not in schema)
@@ -243,7 +265,10 @@ def _rules(typed: pl.LazyFrame, contract: dict, wanted: dict, add) -> None:
             continue
         expected = f"at most {found['share']:g}% of rows" if found["share"] else "no rows"
         rows = f"{found['rows']:,} of {found['of']:,} rows break it" if found["rows"] else "no rows"
-        at = {"rows": [e["row"] for e in found["examples"]]} if found["rows"] else {}
+        at = {}
+        if found["rows"]:
+            at = {"rows": [e["row"] for e in found["examples"]]}
+            at |= behind(typed, core.rule_tests(rule, schema)[0])
         add(name, not found["broken"], expected, rows, level=level, **at)
 
 

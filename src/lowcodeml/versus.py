@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-from scipy import stats
+import scipy  # its parts load when they are first used
 
 from . import codes, locked, samples, sql, store_files
 from . import data as tables
@@ -207,9 +207,9 @@ def _joined(one: np.ndarray, two: np.ndarray, count: float) -> tuple[np.ndarray,
 def _by_chance(sure: float, free: int, who: list[np.ndarray | None]) -> float:
     """What chance stays under. With rows of a few people, how much they differ is itself a guess."""
     if who[0] is None:
-        return float(stats.chi2.isf(sure, free))
+        return float(scipy.stats.chi2.isf(sure, free))
     people = sum(len(np.unique(w)) for w in who)
-    return float(stats.f.isf(sure, free, max(people - 2, 1))) * free
+    return float(scipy.stats.f.isf(sure, free, max(people - 2, 1))) * free
 
 
 def _judge(both: _Two, sure: float, entry: dict | None) -> dict:

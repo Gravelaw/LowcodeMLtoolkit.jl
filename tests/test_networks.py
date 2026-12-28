@@ -255,7 +255,7 @@ def prepared(kind):
 @pytest.mark.parametrize("name", READY)
 def test_it_answers_like_pytorch_without_pytorch(torch, name, kind):
     df, spec = prepared(kind)
-    params = {"network": "n@1", "max_epochs": 12, "batch_size": 64}
+    params = {"network": "n@1", "max_epochs": 40 if name == "eight" else 12, "batch_size": 64}
     spec |= {
         "labels": None,
         "features": ["a", "b", "team", "colour"],
@@ -277,10 +277,11 @@ def test_it_answers_like_pytorch_without_pytorch(torch, name, kind):
         torch,
         model["steps"],
         [{k: torch.tensor(v) for k, v in one.items()} for one in weights],
-        torch.tensor(x),
+        torch.tensor(x).repeat_interleave(pn.members_of(model["steps"]), 0),
         False,
     ).numpy()
-    np.testing.assert_allclose(pn._say(model["steps"], weights, x, False), theirs, atol=1e-9)
+    ours = pn._say(model["steps"], weights, x, False).reshape(theirs.shape)
+    np.testing.assert_allclose(ours, theirs, atol=1e-9)
     np.testing.assert_allclose(core.predict_pipeline(fitted, df[7:8])[0], said[7:8], atol=1e-12)
     actual = df[spec["target"]]
     if kind == "numbers":
@@ -302,6 +303,7 @@ def every_setting():
             node("attention_1", "attention", heads=2, dropout=0.3, bias="no", start="glorot", **learns),
             node("pool_1", "pool", how="largest"),
             node("embedding_1", "embedding", size=3, **learns),
+            node("factor_1", "factor", speed=0.5, learns="no"),
             node("dense_1", "dense", units=9, activation="leaky_relu", slope=0.3, start="he", **learns),
             node("dense_2", "dense", units=8, activation="none", bias="no", learns="no"),
             node("normalize_2", "normalize", over="batch", momentum=0.5, epsilon=0.1, speed=0.5),
@@ -313,7 +315,9 @@ def every_setting():
         ],
         "edges": [
             *itertools.pairwise(["tokens_1", "normalize_1", "attention_1", "pool_1", "join_1", "output"]),
-            *itertools.pairwise(["embedding_1", "dense_1", "dense_2", "normalize_2", "activation_1"]),
+            *itertools.pairwise(
+                ["embedding_1", "factor_1", "dense_1", "dense_2", "normalize_2", "activation_1"]
+            ),
             *itertools.pairwise(["activation_1", "normalize_3", "dropout_1", "join_1"]),
         ],
     }
@@ -346,6 +350,17 @@ def test_the_example_leaves_no_setting_out():
     never |= {(kind, k) for kind in ("per_step", "cut", "neighbours") for k in pn.BLOCKS[kind]["settings"]}
     never |= {("tokens", "ranges")}  # it takes the place of waves, see `ranged`
     never |= {("output", k) for k in [*pn._LOSS, "members"]}  # these have tests of their own
+    never |= {
+        ("dense", "alpha"),
+        ("dense", "like"),
+        ("dense", "times"),
+        ("dropout", "hides"),
+        ("activation", "alpha"),
+    }
+    never |= {
+        ("output", "smoothing"),
+        ("output", "starts_at"),
+    }  # in test_network_learning.py, as the ones above
     assert seen == every - never
 
 
@@ -383,6 +398,8 @@ def test_every_setting_counts_in_training_answers_and_code(torch, kind):
                     part.bias.copy_(own["shift"])
                 elif at == "output":
                     middle = own["shift"]  # where the target lies, which is no weight of the network
+            elif at == "factor":
+                part.copy_(own["scale"])
             elif at == "attention":
                 part.in_proj_weight.copy_(own["ask"].T)
                 part.out_proj.weight.copy_(own["weights"].T)
@@ -503,6 +520,7 @@ def test_networks_from_before_a_setting_existed_still_answer(torch):
         said = core.predict_pipeline(fitted, df)[0]
         for step in fitted["model"]["steps"]:
             old = before.get(step["kind"], list(step["settings"]))
+            old = ["members"] if name == "eight" and step["kind"] == "output" else old  # as young as members
             step["settings"] = {k: step["settings"][k] for k in old}
         pn.check(fitted["model"], None, 1)
         np.testing.assert_array_equal(core.predict_pipeline(fitted, df)[0], said)
@@ -691,8 +709,10 @@ def test_a_small_wide_table_with_many_blanks(torch, tmp_path):
 async def test_an_assistant_draws_checks_and_trains(torch, drawn):
     from test_mcp import Assistant, connect
 
+    from lowcodeml.counted import as_it_looks
     from lowcodeml.mcp_server import Server, Workspace
 
+    as_it_looks(drawn.store)
     client, asked = connect(Server(Workspace(drawn.store.path.parent)).mcp)
     async with client:
         call = Assistant(client, asked)

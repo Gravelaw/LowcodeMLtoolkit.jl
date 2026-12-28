@@ -311,14 +311,15 @@ function draw(app) {
   const help = h("small", { id: "query-help" }, "Type here or choose on the left. Ctrl+Enter runs it, Ctrl+Space suggests. A query only reads: your tables cannot be changed from here.");
 
   side("choices");
+  // The first text stands there at once, so that nothing typed in the first moment gets lost or lands behind it.
+  const text = drafts.get(key) ?? (from ? tables[from].options.sql : null), first = () => `SELECT *\nFROM ${quoted(start, reserved)}`, begun = text ?? first();
+  paper.set(begun);
   (known ? Promise.resolve(known) : app.act("query_words").then((w) => (known = w))).then((w) => {
     reserved = new Set(w.reserved);
     functions = w.functions;
     choices.allow(w.fits);
-    const text = drafts.get(key) ?? (from ? tables[from].options.sql : null);
-    const first = `SELECT *\nFROM ${quoted(start, reserved)}`;
-    if (!text || from) makeSafe(app.id, from ? tables[from].options.sql : first);
-    open(text ?? first);
+    if (!text || from) makeSafe(app.id, from ? tables[from].options.sql : first());
+    open(paper.text === begun ? text ?? first() : paper.text);
   }).catch((error) => answer.replaceChildren(problem(error)));
   return split([h("div", { class: "part" }, h("div", { class: "switch", role: "group", "aria-label": "Left side" }, tabs)), chosen, all], [
     section("Query", tools, paper.node, help, h("div", { class: "row go" }, go, missing, stage)), lines, answer,

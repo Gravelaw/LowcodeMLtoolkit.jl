@@ -219,6 +219,9 @@ def keep_result(
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if came_from is None:
             defaults["codes"] = _codes(store, names, result, kept)
+            said = [store.table_entry(n).get("titles", {}) for n in names]
+            same = {c: {t[c] for t in said if c in t} for c in kept}
+            defaults["titles"] = {c: t.pop() for c, t in same.items() if len(t) == 1}
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if made_up := _guessed(store, names, kept, came_from or {}):
@@ -276,7 +279,7 @@ def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) ->
     table: a new one would throw away the test rows that were set aside, and show them."""
     meta = tables.table_meta(store, name)
     old = store_files.find(store.path / "data" / meta["id"] / "source")
-    if meta["source"]["inputs"] != inputs or not old:
+    if meta["source"]["inputs"] != inputs or not old or tables.is_damaged(old, meta):
         return None
     before, after = (store_files.scan(p) for p in (old, result))
     schema = after.collect_schema()
@@ -507,8 +510,32 @@ def _test_row_notes(store: Store, names: list[str]) -> list[str]:
 # ---- DuckDB files
 
 
-def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[str]]:
-    """Read one query, or the only table, from a DuckDB file. The file is opened for reading only."""
+def _inside(connection: duckdb.DuckDBPyConnection) -> list[tuple[str, tuple[str, str], int | None, int]]:
+    """The tables and views of a DuckDB file: name, place, rows if known, and number of columns."""
+    found = connection.execute(
+        "SELECT schema_name, table_name, estimated_size, column_count FROM duckdb_tables() WHERE NOT internal "
+        "UNION ALL SELECT schema_name, view_name, NULL, column_count FROM duckdb_views() WHERE NOT internal "
+        "ORDER BY 1, 2"
+    ).fetchall()
+    return [(t if s == "main" else f"{s}.{t}", (s, t), rows, columns) for s, t, rows, columns in found]
+
+
+def tables_inside(source: Path, work: Path) -> list[dict]:
+    """What a DuckDB file holds, without reading any rows."""
+    try:
+        with _connect(work, [], source) as connection:
+            _lock(connection)
+            return [{"name": n, "rows": rows, "columns": c} for n, _, rows, c in _inside(connection)]
+    except duckdb.Error as error:
+        raise explained(error, "") from error
+
+
+def copy_duckdb(
+    source: Path, work: Path, sql: str | None, table: str | None = None, limit: int | None = None
+) -> tuple[Path, list[str]]:
+    """Read one query or table from a DuckDB file, which is opened for reading only. Without either, its only table."""
+    from .parts import several
+
     if sql:
         _check(sql)
     if log := store_files.change_log(source):
@@ -522,17 +549,18 @@ def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[s
         with _connect(work, [], source) as connection:
             _lock(connection)
             if not sql:
-                found = connection.execute(
-                    "SELECT schema_name, table_name FROM duckdb_tables() WHERE NOT internal UNION ALL "
-                    "SELECT schema_name, view_name FROM duckdb_views() WHERE NOT internal ORDER BY ALL"
-                ).fetchall()
-                names = [t if s == "main" else f"{s}.{t}" for s, t in found]
-                if len(found) != 1:
+                found = _inside(connection)
+                places = {name: place for name, place, _, _ in found}
+                if not found:
+                    raise PipelineError("The database holds no tables.", "empty")
+                if table is None and len(found) > 1:
+                    raise several([{"name": n, "rows": r, "columns": c} for n, _, r, c in found], "tables")
+                if table is not None and table not in places:
                     raise PipelineError(
-                        f"Choose what to read with an SQL query. Tables: {', '.join(names) or 'none'}."
+                        f"No table named '{table}'. Tables: {', '.join(places)}.", "not_found"
                     )
-                sql = f"SELECT * FROM {'.'.join(map(quoted, found[0]))}"
-            return write(connection, sql, work / "source.parquet", None, notes), notes
+                sql = f"SELECT * FROM {'.'.join(map(quoted, places[table or found[0][0]]))}"
+            return write(connection, sql, work / "source.parquet", limit, notes), notes
     except duckdb.Error as error:
         raise explained(error, sql or "") from error
 
@@ -623,6 +651,24 @@ def _check(sql: str, careful: bool = False, inside: bool = False) -> set[str]:
     return names
 
 
+def _tree(sql: str) -> dict:
+    """`syntax`, with `b.to_json()` as `to_json(b)`: what stands before a function is read by it."""
+
+    def turned(node):
+        if isinstance(node, list):
+            return [turned(n) for n in node]
+        if not isinstance(node, dict):
+            return node
+        node = {k: turned(v) for k, v in node.items()}
+        before = [n for n in (node.get("catalog"), node.get("schema")) if n]
+        if node.get("class") == "FUNCTION" and before and before[-1].lower() not in ("main", "pg_catalog"):
+            ref = {"class": "COLUMN_REF", "type": "COLUMN_REF", "alias": "", "column_names": before}
+            node["arguments"] = [{"name": "", "expression": ref}, *node["arguments"]]
+        return node
+
+    return turned(syntax(sql))
+
+
 def columns_read(
     sql: str, columns: list[str], known: set[str], targets: set[str] = frozenset()
 ) -> dict[str, set[str]]:
@@ -632,8 +678,7 @@ def columns_read(
 
     What chooses the rows counts for every column, because a blank then tells as much as a value. Only that one of the
     `targets` has a value at all says nothing about it."""
-    with duckdb.connect(":memory:") as parser:
-        parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+    parsed = _tree(sql)
     if parsed["error"] or len(parsed["statements"]) != 1:
         return dict.fromkeys(columns, known)
     query = parsed["statements"][0]["node"]
@@ -646,6 +691,25 @@ def columns_read(
     parts = found(query)
     counts = [n for n in parts if n.get("function_name") in ("count", "count_star")]
     rows = {id(star) for n in counts for star in found(n["arguments"]) if star.get("class") == "STAR"}
+    called = {(n["alias"] or n["table_name"]).lower() for n in parts if n["type"] == "BASE_TABLE"} - known
+    for part in counts:  # count(b) reads no value of b
+        if not part["distinct"]:
+            args = [a["expression"] for a in part["arguments"]]
+            rows |= {
+                id(a) for a in args if a["class"] == "COLUMN_REF" and a["column_names"][-1].lower() in called
+            }
+    for part in parts:
+        if part.get("subquery_type") == "EXISTS":  # what it selects does not matter
+            rows |= {id(n) for n in found(part["subquery"]["node"].get("select_list"))}
+        if part.get("class") == "LAMBDA":  # its own names are no columns
+            own = {
+                n["column_names"][-1].lower() for n in found(part["lhs"]) if n.get("class") == "COLUMN_REF"
+            }
+            rows |= {
+                id(n)
+                for n in found(part)
+                if n.get("class") == "COLUMN_REF" and n["column_names"][0].lower() in own
+            }
     # A join can also find its rows by the values of a column, so its conditions tell something about all columns.
     joins = {str(c).lower() for n in parts for c in n.get("using_columns") or []} & known
     new = {n["alias"].lower() for n in parts if n.get("class") and n.get("alias")}
@@ -658,7 +722,7 @@ def columns_read(
             or part.get("ref_type") == "NATURAL"
         ):
             anything = known
-        elif kind == "COLUMN_REF":  # a name that nobody gave can be a whole row
+        elif kind == "COLUMN_REF" and id(part) not in rows:  # a name that nobody gave can be a whole row
             anything = anything | ({*called} & known if {*called} & {*known, *new} else known)
     everything = dict.fromkeys(columns, anything)
     hard = {"SUBQUERY", "TABLE_FUNCTION", "PIVOT", "EXPRESSION_LIST", "SHOW_REF"}
@@ -680,9 +744,9 @@ def columns_read(
         out: set[str] = set()
         for part in found(node):
             kind = part.get("class")
-            if kind in ("STAR", "POSITIONAL_REFERENCE", "LAMBDA") and id(part) not in rows:
+            if kind in ("STAR", "POSITIONAL_REFERENCE") and id(part) not in rows:
                 return None
-            if kind == "COLUMN_REF":
+            if kind == "COLUMN_REF" and id(part) not in rows:
                 name = next(
                     (n.lower() for n in part["column_names"][::-1] if n.lower() in {*known, *said}), None
                 )
@@ -739,6 +803,226 @@ def columns_read(
         else:
             out[column] = anything
     return out
+
+
+def rows_behind(
+    sql: str, columns: list[str], tables: dict[str, list[str]]
+) -> dict[str, tuple[tuple[str, str] | None, list[tuple[str, str, set[str]]]]] | None:
+    """For the columns of a query that is one plain SELECT, from which rows of its `tables` the values come. First the
+    table and column that it was taken from as it is, also as another type, or None. Then each column that it was made
+    from, with its table and those columns of the result that belong to the same row, so that one of them can be its
+    date. For a total, those are the columns of GROUP BY. A window has none. None: the query is more than that."""
+    parsed = _tree(sql)
+    with duckdb.connect(":memory:") as parser:
+        totals = {
+            n
+            for (n,) in parser.execute(
+                "SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type = 'aggregate'"
+            ).fetchall()
+        }
+    if parsed["error"] or len(parsed["statements"]) != 1:
+        return None
+    query = parsed["statements"][0]["node"]
+    if query["type"] != "SELECT_NODE" or query["cte_map"]["map"]:
+        return None
+    named = {n.lower(): n for n in tables}
+    has = {n: {c.lower() for c in tables[n]} for n in tables}
+    of: dict[
+        str, str
+    ] = {}  # the table behind each name that the query uses for one. A table can be there twice
+    equal: list[set[tuple[str, str]]] = []  # columns that hold the same in each row, as a join asked for it
+
+    def found(ref: dict) -> list[tuple[str, str]]:
+        """The columns that a name stands for: several only if a join made them one."""
+        *before, name = (n.lower() for n in ref["column_names"])
+        among = [a for a in before[-1:] if a in of] if before else list(of)
+        return [(a, name) for a in among if name in has[of[a]]]
+
+    def same(*refs: tuple[str, str]) -> None:
+        touched = [e for e in equal if e & {*refs}]
+        equal[:] = [e for e in equal if e not in touched] + [{*refs}.union(*touched)]
+
+    def asked(condition: dict | None) -> None:
+        if condition and condition["type"] == "CONJUNCTION_AND":
+            for child in condition["children"]:
+                asked(child)
+        elif condition and condition["type"] == "COMPARE_EQUAL":
+            sides = [plain(condition[k]) for k in ("left", "right")]
+            if all(sides):
+                same(*sides)
+
+    def join(part: dict) -> bool:
+        if part["type"] == "BASE_TABLE" and part["table_name"].lower() in named:
+            of[(part["alias"] or part["table_name"]).lower()] = named[part["table_name"].lower()]
+            return True
+        if part["type"] != "JOIN" or not (join(part["left"]) and join(part["right"])):
+            return False
+        for column in part["using_columns"]:
+            same(*[(a, column.lower()) for a in of if column.lower() in has[of[a]]])
+        return True
+
+    def plain(item: dict) -> tuple[str, str] | None:
+        """The column that a value is, also as another type or as its day."""
+        while item["class"] == "CAST" or (
+            item["class"] == "FUNCTION"
+            and item["function_name"].lower() == "date_trunc"
+            and "'day'" in json.dumps(item["arguments"][0]).lower().replace('"', "'")
+        ):
+            item = item["child"] if item["class"] == "CAST" else item["arguments"][1].get("expression")
+        if item["class"] != "COLUMN_REF":
+            return None
+        if refs := found(item):
+            return refs[0]
+        return said[item["column_names"][-1].lower()][0] if item["column_names"][-1].lower() in said else None
+
+    def among(name: str, before: list[str], inner: tuple) -> list | None:
+        """The columns that a name inside of a subquery or a list expression stands for. None: it is from outside."""
+        for scope in reversed(inner):
+            if isinstance(scope, set):  # the names that a list expression gives to its items
+                if (before or [name])[0] in scope:
+                    return []
+                continue
+            tables = [scope[a] for a in (before[-1:] if before else scope) if a in scope]
+            if hits := [(("", t), name, "window") for t in tables if name in has[t]]:
+                return hits[:1]
+            if not before and name in scope:
+                return [(("", scope[name]), c, "window") for c in sorted(has[scope[name]])]
+        return None
+
+    def bases(part) -> dict[str, str]:
+        """The tables of a FROM, by the names that they have in it."""
+        if part["type"] == "JOIN":
+            return bases(part["left"]) | bases(part["right"])
+        table = named.get(part.get("table_name", "").lower()) if part["type"] == "BASE_TABLE" else None
+        return {(part["alias"] or part["table_name"]).lower(): table} if table else {}
+
+    def read(node, how: str = "row", inner: tuple = ()) -> list[tuple[str | tuple, str, str]]:
+        """The columns in an expression, each with whether a value of its own row, a total or a window reads it. A
+        subquery can read any row, like a window. Its tables come as ("", table). A name that cannot be placed is left
+        out: the origin of such a column says that it cannot be followed."""
+        if isinstance(node, list):
+            return [r for n in node for r in read(n, how, inner)]
+        if not isinstance(node, dict):
+            return []
+        kind = node.get("class")
+        if kind == "COLUMN_REF":
+            *before, name = (n.lower() for n in node["column_names"])
+            if (hits := among(name, before, inner)) is not None:
+                return hits
+            if refs := found(node):
+                return [(*r, how) for r in refs[:1]]
+            if name in of:  # a whole row, so every column
+                return [(name, c, how) for c in sorted(has[of[name]])]
+            return [(a, c, max(h, how, key=order.index)) for a, c, h in said.get(name, (None, []))[1]]
+        if kind in ("STAR", "POSITIONAL_REFERENCE"):
+            tables = next((s for s in reversed(inner) if isinstance(s, dict)), None)
+            asked_for = [node["relation_name"].lower()] if node.get("relation_name") else tables or of
+            if tables is not None:
+                return [
+                    (("", tables[a]), c, "window")
+                    for a in asked_for
+                    if a in tables
+                    for c in sorted(has[tables[a]])
+                ]
+            return [(a, c, how) for a in asked_for if a in of for c in sorted(has[of[a]])]
+        if kind == "LAMBDA":
+            own = {n[-1].lower() for n in refs_in(node["lhs"])}
+            return read(node["expr"], how, (*inner, own))
+        if kind == "SUBQUERY" and node["subquery_type"] == "EXISTS":  # what it selects does not matter
+            select = {**node["subquery"]["node"], "select_list": []}
+            node = {**node, "subquery": {**node["subquery"], "node": select}}
+        if node.get("type") == "SELECT_NODE":
+            inner = (*inner, bases(node["from_table"]))
+        if (
+            kind == "FUNCTION"
+            and node["function_name"].lower() in ("count", "count_star")
+            and not node["distinct"]
+        ):
+            rows = {*of}.union(*(s for s in inner if isinstance(s, dict)))
+            args = [a["expression"] for a in node["arguments"]]
+            args = [  # count(*) and count(b) read no value
+                a
+                for a in args
+                if a["class"] != "STAR"
+                and not (
+                    a["class"] == "COLUMN_REF" and a["column_names"][-1].lower() in rows and not found(a)
+                )
+            ]
+            node = {**node, "arguments": args}
+        if kind == "WINDOW":
+            how = "window"
+        elif kind == "FUNCTION" and node["function_name"].lower() in totals:
+            how = max("total", how, key=order.index)
+        return [r for n in node.values() for r in read(n, how, inner)]
+
+    def refs_in(node) -> list[list[str]]:
+        nodes = node if isinstance(node, list) else list(node.values()) if isinstance(node, dict) else []
+        own = [node["column_names"]] if isinstance(node, dict) and node.get("class") == "COLUMN_REF" else []
+        return own + [f for n in nodes for f in refs_in(n)]
+
+    order, said = ["row", "total", "window"], {}
+    if not join(query["from_table"]):
+        return None
+    conditions = [query["where_clause"]]
+    parts = [query["from_table"]]
+    while parts:
+        if (part := parts.pop())["type"] == "JOIN":
+            conditions.append(part["condition"])
+            parts += [part["left"], part["right"]]
+    for condition in conditions:
+        asked(condition)
+    out: dict[str, tuple] = {}
+    stars = []
+    for item in query["select_list"]:
+        if item["class"] == "STAR":
+            stars += [item["relation_name"].lower()] if item["relation_name"] else list(of)
+            continue
+        name = (item["alias"] or (item["column_names"][-1] if item["class"] == "COLUMN_REF" else "")).lower()
+        if name:
+            said[name] = out[name] = (plain(item), read(item))
+    for column in (c.lower() for c in columns):
+        if column not in out and (one := next(((a, column) for a in stars if column in has[of[a]]), None)):
+            out[column] = (one, [(*one, "row")])
+    keys = []
+    for key in query["group_expressions"]:
+        if key["class"] == "CONSTANT":  # the number of a column
+            place = str((key.get("literal") or {}).get("text") or (key.get("value") or {}).get("value"))
+            key = query["select_list"][int(place) - 1] if place.isdigit() else key
+        keys.append(plain(key))
+    if query["aggregate_handling"] == "FORCE_AGGREGATES":  # GROUP BY ALL
+        keys = [one for one, uses in out.values() if one and all(how == "row" for *_, how in uses)]
+
+    def alike(one: tuple[str, str]) -> set[tuple[str, str]]:
+        return next((e for e in equal if one in e), {one})
+
+    def beside(table: str, how: str) -> set[str]:
+        """The columns of the result that a value of this table has beside it, in its own row or in all of a total."""
+        return {
+            c
+            for c, (one, _) in out.items()
+            if one
+            and how != "window"
+            and any(a == table for a, _ in alike(one))
+            and (how == "row" or alike(one) & {k for k in keys if k})
+        }
+
+    written = {c.lower(): c for c in columns}
+    return {
+        c: (
+            one and (of[one[0]], one[1]),
+            [
+                (
+                    a[1] if isinstance(a, tuple) else of[a],
+                    n,
+                    {written[x] for x in beside(a, how) if x in written},
+                )
+                for a, n, how in uses
+            ],
+        )
+        for x, c in written.items()
+        for one, uses in [out.get(x, (None, None))]
+        if uses is not None
+    }
 
 
 def write(

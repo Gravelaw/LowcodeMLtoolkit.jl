@@ -217,11 +217,12 @@ class _Rows:
         entry = self.store.manifest()["tables"].get(self.run["table"], {"roles": {}})
         away |= {c for c, role in entry["roles"].items() if role == "id"}
         inputs = set(spec["features"])
-        return [
+        found = [
             c
             for c, kind in schema.items()
             if c not in away and not kind.is_nested() and (c in inputs or not data.names_rows(c))
         ]
+        return sorted(found, key=lambda c: c not in inputs)
 
     def codes(self, name: str) -> tuple[np.ndarray, list[str]]:
         """The group of each row by one column, as a number, and the names of the groups. -1: in none of them."""
@@ -241,7 +242,7 @@ class _Rows:
                 return np.full(self.count, -1), []
         else:
             labels = column.cast(pl.String)
-            common = labels.drop_nulls().value_counts(sort=True).head(LABELS)
+            common = labels.drop_nulls().value_counts(sort=True, name="__rows").head(LABELS)
             names = common.to_series(0).to_list()
             order = pl.DataFrame(
                 {"label": names, "code": np.arange(len(names))}, schema_overrides={"label": pl.String}
@@ -371,8 +372,10 @@ def _rank(rows: _Rows, columns: list[str], smallest: int, progress: Progress) ->
             found = sorted([*found, group], key=lambda g: -g["first"])[:KEPT]
             if group in found:
                 group["member"] = member
+    inputs = set(rows.spec.get("features", columns))
     for group in found:
         del group["same"]
+        group["input"] = group["column"] in inputs
     return found, tried
 
 
@@ -602,6 +605,12 @@ def _of_levels(actual: np.ndarray, x: np.ndarray, weight: np.ndarray, level: flo
 # ---- words
 
 
+def _named(group: dict) -> str:
+    """A model cannot know a column that is no input, such as one that is filled in later."""
+    said = f"{group['column']} = {group['value']}"
+    return said if group.get("input", True) else f"{said} ({group['column']} is not an input)"
+
+
 def _words(group: dict, whole: float) -> str:
     r = group["relative"]
     said = (
@@ -611,7 +620,7 @@ def _words(group: dict, whole: float) -> str:
         if r >= 0.9
         else f"its error is {pct(r, 0)} of that of a simple guess, for all rows {pct(whole, 0)}"
     )
-    text = f"{group['column']} = {group['value']}, {plural(group['rows'], 'row')}: {said}"
+    text = f"{_named(group)}, {plural(group['rows'], 'row')}: {said}"
     if group["weak"]:
         return f"{text}, and a correction for this group would lower the error."
     return f"{text}."
@@ -656,7 +665,7 @@ def part(found: dict) -> dict:
     """The same as a part of the whole result."""
     rows = [
         {
-            "group": f"{g['column']} = {g['value']}",
+            "group": _named(g),
             "rows": g["rows"],
             "relative": g["relative"],
             "said": "a correction would help" if g["weak"] else "only harder to predict",

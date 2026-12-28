@@ -55,6 +55,16 @@ SENT: dict[str, dict[str, str]] = {
     # data
     "list_files": {SETTING: "**"},
     "import_file": {GATE: "rows rows_before rows_after notes"},
+    "import_together": {GATE: "rows rows_before rows_after notes"},
+    "refresh_table": {GATE: "rows rows_before rows_after notes said"},
+    "list_databases": {SETTING: "**"},
+    "list_database_tables": {SETTING: "tables.rows more"},  # what the server has on record, rounded
+    "describe_database_table": {SETTING: "**"},
+    "copy_database_table": {GATE: "rows rows_before rows_after notes remote.*"},
+    "list_pipelines": {GATE: "pipelines.**"},
+    "make_pipeline": {GATE: "**"},
+    "refresh_pipeline": {GATE: "rows.**"},
+    "look_at_file": {GATE: "rows parts.** questions.** columns.** does_not_fit", SETTING: "settings.**"},
     "look_at_new_file": {GATE: "rows before.** says", SETTING: "hangs.** units missing new fits"},
     "do_again": {GATE: "tables.** words", SETTING: "results.place results.changed moved.** fixed"},
     "profile_table": {GATE: "columns.** before.** after.**", ALL: f"{SCOPE} total target_relation.**"},
@@ -76,6 +86,8 @@ SENT: dict[str, dict[str, str]] = {
     "save_query": {GATE: "rows"},
     "try_combine": {GATE: "**"},
     "save_combine": {GATE: "rows"},
+    "save_unmatched": {GATE: "rows"},
+    "suggest_names": {},
     "try_reshape": {
         GATE: "rows rows_before",
         ALL: "columns_after columns_before warnings notes",
@@ -218,6 +230,7 @@ SENT: dict[str, dict[str, str]] = {
     "read_report": {GATE: "**"},
     "write_report": {GATE: "text"},
     "update_report": {GATE: "**"},
+    "report_from_saved": {SETTING: "**"},
     "save_report": {GATE: "holds", SETTING: "results"},
 }
 

@@ -27,6 +27,7 @@ WITH_COUNTS = {"groups_of", "_load_rows"}
 FILES = {
     "it prepares, joins or cleans rows, or reads them for a model; what it answers is about the whole table": {
         *(
+            "alone",
             "clean",
             "codes",
             "combine",
@@ -38,6 +39,7 @@ FILES = {
             "portable",
             "portable_forecast",
         ),
+        *("matches", "parts", "statfiles"),
         *("profile", "queries", "related", "reshape", "samples", "sql_words", "training"),
     },
     "it is the counting itself, or looks at answers after they were made": {
@@ -64,6 +66,7 @@ ELSEWHERE = {
         *(
             "stats._repeated_check",
             "stats._matched",
+            "stats._every_group_has_both",
             "stats.factor_matrix",
             "survival._reach",
             "versus._labelled",
@@ -88,6 +91,9 @@ ELSEWHERE = {
         ),
         "corrections.view",
     },
+    "it finds the test rows of another table, and gives row numbers that stay in the app or one number to compare": {
+        *("locked._all_still_there", "locked._by_numbers"),
+    },
     "it sees what repeats, or what belongs together, and answers in words about the column": {
         *(
             "blanks._planned",
@@ -97,6 +103,10 @@ ELSEWHERE = {
             "measures._twice",
         ),
         *("outcomes.look", "similar.similar", "patterns._describe_unusual", "tryrow._about"),
+    },
+    "it reads which columns a query groups by, and no row": {"sql.rows_behind"},
+    "it says how many matches have two rows of the same moment, and `gate._AT_ONE_MOMENT` takes the number out": {
+        "portable_sources.moment_words"
     },
 }
 
@@ -178,6 +188,7 @@ def careful(tmp_path):
     pl.DataFrame(rows).write_csv(tmp_path / "staff.csv")
     p = lc.create(tmp_path / "p")
     p.add(tmp_path / "staff.csv", "staff")
+    counted.as_it_looks(p.store)
     return p.store
 
 

@@ -84,6 +84,35 @@ def check_name(name: str, what: str = "name") -> str:
     return name
 
 
+NO_ROOM = 50_000_000  # bytes of free space below which a disk counts as full
+
+
+def no_room(path: Path, error: BaseException) -> PipelineError | None:
+    """What to say when something failed and the disk is full. The programs that write often do not say so: what they wrote
+    is cut off, and whoever reads it back takes it for a wrong file. By then the space can be free again, because what was begun is
+    deleted, so the words of the `error` count too."""
+    if isinstance(error, PipelineError) and error.code in (
+        "disk",
+        "source",
+    ):  # it says so already, or a server is full
+        return None
+    said, one = False, error
+    while one is not None and not said:
+        said = (
+            re.search(r"no space left|not enough space|disk (is )?full", str(one), re.IGNORECASE) is not None
+        )
+        one = one.__cause__ or one.__context__
+    if not said:
+        with contextlib.suppress(OSError):
+            said = shutil.disk_usage(path).free < NO_ROOM
+    if not said:
+        return None
+    return PipelineError(
+        "There is not enough free space on this disk, so this step changed nothing. Free some space and try again.",
+        "disk",
+    )
+
+
 def digest(value: Any, length: int = 12) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:length]
 
@@ -340,6 +369,8 @@ def slow_drive(folder: Path, mounts: Path = Path("/proc/mounts")) -> bool:
 class Store:
     """The project folder. `Project` in api terms is built on top of it in __init__.py."""
 
+    sets_aside = False  # whether test rows are set aside anew by themselves after a table gets new rows
+
     def __init__(self, path: str | Path):
         self.path = Path(path).resolve()
         if not (self.path / "project.toml").is_file():
@@ -371,7 +402,8 @@ class Store:
         }
         write_atomic(path / "project.toml", tomli_w.dumps(manifest))
         write_atomic(
-            path / ".gitignore", "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\nsearches/\n.tmp/\n.*lock\n"
+            path / ".gitignore",
+            "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\nsearches/\npipelines/\n.tmp/\n.*lock\n",
         )
         store = cls(path)
         store.audit("project created", task=task)
