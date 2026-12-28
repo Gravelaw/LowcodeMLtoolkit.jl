@@ -163,7 +163,7 @@ def test_a_question_about_the_test_rows_is_asked_and_answered(shop, page, workbe
     open_at(page, workbench, "table=orders")
     step(page, "Target and test rows")
     page.get_by_role("button", name="Set test rows aside…").click()
-    expect(page.locator("dialog").get_by_text("80 rows of orders are test rows already")).to_be_visible()
+    expect(page.locator("dialog").get_by_text("80 of the 80 test rows of orders")).to_be_visible()
     page.keyboard.press("Escape")
     shop.changed = lambda df: df.with_columns(pl.col("amount") + 1000) if "amount" in df.columns else df
     assert project.pipeline("daily").refresh()["question"]
