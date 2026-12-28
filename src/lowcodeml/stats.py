@@ -99,6 +99,9 @@ def _rows(
                     "dependent_rows",
                 )
         for column in [c for c, r in roles.items() if r == "group" and c in schema]:
+            known = pl.col(column).drop_nulls()
+            if not lf.select(known.len() > known.n_unique()).collect().item():
+                continue  # each value stands in one row here
             checks.append(
                 _check("independence", False, f"Rows sharing a '{column}' may be alike. Consider clusters.")
             )
@@ -1172,6 +1175,8 @@ def regression(
         df = df.with_columns(words(df[outcome]))
     values = sorted(df[outcome].cast(pl.String).unique().to_list())
     yes_no = len(values) == 2
+    if yes_no and values[0] == _said_yes(store, table, outcome):
+        values.reverse()
     y = (
         (df[outcome].cast(pl.String) == values[1]).cast(pl.Float64).to_numpy()
         if yes_no
@@ -1187,6 +1192,10 @@ def regression(
         )
     if len(y) <= x.shape[1] + 1:
         raise PipelineError(f"{len(y)} rows are too few for {x.shape[1]} terms.")
+    if yes_no:
+        _every_group_has_both(
+            df, factors, y, codes.say(known, outcome, values), compared, known, counted.least(store) is None
+        )
     covariance = (
         {
             "cov_type": "cluster",
@@ -1261,7 +1270,56 @@ def usual_reference(levels: list[str]) -> str:
     return next((plain[name] for name in _REFERENCES if name in plain), levels[0])
 
 
-_CODES = re.compile(r"(cd|code|type|cat|group)$", re.IGNORECASE)
+_CODES = re.compile(r"(cd|code|type|cat|group|year|month|week|weekday|day|hour|quarter)$", re.IGNORECASE)
+
+
+def _said_yes(store: Store, table: str, outcome: str) -> str | None:
+    """The answer that the models of a table give the chance of, so that a regression speaks of the same one."""
+    from .training import get_split
+
+    try:
+        split = get_split(store)
+    except PipelineError:
+        return None
+    mine = split["table"] == table and split["target"] == outcome and len(split["classes"] or []) == 2
+    return split["classes"][1] if mine else None
+
+
+def _every_group_has_both(
+    df: pl.DataFrame,
+    factors: list[str],
+    y: np.ndarray,
+    said: list[str],
+    compared: dict[str, str],
+    known: dict | None,
+    named: bool,
+) -> None:
+    """In a group with one outcome only, the odds are 0 or endless. The calculation then stops anywhere, and gives a
+    number such as 0.000000000006 with a range from 0 to infinity. An assistant isn't told which group it is (`named`),
+    because that says the outcome of everybody in it."""
+    for f in factors:
+        if core._is_numeric(df[f].dtype) and df[f].dtype != pl.Boolean:
+            continue
+        seen = pl.DataFrame({"label": df[f].cast(pl.String), "y": y}).group_by("label")
+        seen = seen.agg(pl.col("y").sum().alias("yes"), pl.len().alias("rows")).sort("rows", "label")
+        alone = seen.filter((pl.col("yes") == 0) | (pl.col("yes") == pl.col("rows")))
+        if alone.is_empty():
+            continue
+        if not named:
+            raise PipelineError(
+                f"A group of {f} has only one outcome, so there is no odds ratio for it. A person can see on Explore "
+                "which one it is. Join it with another label, or leave its rows out.",
+                "separation",
+            )
+        label, yes, rows = alone.row(0)
+        others = f" The same goes for {alone.height - 1} more." if alone.height > 1 else ""
+        base = " All others are compared with it." if compared.get(f) == label else ""
+        raise PipelineError(
+            f"{'All' if yes else 'None'} of the {rows:,} row(s) with {f} = {codes.say(known or {}, f, [label])[0]} "
+            f"{'have' if yes else 'has'} the outcome '{said[1]}', so there is no odds ratio for this group.{base}{others} "
+            "Join it with another label, or leave its rows out.",
+            "separation",
+        )
 
 
 def _code_checks(df: pl.DataFrame, factors: list[str]) -> list[dict]:
@@ -1321,6 +1379,12 @@ def _logistic(sm, y, x, terms, covariance, values, checks):
             fit = sm.Logit(y, x).fit(start_params=start, disp=0, maxiter=200, **covariance)
     except (PerfectSeparationError, PerfectSeparationWarning, np.linalg.LinAlgError) as error:
         raise PipelineError(message, "separation") from error
+    if not fit.mle_retvals.get("converged", True):
+        raise PipelineError(
+            "The calculation found no end, mostly because one group or one range of a number has a single outcome. "
+            "Remove a factor or join its rare labels.",
+            "separation",
+        )
     if not np.isfinite(fit.bse).all() or np.abs(fit.params[1:] * scale[1:]).max(initial=0) > 15:
         raise PipelineError(message, "separation")
     events = int(min(y.sum(), len(y) - y.sum()))

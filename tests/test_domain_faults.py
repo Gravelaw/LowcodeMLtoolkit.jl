@@ -1,0 +1,492 @@
+"""Faults that trials with real tables of many fields found: results that were wrong without a word."""
+
+import numpy as np
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import portable as core
+from lowcodeml import summary
+from lowcodeml.portable import PipelineError
+from lowcodeml.project import ACTOR
+
+
+def _project(tmp_path, df, name="t", task="classification", **roles):
+    df.write_csv(tmp_path / f"{name}.csv")
+    p = lc.create(tmp_path / "p", task=task)
+    p.add(tmp_path / f"{name}.csv", name)
+    if roles:
+        p.roles(name, **roles)
+    return p
+
+
+def _rows(n=300, seed=0):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(n, 3)).round(4)
+    y = np.where(x[:, 0] + rng.normal(size=n) > 0, "yes", "no")
+    return pl.DataFrame({"a": x[:, 0], "b": x[:, 1], "c": x[:, 2], "y": y})
+
+
+# ---- copies and numbers of rows
+
+
+def test_copies_among_the_test_rows_are_told(tmp_path):
+    df = _rows()
+    p = _project(tmp_path, pl.concat([df, df.head(200)]).sample(fraction=1, shuffle=True, seed=1), y="target")
+    split = p.split("t")
+    test = p.frame("t", scope="all")  # both parts
+    assert test.height == 500
+    [said] = [w for w in split["warnings"] if "are the same as a row that models learn from" in w]
+    assert "of 100 test rows" in said and 40 < int(said.split()[0]) < 90
+    run = p.train("logistic")
+    assert said in [c["text"] for c in summary.cautions(p.store, run)]
+    p.steps("t", [{"op": "dedupe"}])
+    assert not any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+@pytest.mark.parametrize("name", ["rownames", "row_number", "note"])
+def test_a_column_that_counts_rows_hides_no_copies(tmp_path, name):
+    df = _rows()
+    df = pl.concat([df, df.head(100)]).with_row_index(name, offset=1)
+    p = _project(tmp_path, df, y="target", **({"note": "ignore"} if name == "note" else {}))
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    assert found["rows"] == 100 and found["text"].endswith(f"apart from {name}")
+    seen = p.related_rows("t")
+    assert seen["copies"] == 100 and seen["beside"] == [name]
+    assert any("are the same as" in w for w in p.split("t")["warnings"])
+    p.steps("t", found["steps"])
+    assert p.related_rows("t")["copies"] == 0 and p.frame("t", scope="all").height == 300
+
+
+def test_names_that_r_gives_to_rows_are_no_input(tmp_path):
+    """Also when some rows are gone, so that they no longer count from 1."""
+    df = _rows().with_row_index("rownames", offset=1).filter(pl.col("a") > -1)
+    p = _project(tmp_path, df, y="target")
+    assert p.related_rows("t")["questions"] == []  # they rise with the rows, and say nothing of time
+    p.split("t")
+    assert "rownames" not in p.train("logistic")["spec"]["inputs"]
+
+
+def test_a_number_can_name_what_rows_belong_to(tmp_path):
+    rng = np.random.default_rng(1)
+    school = np.repeat(np.arange(1, 61), 10)
+    size, ses = rng.integers(200, 2000, 61)[school], rng.normal(size=61).round(3)[school]
+    df = pl.DataFrame({"schoolNR": school * 7, "size": size, "ses": ses, "iq": rng.normal(size=600).round(2)})
+    df = df.with_columns(lang=(df["iq"] * 2 + rng.normal(size=600)).round(2))
+    p = _project(tmp_path, df, task="regression", lang="target")
+    questions = p.related_rows("t")["questions"]
+    assert [(q["column"], q["use"]) for q in questions] == [("schoolNR", "group")]
+
+
+def test_numbers_that_go_together_name_nothing(tmp_path):
+    rng = np.random.default_rng(1)
+    age = rng.integers(20, 80, 600)
+    df = pl.DataFrame({"age": age, "born": 2020 - age, "years": age - 18, "x": rng.normal(size=600)})
+    df = df.with_columns(band=pl.col("age") // 10 * 10, words=(pl.col("age") // 20).cast(pl.String) + "s")
+    p = _project(tmp_path, df, task="regression", x="target")
+    assert p.related_rows("t")["questions"] == []
+
+
+# ---- formulas
+
+
+def test_the_smallest_of_a_whole_column_is_not_min(tmp_path):
+    p = _project(tmp_path, _rows(), task="regression", a="target")
+    for name, whole in (("max", "largest"), ("min", "smallest")):
+        with pytest.raises(PipelineError, match=whole):
+            p.add_metric("Worst", formula=f"{name}(abs(actual - predicted))")
+        p.add_metric(f"Worst {name}", formula=f"{whole}(abs(actual - predicted))")
+        with pytest.raises(PipelineError, match="only one"):
+            p.steps("t", [{"op": "derive", "name": "d", "formula": f"{name}(b)"}])
+        p.steps("t", [{"op": "derive", "name": "d", "formula": f"{name}(b, c)"}])
+
+
+def test_whole_numbers_are_written_without_a_point(tmp_path):
+    df = pl.DataFrame({"month": [1.0, 2.0, None, 12.0], "x": [1.5, 2.0, 3.0, 4.0]})
+    p = _project(tmp_path, df.with_columns(month=pl.col("month") * 1.0), task="analysis")
+    made = [{"op": "derive", "name": "m", "formula": "month / 1"}]
+    for wrong in ("text(m)", 'concat(m, "/2024")', 'read_date(m, "mm")'):
+        with pytest.raises(PipelineError, match=r"whole\(m\)"):
+            p.steps("t", [*made, {"op": "derive", "name": "d", "formula": wrong}])
+    p.steps("t", [*made, {"op": "derive", "name": "d", "formula": "text(whole(m))"}])
+    assert p.frame("t")["d"].to_list() == ["1", "2", None, "12"]
+    p.steps("t", [{"op": "derive", "name": "d", "formula": "text(x)"}])  # these have decimals
+
+
+def test_true_and_false_in_small_letters(tmp_path):
+    df = pl.DataFrame({"ok": [True, False, None], "x": [1, 2, 3]})
+    p = _project(tmp_path, df, task="analysis")
+    for word in ("false", "False", "FALSE"):
+        p.steps("t", [{"op": "filter", "formula": f"ok == {word}"}])
+        assert p.frame("t")["x"].to_list() == [2]
+    df = pl.DataFrame({"true": [1, 2], "x": [1, 2]})  # a column with that name needs brackets
+    df.write_csv(tmp_path / "named.csv")
+    p.add(tmp_path / "named.csv", "named")
+    p.steps("named", [{"op": "derive", "name": "d", "formula": "[true] + 1"}])
+    assert p.frame("named")["d"].to_list() == [2, 3]
+    with pytest.raises(lc.PipelineError, match=r"Write \[true\] for the column"):
+        p.steps("named", [{"op": "derive", "name": "d", "formula": "true + 1"}])
+
+
+def test_a_formula_can_make_the_target(tmp_path):
+    df = _rows().with_columns(visits=pl.Series(np.random.default_rng(3).poisson(1.0, 300)))
+    p = _project(tmp_path, df.drop("y"))
+    step = {"op": "derive", "name": "came", "formula": 'if_else(visits > 0, "yes", "no")'}
+    p.steps("t", [step])
+    p.roles("t", came="target")
+    p.steps("t", [step, {"op": "derive", "name": "d", "formula": "a + b"}])  # and others beside it
+    split = p.split("t")
+    assert any("visits" in w for w in split["warnings"])
+    p.roles("t", visits="ignore")
+    p.split("t")
+    run = p.train("logistic")
+    assert set(run["spec"]["inputs"]) == {"a", "b", "c"}
+    _rows(5).drop("y").write_csv(tmp_path / "new.csv")
+    assert p.predict(run, tmp_path / "new.csv", tmp_path / "out.csv")["rows"] == 5
+    with pytest.raises(PipelineError, match="uses the target"):
+        p.steps("t", [step, {"op": "derive", "name": "d", "formula": 'came == "yes"'}])
+
+
+# ---- answers
+
+
+def test_a_group_with_one_outcome_has_no_odds_ratio(tmp_path):
+    rng = np.random.default_rng(0)
+    ward = rng.choice(["A", "B", "C"], 400, p=[0.6, 0.35, 0.05])
+    ill = np.where((rng.random(400) < 0.3) & (ward != "C"), "yes", "no")
+    df = pl.DataFrame({"ward": ward, "ill": ill, "age": rng.integers(20, 80, 400)})
+    p = _project(tmp_path, df, task="analysis")
+    with pytest.raises(PipelineError, match=r"None of the \d+ row.* with ward = C has the outcome 'yes'"):
+        p.regression("t", "ill", ["ward", "age"])
+    who = ACTOR.set("an assistant")  # it would hear the outcome of everybody in ward C
+    try:
+        with pytest.raises(PipelineError, match="A group of ward has only one outcome"):
+            p.regression("t", "ill", ["ward", "age"])
+    finally:
+        ACTOR.reset(who)
+    done = p.regression("t", "ill", ["ward", "age"], where='ward != "C"')
+    assert all(np.isfinite(t["odds_interval"]).all() for t in done["terms"])
+
+
+def test_a_regression_speaks_of_the_outcome_that_models_predict(tmp_path):
+    df = _rows().with_columns(y=pl.col("y").replace({"yes": "ill", "no": "well"}))
+    p = _project(tmp_path, df, y="target")
+    assert "'well'" in p.regression("t", "y", ["a"])["estimand"]  # nobody said which one
+    p.split("t", positive="ill")
+    assert "'ill'" in p.regression("t", "y", ["a"])["estimand"]
+
+
+def test_few_rows_name_the_size_of_the_leaves(tmp_path):
+    rng = np.random.default_rng(0)
+    y = rng.choice(["a", "b", "c"], 60)
+    df = pl.DataFrame({"x": (y == "a") * 2.0 + rng.normal(size=60) * 0.1, "z": (y == "b") * 1.0, "y": y})
+    p = _project(tmp_path, df, y="target")
+    p.split("t")
+    said = [n for n in p.train("lightgbm")["notes"] if "never answers" in n]
+    assert said and "min_child_samples" in said[0]
+    assert not [
+        n for n in p.train("lightgbm", params={"min_child_samples": 3})["notes"] if "min_child_samples" in n
+    ]
+
+
+def test_the_general_date_setting_says_that_it_leaves_the_time_column(tmp_path):
+    df = _rows().with_columns(day=pl.date(2024, 1, 1) + pl.duration(days=pl.int_range(300)))
+    p = _project(tmp_path, df, y="target", day="time")
+    p.split("t")
+    said = p.train("logistic", prep={"dates": "parts"})["notes"]
+    assert any(n.startswith("'day' puts the rows in order") for n in said)
+    own = p.train("logistic", prep={"columns": {"day": {"dates": "parts"}}})
+    assert "day" in own["spec"]["inputs"] and not any("puts the rows in order" in n for n in own["notes"])
+
+
+def test_weak_groups_say_which_column_is_no_input(tmp_path):
+    from lowcodeml import weak
+
+    rng = np.random.default_rng(0)
+    n = 3000
+    x, later = rng.normal(size=n), rng.choice(["on time", "late"], n)
+    y = x + (later == "late") * 6 + rng.normal(size=n)
+    df = pl.DataFrame({"x": x, "later": later, "y": y})
+    p = _project(tmp_path, df, task="regression", y="target")
+    p.split("t")
+    found = weak.weak_spots(p.store, p.train("linear", features=["x"])["id"])
+    said = [g["sentence"] for g in found["weak"] if g["column"] == "later"]
+    assert said and all("(later is not an input)" in s for s in said)
+
+
+def test_better_without_a_range_can_be_luck():
+    from lowcodeml import training
+
+    run = {
+        "metric": "mae",
+        "task": "forecasting",
+        "spec": {"task": "forecasting", "metric": "mae"},
+        "model": "x",
+    }
+    found = {"score": 0.32, "simple": 0.323, "low": None, "high": None, "verdict": "passed", "note": ""}
+    said = training.range_words({**run, "summary": {}}, {**found, "guess": "last"})
+    assert "Lower on this one stretch of time, which can be luck." in said
+
+
+def test_scaled_numbers_are_not_used_as_they_are(tmp_path):
+    from lowcodeml import features
+
+    state = {"name": "x", "kind": "number", "power": None, "clip": None, "flag": False}
+    assert features._words_for({**state, "spread": 2.0}, {}) == "centred and scaled"
+    assert features._words_for({**state, "spread": 1.0}, {}) == "used as it is"
+
+
+# ---- files and tables
+
+
+def test_none_as_an_answer_is_told(tmp_path):
+    df = pl.DataFrame({"injury": ["none", "knee", "hip", "None", "knee"] * 10, "x": range(50)})
+    df.write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="analysis")
+    notes = p.add(tmp_path / "t.csv", "t")["notes"]
+    assert [n for n in notes if n.startswith("injury: 'none' in 20 rows was read as blank")]
+    df.with_columns(injury=pl.col("injury").replace({"none": "", "None": ""})).write_csv(tmp_path / "u.csv")
+    assert not any("'none'" in n for n in p.add(tmp_path / "u.csv", "u")["notes"])
+
+
+def test_columns_that_are_set_apart_by_spaces(tmp_path):
+    rows = [("Site name", "year", "flow")] + [(f"Old mill {i}", 1990 + i, i * 1.5) for i in range(12)]
+    text = "".join(f"{a:<20}{b:>6}  {c:>8}\n" for a, b, c in rows)
+    (tmp_path / "aligned.txt").write_text(text)
+    p = lc.create(tmp_path / "p", task="analysis")
+    assert "The columns are set apart by spaces." in p.add(tmp_path / "aligned.txt", "t")["notes"]
+    frame = p.frame("t")
+    assert (
+        frame.height == 12 and frame["flow"].to_list()[-1] == 16.5 and frame["Site name"][0] == "Old mill 0"
+    )
+    (tmp_path / "said.txt").write_text("said\nI am here\nyou\nnobody knows\nit is so\nas it was\nyes\n")
+    assert p.add(tmp_path / "said.txt", "said")["columns"] == ["said"]
+
+
+def test_quarters_can_become_dates(tmp_path):
+    df = pl.DataFrame({"a": ["1998 Q1", "1998 Q4", "1999 Q2"], "b": ["Q1/2001", "Q2/2001", "Q3/2001"]})
+    p = _project(tmp_path, df, task="analysis")
+    steps = [f["steps"][0] for f in p.suggest_cleaning("t")["found"] if f["kind"] == "dates"]
+    p.steps("t", steps)
+    frame = p.frame("t")
+    assert frame["a_as_date"].dt.to_string("%Y-%m-%d").to_list() == ["1998-01-01", "1998-10-01", "1999-04-01"]
+    assert frame["b_as_date"].dt.month().to_list() == [1, 4, 7]
+
+
+def test_the_name_of_a_stacked_table_is_no_input(tmp_path):
+    p = _project(tmp_path, _rows(150), "north")
+    _rows(150, 1).write_csv(tmp_path / "south.csv")
+    p.add(tmp_path / "south.csv", "south")
+    p.stack(["north", "south"], save="both")
+    p.roles("both", y="target")
+    p.split("both")
+    run = p.train("logistic")
+    assert "from_table" not in run["spec"]["inputs"]
+    assert any("from_table" in n and "which table a row came from" in n for n in run["notes"])
+    _rows(5, 2).drop("y").write_csv(tmp_path / "new.csv")
+    assert p.predict(run, tmp_path / "new.csv", tmp_path / "o.csv")["rows"] == 5
+    p.roles("both", from_table="feature")  # who wants it has it
+    p.split("both")
+    assert "from_table" in p.train("logistic")["spec"]["inputs"]
+
+
+# ---- what gives the answer away, and what a model relies on
+
+
+def test_the_last_day_of_a_series_is_asked_about_and_the_day_is_not(tmp_path):
+    rng = np.random.default_rng(0)
+    last = rng.integers(20, 60, 25)
+    engine = np.repeat(np.arange(25), last)
+    cycle = np.concatenate([np.arange(1, n + 1) for n in last])
+    df = pl.DataFrame(
+        {
+            "engine": engine,
+            "cycle": cycle,
+            "last": last[engine],
+            "days": last[engine],
+            "heat": rng.normal(size=len(engine)),
+        }
+    )
+    df = df.with_columns(left=pl.col("last") - pl.col("cycle"))
+    p = _project(tmp_path, df, task="regression", left="target", engine="group")
+    p.split("t")
+    asked = p.train("linear")["suspects"]
+    assert sorted(s["column"] for s in asked) == ["days", "last"]
+    assert "Together with cycle" in asked[0]["evidence"]
+    assert not p.train("linear", features=["cycle", "heat"])["suspects"]
+    p.roles("t", engine=None)
+    p.split("t")
+    assert sorted(s["column"] for s in p.train("linear", features=["cycle", "last", "days"])["suspects"]) == [
+        "days",
+        "last",
+    ]
+
+
+def test_components_are_changed_as_they_are_made():
+    from lowcodeml import portable as core
+    from lowcodeml.answers import _Part
+
+    rng = np.random.default_rng(0)
+    df = pl.DataFrame({f"x{i}": rng.normal(size=300) + (i % 3) * rng.normal(size=300) for i in range(12)})
+    df = df.with_columns(
+        x1=pl.when(pl.col("x1") > 1).then(None).otherwise("x1"), y=pl.col("x0") + pl.col("x5")
+    )
+    df = df.with_columns(pl.Series(core.FOLD, np.arange(300) % 3), pl.Series(core.ROW, np.arange(300)))
+    names = [f"x{i}" for i in range(12)]
+    state = core.fit_prep(df, names, core.check_prep({"pca": 4}, names), "logistic")
+    one = _Part({"model": {"kind": "linear"}, "prep": state}, df)
+    for column in ("x1", "x4"):
+        other = df.select(column).reverse()
+        mixed = one.touched({column})[-1]
+        assert len(mixed) == 4
+        want = core.apply_prep(df.with_columns(other[column]), state)[0]
+        for place, entry in mixed:
+            assert np.array_equal(one.component(entry, other), want[:, place])
+
+
+def test_a_use_that_nobody_knows_names_the_nearest(tmp_path):
+    p = _project(tmp_path, _rows())
+    with pytest.raises(PipelineError, match="Did you mean 'target'"):
+        p.roles("t", y="targt")
+
+
+def test_the_effect_of_a_column_names_those_that_move_with_it(tmp_path):
+    df = _rows().with_columns(d=pl.col("a") * 2 + 0.01 * pl.col("b"))
+    p = _project(tmp_path, df, y="target")
+    p.split("t")
+    run = p.train("logistic")
+    assert p.partial_dependence(run, "a")["linked"] == ["d"] and not p.partial_dependence(run, "c")["linked"]
+
+
+def test_joined_rows_are_counted_as_periods_too(tmp_path):
+    df = pl.DataFrame({"day": np.repeat(np.arange(60), 3), "y": np.random.default_rng(0).normal(size=180)})
+    p = _project(tmp_path, df, task="forecasting", y="target", day="time")
+    said = p.split("t", horizon=5, every="number", combine="sum")["warnings"]
+    assert any("180 rows make 60 periods, and 5 of them are test periods" in w for w in said)
+
+
+def test_equal_answers_to_a_few_questions_are_no_copies(tmp_path):
+    rng = np.random.default_rng(0)
+    df = pl.DataFrame({q: rng.choice(["a", "b", "c"], 500) for q in ("one", "two", "three")})
+    p = _project(tmp_path, df.with_row_index("nr", offset=1), one="target")
+    assert not [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    assert p.related_rows("t")["copies"] == 0
+    assert not any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+def _alike(kind: str, n: int = 600) -> pl.DataFrame:
+    """Different people, wards or products whose columns go together."""
+    rng = np.random.default_rng(1)
+    if kind == "ages":
+        age = rng.integers(20, 70, n)
+        return pl.DataFrame(
+            {
+                "age": age,
+                "born": 2024 - age,
+                "sex": rng.choice(["f", "m"], n),
+                "ill": rng.choice(["y", "n"], n),
+            }
+        )
+    if kind == "wards":
+        ward = rng.integers(0, 12, n)
+        facts = {"ward": ward, "beds": ward * 3 + 10, "floor": ward // 3, "head": ward % 5}
+        return pl.DataFrame({**facts, "sex": rng.choice(["f", "m"], n), "ill": rng.choice(["y", "n"], n)})
+    if kind == "sales":
+        product = rng.integers(0, 40, n)
+        return pl.DataFrame(
+            {"product": product, "price": product * 1.5 + 3, "ill": np.where(product % 3, "y", "n")}
+        )
+    if kind == "marks":
+        one, two = rng.integers(0, 5, (2, n))
+        return pl.DataFrame({"one": one, "two": two, "total": one + two, "ill": rng.choice(["y", "n"], n)})
+    if kind in ("at rest", "a few states", "empty forms"):
+        values, still = rng.normal(size=(n, 10)).round(2), rng.random(n) < 0.12
+        states = rng.normal(size=(6, 10)).round(2)[rng.integers(0, 6, n)] if kind == "a few states" else 0.0
+        values = np.where(still[:, None], states, values)
+        df = pl.DataFrame({f"v{i}": values[:, i] for i in range(10)}, strict=False)
+        if kind == "empty forms":
+            df = df.with_columns(pl.when(pl.Series(~still)).then(pl.all()))
+        return df.with_columns(ill=pl.Series(rng.choice(["y", "n"], n)))
+    mood = rng.normal(size=n)  # a survey whose questions ask about the same
+    return pl.DataFrame(
+        {f"q{i}": np.clip(np.round(mood + rng.normal(0, 0.4, n)), -2, 2).astype(int) for i in range(8)}
+    ).with_columns(ill=pl.Series(rng.choice(["y", "n"], n)))
+
+
+@pytest.mark.parametrize(
+    "kind", ["ages", "wards", "survey", "sales", "marks", "at rest", "a few states", "empty forms"]
+)
+def test_different_people_with_alike_data_are_no_copies(tmp_path, kind):
+    p = _project(tmp_path, _alike(kind).with_row_index("nr", offset=1), ill="target")
+    assert not [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    assert p.related_rows("t")["copies"] == 0
+    assert not any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+def test_copies_of_people_with_many_facts_are_found(tmp_path):
+    rng = np.random.default_rng(2)
+    df = _alike("ages").with_columns(
+        height=pl.Series(rng.normal(170, 9, 600).round(1)), town=pl.Series(rng.integers(0, 90, 600))
+    )
+    df = pl.concat([df, df.sample(60, seed=1)]).sample(fraction=1, shuffle=True, seed=3)
+    p = _project(tmp_path, df.with_row_index("nr", offset=1), ill="target")
+    assert [f["rows"] for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"] == [60]
+    assert any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+def test_copies_beside_empty_forms_are_found(tmp_path):
+    df = _alike("empty forms")
+    whole = df.filter(pl.col("v0").is_not_null())
+    df = pl.concat([df, whole.sample(40, seed=1)]).sample(fraction=1, shuffle=True, seed=3)
+    p = _project(tmp_path, df.with_row_index("nr", offset=1), ill="target")
+    assert any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+@pytest.mark.parametrize("numbers", [True, False])
+def test_words_name_what_whole_numbers_are_about(tmp_path, numbers):
+    """The beds of a ward and its rate hold still within the ward, also when many wards have as many beds as others."""
+    rng = np.random.default_rng(4)
+    ward = rng.integers(0, 40, 900)
+    df = pl.DataFrame({"ward": [f"W{w}" for w in ward], "beds": rng.integers(8, 60, 40)[ward]})
+    df = df.with_columns(rate=pl.Series(rng.integers(100, 999, 40)[ward] / (1 if numbers else 1000)))
+    df = df.with_columns(x=pl.Series(rng.normal(size=900)), y=pl.Series(rng.choice(["a", "b"], 900)))
+    asked = _project(tmp_path, df, y="target").related_rows("t")["questions"]
+    assert [(q["column"], q["use"]) for q in asked] == [("ward", "group")]
+
+
+@pytest.mark.parametrize("name", ["year", "wave", "when", "code"])
+def test_years_say_when_and_name_nothing(tmp_path, name):
+    """`when` holds months such as 201801, and `code` nothing that says it is a time."""
+    rng = np.random.default_rng(0)
+    at = np.sort(rng.integers(0, 34, 800))
+    year = {"year": 1990 + at, "wave": at + 1, "when": (2018 + at // 12) * 100 + at % 12 + 1, "code": at + 1}[
+        name
+    ]
+    facts = rng.normal(size=(40, 2))[at].round(3)
+    df = pl.DataFrame(
+        {
+            name: year,
+            "price": facts[:, 0],
+            "rate": facts[:, 1],
+            "x": rng.normal(size=800),
+            "y": rng.choice(["a", "b"], 800),
+        }
+    )
+    asked = _project(tmp_path, df, y="target").related_rows("t")["questions"]
+    if name == "code":
+        assert asked[0]["use"] == "group" and "If code counts time" in asked[0]["text"]
+    else:
+        assert [(q["column"], q["use"]) for q in asked] == [(name, "time")]
+
+
+def test_a_list_of_names_stays_one_column(tmp_path):
+    names = [f"{a} {b}" for a in ("Anna", "Ben", "Cleo") for b in ("Smith", "Jones", "Li")]
+    (tmp_path / "t.csv").write_text("full name\n" + "\n".join(names) + "\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv")
+    assert p.frame("t").columns[1:] == ["full name"]
+
+
+def test_an_old_model_with_a_column_called_true_goes_on():
+    rows = pl.DataFrame({"true": [1, 2], "TRUE": [5, 6]})
+    assert rows.select(v=core.compile_formula("true + TRUE", rows.schema))["v"].to_list() == [6, 8]

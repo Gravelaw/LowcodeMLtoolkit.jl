@@ -25,7 +25,7 @@ export const targetOf = (info) => Object.keys(info.roles).find((c) => info.roles
 /** The columns a model learns from when nobody says otherwise. `feature_choice` in training.py does the same. */
 export const inputsOf = (info) => [...Object.keys(info.types), ...info.derived].filter((c) => info.roles[c] === "feature" || (!info.roles[c] && info.types[c] !== "text" && !info.left_out[c]));
 /** Why a column is no input by itself. The reasons come from `left_out` in data.py. */
-const LEFT_OUT = { empty: "empty", "names rows": "names the rows", "row number": "counts the rows", "same rows": "worked out from the same rows as the answer" };
+const LEFT_OUT = { empty: "empty", "names rows": "names the rows", "row number": "counts the rows", "table name": "names the table", "same rows": "worked out from the same rows as the answer" };
 
 /**
  * Columns that may give the answer away, each as a question with two answers. found: [{column, evidence}];
@@ -53,14 +53,14 @@ const knownFor = (app, name, goal) => (app.view.known_before[name]?.target === g
  * Whether rows belong together, one question at a time, or that some are copies. `seen`: the answer of `related_rows`;
  * yes(column, use) and no(column) save an answer, change(columns) takes one back, clean() goes to the copies.
  */
-function rowQuestions({ questions, independent, copies }, { yes, no, change, clean }) {
+function rowQuestions({ questions, independent, copies, beside }, { yes, no, change, clean }) {
   const [q] = questions, lines = [], tools = (...all) => h("div", { class: "tools" }, all);
   if (q) {
     const pick = q.choices?.length > 1 && select(q.choices, q.column, () => {}, { "aria-label": "Column that says which rows are later" });
     lines.push(h("li", { "data-does": "rows-answer", tabindex: -1 }, h("div", null, h("b", null, q.question), h("small", null, q.text)),
       tools(pick, button(q.use === "group" ? "Yes, keep them together" : "Yes, on later rows", () => yes(pick ? pick.value : q.column, q.use)), button(q.use === "group" ? "No, these rows are independent" : "No, the order does not matter", () => no(q.column)))));
   }
-  if (copies) lines.push(h("li", null, h("div", null, h("b", null, `${plural(copies, "row")} ${copies === 1 ? "is an exact copy" : "are exact copies"}`), h("small", null, "A copy can end up on both sides, so that a model is tested on a row it has seen.")), tools(button("Look at them", clean))));
+  if (copies) lines.push(h("li", null, h("div", null, h("b", null, `${plural(copies, "row")} ${copies === 1 ? "is an exact copy" : "are exact copies"}${beside ? `, apart from ${brief(beside)}` : ""}`), h("small", null, "A copy can end up on both sides, so that a model is tested on a row it has seen.")), tools(button("Look at them", clean))));
   if (independent.length) lines.push(h("li", null, h("p", null, `You said that the rows do not belong together by ${brief(independent)}. `, button("Change", () => change(independent), "text", { "aria-label": `Change the answer about ${brief(independent)}` }))));
   return lines;
 }

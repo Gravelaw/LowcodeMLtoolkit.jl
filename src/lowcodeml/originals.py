@@ -172,6 +172,7 @@ def _moments(settings: dict, first: str) -> list[dict]:
                 "on": link["on"] or [],
                 "dated": link["dated"],
                 "columns": columns,
+                "skips": [c for c in side if "rows_back" not in link["measures"][c]],
                 "to": link.get("to") or first,
                 "loose": bool(link.get("loose")),
                 "later": link["repeats"] == "summary",

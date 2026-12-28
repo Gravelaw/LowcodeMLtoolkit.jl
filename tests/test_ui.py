@@ -1831,6 +1831,30 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
 
 
+def test_a_project_for_analysis_shows_and_offers_the_uses_that_count_there(page, workbench, tmp_path):
+    (tmp_path / "t.csv").write_text(
+        "person,day,heavy,value\n" + "".join(f"p{i % 5},2024-01-{i % 28 + 1:02},1.5,{i}\n" for i in range(40))
+    )
+    project = lc.create(tmp_path / "projects" / "demo", task="analysis")
+    project.add(tmp_path / "t.csv", name="visits")
+    project.roles("visits", person="group", heavy="weight")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation", name="Tables").get_by_role("link", name="visits").click()
+
+    def shown(column):
+        return page.get_by_label(f"{column} is used as", exact=True)
+
+    expect(shown("person").locator("option:checked")).to_have_text("Group: rows that belong together")
+    expect(shown("heavy").locator("option:checked")).to_have_text("Weight of the row")  # set from Python
+    expect(shown("value").locator("option", has_text="Weight")).to_have_count(0)
+    shown("day").select_option("time")
+    page.keyboard.press("Control+s")
+    expect(page.get_by_role("button", name="Save Ctrl S")).to_have_count(0)
+    expect(shown("day").locator("option:checked")).to_have_text("Time: the date of the row")
+    assert project.store.manifest()["tables"]["visits"]["roles"]["day"] == "time"
+
+
 def test_a_table_is_removed_from_the_menu(page, workbench, csv, tmp_path):
     """By pointer and by keys, never without a question, and without losing what is typed on the page."""
     problems = []
@@ -5168,6 +5192,15 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     stage.focus()
     page.keyboard.press("ArrowRight")
     expect(tip).to_contain_text("of its rows up to here")
+    # Another width draws the chart again, and the value that somebody reads stays.
+    wide, read = "document.querySelector('.says .stage-plot svg').viewBox.baseVal.width", tip.inner_text()
+    was = page.evaluate(wide)
+    page.set_viewport_size({"width": 1100, "height": 860})
+    page.wait_for_function(f"(was) => {wide} < was - 16", arg=was)
+    expect(tip).to_be_visible()
+    assert tip.inner_text() == read
+    page.set_viewport_size({"width": 1360, "height": 860})
+    page.wait_for_function(f"(was) => {wide} === was", arg=was)
     choose("Colour", "city")
     choose("Kind of chart", "cumulative")
     expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ = \w+ and \d+% for \w+ = \w+"))

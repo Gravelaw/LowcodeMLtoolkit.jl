@@ -413,7 +413,8 @@ def test_an_estimate_follows_when_its_source_changes():
         part.prep, part.x, part.places = prep, x, core.matrix_columns(prep)
         part.used = np.ones(x.shape[1], dtype=bool)
         other = df.select(pl.col("height") + 10)
-        places, entries, others = part.touched({"height"})
+        places, entries, others, apart = part.touched({"height"})
+        assert not apart  # estimated values change with all others, so they are prepared together
         table = other.with_columns(df[c] for c in others)
         again = x.copy()
         again[:, places] = core.apply_prep(table, entries)[0]
