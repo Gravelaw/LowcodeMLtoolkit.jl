@@ -117,7 +117,7 @@ class StandIn:
             return self.send(h, 500, b"Code: 394. DB::Exception: Query was cancelled")
         if sql.endswith("format Parquet"):
             table = next(t for (s, n), t in TABLES.items() if f"`{s}`.`{n}`" in sql)
-            wanted = re.findall(r"`(\w+)`[^`]*? as `(c\d+)`", sql.split(" from ")[0])
+            wanted = re.findall(r"`([^`]+)`[^`]*? as `(c\d+)`", sql.split(" from ")[0])
             out = io.BytesIO()
             limit = re.search(r" limit (\d+)", sql)
             df = self.changed(table[2]).select(pl.col(c).alias(a) for c, a in wanted)

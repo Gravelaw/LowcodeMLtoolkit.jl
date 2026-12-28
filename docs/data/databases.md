@@ -70,4 +70,5 @@ ithax-ml connect password "my shop"
 - **Blanks.** Texts such as `N/A` or `NULL` count as blanks, as in files. A note says how many.
 - **Times** are kept in UTC.
 - **Encryption** is on, and the server must prove who it is. If its certificate comes from its owner, choose that file under **Encryption**. It can be off only for a server on this computer.
+- **AI assistants** can read the names and explanations of tables and columns, but no rows. [What it sees in a database](../assistants.md#what-it-sees-in-a-database).
 - **A project from somebody else** may name a connection that you have too. The app asks once before it reads anything for it.
