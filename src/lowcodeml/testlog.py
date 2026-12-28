@@ -114,7 +114,10 @@ def _earlier(store: Store, log: list[dict], entry: dict) -> dict | None:
 
     def asked(e: dict) -> str:
         names = _new_names(store, e)
-        settings = {k: v for k, v in _by_new_names(e["asked"], names)["settings"].items() if k != "family"}
+        settings = _by_new_names(e["asked"], names)["settings"].items()
+        # A setting that came later says nothing while it stands at its usual value.
+        usual = _usual(e["asked"]["test"])
+        settings = {k: v for k, v in settings if k != "family" and not (k in usual and v == usual[k])}
         return json.dumps([e["asked"]["test"], settings, e["table"], _named_values(e, names)], sort_keys=True)
 
     if not entry.get("asked"):
@@ -140,7 +143,15 @@ def _earlier(store: Store, log: list[dict], entry: dict) -> dict | None:
     ]
     was += [f"{before['rows']:,} rows"]
     text = f"Test {number} asked the same and gave other numbers: {', '.join(was)}."
+    if before["method"] != entry["method"]:
+        text += f" It used another method: {before['method']}."
     return out | {"text": f"{text} {why}, so this counts as a new test." if why else text}
+
+
+def _usual(test: str) -> dict:
+    """The settings of a test that nobody chose."""
+    found = inspect.signature(_TESTS[test]).parameters if test in _TESTS else {}
+    return {k: v.default for k, v in found.items() if v.default is not inspect.Parameter.empty}
 
 
 def record(store: Store, table: str, result: dict, variables: dict, family: str) -> dict:

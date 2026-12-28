@@ -278,7 +278,8 @@ def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[d
                 False,
                 f"The values are strongly skewed in {' and '.join(skewed)}. {advice}"
                 # Tried on made-up values: 86 to 95 of 100 ranges held the true share.
-                + (" The range of omega squared is then a little too narrow." if len(groups) > 2 else ""),
+                + (" The range of omega squared is then a little too narrow." if len(groups) > 2 else "")
+                + (" The range of Cohen's dz is then too narrow." if len(groups) == 1 else ""),
             )
         )
     flat = [g for g, v in groups.items() if v.std() == 0]
@@ -505,15 +506,19 @@ def compare_groups(
         if len(names) != 2:
             raise PipelineError("A paired test compares exactly two groups.")
         a, b, lost = _matched(df, value, group, pair, names)
+        _enough_whole(store, len(a))
         data = dict(zip(said, (a, b), strict=True))
         n |= {"pairs": len(a), "used": 2 * len(a), "without_partner": n["used"] - 2 * len(a)}
         detail = f"{len(a):,} complete pairs; {lost:,} without a partner are left out."
+        if few_left_out(store, lost):
+            detail = "A few without a partner are left out."
         checks.append(_check("pairs", lost == 0, detail))
         result = _paired(a, b, said, method)
         # The method works on the differences, so their shape is what matters.
         shape = _shape_checks({"differences within pairs": a - b}, method)
         if result.get("unchanged"):
-            text = f"{result['unchanged']:,} pairs show no difference and are left out, as this test does."
+            many = "A few" if few_left_out(store, result["unchanged"]) else f"{result['unchanged']:,}"
+            text = f"{many} pairs show no difference and are left out, as this test does."
             shape.append(_check("pairs without a difference", True, text))
         if method == "rank" and not result["typical"] and len(a) > ranks.MOST_PAIRS:
             text = f"With more than {ranks.MOST_PAIRS:,} pairs only the middle difference is given, without a range."
@@ -577,7 +582,8 @@ def compare_groups(
         result["boxes"] = boxes_of(data)
     variables = {"value": value, "group": group, "groups": chosen, "pair": ", ".join(pair), "where": where}
     variables |= {"permutation": permutation, "one_row": one_row}
-    return record(store, table, result, variables, family)
+    result = record(store, table, result, variables, family)
+    return without_counts(result) if pair and few_left_out(store, lost) else result
 
 
 ONE_ROW: dict[str, Callable[[pl.Expr], pl.Expr]] = {
@@ -737,6 +743,34 @@ def _without_p(result: dict, why: str) -> None:
     result["sentence"] = f"{text}: {why}. Choose which row of each to use, in the options."
 
 
+def _enough_whole(store: Store, cases: int) -> None:
+    """An assistant gets no answer about a few people: the groups were large enough, but few are in all of them."""
+    if (least := counted.least(store)) and cases < least:
+        raise PipelineError(
+            f"Values for fewer than {least} subjects are complete, so the answer is not sent. A person can see it on "
+            "Explore.",
+            "not_sent",
+        )
+
+
+def few_left_out(store: Store, people: int) -> bool:
+    """Whether so few people are left out of a test that an assistant isn't told how many."""
+    fewest = counted.least(store)
+    return fewest is not None and 0 < people < fewest
+
+
+def without_counts(result: dict) -> dict:
+    """An answer without the numbers that say, beside those of the whole table, how many people were left out."""
+    result["n"] = {}
+    result["scope"].pop("used", None)
+    result["scope"]["note"] = re.sub(r"; [\d,]+ rows used", "", result["scope"]["note"])
+    result["groups"] = [
+        {k: v for k, v in g.items() if k not in ("n", "count")} for g in result.get("groups", [])
+    ]
+    result.pop("changes", None)
+    return result
+
+
 def _matched(df: pl.DataFrame, value: str, group: str, pair: list[str], names: list[str]):
     """The two values of every complete pair, and how many pair keys have only one side."""
     wide = df.with_columns(pl.col(group).cast(pl.String)).group_by(pair, maintain_order=True)
@@ -855,7 +889,7 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
         "effect": {
             "name": "Omega squared (share of variation between groups)",
             "value": omega,
-            "interval": shares.variation_range(values, 1 - LEVEL),
+            "interval": shares.variation_range(values, p, 1 - LEVEL),
         },
         "pairs": table,
         "quantile_plot": _quantile_plot(np.concatenate([v - v.mean() for v in values])),
@@ -975,17 +1009,15 @@ def relate_categories(
     if exact:
         text = f"{sparse:.0%} of cells expect fewer than 5 rows, which is no problem for the exact test."
         if observed.shape != (2, 2):
-            text += f" Its p-value comes from {SHUFFLED_TABLES:,} tables with shuffled labels."
+            text += f" Its p-value comes from {shares.SHUFFLED_TABLES:,} tables with shuffled labels."
     else:
         text = f"{sparse:.0%} of cells expect fewer than 5 rows; up to 20% is usual."
         if sparse > 0.2:
             text += " The p-value is rough then. Choose the exact test, which holds with few rows, too."
     checks.append(_check("expected counts", exact or sparse <= 0.2, text))
-    call = "chi2_contingency({}, correction=False)"
-    if exact and observed.shape == (2, 2):
-        call = "fisher_exact({})"
-    elif exact:
-        call = f"fisher_exact({{}}, method=stats.MonteCarloMethod(n_resamples={SHUFFLED_TABLES}, rng=0))"
+    call = "stats.chi2_contingency({}, correction=False)"
+    if exact:
+        call = "stats.fisher_exact({})" if observed.shape == (2, 2) else "shares.shuffled_tables({})"
     call = call.format(f"table.drop({first!r}).to_numpy()")
     residual = (observed - expected) / np.sqrt(
         expected * (1 - expected.sum(1, keepdims=True) / total) * (1 - expected.sum(0, keepdims=True) / total)
@@ -1002,7 +1034,9 @@ def relate_categories(
         },
         "sentence": _category_sentence(result, rows, columns),
         "code": _load(store, table, [first, second], where)
-        + f"\ntable = df.group_by({first!r}, {second!r}).len().pivot({second!r}, index={first!r}, values='len').fill_null(0)\nprint(stats.{call})\n",
+        + f"\ntable = df.group_by({first!r}, {second!r}).len().pivot({second!r}, index={first!r}, values='len').fill_null(0)\n"
+        + ("from lowcodeml import shares\n\n" if call.startswith("shares") else "")
+        + f"print({call})\n",
     }
     variables = {"first": first, "second": second, "exact": exact, "where": where}
     return record(store, table, result, variables, family)
@@ -1011,9 +1045,7 @@ def relate_categories(
 def _odds(observed: np.ndarray, exact: bool, p: float) -> dict:
     """The odds ratio of a table of two by two, with a range of the same kind as the test."""
     if exact and observed.all():
-        found = scipy.stats.contingency.odds_ratio(observed)  # as R's fisher.test
-        span = found.confidence_interval(LEVEL)
-        value, interval = found.statistic, [span.low, span.high]
+        value, interval = shares.exact_odds(observed, 1 - LEVEL)
     else:
         counts = observed + (0 if observed.all() else 0.5)
         value = counts[0, 0] * counts[1, 1] / (counts[0, 1] * counts[1, 0])
@@ -1021,9 +1053,6 @@ def _odds(observed: np.ndarray, exact: bool, p: float) -> dict:
         interval = [value * math.exp(-reach), value * math.exp(reach)]
     interval = shares.agree(interval, 1.0, p, 1 - LEVEL)
     return {"name": "Odds ratio", "value": float(value), "interval": interval}
-
-
-SHUFFLED_TABLES = 9_999
 
 
 def label_test(observed: np.ndarray, exact: bool = False) -> dict:
@@ -1034,9 +1063,8 @@ def label_test(observed: np.ndarray, exact: bool = False) -> dict:
     if observed.shape == (2, 2):
         method, p = "Fisher's exact test", scipy.stats.fisher_exact(observed).pvalue
     else:
-        shuffled = scipy.stats.MonteCarloMethod(n_resamples=SHUFFLED_TABLES, rng=0)
         method = "Fisher's exact test (Freeman-Halton), with shuffled labels"
-        p = scipy.stats.fisher_exact(observed, method=shuffled).pvalue
+        p = shares.shuffled_tables(observed)
     return {"method": method, "statistic": None, "df": None, "p": float(p)}
 
 
@@ -1077,8 +1105,11 @@ def relate_numbers(
     if method not in ("pearson", "spearman", "kendall"):
         raise PipelineError("method must be pearson, spearman or kendall.")
     factors = list(dict.fromkeys(factors or []))
-    if factors and method == "kendall":
-        raise PipelineError("With others held equal, choose Pearson or Spearman.")
+    if factors and method != "pearson":
+        raise PipelineError(
+            "With others held equal, choose Pearson. Ranks keep a part of what the others explain, so they find links "
+            "that are not there. If a few very large values trouble you, make columns with the logarithms first."
+        )
     if len(factors) > MOST_HELD:
         raise PipelineError(f"Hold at most {MOST_HELD} columns equal.")
     if {first, second} & set(factors):
@@ -1091,12 +1122,12 @@ def relate_numbers(
         raise PipelineError("One of the columns never changes, so a correlation is not defined.")
     held = 0
     if factors:
-        a, b, held = _left_over(df, a, b, factors, codes.codes_of(store, table), method == "spearman")
+        a, b, held = _left_over(df, a, b, factors, codes.codes_of(store, table))
         others = "Other columns that matter may be missing, so this is not proof of a direct link."
         checks.append(_check("held equal", True, others))
     result = {
         "pearson": scipy.stats.pearsonr,
-        "spearman": scipy.stats.pearsonr if factors else scipy.stats.spearmanr,  # those are ranks already
+        "spearman": scipy.stats.spearmanr,
         "kendall": scipy.stats.kendalltau,
     }[method](a, b)
     r, p, count = float(result.statistic), float(result.pvalue), len(a) - held
@@ -1112,6 +1143,8 @@ def relate_numbers(
         }[method]
         middle, margin = math.atanh(r), 1.959964 * math.sqrt(spread)
         interval = [math.tanh(middle - margin), math.tanh(middle + margin)]
+        if method != "pearson":  # their p-values come from another formula than their ranges
+            interval = shares.agree(interval, 0.0, p, 1 - LEVEL)
     if method == "pearson" and not factors:
         gap = abs(float(scipy.stats.spearmanr(a, b).statistic)) - abs(r)
         checks.append(
@@ -1163,7 +1196,7 @@ def relate_numbers(
         "sentence": sentence,
         "code": _load(store, table, [first, second, *factors], where)
         + (
-            _partial_code(first, second, factors, method, held)
+            _partial_code(first, second, factors, held)
             if factors
             else f"\nprint(stats.{whole}(df[{first!r}].cast(pl.Float64), df[{second!r}].cast(pl.Float64)))\n"
         ),
@@ -1184,12 +1217,10 @@ def _squared(interval: list[float]) -> list[float]:
 
 
 def _left_over(
-    df: pl.DataFrame, a: np.ndarray, b: np.ndarray, factors: list[str], known: dict, by_rank: bool
+    df: pl.DataFrame, a: np.ndarray, b: np.ndarray, factors: list[str], known: dict
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """What the factors leave unexplained of two numbers, or of their ranks, and how many terms the factors take."""
+    """What the factors leave unexplained of two numbers, and how many terms the factors take."""
     _, x, _ = factor_matrix(df, factors, None, known)
-    if by_rank:
-        a, b, x = (scipy.stats.rankdata(v, axis=0) for v in (a, b, x))
     x = np.column_stack([np.ones(len(a)), x - x.mean(0)])
     held = int(np.linalg.matrix_rank(x)) - 1
     if len(a) < held + 10:
@@ -1209,13 +1240,12 @@ def _left_over(
     return left[0], left[1], held
 
 
-def _partial_code(first: str, second: str, factors: list[str], method: str, held: int) -> str:
-    ranked = ".rank()" if method == "spearman" else ""
+def _partial_code(first: str, second: str, factors: list[str], held: int) -> str:
     return (
         f"\nimport numpy as np\n\nx = df.select({factors!r}).to_dummies("
         f"[c for c in {factors!r} if not df[c].dtype.is_numeric()], drop_first=True)\n"
-        f"x = np.column_stack([np.ones(df.height), *(c.cast(pl.Float64){ranked}.to_numpy() for c in x)])\n"
-        f"y = df.select(pl.col({[first, second]!r}).cast(pl.Float64){ranked}).to_numpy()\n"
+        "x = np.column_stack([np.ones(df.height), *(c.cast(pl.Float64).to_numpy() for c in x)])\n"
+        f"y = df.select(pl.col({[first, second]!r}).cast(pl.Float64)).to_numpy()\n"
         "left = y - x @ np.linalg.lstsq(x, y, rcond=None)[0]\n"
         "r = np.corrcoef(left.T)[0, 1]\n"
         f"df_left = len(y) - 2 - {held}\n"

@@ -12,6 +12,7 @@ from collections.abc import Callable
 import numpy as np
 import scipy  # its parts load when they are first used
 
+SHUFFLED_TABLES = 9_999
 FEW_CHANGED = 25  # below this many changed pairs the exact test of McNemar is used
 
 
@@ -136,6 +137,8 @@ def _unlikely_beyond(x: float, below: Callable[[float, float], float], alpha: fl
     top = seen + 3
     while more(top) < 0:
         top *= 1.5
+        if top > 1e4:  # with very few rows no size is too large
+            return low**2, math.inf
     return low**2, float(scipy.optimize.brentq(more, seen, top)) ** 2
 
 
@@ -152,9 +155,22 @@ def strength_range(chi2: float, observed: np.ndarray, alpha: float) -> list[floa
     return [min(1.0, math.sqrt(size / most)) for size in _unlikely_beyond(chi2, below, alpha)]
 
 
-def variation_range(groups: list[np.ndarray], alpha: float) -> list[float]:
+def _noncentral_f(f: float, df1: float, df2: float, size: float) -> float:
+    """The chance of a smaller F with this noncentrality. SciPy gives no number for some small degrees of freedom."""
+    if not size:
+        return float(scipy.stats.f.cdf(f, df1, df2))
+    middle = size / 2
+    reach = 12 * math.sqrt(middle) + 40
+    steps = np.arange(max(0, math.floor(middle - reach)), math.ceil(middle + reach) + 1)
+    weights = np.exp(steps * math.log(middle) - middle - scipy.special.gammaln(steps + 1))
+    share = df1 * f / (df1 * f + df2)
+    return float(weights @ scipy.special.betainc(df1 / 2 + steps, df2 / 2, share))
+
+
+def variation_range(groups: list[np.ndarray], p: float, alpha: float) -> list[float]:
     """The range of the share of variation that lies between groups. The groups may differ in spread (the F statistic
-    of Brown and Forsythe, with both degrees of freedom of Mehrotra)."""
+    of Brown and Forsythe, with both degrees of freedom of Mehrotra). `p` is that of Welch's test, which weighs the groups in another
+    way, so the lower end follows it where the two do not agree."""
     n = np.array([len(g) for g in groups], dtype=float)
     means, spread = np.array([g.mean() for g in groups]), np.array([g.var(ddof=1) for g in groups])
     total = n.sum()
@@ -168,11 +184,10 @@ def variation_range(groups: list[np.ndarray], alpha: float) -> list[float]:
     inside = float(((n - 1) * spread).sum()) * total / (total - len(groups))
 
     def below(x: float, size: float) -> float:
-        f = x / df1
-        return float(scipy.stats.ncf.cdf(f, df1, df2, size) if size else scipy.stats.f.cdf(f, df1, df2))
+        return _noncentral_f(x / df1, df1, df2, size)
 
     ends = (size / df1 * noise for size in _unlikely_beyond(between / noise * df1, below, alpha))
-    return [end / (end + inside) for end in ends]
+    return agree([end / (end + inside) if end < math.inf else 1.0 for end in ends], 0.0, p, alpha)
 
 
 def paired_size_range(t: float, n: int, alpha: float) -> list[float]:
@@ -189,3 +204,48 @@ def paired_size_range(t: float, n: int, alpha: float) -> list[float]:
         return float(scipy.optimize.brentq(more, t - reach, t + reach))
 
     return [shift(1 - alpha / 2) / math.sqrt(n), shift(alpha / 2) / math.sqrt(n)]
+
+
+# ---- exact tests of two sets of labels
+
+
+def shuffled_tables(observed: np.ndarray, count: int = SHUFFLED_TABLES) -> float:
+    """The p-value of Fisher's exact test (Freeman and Halton) for a table of any size: how often a table with the same
+    totals, drawn by chance, is as unlikely as this one or more."""
+    observed = np.asarray(observed, dtype=np.int64)
+    law, rng = scipy.stats.random_table(observed.sum(1), observed.sum(0)), np.random.default_rng(0)
+
+    def likely(tables: np.ndarray) -> np.ndarray:
+        return -scipy.special.gammaln(tables + 1.0).sum(axis=(-2, -1))
+
+    seen, unusual, left = float(likely(observed)), 0, count
+    while left:
+        now = min(left, 1_000)
+        drawn = law.rvs(now, method="patefield", random_state=rng).reshape(now, *observed.shape)
+        unusual += int((likely(drawn) <= seen + 1e-7).sum())
+        left -= now
+    return (unusual + 1) / (count + 1)
+
+
+def exact_odds(observed: np.ndarray, alpha: float) -> tuple[float, list[float]]:
+    """The odds ratio of a table of two by two with its exact range, given the totals (as R's fisher.test)."""
+    (a, b), (c, d) = ((int(v) for v in row) for row in observed)
+    low, high = max(0, a - d), min(a + b, a + c)
+    at = np.arange(low, high + 1)
+    base = -sum(scipy.special.gammaln(v + 1.0) for v in (at, a + b - at, a + c - at, d - a + at))
+
+    def law(log_odds: float) -> np.ndarray:
+        size = base + at * log_odds
+        weights = np.exp(size - size.max())
+        return weights / weights.sum()
+
+    def solve(goal: Callable[[float], float]) -> float:
+        reach = 5.0
+        while goal(-reach) * goal(reach) > 0:
+            reach *= 1.5
+        return math.exp(scipy.optimize.brentq(goal, -reach, reach, xtol=1e-12))
+
+    value = 0.0 if a == low else math.inf if a == high else solve(lambda t: float(law(t) @ at) - a)
+    bottom = 0.0 if a == low else solve(lambda t: float(law(t)[a - low :].sum()) - alpha / 2)
+    top = math.inf if a == high else solve(lambda t: float(law(t)[: a - low + 1].sum()) - alpha / 2)
+    return value, [bottom, top]

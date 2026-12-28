@@ -1,15 +1,19 @@
 """Shares, links and their ranges: against R 4 and published examples, and on made-up data where the answer is known."""
 
+import json
 import math
+import re
 
 import numpy as np
 import polars as pl
 import pytest
 import scipy.stats
+from statsmodels.stats.oneway import anova_oneway
 from test_stats import CARS, SLEEP, table
 
 import lowcodeml as lc
 from lowcodeml import PipelineError, shares, stats
+from lowcodeml.project import ACTOR
 
 MORE = CARS.with_columns(
     hp=pl.Series([110, 110, 93, 110, 175, 105, 245, 62, 95, 123, 123, 180, 180, 180, 205, 215, 230, 66, 52, 65, 97, 150, 150, 245, 175, 66, 91, 113, 264, 175, 335, 109]),
@@ -271,11 +275,10 @@ def test_job_satisfaction_as_in_r(tmp_path):
 # ---- two numbers
 
 
-@pytest.mark.parametrize("method, r, p", [("pearson", -0.738220233, 3.21722153e-06), ("spearman", -0.613158274, 0.0003150239259)])  # fmt: skip
-def test_partial_correlation_as_in_r(tmp_path, method, r, p):
-    found = table(tmp_path, MORE).relate("t", "mpg", "wt", method=method, factors=["hp", "qsec"])
-    assert found["estimate"] == pytest.approx(r, abs=1e-8)
-    assert found["p"] == pytest.approx(p, rel=1e-6)
+def test_partial_correlation_as_in_r(tmp_path):
+    found = table(tmp_path, MORE).relate("t", "mpg", "wt", factors=["hp", "qsec"])
+    assert found["estimate"] == pytest.approx(-0.738220233, abs=1e-8)
+    assert found["p"] == pytest.approx(3.21722153e-06, rel=1e-6)
     assert "held equal" in found["sentence"]
     assert any("may be missing" in c["detail"] for c in found["checks"])
 
@@ -284,7 +287,8 @@ def test_what_is_held_equal_has_limits(tmp_path):
     p = table(tmp_path, MORE.with_columns(twice=2 * pl.col("wt")))
     for options, said in [
         ({"factors": ["wt"]}, "same time"),
-        ({"factors": ["hp"], "method": "kendall"}, "Pearson or Spearman"),
+        ({"factors": ["hp"], "method": "kendall"}, "choose Pearson"),
+        ({"factors": ["hp"], "method": "spearman"}, "links that are not there"),
         ({"factors": ["twice"]}, "nothing is left"),
     ]:
         with pytest.raises(PipelineError, match=said):
@@ -323,6 +327,104 @@ def test_every_effect_size_has_a_range(tmp_path):
     assert r["effect"]["interval"] == pytest.approx([-2.118, -0.415], abs=1e-3)
 
 
+def test_small_groups_have_a_range_too():
+    """SciPy's noncentral F gives no number for some of these."""
+    rng = np.random.default_rng(0)
+    for i in range(300):
+        many = rng.integers(3, 6)
+        groups = [
+            rng.normal(0, rng.uniform(0.3, 3), rng.integers(3, 6)) if i % 2 else rng.lognormal(0, 1.5, 5)
+            for _ in range(many)
+        ]
+        p = float(anova_oneway(groups, use_var="unequal").pvalue)
+        low, high = shares.variation_range(groups, p, 0.05)
+        assert 0 <= low <= high <= 1
+        assert (low > 0) == (p < 0.05)
+
+
+def test_three_groups_of_three(tmp_path):
+    values = [2.4, 1.1, 0.9, -0.9, 0.24, 0.2, 2.97, -0.7, -0.84]
+    p = table(tmp_path, pl.DataFrame({"g": list("AAABBBCCC"), "v": values}))
+    assert len(p.compare_groups("t", "v", "g")["effect"]["interval"]) == 2
+
+
+@pytest.mark.parametrize("counts", [[[1, 1, 3], [0, 0, 1], [1, 1, 0]], [[1, 0, 2], [2, 1, 0]]])
+def test_the_exact_test_of_a_tiny_table(tmp_path, counts):
+    found = table(tmp_path, cells(counts)).relate("t", "job", "says", exact=True)
+    assert 0 < found["p"] <= 1
+
+
+def test_the_exact_test_of_a_large_table():
+    counts = np.full((3, 4), 20_000)
+    counts[0, 0] += 1500
+    assert shares.shuffled_tables(counts) == pytest.approx(1e-4)
+    value, (low, high) = shares.exact_odds(np.array([[250_000, 250_000], [251_000, 249_000]]), 0.05)
+    assert low < value < 1 and high == pytest.approx(0.99985, abs=1e-4)
+
+
+def test_the_exact_odds_ratio_is_that_of_scipy():
+    rng = np.random.default_rng(1)
+    for _ in range(40):
+        counts = rng.integers(1, 30, (2, 2))
+        value, span = shares.exact_odds(counts, 0.05)
+        found = scipy.stats.contingency.odds_ratio(counts)
+        wide = found.confidence_interval(0.95)
+        assert [value, *span] == pytest.approx([found.statistic, wide.low, wide.high], rel=1e-8)
+
+
+def test_ranks_and_their_range_never_disagree(tmp_path):
+    rng, p = np.random.default_rng(3), None
+    for i in range(60):
+        frame = pl.DataFrame({"a": rng.normal(size=10), "b": rng.normal(size=10)})
+        frame = frame.with_columns(b=pl.col("b") + 0.9 * pl.col("a"))
+        frame.write_parquet(tmp_path / f"t{i}.parquet")
+        p = p or lc.create(tmp_path / "ranks")
+        p.add(tmp_path / f"t{i}.parquet", f"t{i}")
+        found = p.relate(f"t{i}", "a", "b", method=("spearman", "kendall")[i % 2])
+        low, high = found["interval"]
+        assert (low > 0 or high < 0) == (found["p"] < 0.05)
+
+
+# ---- for an assistant
+
+
+@pytest.fixture
+def asking():
+    who = ACTOR.set("an assistant")
+    yield
+    ACTOR.reset(who)
+
+
+@pytest.mark.parametrize("wanted", ["yes", "no", None])
+def test_an_assistant_gets_no_share_beside_a_few(tmp_path, asking, wanted):
+    p = table(tmp_path, pl.DataFrame({"says": ["no"] * 196 + ["yes"] * 4}))
+    with pytest.raises(PipelineError) as error:
+        p.compare_shares("t", "says", label=wanted)
+    assert error.value.code == "not_sent" or "has several answers" in str(error.value)
+    assert "196" not in str(error.value)
+
+
+def test_an_assistant_gets_no_change_of_a_few(tmp_path, asking):
+    p = table(tmp_path, answers(30, 1, 12, 30))
+    with pytest.raises(PipelineError, match="changes"):
+        p.compare_shares("t", "says", person="person", moment="when")
+
+
+def test_an_assistant_does_not_hear_how_few_missed_a_visit(tmp_path, asking):
+    p = table(tmp_path, answers(30, 9, 12, 30)[1:])
+    found = p.compare_shares("t", "says", person="person", moment="when")
+    said = json.dumps([found[k] for k in ("sentence", "checks", "groups", "n", "scope", "method")])
+    assert re.findall(r"(?<![\d.])(?:80|160|1 missed)(?![\d.])", said) == []
+    assert "A few people missed one" in said and found["p"] > 0
+
+
+def test_an_assistant_does_not_hear_how_few_have_no_partner(tmp_path, asking):
+    p = table(tmp_path, pl.DataFrame({"who": [*range(20), *range(19)], "g": ["a"] * 20 + ["b"] * 19, "v": np.random.default_rng(0).normal(size=39)}))  # fmt: skip
+    found = p.compare_groups("t", "v", "g", pair="who")
+    said = " ".join(c["detail"] for c in found["checks"]) + found["sentence"]
+    assert found["n"] == {} and "n" not in found["groups"][0] and "19" not in said
+
+
 # ---- every way in
 
 
@@ -339,7 +441,7 @@ def test_the_code_of_every_new_test_runs(tmp_path, capsys, monkeypatch):
         p.compare_shares("t", "says", person="person", moment="when"),
         p.compare_shares("v", "well", person="who", moment="week"),
         p.relate("cars", "mpg", "wt", factors=["hp", "qsec"]),
-        p.relate("cars", "mpg", "wt", factors=["hp"], method="spearman"),
+        p.relate("cars", "mpg", "wt", method="spearman"),
         p.relate("t", "when", "says", exact=True, where="person < 26"),
     ):
         capsys.readouterr()
@@ -352,6 +454,28 @@ def test_the_log_repeats_a_test_of_shares(tmp_path):
     first = p.compare_shares("t", "says", person="person", moment="when")
     again = p.test_again(first["number"])
     assert (again["p"], again["number"]) == (first["p"], 2)
+
+
+def test_an_older_test_done_again_says_what_changed(tmp_path):
+    """Fisher's test used to be chosen by itself, and the setting that chooses it now did not exist."""
+    p = table(tmp_path, cells([[8, 2], [3, 7]]))
+    number = p.relate("t", "job", "says")["number"]
+    path = p.store.path / "tests.jsonl"
+    entry = json.loads(path.read_text("utf-8"))
+    del entry["asked"]["settings"]["exact"]
+    entry |= {"method": "Fisher's exact test", "p": 0.0697789}
+    path.write_text(json.dumps(entry) + "\n", "utf-8")
+    earlier = p.test_again(number)["earlier"]
+    assert not earlier["same"]
+    assert "It used another method: Fisher's exact test" in earlier["text"]
+
+
+def test_a_choice_that_does_not_fit_is_refused(tmp_path):
+    p = table(tmp_path, MORE.with_columns(label=pl.when(pl.col("mpg") > 20).then(pl.lit("a")).otherwise(pl.lit("b"))))  # fmt: skip
+    with pytest.raises(PipelineError, match="for labels"):
+        p.relate("t", "mpg", "wt", exact=True)
+    with pytest.raises(PipelineError, match="needs two numbers"):
+        p.relate("t", "label", "wt", factors=["hp"])
 
 
 def test_shares_from_the_command_line(tmp_path, capsys):

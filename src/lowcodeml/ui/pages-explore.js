@@ -237,16 +237,17 @@ function relateForm({ app, name, columns, was = {}, ...rest }) {
   const looks = field("Look for", method), few = h("div", null, tick("Exact test (Fisher)", exact), h("small", null, "Also holds with few rows. The answer says when it is needed."));
   const numeric = () => kind.value === "numbers" || (kind.value === "auto" && columns.numbers.includes(first.value) && columns.numbers.includes(second.value));
   const fit = () => {
-    looks.hidden = held.hidden = !numeric();
+    held.hidden = !numeric();
+    looks.hidden = !numeric() || held.chosen.length > 0; // ranks cannot hold others equal
     few.hidden = numeric();
     held.leaveOut(first.value, second.value);
   };
-  for (const box of [first, second, kind]) box.addEventListener("change", fit);
+  for (const box of [first, second, kind, held]) box.addEventListener("change", fit);
   fit();
   return form("Test", async () => {
     const shared = { table: name, first: first.value, second: second.value, where: where(), family: family() };
     if (!numeric()) return linked({ app, name, ...rest }, { ...shared, exact: exact.checked });
-    const asked = { ...shared, method: method.value, factors: held.chosen.length ? held.chosen : null };
+    const asked = { ...shared, method: held.chosen.length ? "pearson" : method.value, factors: held.chosen.length ? held.chosen : null };
     const r = await app.act("relate_numbers", asked);
     return answer({ app, name, ...rest }, r, drawAnswer("relate_numbers", r, asked));
   }, field("First", first), field("Second", second), held, fold("Options", field("Treat them as", kind), looks, few, familyBox, whereBox));

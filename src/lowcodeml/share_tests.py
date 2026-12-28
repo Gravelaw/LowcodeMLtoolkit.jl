@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from itertools import combinations
+from itertools import combinations, permutations
 
 import numpy as np
 import polars as pl
 import scipy
 
-from . import codes, counted, shares, stats
+from . import codes, counted, explore, shares, stats
 from . import portable as core
 from .portable import PipelineError
 from .project import Store
@@ -67,19 +67,19 @@ def compare_shares(
         independent=not moment,
         only=(moment, chosen) if chosen else None,
         groups=[moment] if moment else [],
-        counts=[outcome],
     )
-    _enough_of_each(store, df, people, [outcome, *([moment] if moment else [])])
     answers = stats.words(df[outcome])
     if label is not None:
         label = str(codes.codes_for(known.get(outcome), [str(label)])[0])
         label = {"true": "yes", "false": "no"}.get(label, label) if df[outcome].dtype == pl.Boolean else label
-    wanted, others = _label(store, table, outcome, answers, label)
+    wanted, others = _label(store, table, outcome, answers, label, where)
+    _enough_of_each(store, table, columns, where, answers.name, wanted, moment)
     said = codes.say(known, outcome, [wanted])[0]
     stored = stats._as_stored([wanted], df[outcome].dtype)[0]
+    lost = 0
     df = df.select(*people, *([moment] if moment else []), __yes=answers == wanted)
     if moment:
-        result = _same_people(df, people, moment, chosen, known, outcome, said, n, checks)
+        result, lost = _same_people(store, df, people, moment, chosen, known, outcome, said, n, checks)
         result["code"] = _paired_code(stored, people, moment, result.pop("__order"))
     else:
         checks += stats._repeated_check(store, table, [outcome], where)
@@ -98,12 +98,21 @@ def compare_shares(
     }
     variables = {"outcome": outcome, "label": said, "expected": expected, "person": ", ".join(people)}
     variables |= {"moment": moment, "moments": chosen, "where": where}
-    return record(store, table, result, variables, family)
+    result = record(store, table, result, variables, family)
+    return stats.without_counts(result) if stats.few_left_out(store, lost) else result
 
 
-def _label(store: Store, table: str, outcome: str, answers: pl.Series, label: str | None) -> tuple[str, int]:
+def _label(
+    store: Store, table: str, outcome: str, answers: pl.Series, label: str | None, where: str | None
+) -> tuple[str, int]:
     """The answer whose share is meant, and how many others there are."""
     values = sorted(answers.unique().to_list())
+    if counted.least(store) is not None:  # an assistant does not hear of an answer that few people gave
+        lf, _ = explore.filtered(store, table, where)
+        there = counted.enough(store, table, lf.drop_nulls(outcome), [outcome]).select(outcome).unique()
+        values = sorted(stats.words(there.collect()[outcome]).to_list())
+        if label is not None and str(label) not in values:
+            raise PipelineError(_FEW.format(counted.least(store)), "not_sent")
     if label is not None:
         if str(label) not in values:
             some = ", ".join(values[:8])
@@ -117,18 +126,32 @@ def _label(store: Store, table: str, outcome: str, answers: pl.Series, label: st
     return yes, len(values) - 1
 
 
-def _enough_of_each(store: Store, df: pl.DataFrame, people: list[str], keys: list[str]) -> None:
+_FEW = (
+    "One of the answers, or one of the changes, comes from fewer than {} people, so this share is not sent. A person can "
+    "see it on Explore."
+)
+
+
+def _enough_of_each(
+    store: Store,
+    table: str,
+    columns: list[str],
+    where: str | None,
+    outcome: str,
+    wanted: str,
+    moment: str | None,
+) -> None:
     """An assistant gets no share that a few people make up, on either side."""
     fewest = counted.least(store)
     if fewest is None:
         return
-    many = pl.len() if not people else pl.struct(people).n_unique()
-    if df.group_by(keys).agg(n=many)["n"].min() < fewest:
-        raise PipelineError(
-            f"One of the answers comes from fewer than {fewest} people, so this share is not sent. A person can see "
-            "it on Explore.",
-            "not_sent",
-        )
+    lf = explore.filtered(store, table, where)[0].drop_nulls(columns)
+    schema = lf.collect_schema()
+    who = [c for c in counted.people(store, table) if c in schema]
+    yes = (stats._label(outcome, schema[outcome]) == wanted).alias("__yes")
+    sizes = lf.group_by(yes, *([moment] if moment else [])).agg(n=counted.size(who)).collect()
+    if sizes["n"].min() < fewest:
+        raise PipelineError(_FEW.format(fewest), "not_sent")
 
 
 def _one(yes: pl.Series, outcome: str, said: str, expected: float | None) -> dict:
@@ -185,6 +208,7 @@ def _line(name: str, count: int, total: int) -> dict:
 
 
 def _same_people(
+    store: Store,
     df: pl.DataFrame,
     people: list[str],
     moment: str,
@@ -194,8 +218,8 @@ def _same_people(
     said: str,
     n: dict,
     checks: list[dict],
-) -> dict:
-    """The answers of everybody who answered at all moments, side by side."""
+) -> tuple[dict, int]:
+    """The answers of everybody who answered at all moments, side by side, and how many people missed one."""
     values = sorted(df[moment].unique().to_list(), key=_in_time)
     names = [_name(v) for v in values]
     if chosen:
@@ -231,11 +255,20 @@ def _same_people(
         "used": whole.height * len(names),
     }
     text = f"{whole.height:,} people answered at every {moment}."
+    few = stats.few_left_out(store, lost)
     if lost:
-        text += f" {lost:,} missed one and are left out, which is fair only if they are like the others."
+        text = "" if few else f"{text} "
+        gone = "A few people" if few else f"{lost:,}"
+        text += f"{gone} missed one and are left out, which is fair only if they are like the others."
     checks.append(stats._check("people", lost <= 0.05 * grid.height, text))
     yes = whole.select(f"m{i}" for i in range(len(names))).to_numpy().astype(int)
+    fewest = counted.least(store)
+    if fewest is not None:  # who changed, and which way, can be worked out from a difference and its p-value
+        turned = [int((yes[:, i] > yes[:, j]).sum()) for i, j in permutations(range(len(names)), 2)]
+        if any(0 < one < fewest for one in turned):
+            raise PipelineError(_FEW.format(fewest), "not_sent")
     shown = codes.say(known, moment, names)
+    who = "people" if few else f"{len(yes):,} people"
     pairs = list(combinations(range(len(names)), 2))
     found = [
         shares.twice(
@@ -258,8 +291,8 @@ def _same_people(
         "__order": pl.Series(values).cast(pl.String).to_list(),
     }
     if len(names) == 2:
-        return result | _two_moments(yes, found[0], moment, shown, said)
-    return result | _several_moments(yes, found, pairs, moment, shown, said)
+        return result | _two_moments(yes, found[0], moment, shown, said, who), lost
+    return result | _several_moments(yes, found, pairs, moment, shown, said, who), lost
 
 
 _FIRST = re.compile(r"^(before|pre|baseline|start|screening|first|vorher|avant|antes)", re.IGNORECASE)
@@ -276,18 +309,18 @@ def _points(value: float) -> str:
     return f"{100 * value:.1f}"
 
 
-def _two_moments(yes: np.ndarray, found: dict, moment: str, names: list[str], said: str) -> dict:
+def _two_moments(yes: np.ndarray, found: dict, moment: str, names: list[str], said: str, who: str) -> dict:
     gained = int(((yes[:, 1] == 1) & (yes[:, 0] == 0)).sum())
     lost = int(((yes[:, 0] == 1) & (yes[:, 1] == 0)).sum())
     gap, p = found["estimate"], found["p"]
     span = stats.ranged(*found["interval"], gap, "less", "more", _points)
     way = "more" if gap >= 0 else "less"
     sentence = (
-        f"With the same {len(yes):,} people, '{said}' is {_points(abs(gap))} points {way} common at {moment} = "
+        f"With the same {who}, '{said}' is {_points(abs(gap))} points {way} common at {moment} = "
         f"{names[1]} than at {names[0]} ({span}, {stats._p_text(p)})." + stats._doubt(found["interval"], p)
     )
     if not gained + lost:
-        sentence = f"None of the {len(yes):,} people changed their answer between {names[0]} and {names[1]}."
+        sentence = f"None of the {who} changed their answer between {names[0]} and {names[1]}."
     few = gained + lost < shares.FEW_CHANGED
     text = "Only people who changed their answer tell something here. "
     text += "There are few of them, so only a large difference could show." if few else "There are enough."
@@ -314,6 +347,7 @@ def _several_moments(
     moment: str,
     names: list[str],
     said: str,
+    who: str,
 ) -> dict:
     """Cochran's Q over all moments, then McNemar's test for each pair, with Bonferroni."""
     k = yes.shape[1]
@@ -329,15 +363,15 @@ def _several_moments(
     span = stats.ranged(*top["interval"], top["estimate"], "less", "more", _points)
     way = "more" if top["estimate"] >= 0 else "less"
     if p < 1 - stats.LEVEL:
-        opening = f"The share of '{said}' differs with {moment} in the same {len(yes):,} people"
+        opening = f"The share of '{said}' differs with {moment} in the same {who}"
     else:
-        opening = f"No clear change of the share of '{said}' with {moment} in the same {len(yes):,} people"
+        opening = f"No clear change of the share of '{said}' with {moment} in the same {who}"
     sentence = (
         f"{opening} ({stats._p_text(p)}). The largest gap: {_points(abs(top['estimate']))} points {way} at "
         f"{top['first']} than at {top['second']} ({span}, adjusted {stats._p_text(top['p'])})."
     )
     if not moving:
-        sentence = f"None of the {len(yes):,} people changed their answer with {moment}."
+        sentence = f"None of the {who} changed their answer with {moment}."
     changed = int(((of_person > 0) & (of_person < k)).sum())
     more = []
     if changed * k < 24:  # Tate and Brown, 1970: below this the chi-squared curve is rough

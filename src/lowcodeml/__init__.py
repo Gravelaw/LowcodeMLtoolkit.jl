@@ -738,7 +738,15 @@ class Project:
 
         schema = self.frame(table).schema
         numbers = [schema[c].is_numeric() for c in (first, second) if c in schema]
-        test = stats.relate_numbers if numbers == [True, True] else stats.relate_categories
+        both = numbers == [True, True]
+        wrong = [k for k in (["exact"] if both else ["method", "factors"]) if options.pop(k, None)]
+        if wrong and both:
+            text = "The exact test is for labels, and these are two numbers. Leave it out, or set their type to category."
+            raise PipelineError(text)
+        if wrong:
+            text = "A correlation needs two numbers. To hold columns equal for labels, use a regression."
+            raise PipelineError(text)
+        test = stats.relate_numbers if both else stats.relate_categories
         return test(self.store, table, first, second, **options)
 
     def regression(self, table: str, outcome: str, factors: list[str], **options: Any) -> dict:

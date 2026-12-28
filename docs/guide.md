@@ -647,7 +647,8 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 - If somebody answered twice, use the way for the same people. Comparing them as if they were different people gives a wrong p-value.
 - The range always fits the p-value: it leaves out "no difference" exactly when p is below 0.05. With an exact test and few rows the range is made a little wider for that, or in rare cases a little narrower.
 - McNemar's exact test is careful: with fewer than about 50 people who changed, it gives a false alarm less often than 5% of the time.
-- These sizes of an effect come with a 95% range: Hedges' g, Cohen's dz for pairs, omega squared, Cramér's V and the odds ratio. When a combination has no rows, half a row is added to each of the four for the odds ratio, and the result says so. The range of omega squared is a little too narrow for strongly skewed values.
+- These sizes of an effect come with a 95% range: Hedges' g, Cohen's dz for pairs, omega squared, Cramér's V and the odds ratio. When a combination has no rows, half a row is added to each of the four for the odds ratio, and the result says so. The ranges of omega squared and Cohen's dz are too narrow for strongly skewed values.
+- With others held equal there is only the straight line (Pearson). Ranks keep a part of what the others explain and then find links that are not there. If a few very large values trouble you, make columns with the logarithms first.
 - A partial correlation shows no direct cause. Columns that you did not hold equal can still be behind it.
 
 On the command line: `ithax-ml test shares visits pain_free --person patient --moment week`, `ithax-ml test shares visits pain_free --expected 0.4`, `ithax-ml test columns passengers Age Fare --equal Pclass,Sex` and `ithax-ml test columns passengers Sex Survived --exact`.
