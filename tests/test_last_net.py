@@ -404,7 +404,8 @@ async def test_blanks_of_a_few_people_are_not_counted_out(tmp_path):
         ("preview_table_step", {**S, "step": {"op": "drop_missing", "columns": ["hours"]}}),
     ]
     for tool, error, text in await ask(server(tmp_path), calls):
-        assert not error and not re.search(r"(?<![\d.,])(?:37|1,?600|2\.26\d*)(?![\d]|[.,]\d)", text), (
+        numbers = re.sub(r"\d\d:\d\d:\d\d", "", text)  # the time of an answer can hold a 37 by chance
+        assert not error and not re.search(r"(?<![\d.,])(?:37|1,?600|2\.26\d*)(?![\d]|[.,]\d)", numbers), (
             tool,
             text,
         )

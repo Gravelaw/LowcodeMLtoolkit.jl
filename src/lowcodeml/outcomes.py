@@ -38,7 +38,7 @@ def look(store: Store, table: str) -> dict:
     """Every outcome with its rows and its new name, and which ones may be spellings of the same."""
     target, column = _column(store, table)
     names = names_of(store, table)
-    counts = dict(column.cast(pl.String).drop_nulls().value_counts(sort=True).iter_rows())
+    counts = dict(column.cast(pl.String).drop_nulls().value_counts(sort=True, name="__rows").iter_rows())
     after: dict[str, int] = {}
     for name, rows in counts.items():
         if new := names.get(name, name):

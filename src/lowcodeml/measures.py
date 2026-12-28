@@ -195,15 +195,15 @@ def _apart(lf: pl.LazyFrame, value: str, by: str) -> dict | None:
 def _beside_each_other(lf: pl.LazyFrame, value: str, by: str, place: list[str]) -> bool:
     """Whether most rows stand beside another measure of the same person and visit, and most measures stand there once."""
     lf = lf.drop_nulls([value, by, *place])
-    each = lf.group_by([*place, by]).agg(pl.len().alias("rows"))
+    each = lf.group_by([*place, by]).agg(pl.len().alias("__rows"))
     seen = each.group_by(place).agg(
-        pl.col("rows").sum(), pl.len().alias("kinds"), (pl.col("rows") == 1).sum().alias("once")
+        pl.col("__rows").sum(), pl.len().alias("__kinds"), (pl.col("__rows") == 1).sum().alias("__once")
     )
     row = seen.select(
-        pl.col("rows").sum(),
-        pl.col("rows").filter(pl.col("kinds") > 1).sum().alias("beside"),
-        pl.col("kinds").sum(),
-        pl.col("once").sum(),
+        pl.col("__rows").sum(),
+        pl.col("__rows").filter(pl.col("__kinds") > 1).sum().alias("beside"),
+        pl.col("__kinds").sum(),
+        pl.col("__once").sum(),
     )
     rows, beside, kinds, once = row.collect(engine="streaming").row(0)
     return bool(rows) and beside >= SHARED * rows and once >= ONE_EACH * kinds

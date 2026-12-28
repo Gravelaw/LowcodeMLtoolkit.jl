@@ -20,7 +20,7 @@ from .measures import LIMIT
 from .portable import ROW, PipelineError
 from .profile import describe, known_facts
 from .project import Store
-from .related import alike_by_chance
+from .related import equal_rows
 from .words import listed
 
 # Words and numbers that people type when they do not know a value. The import already blanks "NA" and "null".
@@ -125,17 +125,33 @@ def suggest(
     apart = [c for c in tables.beside_rows(store, table) if c in schema]
     compared = [c for c in names if c not in apart]
     repeated = _copies(lf, compared, facts, total) if compared and not about else 0
-    if repeated and not (apart and alike_by_chance(store, table, repeated)):
+    kind = equal_rows(store, table, repeated) if repeated else None
+    if kind == "unsure":  # no `steps`: only somebody who knows the rows can say what they are
         found.append(
             {
                 "kind": "repeated rows",
                 "columns": [],
                 "rows": repeated,
-                "text": f"{repeated:,} rows are exact copies of another row"
+                "text": f"{repeated:,} {'row is' if repeated == 1 else 'rows are'} the same as another row"
+                + (f", apart from {listed(apart)}" if apart else ""),
+                "why": "If they are copies, they count twice in every total, and a model may be tested on rows it has seen: "
+                "remove them. If they are different things with the same values, such as two people with the same answers, "
+                "leave them.",
+                **({"same": compared} if apart else {}),
+            }
+        )
+    elif kind:
+        found.append(
+            {
+                "kind": "repeated rows",
+                "columns": [],
+                "rows": repeated,
+                "text": f"{repeated:,} {'row is an exact copy' if repeated == 1 else 'rows are exact copies'} of another row"
                 + (f", apart from {listed(apart)}" if apart else ""),
                 "why": "Copies count twice in every total, and a model may be tested on rows it has seen. Leave them if they "
                 "are different things with the same values, such as two people or two sales.",
                 "steps": [{"op": "dedupe", **({"columns": compared} if apart else {})}],
+                **({"same": compared} if apart else {}),
             }
         )
     totals = _total_row(file, lf, schema, fixed) if not about or schema[about] == pl.String else []

@@ -194,7 +194,7 @@ def _blank(frame: pl.DataFrame, ranges: dict[str, list], marked: dict[str, Count
         if not tests:
             continue
         hit = pl.any_horizontal(tests).fill_null(False)
-        counts = frame.filter(hit)[column].value_counts()
+        counts = frame.filter(hit)[column].value_counts(name="__rows")
         marked[column] = marked.get(column, Counter()) + Counter({_code(v): n for v, n in counts.iter_rows()})
         frame = frame.with_columns(pl.when(~hit).then(value).alias(column))
     return frame

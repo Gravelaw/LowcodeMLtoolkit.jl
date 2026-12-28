@@ -966,9 +966,9 @@ def _per_label(column: pl.Series, weight: np.ndarray | None) -> pl.DataFrame:
     """Each label and its count, the most frequent first."""
     known = column.drop_nulls().cast(pl.String)
     if weight is None:
-        return known.value_counts(sort=True)
-    counts = known.to_frame().with_columns(count=weight).group_by(column.name).agg(pl.col("count").sum())
-    return counts.sort(["count", column.name], descending=[True, False])
+        return known.value_counts(sort=True, name="__rows")
+    counts = known.to_frame().with_columns(__rows=weight).group_by(column.name).agg(pl.col("__rows").sum())
+    return counts.sort(["__rows", column.name], descending=[True, False])
 
 
 def _shape(column: pl.Series, weight: np.ndarray | None = None) -> dict:
@@ -986,8 +986,8 @@ def _shape(column: pl.Series, weight: np.ndarray | None = None) -> dict:
     if unique > 0.5 * max(column.len(), 1) and unique > 50:
         return {"kind": "identifier", "missing": missing}
     top = counts.head(30)
-    total = max(counts["count"].sum() or 0, 1)
-    share = dict(zip(top[column.name].to_list(), (top["count"] / total).to_list(), strict=True))
+    total = max(counts["__rows"].sum() or 0, 1)
+    share = dict(zip(top[column.name].to_list(), (top["__rows"] / total).to_list(), strict=True))
     return {
         "kind": "category",
         "missing": missing,
