@@ -73,6 +73,7 @@ ELSEWHERE = {
             "versus._labelled",
         ),
         *("fills.filled", "visits._design", "visits._look", "patterns._label_shares"),
+        *("standalone._named", "standalone.without_single_labels"),
     },
     "it is kept for a person, and `weak._of_enough` leaves the small groups out for an assistant": {
         "weak.codes"

@@ -14,7 +14,7 @@ import pytest
 import scipy.stats
 from test_stats import table
 
-from lowcodeml import PipelineError, families, trends
+from lowcodeml import PipelineError, counted, families, trends
 from lowcodeml.project import ACTOR
 
 # Eth, Sex, Age, Lrn, then the days that each child was away
@@ -630,3 +630,18 @@ def test_too_few_rows_for_the_terms_are_called_that(tmp_path):
     p = table(tmp_path, pl.DataFrame({c: rng.normal(size=8) for c in "abcdefgy"}))
     with pytest.raises(PipelineError, match="8 rows are too few"):
         p.regression("t", "y", list("abcdefg"))
+
+
+def test_an_assistant_hears_neither_the_label_nor_the_rows_that_stand_alone(tmp_path):
+    rng = np.random.default_rng(1)
+    site = np.repeat([f"s{i}" for i in range(12)], 10)
+    kind = np.where(site == "s3", "only-there", rng.choice(["k", "l"], 120))
+    p = table(tmp_path, pl.DataFrame({"y": rng.normal(size=120), "site": site, "kind": kind}))
+    assert "only-there (10 rows)" in str(p.regression("t", "y", ["kind"], cluster="site")["checks"])
+    counted.as_it_looks(p.store)
+    who = ACTOR.set("an assistant")
+    try:
+        told = str(p.regression("t", "y", ["kind"], cluster="site")["checks"])
+    finally:
+        ACTOR.reset(who)
+    assert "a label, a combination or a value" in told and "only-there" not in told and "10 rows" not in told
