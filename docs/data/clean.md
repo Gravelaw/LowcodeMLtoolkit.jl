@@ -97,5 +97,5 @@ p.steps(
 | `fill` | Fills blanks with a `value`, or from other rows with `how` |
 | `blank` | Turns `values`, or everything `below` or `above` a limit, into blanks |
 | `drop_missing` | Removes rows with a blank in `columns` |
-| `dedupe` | Removes repeated rows |
+| `dedupe` | Removes repeated rows. Look first: two people can have the same answers |
 | `rename` | `{"op": "rename", "names": {"Income": "income"}}` |

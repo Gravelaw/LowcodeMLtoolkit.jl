@@ -69,7 +69,7 @@ def _about(folder: Path, run_id: str) -> tuple[pl.DataFrame, dict[str, dict]]:
         usual = None
         if there.len() and entry["kind"] in ("label", "yes or no"):
             # The first of equally common ones by name, so that the row is the same every time.
-            counts = there.value_counts(sort=False).sort(["count", name], descending=[True, False])
+            counts = there.value_counts(name="__rows").sort(["__rows", name], descending=[True, False])
             usual = counts[name][0]
             entry["labels"] = counts[name].to_list() if counts.height <= CHOICES else None
         elif there.len():

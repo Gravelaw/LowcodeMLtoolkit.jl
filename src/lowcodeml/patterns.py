@@ -697,7 +697,7 @@ def _label_shares(
     if rows is not None:
         text, weight = text.filter(rows), None if weight is None else weight.filter(rows)
     if weight is None:
-        return dict(text.value_counts(normalize=True).iter_rows())
+        return dict(text.value_counts(normalize=True, name="__rows").iter_rows())
     sums = pl.DataFrame({"v": text, "w": weight}).group_by("v").agg(pl.col("w").sum() / weight.sum())
     return dict(sums.iter_rows())
 

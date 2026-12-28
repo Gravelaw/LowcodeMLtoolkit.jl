@@ -76,7 +76,7 @@ Under **Project settings and log**, look at the ticks, change what is wrong, and
 - **Tables without a column of people**, such as an average for each ward, send no numbers until you allow it.
 - **Closed columns** don't exist for an assistant, not even their names.
 
-Your answer also holds for newer files and for tables made from this one. A column that a newer file adds is told by its place, such as "column 3", until you save this page again, or say yes to an assistant that wants to use the file: its question lists the new names.
+Your answer also holds for newer files and for tables made from this one. If a newer file brings a new column, an assistant hears only its place, until you save this page again or say yes to the question that lists the new names.
 
 ## What stays possible
 
@@ -84,8 +84,7 @@ Your answer also holds for newer files and for tables made from this one. A colu
 
 - two answers together, such as everybody, and everybody without one ward
 - a table with a column for each person, such as a pupil's marks
-- a table that you allowed
-- the name of a new column in a newer file, before you answered for it.
+- a table that you allowed.
 
 For data that must not leave, close the columns or use no assistant.
 

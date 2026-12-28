@@ -242,7 +242,7 @@ class _Rows:
                 return np.full(self.count, -1), []
         else:
             labels = column.cast(pl.String)
-            common = labels.drop_nulls().value_counts(sort=True).head(LABELS)
+            common = labels.drop_nulls().value_counts(sort=True, name="__rows").head(LABELS)
             names = common.to_series(0).to_list()
             order = pl.DataFrame(
                 {"label": names, "code": np.arange(len(names))}, schema_overrides={"label": pl.String}
