@@ -312,11 +312,7 @@ def make_split(
         if rows_apart["copies"] and test.any():
             copied = related.copied_tests(store, table, used, test)
             if copied >= related.COPIED * test.sum():
-                unsure = rows_apart.get("unsure") or (
-                    "beside" not in rows_apart
-                    and related.equal_rows(store, table, rows_apart["copies"]) == "unsure"
-                )
-                warnings.append(related.copied_words(copied, int(test.sum()), unsure))
+                warnings.append(related.copied_words(copied, int(test.sum()), "unsure" in rows_apart))
     outcome_rows = per_class = None
     if classes:
         warnings += _missing_classes(df[target], classes, folds_of_rows, settings, labels)

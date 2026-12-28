@@ -63,7 +63,7 @@ def related_rows(store: Store, table: str, progress=lambda stage, share=None: No
     sums = _checksums(store, table)
     out = {"table": table, "questions": questions, "independent": said}
     out["copies"] = 0 if sums is None else len(sums) - sums.n_unique()
-    if out["copies"] and tables.beside_rows(store, table):
+    if out["copies"]:
         kind = equal_rows(store, table, out["copies"])
         out |= {"copies": 0} if kind is None else {"unsure": True} if kind == "unsure" else {}
     there = lf.collect_schema()

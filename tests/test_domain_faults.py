@@ -592,6 +592,35 @@ def test_beside_a_row_number_what_may_be_chance_is_told_and_not_claimed(tmp_path
     )
 
 
+@pytest.mark.parametrize("apart", [True, False])
+@pytest.mark.parametrize("kind", ["copies", "between", "marks", "chance", "few kinds"])
+def test_cleaning_count_split_and_result_agree(tmp_path, kind, apart):
+    rng = np.random.default_rng(5)
+    x = pl.DataFrame({c: rng.integers(0, high, 1000) for c, high in (("a", 40), ("b", 40), ("c", 9))})
+    x = {
+        "copies": lambda: pl.concat([_rows(1000).drop("y"), _rows(1000).drop("y").head(200)]),
+        "between": lambda: pl.concat([x, x.sample(200, seed=2)]),
+        "marks": lambda: _marks().drop("bad"),
+        "chance": lambda: x,
+        "few kinds": lambda: x.with_columns(a=pl.col("a") % 5, b=pl.col("b") % 4),
+    }[kind]()
+    df = x.with_columns(y=pl.concat_str(pl.all()).hash(1) % 2).sample(fraction=1, shuffle=True, seed=1)
+    df = df.with_columns(pl.col("y").replace_strict({0: "no", 1: "yes"}))
+    p = _project(tmp_path, df.with_row_index("nr", offset=1) if apart else df, y="target")
+    found = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    seen, split = p.related_rows("t"), p.split("t")
+    said = [w for w in split["warnings"] if "are the same as" in w]
+    cautions = [c["text"] for c in summary.cautions(p.store, p.train("logistic"))]
+    assert [c for c in cautions if "are the same as" in c] == said
+    assert split["related"]["copies"] == seen["copies"] == (found[0]["rows"] if found else 0)
+    assert bool(found) == bool(said) == (not apart or kind in ("copies", "between"))
+    if found:
+        unsure = kind != "copies"
+        assert ("steps" not in found[0]) == ("exact copies" not in found[0]["text"]) == unsure
+        assert seen.get("unsure", False) == ("If they are copies" in said[0]) == unsure
+        assert ("same" in found[0]) == apart
+
+
 def test_how_often_chance_makes_equal_rows(tmp_path):
     rng = np.random.default_rng(5)
     x = pl.DataFrame(
