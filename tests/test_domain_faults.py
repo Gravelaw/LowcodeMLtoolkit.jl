@@ -58,6 +58,58 @@ def test_a_column_that_counts_rows_hides_no_copies(tmp_path, name):
     assert p.related_rows("t")["copies"] == 0 and p.frame("t", scope="all").height == 300
 
 
+OWN_NAMES = [
+    "count",
+    "counts",
+    "len",
+    "n",
+    "told",
+    "rows",
+    "index",
+    "value",
+    "v",
+    "h",
+    "d",
+    "s",
+    "0",
+    "1",
+    "literal",
+]
+
+
+@pytest.mark.parametrize("apart", [True, False])
+def test_columns_may_have_the_names_that_the_app_counts_with(tmp_path, apart):
+    """Such as "count" and "n", which many tables have. Copies are found all the same."""
+    rng = np.random.default_rng(1)
+    df = _rows().with_columns(pl.Series(c, rng.integers(0, 9, 300)) for c in OWN_NAMES)
+    df = pl.concat([df, df.head(60), df.head(60)]).sample(fraction=1, shuffle=True, seed=1)
+    p = _project(tmp_path, df.with_row_index("nr", offset=1) if apart else df, y="target")
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    assert found["rows"] == p.related_rows("t")["copies"] == 120
+    assert any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+@pytest.mark.parametrize("name", OWN_NAMES)
+def test_what_holds_still_may_have_such_a_name(tmp_path, name):
+    rng = np.random.default_rng(1)
+    school = np.repeat(np.arange(1, 61), 10)
+    town = [f"town {v}" for v in rng.integers(0, 30, 61)[school]]
+    df = pl.DataFrame({"schoolNR": school * 7, name: town, "ses": rng.normal(size=61).round(3)[school]})
+    df = df.with_columns(
+        iq=pl.Series(rng.normal(size=600).round(2)), y=pl.Series(rng.choice(["a", "b"], 600))
+    )
+    [asked] = _project(tmp_path, df, y="target").related_rows("t")["questions"]
+    assert asked["column"] == "schoolNR" and name in asked["steady"]
+
+
+@pytest.mark.parametrize("name", ["count", "rows", "sign"])
+def test_amounts_in_two_currencies_may_have_such_a_name(tmp_path, name):
+    amounts = [f"{'$' if i % 3 else '€'}{i + 1}.50" for i in range(90)]
+    p = _project(tmp_path, pl.DataFrame({name: amounts, "x": range(90)}), task="analysis")
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if name in f["columns"] and "$" in f["text"]]
+    assert "60 $" in found["text"] and "30 €" in found["text"]
+
+
 def test_names_that_r_gives_to_rows_are_no_input(tmp_path):
     """Also when some rows are gone, so that they no longer count from 1."""
     df = _rows().with_row_index("rownames", offset=1).filter(pl.col("a") > -1)

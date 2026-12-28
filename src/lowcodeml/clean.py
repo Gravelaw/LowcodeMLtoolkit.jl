@@ -965,10 +965,8 @@ def _in_units(name: str, values: pl.Series, schema: pl.Schema) -> list[dict]:
 def _in_currencies(name: str, values: pl.Series, schema: pl.Schema) -> list[dict]:
     """Amounts in several currencies. They are never converted, because the rate depends on the day."""
     money = [m for m in core.SIGNS if m != "%"]
-    signed = values.str.extract(f"([{''.join(money)}])")
-    counts = (
-        signed.drop_nulls().value_counts(sort=True).sort(["count", signed.name], descending=[True, False])
-    )
+    signed = values.str.extract(f"([{''.join(money)}])").drop_nulls().alias("sign")  # it may be named "count"
+    counts = signed.value_counts(name="rows").sort(["rows", "sign"], descending=[True, False])
     if counts.height < 2 or f"{name}_currency" in schema or f"{name}_amount" in schema:
         return []
     if pl.select(core._amount(pl.lit(values))).to_series().null_count() > 0.1 * values.len():
@@ -983,7 +981,7 @@ def _in_currencies(name: str, values: pl.Series, schema: pl.Schema) -> list[dict
         {
             "kind": "currencies",
             "columns": [name],
-            "rows": int(counts["count"].sum()),
+            "rows": int(counts["rows"].sum()),
             "text": f"{name} holds amounts in several currencies: {shown}",
             "why": "The fix makes one column with the sign and one with the amount. Nothing is converted, so do not add "
             "up amounts with different signs.",
