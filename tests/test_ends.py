@@ -669,6 +669,14 @@ async def test_a_yes_to_a_newer_file_confirms_the_names_that_it_shows(tmp_path):
     assert "discount" in said.content[0].text
 
 
+def test_a_message_about_the_progress_has_no_unseen_name(tmp_path):
+    pl.DataFrame({"item": ["a", "b"] * 30, "Zabrinski": range(60)}).write_csv(tmp_path / "mine.csv")
+    p = lc.create(tmp_path / "demo", task="classification")
+    p.add(tmp_path / "mine.csv", "mine")
+    said = gate.Gate(p.store, set()).told_of_progress("Result 1 of 2: 'Zabrinski' by 'item'")
+    assert "Zabrinski" not in said and "column 2" in said, said
+
+
 def test_a_type_is_no_name_of_a_column():
     at = {"date": "column 2", "who": "column 1"}
     said = by_place.told({"types": {"who": "text", "date": "date"}}, at, {}, lambda name: name == "date")

@@ -1111,7 +1111,7 @@ class Server:
                 told = passed
                 stage = now_.get("stage")
                 if stage and call and call.gate:
-                    stage = await anyio.to_thread.run_sync(call.gate.words, stage)
+                    stage = await anyio.to_thread.run_sync(call.gate.told_of_progress, stage)
                 await ctx.report_progress(round(passed, 1), message=stage)
             await anyio.sleep(0.1 if passed < 3 else 0.5)
 

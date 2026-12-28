@@ -1160,6 +1160,10 @@ class Gate:
                 out.append(kept)
         return out
 
+    def told_of_progress(self, text: str) -> str:
+        """What a job says while it runs. It can name a result, and so a column that no person has confirmed."""
+        return self.words(self.by_place(text))
+
     def words(self, text: str) -> str:
         """A message, such as an error, without the sentences that name a value."""
         for column in self.judge.closed:
