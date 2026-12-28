@@ -5,8 +5,8 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import data, related, summary
 from lowcodeml import portable as core
-from lowcodeml import related, summary
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import ACTOR
 
@@ -629,7 +629,7 @@ def test_how_often_chance_makes_equal_rows(tmp_path):
     more = pl.concat([x, x.sample(200, seed=2)])
     for df, low, high in ((x, 0.1, 2), (more, 2, 10)):
         p = _project(tmp_path / str(df.height), df.with_row_index("nr"), task="analysis")
-        times = related._times_chance(p.store, "t", df.height - df.unique().height)
+        times = related._times_chance(df.lazy(), df.columns, df.height - df.unique().height)
         assert low < times < high
     assert p.related_rows("t")["unsure"]
 
@@ -676,3 +676,66 @@ def test_a_result_with_two_columns_of_one_name_says_what_to_do(tmp_path):
     with pytest.raises(PipelineError, match="called 'missing'"):
         p.summarize("t", "missing", how="mean", value="x")
     assert p.summarize("t", "missing")["groups"] == 2
+
+
+def test_an_answer_that_was_cut_is_asked_about_too(tmp_path):
+    rng = np.random.default_rng(0)
+    last = rng.integers(130, 300, 40)
+    engine = np.repeat(np.arange(40), last)
+    cycle = np.concatenate([np.arange(1, n + 1) for n in last])
+    df = pl.DataFrame({"engine": engine, "cycle": cycle, "highest": last[engine], "heat": cycle % 7})
+    df = df.with_columns(left=pl.min_horizontal(pl.col("highest") - pl.col("cycle"), pl.lit(100)))
+    p = _project(tmp_path, df, task="regression", left="target", engine="group")
+    [asked] = [w for w in p.profile("t")["warnings"] if w["kind"] == "answer"]
+    assert asked["column"] == "highest" and "cut at its highest value" in asked["evidence"]
+    p.split("t")
+    assert [s["column"] for s in p.train("linear")["suspects"]] == ["highest"]
+
+    # Rows at the end that the sum does not explain: then it is no cut, and the columns do not give the answer.
+    odd = df.with_columns(left=pl.when(pl.col("cycle") % 5 == 0).then(100).otherwise("left"))
+    other = _project(tmp_path / "odd", odd, task="regression", left="target", engine="group")
+    assert not [w for w in other.profile("t")["warnings"] if w["kind"] == "answer"]
+
+
+@pytest.mark.parametrize("names", [("a", "b", "c"), ("count", "len", "rows")])
+def test_rows_added_again_under_new_numbers_are_told(tmp_path, names):
+    rng = np.random.default_rng(1)
+    df = _rows(600).rename(dict(zip("abc", names, strict=True)))
+    df = df.with_columns(patient=pl.Series(rng.integers(0, 200, 600)), visit_id=pl.Series(range(600)))
+    again = df.head(200).with_columns(pl.col("patient") + 1000, pl.col("visit_id") + 5000)
+    p = _project(tmp_path, pl.concat([df, again]), y="target", patient="group")
+    [said] = [w for w in p.split("t")["warnings"] if "test rows are the same" in w]
+    assert "apart from patient and visit_id" in said and "under new numbers" in said
+
+    alone = _project(tmp_path / "alone", df, y="target", patient="group")
+    assert not [w for w in alone.split("t")["warnings"] if "test rows are the same" in w]
+
+
+@pytest.mark.parametrize("text", [False, True])
+def test_rows_added_again_under_a_new_id_are_told_in_a_random_split(tmp_path, text):
+    df = _rows(400).with_row_index("number").with_columns(number=pl.col("number").cast(pl.Int64) * 7 + 90)
+    df = pl.concat([df, df.head(80).with_columns(pl.col("number") + 9000)])
+    if text:
+        df = df.with_columns(number="P-" + pl.col("number").cast(pl.String))
+    p = _project(tmp_path, df, y="target", number="id")
+    [said] = [w for w in p.split("t")["warnings"] if "test rows are the same" in w]
+    assert "apart from number" in said and "If they are the same things" in said
+    alone = _project(tmp_path / "alone", df.head(400), y="target", number="id")
+    assert not [w for w in alone.split("t")["warnings"] if "test rows are the same" in w]
+
+
+def test_different_people_with_the_same_answers_are_no_copies_under_new_numbers(tmp_path):
+    rng = np.random.default_rng(2)
+    df = pl.DataFrame({f"q{i}": rng.integers(0, 3, 900) for i in range(3)})
+    df = df.with_columns(
+        patient=pl.Series(np.repeat(range(300), 3)), y=pl.Series(rng.choice(["no", "yes"], 900))
+    )
+    p = _project(tmp_path, df, y="target", patient="group")
+    assert not [w for w in p.split("t")["warnings"] if "under new numbers" in w]
+
+
+def test_other_blanks_are_told_beside_the_word_none(tmp_path):
+    df = pl.DataFrame({"injury": ["none", "knee", "", "hip", "knee"] * 10, "x": range(50)})
+    p = _project(tmp_path, df)
+    [note] = [n for n in data.table_meta(p.store, "t")["notes"] if "'none'" in n]
+    assert note.startswith("injury: 'none' in 10 rows") and "the real blanks there, in 10 rows" in note

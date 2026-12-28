@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import shutil
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,19 +27,21 @@ from . import (
     originals,
     own_code,
     patterns,
+    portable_chronos,
     pretrained,
     rare,
     related,
     renames,
     scores,
     store_files,
+    versions,
 )
 from . import data as tables
 from . import portable as core
 from .described import shared_labels
 from .notes import in_words
 from .portable import ROW, PipelineError
-from .project import Store, check_name, file_lock, now, read_json, write_json
+from .project import Store, check_name, file_lock, now, read_json, replace, write_json
 from .scoring import Scorer, open_source
 from .summary import LEVELS, cautions, relies, verdict
 from .target import words as target_words
@@ -59,6 +63,8 @@ GOLDEN_ROWS = 20
 MIN_DRIFT_ROWS = 1000
 BASELINE_ROWS = 100_000  # rows behind the usual predictions of the final model
 ROLLED_BACK = "model rolled back"
+WITHDRAWN, PUT_BACK = "model taken out of use", "model put back into use"
+ELSEWHERE = "Not known: this model was trained in another project."
 
 
 # ---- making a bundle
@@ -79,15 +85,16 @@ def register(
     source = store.path / "runs" / run["id"]
     pattern = run["task"] in core.PATTERN_TASKS
     split = None if pattern else get_split(store, run["split"])
-    _same_kind(store, name, run)
+    spec = run["spec"]
+    about = {"task": run["task"], "target": spec["target"], "event": _event(spec)}
+    _same_kind(store.path / "models" / name, {**about, "classes": spec.get("labels") or spec["classes"]})
     given = {"meant_for": meant_for, "not_meant_for": not_meant_for, "contact": contact}
     uses = card.asked(given, card.newest(store.path / "models" / name))
     if (source / "steps.py").is_file() and any(s["op"] == "python" for s in run["spec"].get("steps", [])):
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        engines = ("portable.py", "portable_forecast.py", "portable_network.py", "portable_chronos.py")
-        for file in ("model.json", *engines, "steps.py", GROUP_NAMES, originals.FILE):
+        for file in ("model.json", *ENGINES, "steps.py", GROUP_NAMES, originals.FILE):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         pretrained.pack(read_json(work / "model.json")["model"], work)  # so that a version works anywhere
@@ -207,25 +214,25 @@ def _event(spec: dict) -> dict | None:
     return kept if core.no_chances(spec) else {**kept, "at": spec["times"][0]}
 
 
-def _same_kind(store: Store, name: str, run: dict) -> None:
-    """A name stands for one question. Its users would not notice when it starts to answer another."""
-    home = store.path / "models" / name
+def _same_kind(home: Path, new: dict) -> None:
+    """A name stands for one question. Its users would not notice when it starts to answer another. `new` has the
+    facts about the answer as a manifest does."""
     earlier = sorted(p for p in home.glob("*/manifest.json")) if home.is_dir() else []
     if not earlier:
         return
-    last, spec = read_json(earlier[-1]), run["spec"]
-    before = (last["task"], last["target"], sorted(last["classes"] or []))
-    if before != (run["task"], spec["target"], sorted(spec.get("labels") or spec["classes"] or [])):
+    last, name = read_json(earlier[-1]), home.name
+    before, after = ((m["task"], m["target"], sorted(m["classes"] or [])) for m in (last, new))
+    if before != after:
         raise PipelineError(
-            f"'{name}' answers another question: {last['task']} of '{last['target']}'. This run is {run['task']} "
-            f"of '{spec['target']}'. Register it under a new name.",
+            f"'{name}' answers another question: {last['task']} of '{last['target']}'. This one is {new['task']} "
+            f"of '{new['target']}'. Give it a new name.",
             "usage",
         )
-    old, new = last.get("event"), _event(spec)
-    if old != new:
-        said = [f"{e['column']} = {e['value']} by {e['at']:g}" for e in (old, new)]
+    old, event = last.get("event"), new.get("event")
+    if old != event:
+        said = [f"{e['column']} = {e['value']} by {e['at']:g}" for e in (old, event)]
         raise PipelineError(
-            f"'{name}' gives the chance of {said[0]}, and this run that of {said[1]}. Register it under a new name.",
+            f"'{name}' gives the chance of {said[0]}, and this one that of {said[1]}. Give it a new name.",
             "usage",
         )
 
@@ -442,7 +449,7 @@ def verify(folder: str | Path, *, allow_code: bool = False) -> dict:
             raise PipelineError(
                 f"{name} is missing or was changed after the model was registered.", "integrity"
             )
-    scorer = Scorer(folder, manifest["name"], allow_code=allow_code)
+    scorer = Scorer(folder, versions.name_of(folder, manifest), allow_code=allow_code)
     golden = read_json(folder / "golden.json")
     frame, _ = _records(scorer, golden["rows"])
     predicted = scorer.values(frame)
@@ -455,7 +462,7 @@ def verify(folder: str | Path, *, allow_code: bool = False) -> dict:
             f"The known rows get different predictions here (largest gap {gap:.2g}).", "integrity"
         )
     return {
-        "model": manifest["name"],
+        "model": scorer.name,
         "files": len(manifest["files"]),
         "golden_rows": len(golden["rows"]),
         "gap": gap,
@@ -466,16 +473,28 @@ def _read_manifest(folder: Path) -> dict:
     if not (folder / "manifest.json").is_file():
         raise PipelineError(f"No model bundle found in {folder}.", "not_found")
     manifest = read_json(folder / "manifest.json")
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
+        raise PipelineError("This is not a complete model bundle.", "integrity")
     if manifest.get("bundle_format") != BUNDLE_FORMAT:
         raise PipelineError("This bundle was made by an incompatible version of Ithax-ML.", "integrity")
+    for name in manifest["files"]:  # a file elsewhere on the computer is no part of a model
+        if not _plain_name(name) or (folder / name).is_symlink():
+            raise PipelineError(f"The bundle names a file outside its folder: {name}.", "integrity")
     return manifest
 
 
-def package(folder: Path, out: str | Path, store: Store | None = None) -> Path:
-    """Write a bundle as one .lcml file (a zip) that can be moved to another machine. Its card has the answers and the
-    test of today; the version in the project stays as it was registered."""
+def _plain_name(name: str) -> bool:
+    return bool(re.fullmatch(r"\w[\w.-]*", name, re.ASCII))
+
+
+def package(store: Store, reference: str, out: str | Path) -> Path:
+    """Write a version as one .lcml file (a zip) that can be moved to another machine. Its card has the answers and the
+    test of today; the version in the project stays as it was registered. As long as these stay the same, a version
+    always gives the same file, so its checksum tells whether two packages hold the same model."""
+    folder, out = resolve(store, reference), Path(out)
+    versions.refuse_withdrawn(folder)
     verify(folder)
-    out, manifest = Path(out), _read_manifest(folder)
+    manifest = _read_manifest(folder)
     text = _card_now(store, folder, manifest).encode()
     changed: dict[str, bytes] = {}
     if text != (folder / "CARD.md").read_bytes():
@@ -485,21 +504,144 @@ def package(folder: Path, out: str | Path, store: Store | None = None) -> Path:
             new["uses"] = uses
         changed = {"CARD.md": text, "manifest.json": json.dumps(new, ensure_ascii=False, indent=1).encode()}
     out.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in sorted([*manifest["files"], "manifest.json"]):
-            if name in changed:
-                archive.writestr(name, changed[name])
-            else:
-                archive.write(folder / name, name)
+    part = out.with_name(f".{out.name}.part")
+    try:
+        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name in sorted([*manifest["files"], "manifest.json"]):
+                about = zipfile.ZipInfo(
+                    name
+                )  # with a fixed date, and rights that do not depend on the computer
+                about.compress_type, about.create_system = zipfile.ZIP_DEFLATED, 3
+                about.external_attr = 0o644 << 16
+                if name in changed:
+                    archive.writestr(about, changed[name])
+                    continue
+                about.file_size = (folder / name).stat().st_size
+                with open(folder / name, "rb") as source, archive.open(about, "w") as target:
+                    shutil.copyfileobj(source, target, 1 << 20)
+        replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
+    detail = {"version": int(folder.name), "file": out.name, "sha256": core.sha256_file(out)}
+    store.audit("model packaged", model=folder.parent.name, **detail)
     return out
 
 
-def _card_now(store: Store | None, folder: Path, manifest: dict) -> str:
+def _card_now(store: Store, folder: Path, manifest: dict) -> str:
     """The card of a version with what was answered and tested since."""
     text = (folder / "CARD.md").read_bytes().decode("utf-8")
-    if store and manifest["test"] is None and manifest["lineage"]["split"]:
+    if manifest["test"] is None and manifest["lineage"]["split"] and trained_here(store, folder, manifest):
         text = card.with_test(text, _later_look(store, manifest))
     return card.with_uses(text, card.uses_of(folder, manifest))
+
+
+ENGINES = ("portable.py", "portable_forecast.py", "portable_network.py", "portable_chronos.py")
+# Every file that a version can hold, beside its manifest.
+FILES = {
+    "model.json",
+    *ENGINES,
+    portable_chronos.WEIGHTS,
+    portable_chronos.LICENCE,
+    "steps.py",
+    GROUP_NAMES,
+    insight.CENTER,
+    "golden.json",
+    "baseline.json",
+    "CARD.md",
+    originals.FILE,
+}
+NEEDED = {  # what the app reads from the description of a version, wherever it was made
+    **dict.fromkeys(("name", "created", "run", "label", "task", "metric"), str),
+    **dict.fromkeys(("inputs", "validation", "lineage", "files"), dict),
+}
+
+
+def add_model(store: Store, file: str | Path, name: str | None = None, *, allow_code: bool = False) -> dict:
+    """Take in a model that was packaged elsewhere, as the next version of its name or of `name`. Nothing goes live.
+
+    A model with Python code of its author only comes in with `allow_code`, because opening it runs that code. The code
+    then counts as allowed on this computer."""
+    file = Path(file)
+    if not file.exists():
+        raise PipelineError(f"File not found: {file}", "not_found")
+    try:
+        bundle = OpenBundle(file, allow_code=allow_code)
+    except PipelineError as error:
+        if error.code != "code":
+            raise
+        raise PipelineError(
+            f"{file.name} comes with Python code of its author (steps.py), which runs when the model is opened. Read "
+            f'that file first. Then add the model on the command line: ithax-ml model add "{file.name}" --allow-code '
+            f'-p "{store.path}"',
+            "code",
+        ) from error
+    try:
+        return _add(store, file, name, bundle)
+    finally:
+        bundle.close()
+
+
+def _add(store: Store, file: Path, name: str | None, bundle: OpenBundle) -> dict:
+    manifest = bundle.manifest
+    if unknown := sorted(set(manifest["files"]) - FILES):
+        raise PipelineError(f"The bundle contains an unexpected file: {', '.join(unknown)}.", "integrity")
+    wrong = [k for k, kind in NEEDED.items() if not isinstance(manifest.get(k), kind)]
+    if (
+        wrong
+        or not card.readable(manifest.get("uses"))
+        or not {"test", "target", "classes"} <= set(manifest)
+        or manifest["task"] != bundle.scorer.spec["task"]
+    ):
+        raise PipelineError(f"{file.name} is not a complete model bundle.", "integrity")
+    name = check_name(name or manifest["name"], "model name")
+    home, same = store.path / "models" / name, core.sha256_file(bundle.folder / "manifest.json")
+    for folder in sorted(p for p in home.glob("[0-9]*") if not versions.deleted(p)):
+        if core.sha256_file(folder / "manifest.json") == same:
+            return {"model": name, "version": int(folder.name), "already_here": True, "note": _here(folder)}
+    _same_kind(home, manifest)
+    home.mkdir(parents=True, exist_ok=True)
+    with store.new_folder(f"models/{name}") as work:
+        for part in [*manifest["files"], "manifest.json"]:
+            shutil.copyfile(bundle.folder / part, work / part)
+    folder = home / store.last_folder
+    if (folder / "steps.py").is_file():
+        own_code.allow(store, folder / "steps.py", manifest["files"]["steps.py"])
+    detail = {"file": file.name, "sha256": bundle.scorer.sha256}
+    with file_lock(home / ".lock"):
+        versions.keep(folder, added={"time": now(), **detail})
+    store.audit("model added", model=name, version=int(folder.name), **detail)
+    return {"model": name, "version": int(folder.name), "already_here": False, "note": NOT_LIVE}
+
+
+NOT_LIVE = "It is not in production yet. Checks that need the project it was trained in are not known here."
+
+
+def _here(folder: Path) -> str:
+    said = versions.withdrawn(folder)
+    return f"This model is already here as version {int(folder.name)}." + (f" {said}" if said else "")
+
+
+def trained_here(store: Store, folder: Path, manifest: dict) -> bool:
+    """Whether the run behind a version is in this project. For one that was added from a file, the number of the run
+    alone says nothing: every project counts from 1."""
+    if "added" not in versions.state(folder):
+        return True
+    model = store.path / "runs" / str(manifest["run"]) / "model.json"
+    return model.is_file() and core.sha256_file(model) == manifest["files"].get("model.json")
+
+
+# What a damaged file can end in, wherever it is noticed.
+BROKEN = (
+    LookupError,
+    TypeError,
+    ValueError,
+    AttributeError,
+    RuntimeError,  # an archive with a password
+    EOFError,
+    FileNotFoundError,
+    zlib.error,
+    pl.exceptions.PolarsError,
+)
 
 
 class OpenBundle:
@@ -509,7 +651,24 @@ class OpenBundle:
         path = Path(path)
         self._temporary = None
         if path.is_file():
-            self._temporary = tempfile.TemporaryDirectory(prefix="lowcodeml-")
+            self._temporary = tempfile.TemporaryDirectory(prefix="lowcodeml-", ignore_cleanup_errors=True)
+        try:
+            self._open(path, allow_code)
+        except PipelineError:
+            raise
+        except BROKEN as error:
+            raise PipelineError(f"{path.name} is not a complete model bundle.", "integrity") from error
+        finally:
+            if not hasattr(self, "baseline"):
+                self.close()
+
+    def close(self) -> None:
+        """Delete the unpacked copy."""
+        if self._temporary:
+            self._temporary.cleanup()
+
+    def _open(self, path: Path, allow_code: bool) -> None:
+        if self._temporary:
             folder = Path(self._temporary.name)
             try:
                 with zipfile.ZipFile(path) as archive:
@@ -521,7 +680,7 @@ class OpenBundle:
                     if len(members) > 50 or size > 4 << 30 or (size > 50 << 20 and size > 100 * packed):
                         raise PipelineError("The bundle is far larger than a model can be.", "integrity")
                     for member in members:
-                        if "/" in member.filename or "\\" in member.filename or member.file_size > 2 << 30:
+                        if not _plain_name(member.filename) or member.file_size > 2 << 30:
                             raise PipelineError("The bundle contains an unexpected file.", "integrity")
                         archive.extract(member, folder)
             except zipfile.BadZipFile as error:
@@ -529,7 +688,7 @@ class OpenBundle:
             path = folder
         self.folder = path
         self.manifest = _read_manifest(path)
-        scorer = Scorer(path, self.manifest["name"], allow_code=allow_code)
+        scorer = Scorer(path, versions.name_of(path, self.manifest), allow_code=allow_code)
         # Judged by the files themselves: the manifest is written by the same author as the code.
         if (scorer.needs_code or (path / "steps.py").exists()) and not allow_code:
             raise PipelineError(
@@ -572,11 +731,15 @@ def version_folder(store: Store, name: str, version: int | str = "production") -
     if version == "production":
         version = _pointer(home)["production"]
         if version is None:
-            raise PipelineError(f"No version of '{name}' is in production.", "not_found")
+            gone = _last_withdrawn(home)
+            said = f" {versions.withdrawn(gone)}" if gone else ""
+            raise PipelineError(f"No version of '{name}' is in production.{said}", "not_found")
     folder = home / f"{int(version):04d}"
     if not folder.is_dir():
         there = ", ".join(str(int(f.name)) for f in sorted(home.iterdir()) if f.name.isdigit()) or "none"
         raise PipelineError(f"'{name}' has no version {version}. Versions: {there}.", "not_found")
+    if versions.deleted(folder):
+        raise PipelineError(f"The files of version {version} of '{name}' were deleted.", "not_found")
     return folder
 
 
@@ -588,6 +751,24 @@ def resolve(store: Store, reference: str) -> Path:
     return version_folder(store, name, version or "production")
 
 
+def to_serve(store: Store, reference: str) -> Path:
+    """The version that a service or stream starts with. When the one in production was taken out of use, that one: it
+    says so to whoever asks, and goes along as soon as another version is in production."""
+    name, _, version = reference.partition("@")
+    home = store.path / "models" / check_name(name, "model name")
+    free = version in ("", "production") and home.is_dir() and _pointer(home)["production"] is None
+    return (_last_withdrawn(home) if free else None) or resolve(store, reference)
+
+
+def _last_withdrawn(home: Path) -> Path | None:
+    """The version that was in production until it was taken out of use, when nothing took its place."""
+    history = _pointer(home)["history"]
+    if not history or history[-1]["event"] != WITHDRAWN:
+        return None
+    folder = home / f"{history[-1]['version']:04d}"
+    return None if versions.deleted(folder) or not versions.withdrawn(folder) else folder
+
+
 def _pointer(home: Path) -> dict:
     path = home / "production.json"
     return read_json(path) if path.is_file() else {"production": None, "previous": [], "history": []}
@@ -596,38 +777,56 @@ def _pointer(home: Path) -> dict:
 def list_models(store: Store) -> list[dict]:
     out = []
     for home in sorted(p for p in (store.path / "models").iterdir() if p.is_dir()):
-        pointer = _pointer(home)
-        versions = []
+        pointer, known = _pointer(home), versions.states(home)
+        found = []
         for folder in sorted(p for p in home.iterdir() if (p / "manifest.json").is_file()):
+            if versions.deleted(folder):
+                continue
             manifest = read_json(folder / "manifest.json")
-            if manifest["test"] is None and manifest["lineage"]["split"]:
+            here, about = trained_here(store, folder, manifest), known.get(str(int(folder.name)), {})
+            if here and manifest["test"] is None and manifest["lineage"]["split"]:
                 manifest["test"] = _later_test(store, manifest)
             live = pointer["production"]
             beside = against.latest(store, home.name, int(folder.name), live) if live else None
-            versions.append(
+            found.append(
                 {
                     "version": int(folder.name),
                     "production": int(folder.name) == pointer["production"],
                     **{
                         k: manifest[k]
-                        for k in ("run", "label", "task", "created", "metric", "validation", "test", "inputs")
+                        for k in ("label", "task", "created", "metric", "validation", "test", "inputs")
                     },
+                    "run": manifest["run"] if here else None,
+                    "added": about.get("added"),
+                    "withdrawn": about.get("withdrawn"),
                     "beside_live": beside,
                     "forecast": manifest.get("forecast"),
                     "runs_project_code": manifest.get("runs_project_code", False),
                 }
             )
-        if versions:
+        if found:
             out.append(
                 {
                     "name": home.name,
                     "production": pointer["production"],
-                    "back_to": next(reversed(pointer["previous"]), None),
+                    "back_to": _back_to(home, pointer),
                     "live_since": _live_since(pointer["history"]),
-                    "versions": versions,
+                    "versions": found,
                 }
             )
     return out
+
+
+def _back_to(home: Path, pointer: dict) -> int | None:
+    """The version that a roll back returns to: the last one before that can still be used."""
+    usable = (v for v in reversed(pointer["previous"]) if not _unusable(home / f"{v:04d}"))
+    return next(usable, None)
+
+
+def _unusable(folder: Path) -> str | None:
+    if versions.deleted(folder):
+        return f"The files of version {int(folder.name)} were deleted."
+    return versions.withdrawn(folder)
 
 
 def _live_since(history: list[dict]) -> dict | None:
@@ -635,9 +834,9 @@ def _live_since(history: list[dict]) -> dict | None:
     if not history:
         return None
     last = history[-1]
-    if last["event"] != ROLLED_BACK:
+    if last["event"] not in (ROLLED_BACK, PUT_BACK):
         return last
-    chosen = [h for h in history if h["version"] == last["version"] and h["event"] != ROLLED_BACK]
+    chosen = [h for h in history if h["version"] == last["version"] and h["event"] == "model promoted"]
     return {**last, "waived": chosen[-1]["waived"] if chosen else []}
 
 
@@ -670,8 +869,15 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         if error.code == "code":  # nothing is wrong with the model: its own Python has to be allowed first
             raise
         check("intact", False, str(error), False)
+    if said := versions.withdrawn(folder):
+        check("in use", False, f"{said} Put it back into use first.", False)
     if (uses := card.uses_of(folder, manifest)) is not None:  # versions from before this was asked have none
         check(card.GATE, *card.gate(uses))
+    if not trained_here(store, folder, manifest):
+        _same_rows(store, folder, version, manifest, check)
+        for gate, told in _not_known(store, name, version, manifest):
+            checks.append({"gate": gate, "passed": False, "detail": told, "waivable": True, "known": False})
+        return checks
     if manifest["task"] in core.PATTERN_TASKS:
         _same_rows(store, folder, version, manifest, check)
         _pattern_gates(store, name, version, manifest, check)
@@ -719,11 +925,40 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     return checks
 
 
+def _not_known(store: Store, name: str, version: int, manifest: dict) -> list[tuple[str, str]]:
+    """The checks that only the project can do in which the model was trained, with what its file says about them."""
+
+    def said(what: str, found: dict | None) -> str:
+        metric = manifest["metric"]
+        told = f"{score_words(metric, {})} {found[metric]:.4g} {what}" if found and metric in found else None
+        return f"{ELSEWHERE} Its file says: {told or 'never scored ' + what}."
+
+    current = _pointer(version_folder(store, name, version).parent)["production"]
+    beside = [("not worse than production", ELSEWHERE)] if current and current != version else []
+    if manifest["task"] in core.PATTERN_TASKS:
+        return [("stable", said("when learned again from half of the rows", manifest["validation"])), *beside]
+    # A forecast is compared with one of several simple guesses, and the file does not say which.
+    guess = "the simple guess" if manifest["task"] == "forecasting" else simplest(manifest)
+    return [
+        ("final evaluation", said("on the test rows", manifest["test"])),
+        ("does not know the answer beforehand", ELSEWHERE),
+        ("rows that belong together", ELSEWHERE),
+        (f"better than {guess}", said("in validation", manifest["validation"])),
+        *beside,
+    ]
+
+
 def _beside_live(store: Store, name: str, version: int, current: int, manifest: dict) -> tuple[bool, str]:
     """Only a clear difference on the same rows says that a version is worse than the one in production."""
     found = against.latest(store, name, version, current)
     live = version_folder(store, name, current)
-    if found is None and _read_manifest(live)["lineage"]["split"] == manifest["lineage"]["split"]:
+    before = _read_manifest(live)
+    if not trained_here(store, live, before):
+        return False, (
+            f"Not known: version {current}, in production, was trained in another project, so nobody can tell which rows "
+            "it learned from."
+        )
+    if found is None and before["lineage"]["split"] == manifest["lineage"]["split"]:
         new, old = (
             Scorer(version_folder(store, name, version), f"{name}@{version}"),
             Scorer(live, f"{name}@{current}"),
@@ -731,7 +966,7 @@ def _beside_live(store: Store, name: str, version: int, current: int, manifest: 
         if manifest["task"] in ("regression", "classification"):
             found = against.on_validation(store, new, old)
         else:
-            return _by_validation(store, version, current, manifest, _read_manifest(live))
+            return _by_validation(store, version, current, manifest, before)
     if found is None:
         if manifest["task"] in ("survival", "forecasting"):
             return False, "Validated on different rows, so the scores are not comparable."
@@ -810,8 +1045,9 @@ def _pattern_gates(store: Store, name: str, version: int, manifest: dict, check)
             check("clearer than one cloud", clearer, detail)
     current = _pointer(version_folder(store, name, version).parent)["production"]
     if current and current != version:
-        live = _read_manifest(version_folder(store, name, current))
-        same = live["run"] == manifest["run"]
+        beside = version_folder(store, name, current)
+        live = _read_manifest(beside)
+        same = live["run"] == manifest["run"] and trained_here(store, beside, live)
         meaning = "Group numbers" if run["task"] == "clustering" else "Scores and flags"
         detail = (
             "The same run."
@@ -867,11 +1103,62 @@ def rollback(
         _as_seen(pointer, expected, "roll back")
         if to is not None and to not in {h["version"] for h in pointer["history"]}:
             raise PipelineError(f"Version {to} was never in production. Promote it instead.", "gate")
-        target = to if to is not None else next(reversed(pointer["previous"]), None)
+        target = to if to is not None else _back_to(home, pointer)
+        if to is not None and (said := _unusable(home / f"{to:04d}")):
+            raise PipelineError(f"{said} Choose another version.", "gate")
         if target is None:
             raise PipelineError(f"'{name}' has no earlier production version to return to.", "gate")
         verify(version_folder(store, name, target))
         return _point(store, home, target, by=by, reason=reason, event=ROLLED_BACK, waived=[])
+
+
+def withdraw(store: Store, reference: str, *, by: str, reason: str) -> dict:
+    """Take a version out of use. Services and streams that use this project folder stop answering with it within
+    seconds, also those that were started for this very version. In production, nothing takes its place until somebody
+    rolls back or promotes another one."""
+    if not by.strip() or not reason.strip():
+        raise PipelineError("Say who takes the model out of use and why.")
+    folder = resolve(store, reference)
+    home, version = folder.parent, int(folder.name)
+    with file_lock(home / ".lock"):
+        pointer = _pointer(home)
+        was_live = pointer["production"] == version
+        if said := versions.withdrawn(folder):
+            raise PipelineError(f"{said} There is nothing to do.", "usage")
+        versions.keep(folder, withdrawn=versions.mark(by, reason, was_live=was_live))
+        detail = {"version": version, "by": by, "reason": reason, "waived": []}
+        store.audit(WITHDRAWN, model=home.name, **detail, before=pointer["production"])
+        if was_live:
+            pointer["production"] = None
+            pointer["history"].append({"event": WITHDRAWN, "time": now(), **detail})
+            write_json(home / "production.json", pointer)
+        back = _back_to(home, pointer)
+    return {"model": home.name, "version": version, "was_live": was_live, "back_to": back, "note": COPIES}
+
+
+COPIES = (
+    "Services and streams that use this project folder stop answering with it within seconds. One that was started "
+    "from a copied file cannot know, so stop it yourself."
+)
+
+
+def put_back(store: Store, reference: str, *, by: str, reason: str) -> dict:
+    """Let a version that was taken out of use answer again. It goes live again only if it was live when it was taken
+    out and nothing took its place."""
+    if not by.strip() or not reason.strip():
+        raise PipelineError("Say who puts the model back into use and why.")
+    folder = resolve(store, reference)
+    home, version = folder.parent, int(folder.name)
+    with file_lock(home / ".lock"):
+        known = versions.state(folder).get("withdrawn")
+        if not known:
+            raise PipelineError(f"Version {version} of '{home.name}' is in use already.", "usage")
+        verify(folder)
+        versions.keep(folder, withdrawn=None)
+        if known["was_live"] and _pointer(home)["production"] is None:
+            return _point(store, home, version, by=by, reason=reason, event=PUT_BACK, waived=[])
+        store.audit(PUT_BACK, model=home.name, version=version, by=by, reason=reason)
+    return {"model": home.name, "version": version, "production": _pointer(home)["production"]}
 
 
 def _as_seen(pointer: dict, expected: int | None, what: str) -> None:
@@ -1200,9 +1487,9 @@ def model_card(store: Store, model: str, **answers: str | None) -> dict:
         card.complete(store, folder, manifest, answers)
     uses = card.uses_of(folder, manifest)
     return {
-        "model": manifest["name"],
+        "model": folder.parent.name,
         "version": int(folder.name),
-        "run": manifest["run"],
+        "run": manifest["run"] if trained_here(store, folder, manifest) else None,
         "uses": uses or dict.fromkeys(card.USES, ""),
         "text": _card_now(store, folder, manifest),
     }

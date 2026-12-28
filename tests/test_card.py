@@ -102,7 +102,7 @@ def test_the_card_that_leaves_the_project_has_later_answers_and_tests(split, tmp
     split.model_card("m@1", contact="Ada")
     split.final_evaluation(run, by="Ada")
     assert "Final test, after it was registered" in split.model_card("m@1")["text"]
-    file = registry.package(registry.resolve(split.store, "m@1"), tmp_path / "m.lcml", split.store)
+    file = registry.package(split.store, "m@1", tmp_path / "m.lcml")
     bundle = registry.OpenBundle(file)
     text = (bundle.folder / "CARD.md").read_text(encoding="utf-8")
     assert "Whom to ask: Ada" in text and "not done" not in text

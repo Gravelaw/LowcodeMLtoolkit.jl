@@ -1544,6 +1544,30 @@ class Project:
 
         return rollback(self.store, name, by=by, reason=reason, **options)
 
+    def package(self, model: str, out: str | Path) -> Path:
+        """Write a version, such as "churn@3", as one .lcml file for another project or computer."""
+        from .registry import package
+
+        return package(self.store, model, out)
+
+    def add_model(self, file: str | Path, name: str | None = None, *, allow_code: bool = False) -> dict:
+        """Take in a .lcml file as the next version of its name, or of `name`. It does not go live."""
+        from .registry import add_model
+
+        return add_model(self.store, file, name, allow_code=allow_code)
+
+    def withdraw(self, model: str, *, by: str, reason: str) -> dict:
+        """Take a version out of use. Services and streams that use this project folder stop answering with it."""
+        from .registry import withdraw
+
+        return withdraw(self.store, model, by=by, reason=reason)
+
+    def put_back(self, model: str, *, by: str, reason: str) -> dict:
+        """Put a version back into use. It is live again if it was, and nothing took its place."""
+        from .registry import put_back
+
+        return put_back(self.store, model, by=by, reason=reason)
+
     def drift(self, model: str, source: str | Path | dict[str, str | Path], **options: Any) -> dict:
         """Compare new rows with the rows a registered model was trained on. `source` as in `predict`."""
         from .actions import drift_check
@@ -1573,6 +1597,13 @@ class Project:
         from .watch import set_arrival
 
         return set_arrival(self.store, model, **options)
+
+    def keep_live_use(self, model: str, days: int | None) -> dict:
+        """How many days the record of a model is kept, for all its versions; None is always. Older days are deleted
+        now and with every new day, and cannot be brought back."""
+        from .watch import set_keep
+
+        return set_keep(self.store, model, days)
 
     def collect_live_use(self, model: str, folder: str | Path) -> dict:
         """Bring the record of a model that was used on another computer into the project."""

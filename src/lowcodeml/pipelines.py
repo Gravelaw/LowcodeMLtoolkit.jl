@@ -43,6 +43,7 @@ from . import (
     rules,
     sql,
     training,
+    versions,
 )
 from . import data as tables
 from . import portable as core
@@ -344,6 +345,7 @@ def save(
 def _scorer(store: Store, model: str) -> tuple[Any, dict]:
     """The version of a model that gives the answers, ready to use, and what tells it from others."""
     folder = registry.resolve(store, model)
+    versions.refuse_withdrawn(folder)
     registry.verify(folder)
     found = Scorer(folder, model)
     if missing := [p for p in core.packages(found.spec) if importlib.util.find_spec(p) is None]:

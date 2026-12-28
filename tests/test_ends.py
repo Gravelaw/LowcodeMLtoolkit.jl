@@ -52,6 +52,9 @@ OTHERWISE = {
         *(
             "promote_model",
             "rollback_model",
+            "add_model",
+            "withdraw_model",
+            "put_back_model",
             "model_in_use",
             "add_outcomes",
             "train_again",
