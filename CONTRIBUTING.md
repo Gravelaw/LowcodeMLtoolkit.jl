@@ -66,6 +66,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `storage.py` | the choice between Parquet and DuckDB files, moving a project from one to the other, saving all tables as files |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
+| `near.py` | rows that are nearly the same: which pairs are compared, how alike they are, the answers of a person |
 | `texts.py` | one column of text as several: the usual mark, how many parts rows have, the formulas |
 | `sql.py` | SQL over the project's tables, and what a query may do |
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |

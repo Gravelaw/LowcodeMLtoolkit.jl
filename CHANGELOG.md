@@ -12,6 +12,7 @@ A project made with one version opens in every later one. It may not open in an 
 - "Split a column…", "Put columns together…" and "Take a part out of a text…" work without a formula. New functions in formulas: `part`, `part_by`, `rest`, `cut`, `inside`, `number_in`, `join` and `join_all`.
 - "Choose these rows" beside a picture on "Clean this table": keep or remove the rows you clicked on, or save a fix for them only.
 - "Remove repeated rows…" asks which one stays: the first, the last, the one with the highest or lowest value, or none.
+- "Find nearly the same records…" shows pairs of rows that may be the same person or thing, side by side. You say which are the same; a split then keeps them together, and "Remove repeated rows…" can merge them, with a rule for each column.
 - "Correct one value…" changes one cell, with the reason in the log. The row is found by its ID, so sorting or a new file never moves the correction to another row.
 - Parquet files with lists or fields inside fields can be imported. "Combine tables" gives each entry of a list a row, and "Split a column…" gives it a column.
 - "Swap rows and columns" on "Combine tables" turns a table on its side.

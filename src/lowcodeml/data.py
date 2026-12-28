@@ -950,6 +950,8 @@ def _name_table(
         # Whether a column names people or things is an answer about these very values, so no other table takes it over.
         # Newer rows of the same table keep it, unless a column that named people is gone: then it is asked again.
         if like in (None, name):
+            if old.get("near"):  # which rows are the same, by their IDs
+                entry["near"] = old["near"]
             if old.get("stands_for"):
                 entry["stands_for"] = {c: a for c, a in old["stands_for"].items() if c in there}
             gone = [c for c, a in old.get("stands_for", {}).items() if a == "person" and c not in there]
@@ -3345,6 +3347,7 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     steps = _new_replaces(store, table, steps, entry["steps"])
     _check_new_formulas(store, table, steps, entry["steps"])
     check_cells(store, table, steps, entry["steps"])
+    check_merges(store, table, steps, entry["steps"])
     path, before = _view(store, table, steps), step_log(store, table)
     log = read_json(path.with_suffix(".json"))
     for number, (step, done) in enumerate(zip(steps, log, strict=True), 1):
@@ -3419,6 +3422,15 @@ NOT_DONE = {  # why a step that corrects one value changes nothing
 def not_done(step: dict, why: str) -> str:
     """The reason in words, for whoever may see the values of the step."""
     return NOT_DONE[why].format(**step)
+
+
+def check_merges(store: Store, table: str, steps: list[dict], saved: list[dict]) -> None:
+    if lock_of(store, table) and any(s.get("take") and s not in saved for s in steps):
+        raise PipelineError(
+            "Test rows are set aside, and a row could take values from one of them. Merge the rows first, then set test "
+            "rows aside again.",
+            "locked",
+        )
 
 
 def check_cells(store: Store, table: str, steps: list[dict], kept: list[dict]) -> None:
@@ -3507,6 +3519,7 @@ def step_kind(step: dict) -> str:
             + (f" (same {', '.join(sorted(step['columns']))})" if step.get("columns") else "")
             + (f", keep {step['keep']}" if step.get("keep", "first") != "first" else "")
             + (f" {step['by']}" if step.get("by") else "")
+            + (", take values of the others" if step.get("take") else "")
         ),
         "columns": lambda: (
             f"leave out {', '.join(sorted(step['leave_out']))}"
@@ -3974,6 +3987,18 @@ def _check_choices(number: int, step: dict) -> None:
                 if by is None
                 else f"Step {number}: `by` names one column, and goes with keep = highest or lowest."
             )
+        if (take := step.get("take")) is not None:
+            if not isinstance(take, dict) or not {*take.values()} <= {*core.TAKES}:
+                raise PipelineError(
+                    f"Step {number}: take says for each column how: {', '.join(core.TAKES)}, such as "
+                    '{"phone": "filled"}.'
+                )
+            if keep == "none" or not step.get("columns"):
+                raise PipelineError(
+                    f"Step {number}: take needs the columns that say which rows are the same, and a row that stays."
+                )
+            if both := sorted({*take} & {*step["columns"]}):
+                raise PipelineError(f"Step {number}: {both[0]} is the same in these rows already.")
     if op == "columns":
         for key in ("order", "leave_out"):
             given = step.get(key, [])

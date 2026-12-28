@@ -103,6 +103,7 @@ LOOK = [
     ("suggest_cleaning", T),
     ("similar_spellings", {**T, "column": "ward"}),
     ("split_column", {**T, "column": "ward", "at": [1]}),
+    ("find_near_records", {**T, "compare": {"ward": "name", "age": "number"}, "together": ["ward"]}),
     ("check_rules", {**T, "rules": RULES}),
     ("set_table_rules", {**T, "rules": RULES}),
     ("check_formula", {**T, "formula": "rare_lab > 0"}),
@@ -111,6 +112,17 @@ LOOK = [
     (
         "preview_table_step",
         {**T, "step": {"op": "dedupe", "columns": ["ward"], "keep": "highest", "by": "income"}},
+    ),
+    (
+        "preview_table_step",
+        {
+            **T,
+            "step": {
+                "op": "dedupe",
+                "columns": ["ward"],
+                "take": {"income": "highest", "rare_lab": "filled"},
+            },
+        },
     ),
     ("preview_table_step", {**T, "step": {"op": "columns", "leave_out": ["diagnosis"]}}),
     (

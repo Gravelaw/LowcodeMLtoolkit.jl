@@ -136,7 +136,7 @@ _STEP_KEYS = {
     "tidy": ("columns", "case", "accents", "only_where"),
     "letters": ("columns", "only_where"),
     "drop_missing": ("columns",),
-    "dedupe": ("columns", "keep", "by"),
+    "dedupe": ("columns", "keep", "by", "take"),
     "rename": ("names",),
     "columns": ("order", "leave_out"),
 }

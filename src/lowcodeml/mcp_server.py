@@ -1950,6 +1950,27 @@ def _projects_and_data(app: Server) -> None:
         options = {"alike": alike, "times": times, "accept_time": accept_time}
         return await app.job(ctx, project, "similar", table=table, column=column, **options)
 
+    @app.tool("Find nearly the same records", reads=True)
+    async def find_near_records(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        compare: Annotated[
+            dict[str, Literal["name", "date", "code", "number"]] | None,
+            Field(
+                description="Columns to compare, and as what. Left out: all that say who or what a row is about"
+            ),
+        ] = None,
+        together: Annotated[
+            list[str] | None,
+            Field(description="Only compare rows that are the same in one of these columns. Left out: found"),
+        ] = None,
+    ) -> dict:
+        """How many pairs of rows may be the same person or thing written down twice, with a typing error or a new
+        address. Pairs are never sent: only a person can say which are the same, on the page "Clean this table" under
+        "Find nearly the same records". Nothing is changed."""
+        return await app.job(ctx, project, "near", table=table, compare=compare, together=together)
+
     @app.tool("Split a column", reads=True)
     def split_column(
         project: Project,
@@ -2124,8 +2145,9 @@ def _projects_and_data(app: Server) -> None:
                 '{"op":"letters","columns":["city"]} (SÃ£o back into São), {"op":"drop_missing","columns":["price"]}, '
                 '{"op":"rename","names":{"Income":"income"}}, '
                 '{"op":"columns","order":["id","date"],"leave_out":["note"]} (columns that are not named come after). '
-                'dedupe keeps the first row, or "keep":"last", "none", or "highest" or "lowest" with "by":"date". '
-                'replace, blank, tidy, letters and fill can have "only_where":"city == \'Paris\'", a rule for the rows that '
+                'dedupe keeps the first row, or "keep":"last", "none", or "highest" or "lowest" with "by":"date"; '
+                '"take":{"phone":"filled"} fills the row that stays from the others (also highest, lowest, average, total). '
+                'replace, blank, tidy, letters and fill can have "only_where":"age > 90", a rule for the rows that '
                 'they change. {"op":"cell","id":"patient","is":17,"column":"age","old":240,"new":24,"reason":"typing error"} '
                 "corrects one value, only while that row is there once and holds the old value; ask the user for the reason. "
                 'fill takes a fixed value, or "how" in place of it: forward, backward or between (a straight line), with '

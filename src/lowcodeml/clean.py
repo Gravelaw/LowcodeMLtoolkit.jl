@@ -1306,6 +1306,7 @@ def preview_step(
     lf, note = _rows(store, table) if at is None else tables.rows_at(store, table, at)
     if step["op"] == "columns":
         return _columns_after(store, table, lf, before_it, step) | {"note": note}
+    tables.check_merges(store, table, [step], before_it)
     if step["op"] == "cell":
         tables.check_cells(store, table, [*before_it, step], before_it)
     names = [c for c in lf.collect_schema() if c != ROW]
@@ -1314,7 +1315,9 @@ def preview_step(
     for other in more:
         reads = reads | (core.step_columns(other) - {step["name"], *made})
     if absent := sorted(
-        c for c in [step.get("column"), step.get("by"), *step.get("columns", [])] if c and c not in names
+        c
+        for c in [step.get("column"), step.get("by"), *step.get("columns", []), *step.get("take", {})]
+        if c and c not in names
     ):
         raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
     used = [c for c in names if c in reads or c == step.get("name")]
@@ -1331,6 +1334,12 @@ def preview_step(
     if step["op"] in core.ROW_REMOVING:
         if step["op"] == "dedupe":
             out |= _which_repeats(store, table, lf, before, step)
+        if take := step.get("take"):
+            stays = before.join(after.select(ROW), on=ROW, how="semi")
+            now = after.sort(ROW)
+            out["changed"] = [
+                {"column": c, "rows": int(stays.sort(ROW)[c].ne_missing(now[c]).sum())} for c in take
+            ]
         gone = before.select(ROW).join(after.select(ROW), on=ROW, how="anti")[ROW].sort().head(EXAMPLES)
         # A few of the blank columns are enough; the others say which rows these are.
         reasons = used[:3] if step["op"] == "drop_missing" else used

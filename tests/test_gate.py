@@ -65,6 +65,8 @@ RIGHT = [
     ("similar_spellings", {**T, "column": "city"}),
     ("similar_spellings", {**T, "column": "email"}),
     ("split_column", {**T, "column": "city", "mark": " "}),
+    ("find_near_records", T),
+    ("find_near_records", {**T, "compare": {"email": "name", "age": "number"}, "together": ["age"]}),
     ("split_column", {**T, "column": "email", "at": [2]}),
     ("rename_columns", {**T, "tidy": True, "save": False}),
     ("column_origin", {**T, "column": "income"}),
@@ -83,6 +85,10 @@ RIGHT = [
     (
         "preview_table_step",
         {**T, "step": {"op": "dedupe", "columns": ["city"], "keep": "highest", "by": "income"}},
+    ),
+    (
+        "preview_table_step",
+        {**T, "step": {"op": "dedupe", "columns": ["city"], "take": {"income": "highest", "age": "lowest"}}},
     ),
     ("preview_table_step", {**T, "step": {"op": "columns", "leave_out": ["note"], "order": ["city"]}}),
     (

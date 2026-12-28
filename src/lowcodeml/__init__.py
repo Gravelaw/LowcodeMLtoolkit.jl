@@ -348,6 +348,20 @@ class Project:
 
         return similar(self.store, table, column, **options)
 
+    def near_records(self, table: str, compare: Any = None, **options: Any) -> dict:
+        """Pairs of rows that may be the same person or thing, the most alike first. `compare` are the columns to look
+        at, `together` says which rows are compared at all, `id` names each row. Nothing is changed."""
+        from .near import near
+
+        return near(self.store, table, compare, **options)
+
+    def same_records(self, table: str, id: str, same: list, different: list = (), **options: Any) -> dict:
+        """Keep which rows are the same, as pairs of IDs, such as [["P7", "P31"]]. The table gets a column
+        `same_record` with one value for each of them and the use Group. Merge them with a `dedupe` step."""
+        from .near import answer
+
+        return answer(self.store, table, id, same, different, **options)
+
     def split_column(self, table: str, column: str, mark: str | None = None, **options: Any) -> dict:
         """The steps that split a column of text, and how many rows have more or fewer parts. Nothing is changed. At a
         `mark`, by a `pattern` or `at` places counted in letters; `into` is a number of columns or their names. Pass

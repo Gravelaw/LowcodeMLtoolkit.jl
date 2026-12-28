@@ -135,6 +135,8 @@ def follow(entry: dict, steps: list[dict], columns: list[str]) -> dict:
         out["titles"] = {name(c): t for c, t in entry["titles"].items()}
     if entry.get("measures"):
         out["measures"] = {name(c): name(by) if by else by for c, by in entry["measures"].items()}
+    if kept := entry.get("near"):
+        out["near"] = kept | {k: name(kept[k]) for k in ("id", "name")}
     if entry.get("rules"):
         out["rules"] = [core.rename_rule(r, new) for r in entry["rules"]]
     if kept := entry.get("outcomes"):

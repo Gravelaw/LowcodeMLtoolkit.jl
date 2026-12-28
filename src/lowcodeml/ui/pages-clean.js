@@ -255,9 +255,28 @@ export const FIXES = {
     const ranks = context.columns.filter((c) => ["number", "date"].includes(context.kinds[c])), dates = ranks.filter((c) => context.kinds[c] === "date");
     const keep = select([["first", "The first one"], ["last", "The last one"], ...(ranks.length ? [["highest", "The one with the highest value"], ["lowest", "The one with the lowest value"]] : []), ["none", "None of them"]], "first", () => fit());
     const by = select([...dates, ...ranks.filter((c) => !dates.includes(c))], dates[0] ?? ranks[0]), high = field("Of which column", by, "Such as the newest date. A blank never wins. Of two that are as high, the first one stays.");
-    const fit = () => (high.hidden = !["highest", "lowest"].includes(keep.value));
-    fit();
-    return [() => ({ op: "dedupe", ...(same.chosen.length ? { columns: same.chosen } : {}), ...(keep.value === "first" ? {} : { keep: keep.value }), ...(high.hidden ? {} : { by: by.value }) }), same, field("Which row stays", keep), high];
+    // What the row that stays takes from the others that are the same: nothing, unless somebody says so.
+    const takes = context.columns.map((c) => {
+      const whole = context.app.view.tables[context.name].types[c] === "integer", counts = context.kinds[c] === "number";
+      return { c, box: select([["", "Its own value"], ["filled", "Fill a blank from the others"], ...(["number", "date"].includes(context.kinds[c]) ? [["highest", "The highest of all"], ["lowest", "The lowest of all"]] : []), ...(counts ? [...(whole ? [] : [["average", "The average of all"]]), ["total", "The total of all"]] : [])], "") };
+    });
+    const merging = h("div");
+    const fit = () => {
+      high.hidden = !["highest", "lowest"].includes(keep.value);
+      merging.hidden = !same.chosen.length || keep.value === "none";
+    };
+    const drawTakes = () => {
+      const open = merging.querySelector("details")?.open ?? (same.chosen.length === 1 && context.roles[same.chosen[0]] === "group"), asked = takes.filter((t) => !same.chosen.includes(t.c));
+      merging.replaceChildren(fold("Merge: take values from the rows that go", h("div", { class: "row" }, button("Fill all blanks from the others", () => {
+        for (const t of asked) t.box.value ||= "filled";
+        merging.dispatchEvent(new Event("change", { bubbles: true }));
+      }, "text")), ...asked.map((t) => field(t.c, t.box))));
+      merging.querySelector("details").open = open;
+      fit();
+    };
+    context.follow(drawTakes);
+    drawTakes();
+    return [() => ({ op: "dedupe", ...(same.chosen.length ? { columns: same.chosen } : {}), ...(keep.value === "first" ? {} : { keep: keep.value }), ...(high.hidden ? {} : { by: by.value }), ...(!merging.hidden && takes.some((t) => t.box.value && !same.chosen.includes(t.c)) ? { take: Object.fromEntries(takes.filter((t) => t.box.value && !same.chosen.includes(t.c)).map((t) => [t.c, t.box.value])) } : {}) }), same, field("Which row stays", keep), high, merging];
   } },
   cell: { group: "Values", title: "Correct one value", make: cellForm },
   replace: { rows: true, group: "Values", many: true, title: "Replace values", needs: ["text", "number", "date", "yes/no"], make(context, start) {
@@ -526,7 +545,7 @@ const wordsOf = (step, full) => {
       const pairs = Object.entries(step.names).map(([a, b]) => `${a} to ${b}`);
       return `rename ${(full ? pairs : pairs.slice(0, 3)).join(", ")}${!full && pairs.length > 3 ? ` and ${pairs.length - 3} more` : ""}`;
     },
-    dedupe: () => `remove repeated rows${listed ? ` (same ${listed})` : ""}${{ last: ", keep the last one", none: ", keep none of them", highest: `, keep the one with the highest ${step.by}`, lowest: `, keep the one with the lowest ${step.by}` }[step.keep] ?? ""}`,
+    dedupe: () => `remove repeated rows${listed ? ` (same ${listed})` : ""}${{ last: ", keep the last one", none: ", keep none of them", highest: `, keep the one with the highest ${step.by}`, lowest: `, keep the one with the lowest ${step.by}` }[step.keep] ?? ""}${step.take ? `, and take from the others: ${brief(Object.entries(step.take).map(([c, how]) => `${c} (${how})`))}` : ""}`,
     columns: () => (step.leave_out?.length ? `leave out ${full ? step.leave_out.join(", ") : brief(step.leave_out)}${step.order ? ", and order the others" : ""}` : "order the columns"),
     cell: () => `correct ${step.column} from ${step.old ?? "blank"} to ${step.new ?? "blank"} where ${step.id} is ${step.is}, because: ${step.reason}`,
     python: () => `run ${step.function}() from steps.py`,
@@ -632,6 +651,7 @@ export function effect(app, name, step, seen) {
     : !many.length ? (fresh ? "The new column would be blank in every row." : "No value would change. This fix changes nothing.")
       : fresh ? `The new column has a value in ${num(many[0].rows)} of ${plural(seen.rows_before, "row")}.` : `${many.length > 3 ? `${plural(many.reduce((n, c) => n + c.rows, 0), "value")} in ${brief(many.map((c) => c.column))}` : many.map((c) => `${plural(c.rows, "value")} in ${c.column}`).join(", ")} would change. No row is lost.${seen.still_blank ? ` ${plural(seen.still_blank, "blank")} would stay, ${seen.disagree ? `${seen.disagree === seen.still_blank ? "" : `${num(seen.disagree)} of them `}because the same ${step.within.join(" and ")} holds different values` : "because there is no known value to take"}.` : ""}`;
   const told = [
+    rowsOnly && many.length > 0 && h("p", null, `The rows that stay take ${brief(many.map((c) => `${plural(c.rows, "value")} of ${c.column}`))} from those that go.`),
     seen.rows_meant !== undefined && h("p", null, `The condition fits ${plural(seen.rows_meant, "row")}. All others stay as they are.`),
     seen.ties > 0 && h("p", null, `${plural(seen.ties, "time")} the ${step.keep} ${step.by} is there more than once, or all are blank. Of those, the first row stays.`),
     seen.target_differs > 0 && notice("warn", `In ${plural(seen.target_differs, "case")}, the repeated rows have different values of ${seen.target}. Which row stays decides what a model learns there.`),

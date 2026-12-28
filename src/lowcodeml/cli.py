@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import json
 import os
 import re
@@ -663,6 +664,29 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
     p.add_argument("file", nargs="?")
+
+    p = command("near", "Find rows that are nearly the same, such as a person who is there twice")
+    p.add_argument("table")
+    p.add_argument(
+        "--compare",
+        nargs="+",
+        type=_pair,
+        metavar="COLUMN=KIND",
+        help="columns to compare, each as name, date, code or number (default: found)",
+    )
+    p.add_argument(
+        "--together",
+        type=_words,
+        metavar="COLUMN,COLUMN:4",
+        help="only compare rows with the same value in one of these, or the same first letters",
+    )
+    p.add_argument("--id", metavar="COLUMN", help="the column that names each row")
+    p.add_argument("--shown", type=int, default=20, help="pairs to show (default: 20)")
+    p.add_argument(
+        "--answers",
+        metavar="FILE.csv",
+        help="save your answers: a file with two IDs and same, different or unsure in each line",
+    )
 
     p = command("split-column", "Split a column of text into several")
     p.add_argument("table")
@@ -2064,6 +2088,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
             ), 0
         return store.table_entry(args.table)["steps"], 0
+    if name == "near":
+        return _near(store, args), 0
     if name == "split-column":
         into, after = args.into, args.after
         try:
@@ -3380,6 +3406,8 @@ def show(result: Any) -> str:
         return show_metrics(result)
     if "times" in result and "groups" in result:
         return show_similar(result)
+    if ("compare" in result and "ways" in result) or ("answered" in result and "groups" in result):
+        return show_near(result)
     if "fewer" in result and "more" in result and "parts" in result:
         return show_parts(result)
     if "columns_before" in result:
@@ -4140,6 +4168,60 @@ def show_nearly(result: dict) -> str:
         there = first["to"] or first["candidates"][0]["value"]
         lines.append(f'If a pair is right, combine with --same "{first["value"]}={there}".')
     return "\n".join(lines)
+
+
+def _near(store, args) -> dict:
+    from . import near
+
+    if args.answers:
+        if not args.id:
+            raise PipelineError("Say with --id which column the IDs in your file are from.", "usage")
+        with open(args.answers, encoding="utf-8-sig", newline="") as handle:
+            lines = [[w.strip() for w in line] for line in csv.reader(handle) if any(line)]
+        lines = lines[1:] if lines and lines[0][-1].lower() == "answer" else lines  # names of columns
+        if wrong := [n for n, w in enumerate(lines, 1) if len(w) != 3 or w[2].lower() not in near.ANSWERS]:
+            raise PipelineError(
+                f"Answer {wrong[0]} needs two IDs and one of: {', '.join(near.ANSWERS)}.", "usage"
+            )
+        said = {kind: [w[:2] for w in lines if w[2].lower() == kind] for kind in near.ANSWERS}
+        return near.answer(store, args.table, args.id, **said)
+    ways = []
+    for way in args.together or []:
+        column, sign, letters = way.rpartition(":")
+        ways.append({"column": column, "letters": int(letters)} if sign and letters.isdigit() else way)
+    compare = dict(args.compare) if args.compare else None
+    return near.near(store, args.table, compare, ways or None, args.id, args.shown)
+
+
+def show_near(result: dict) -> str:
+    """Pairs that may be the same, one below the other, or what was saved."""
+    if "pairs" not in result:
+        kept = ", ".join(f"{n:,} {kind}" for kind, n in result["answered"].items())
+        lines = [f"Saved: {kept}."]
+        if result["name"]:
+            use = " It keeps these rows together in a split." if result["group"] else ""
+            lines.append(
+                f"{result['name']} is the same for {plural(result['rows'], 'row')} in {plural(result['groups'], 'group')}.{use}"
+            )
+        return "\n".join([*lines, *([result["note"]] if result["note"] else [])])
+    lines = [
+        f"Are these the same? {result['likely']:,} pairs are very alike and {result['perhaps']:,} perhaps the same, of "
+        f"{result['compared']:,} compared. Looked at {result['note']}."
+    ]
+    for number, pair in enumerate(result["pairs"], 1):
+        if pair["alike"] == "little" and number > 5:
+            lines.append("The other pairs are little alike.")
+            break
+        lines += [
+            "",
+            f"{number}. {' and '.join(map(str, pair['ids'])) if pair['ids'] else 'A pair'}, {pair['alike']} alike",
+        ]
+        for one in pair["values"]:
+            a, b = ("blank" if v is None else v for v in one["values"])
+            lines.append(f"   {one['column']}: {a}" + ("" if a == b else f"  |  {b}"))
+    if result["naming"]:
+        return "\n".join([*lines, "", f"Save your answers with --id {result['id']} --answers FILE.csv."])
+    return "\n".join([*lines, "", "No column is different in every row, so answers cannot be saved."])
 
 
 def show_similar(result: dict) -> str:

@@ -66,6 +66,7 @@ SENT: dict[str, dict[str, str]] = {
     "rename_columns": {SETTING: "**"},
     "name_codes": {SETTING: "**"},
     "column_origin": {SETTING: "**"},
+    "find_near_records": {SETTING: "together.**", ALL: "compared likely perhaps"},
     "split_column": {SETTING: "at"},
     "similar_spellings": {GATE: "groups.** values rows", SETTING: "times", ALL: f"{SCOPE} more"},
     "check_formula": {ALL: f"{SCOPE} blank looked_at"},

@@ -1298,6 +1298,14 @@ STEPS = {
 VALUE_STEPS = {"fill", "blank", "tidy", "letters"}  # change values in `columns`
 FOR_SOME_ROWS = {*VALUE_STEPS, "replace"}  # these can have `only_where`, a formula that says for which rows
 KEEPS = ("first", "last", "highest", "lowest", "none")  # which of several repeated rows `dedupe` keeps
+TAKES = (
+    "filled",
+    "highest",
+    "lowest",
+    "average",
+    "total",
+)  # what the row that stays can take from the others
+ADDED = ("average", "total")
 # Ways for `fill` to take values from other rows, in place of a fixed `value`. Those of NEIGHBOURS need rows that belong
 # together, in some order; the others are worked out from all rows, so where models learn they belong to the
 # preparation.
@@ -1341,7 +1349,9 @@ def step_columns(step: dict) -> set[str] | None:
         return set()
     if op == "cell":
         return {step["id"], step["column"]}
-    return {*step.get("columns", []), *as_names(step.get("by")), *where} if op != "python" else None
+    if op == "python":
+        return None
+    return {*step.get("columns", []), *as_names(step.get("by")), *step.get("take", {}), *where}
 
 
 def reads_neighbours(step: dict) -> bool:
@@ -1399,6 +1409,8 @@ def rename_step(step: dict, names: dict[str, str]) -> dict:
     for key in ("id", "by"):
         if step.get(key):
             out[key] = names.get(step[key], step[key])
+    if step.get("take"):
+        out["take"] = {names.get(c, c): how for c, how in step["take"].items()}
     if step.get("only_where"):
         out["only_where"] = rename_in_formula(step["only_where"], names)
     for key in ("columns", "within", "leave_out"):
@@ -1446,6 +1458,8 @@ def ranked(df: pl.DataFrame, by: str) -> pl.Expr:
 def _without_repeats(df: pl.DataFrame, step: dict) -> pl.DataFrame:
     """One row of those that are the same in some columns, or in all. Where several are as high, the first stays."""
     subset, keep = step.get("columns") or [c for c in df.columns if c != ROW], step.get("keep", "first")
+    if step.get("take"):
+        return _merged(df, step, subset)
     if keep not in ("highest", "lowest"):
         return df.unique(subset=subset, keep=keep, maintain_order=True)
     high = ranked(df, step["by"]).alias("__high")
@@ -1453,6 +1467,32 @@ def _without_repeats(df: pl.DataFrame, step: dict) -> pl.DataFrame:
     rows = rows.sort("__high", _PLACE, descending=[keep == "highest", False], nulls_last=True)
     places = rows.unique(subset=subset, keep="first", maintain_order=True).select(_PLACE).collect()
     return df[places[_PLACE].sort()]
+
+
+def _merged(df: pl.DataFrame, step: dict, subset: list[str]) -> pl.DataFrame:
+    """The row that stays, with values of the others: `take` says for a column how."""
+    if gone := [c for c in step["take"] if c not in df.columns]:
+        raise PipelineError(f"No column named {', '.join(gone)}.", "column_missing")
+    left = _without_repeats(df, {k: v for k, v in step.items() if k != "take"})
+    first = (~pl.col(ROW).is_in(left[ROW].implode())).alias("__after")
+    rows, made = df.with_row_index(_PLACE).with_columns(first).sort("__after", _PLACE), []
+    for column, how in step["take"].items():
+        value, dtype = pl.col(column), df.schema[column]
+        if dtype.is_float():
+            value = value.fill_nan(None)
+        if how != "filled" and not (dtype.is_numeric() or (dtype.is_temporal() and how not in ADDED)):
+            raise PipelineError(f"'{column}' cannot give the {how} value: it holds no numbers.")
+        if how == "average" and dtype.is_integer():
+            raise PipelineError(
+                f"'{column}' holds whole numbers, and an average has decimals. Change its type to number first."
+            )
+        ways = {"filled": value.drop_nulls().first(), "highest": value.max(), "lowest": value.min()}
+        ways |= {"average": value.mean()} if how == "average" else {}
+        # A total of blanks alone is a blank, and no 0.
+        ways |= {"total": pl.when(value.count() > 0).then(value.sum())} if how == "total" else {}
+        made.append(ways[how].cast(dtype).alias(column))
+    found = rows.lazy().group_by(subset, maintain_order=True).agg(pl.col(ROW).first(), *made).collect()
+    return left.with_columns(pl.col(ROW).replace_strict(found[ROW], found[c]).alias(c) for c in step["take"])
 
 
 def _exactly(value: Any, dtype: pl.DataType, column: str) -> pl.Expr:

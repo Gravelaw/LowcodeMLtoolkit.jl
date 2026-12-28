@@ -8,6 +8,7 @@ import { againDialog } from "./pages-again.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
 import { mayName, namesOf, openNames, openNamesFile, saidOf, titleOf } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
+import { nearPage } from "./pages-near.js";
 import { reshapePage } from "./pages-reshape.js";
 import { cleanPage, openClean } from "./pages-quality.js";
 import { beforeAfter, changesList, changesOf, saveAsDialog, sinceImport, whereDialog } from "./pages-saved.js";
@@ -28,6 +29,7 @@ export async function dataPage(app) {
   if (app.query.view === "combine") return { title: "Combine tables", about: "Put columns or rows of several tables together. Nothing is saved until you say so.", actions: sql, body: combinePage(app) };
   if (app.query.view === "sql") return { title: "Query with SQL", about: "Ask your tables anything. A query only reads, so it cannot change them.", actions: combine, body: sqlPage(app) };
   if (app.query.view === "clean") return cleanPage(app, name);
+  if (app.query.view === "near") return { title: `Nearly the same records in ${name}`, about: "Say which rows are the same person or thing. Nothing is merged until you say so.", actions: h("a", { href: app.address("data", { table: name, view: "clean" }) }, "Back to cleaning"), body: nearPage(app, name) };
   const count = plural(Object.keys(info.types).length + info.derived.length, "column"), things = h("div", { class: "found-line" }), inShort = h("span");
   const tabs = h("nav", { class: "tabs", "aria-label": "Show" }, to({ table: name }, count, view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows"));
   const known = profiles.get(stateOf(app, name)), steps = made(app, name, info, things, inShort);

@@ -117,6 +117,7 @@ def looks(column: str) -> list[tuple[str, dict]]:
         ("column_origin", {**T, "column": c}),
         ("similar_spellings", {**T, "column": c}),
         ("split_column", {**T, "column": c}),
+        ("find_near_records", {**T, "compare": {c: "code", other: "code"}, "together": [c]}),
         ("split_column", {**T, "column": c, "at": [1]}),
         ("check_formula", {**T, "formula": f"[{c}]"}),
         ("check_formula", {**T, "formula": f"{c} * 2"}),

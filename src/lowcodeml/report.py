@@ -96,7 +96,10 @@ def _words_of(step: dict) -> str:
         ways = {"last": ", keep the last one", "none": ", keep none of them"}
         ways |= {k: f", keep the one with the {k} {step.get('by')}" for k in ("highest", "lowest")}
         same = f" (same {listed})" if listed else ""
-        return f"remove repeated rows{same}{ways.get(step.get('keep'), '')}"
+        took = [f"{c} ({how})" for c, how in step.get("take", {}).items()]
+        more = f", and take from the others: {', '.join(took[:5])}" if took else ""
+        more += f" and {len(took) - 5} more" if len(took) > 5 else ""
+        return f"remove repeated rows{same}{ways.get(step.get('keep'), '')}{more}"
     if op == "columns":
         out = step.get("leave_out", [])
         more = f" and {len(out) - 5} more" if len(out) > 5 else ""

@@ -884,8 +884,8 @@ def open_source(source: Path, folder: Path, options: dict) -> tuple[pl.LazyFrame
         sha = options.get("sha256") or core.sha256_file(source)
         return store_files.scan_source(source, options["dialect"]), {"name": source.name, "sha256": sha}
     if source.suffix.lower() == ".parquet" and source.is_file() and not options.get("sql"):
-        lf = core.scan(source)
         try:
+            lf = core.scan(source)
             lf.collect_schema()
         except (pl.exceptions.PolarsError, OSError) as error:
             raise PipelineError(

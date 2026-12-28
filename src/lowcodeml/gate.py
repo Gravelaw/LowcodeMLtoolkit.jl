@@ -371,7 +371,7 @@ _OF_ONE = ("value", "column", "outcome", "first", "second", "time", "event")  # 
 # Settings of a fix that name columns or a way of working, and answers under which a formula stands.
 _OF_STEP = {
     *("op", "column", "columns", "name", "names", "how", "within", "order", "case", "saved", "keep"),
-    *("match", "any_case", "type", "accents", "by", "leave_out", "id", "in_file", "kind"),
+    *("match", "any_case", "type", "accents", "by", "take", "leave_out", "id", "in_file", "kind"),
 }
 # Tools whose answers hold nothing that somebody else typed: a proposal, or the code of what was just asked.
 _OWN_ANSWER = {

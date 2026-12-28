@@ -118,3 +118,52 @@ def test_lists_are_opened_and_a_table_is_swapped(page, workbench, staff, tmp_pat
     page.get_by_role("button", name="Save as a new table").click()
     expect(page.get_by_text("Saved lists_swapped with 2 rows.")).to_be_visible()
     assert staff.frame("lists_swapped")["a"].to_list() == ["1", '["x","y"]']
+
+
+def test_the_same_person_twice_is_answered_and_merged(page, workbench, staff, tmp_path):  # noqa: F811
+    names_ = ["Anna", "Bo", "Carla", "David", "Elena", "Farid", "Grace", "Hugo", "Ines", "Jonas"]
+    rows = [
+        {
+            "code": f"P{i:03}",
+            "name": f"{names_[i % 10]} {['Lindqvist', 'Moreau', 'Petrov', 'Okafor', 'Tanaka'][i // 10 % 5]}",
+            "born": f"{1940 + i}-0{1 + i % 9}-1{i % 9}",
+            "phone": f"06{i * 7919 + 100000}",
+            "weight": 50.5 + i,
+        }
+        for i in range(50)
+    ]
+    rows += [
+        {**rows[3], "code": "P050", "name": "David Lindqist", "phone": None, "weight": 55.5},
+        {**rows[17], "code": "P051", "name": "Moreau, Hugo", "weight": 60.0},
+    ]
+    pl.DataFrame(rows).write_csv(tmp_path / "people.csv")
+    staff.add(tmp_path / "people.csv")
+    page.goto(workbench.split("#")[0] + "#/trial/data?table=people&view=clean")
+    page.get_by_role("button", name="Find nearly the same records…").click()
+    expect(page.get_by_role("heading", name="Nearly the same records in people")).to_be_visible()
+    expect(page.get_by_text(re.compile("Twins and other members"))).to_be_visible()
+    one = page.get_by_role("button", name="Same: P003 and P050")
+    one.click()
+    expect(one).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Not sure: P003 and P050").click()
+    expect(one).to_have_attribute("aria-pressed", "false")
+    one.click()
+    page.get_by_role("button", name="Same: P017 and P051").click()
+    expect(page.get_by_text("Not saved yet: 2 same.")).to_be_visible()
+    page.get_by_role("button", name="Save the answers").click()
+    expect(page.get_by_text("Saved: 2 same.")).to_be_visible()
+    assert len(staff.frame("people")) == 52
+    assert staff.store.table_entry("people")["roles"]["same_record"] == "group"
+
+    page.get_by_role("button", name="Merge the same rows…").click()
+    page.get_by_role("combobox", name="Which row stays").select_option("last")
+    page.get_by_role("button", name="Fill all blanks from the others").click()
+    page.get_by_role("combobox", name="weight").select_option("average")
+    page.get_by_role("button", name="Show what changes").click()
+    expect(page.get_by_text("The rows that stay take", exact=False)).to_contain_text("1 value of phone")
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.locator(".clean-state")).to_contain_text("Saved in people as fix 3")
+    table = staff.frame("people")
+    merged = table.filter(pl.col("code") == "P050")
+    assert len(table) == 50 and merged["weight"].item() == 54.5
+    assert str(merged["phone"].item()).endswith(str(3 * 7919 + 100000))
