@@ -70,4 +70,5 @@ ithax-ml connect password "my shop"
 - **Blanks.** Texts such as `N/A` or `NULL` count as blanks, as in files. A note says how many.
 - **Times** with an offset are exact moments. Days are counted in UTC until you choose the [time zone](types.md#time-zones), unless the database names it, as ClickHouse can. A PostgreSQL interval with months or years stays text, because months differ in length.
 - **Encryption** is on, and the server must prove who it is. If its certificate comes from its owner, choose that file under **Encryption**. It can be off only for a server on this computer.
+- **AI assistants** can read the names and explanations of tables and columns, but no rows. [What it sees in a database](../assistants.md#what-it-sees-in-a-database).
 - **A project from somebody else** may name a connection that you have too. The app asks once before it reads anything for it.

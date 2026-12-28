@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from .portable import PipelineError
+from .reading import looks_like_data
 
 KINDS = {
     "postgresql": {"label": "PostgreSQL or TimescaleDB", "port": 5432, "extra": "postgres"},
@@ -75,6 +76,20 @@ def meant(kind: str, types: dict[str, str]) -> dict[str, str]:
 def looks_personal(column: str) -> bool:
     words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", column)
     return bool(_PERSONAL.search(re.sub(r"[^a-z0-9]+", "_", words.lower())))
+
+
+_VALUE = re.compile(
+    r"[^@\s]+@[^@\s]+\.\w+"  # an e-mail address
+    r"|\d{4}-\d{1,2}|\d{4}-?\d{2}-?\d{2}([ T].*)?"
+    r"|\d{1,2}[-. ]+[^\W\d]{3,9}[-., ]+\d{4}|[^\W\d]{3,9}[-. ]+\d{1,2}[-., ]+\d{4}"  # 7 March 1931, March 7, 1931
+)
+
+
+def is_value(column: str) -> bool:
+    """Whether a name is itself a number, a date or an e-mail address. That is how it looks when a file without names was
+    loaded into the database, or when a table was turned, so that its values became columns."""
+    name = column.strip().replace("_", "-")
+    return looks_like_data(name) or bool(_VALUE.fullmatch(name))
 
 
 def quoted(kind: str, name: str) -> str:

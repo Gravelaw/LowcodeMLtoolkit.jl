@@ -310,6 +310,14 @@ def only_blanks(lf):
     return {"groups": [{"column": c, "mean": lf.select(pl.col(c).mean()).collect().item()} for c in FEATURES]}
 
 
+@pytest.fixture(autouse=True)
+def nothing_kept():
+    """How a tool counts is kept once asked. These tests change it for a tool of the same name."""
+    sent.way_of.cache_clear()
+    yield
+    sent.way_of.cache_clear()
+
+
 @pytest.mark.parametrize("way", [sent.ALL, sent.GROUPS])
 @pytest.mark.parametrize("wrong", [groups_by_more, filter_for_each_label, labels_as_keys, only_blanks])
 def test_a_wrong_tool_that_is_listed_gives_nobody_away(careful, monkeypatch, wrong, way):

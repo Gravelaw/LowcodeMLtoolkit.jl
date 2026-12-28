@@ -76,6 +76,7 @@ function receives(app, found, home) {
     }, open.length > 0 && notice("warn", `Which columns name people in ${open.map((t) => t.table).join(", ")}? Look at the ticks below, change what is wrong, and save. Until then an assistant gets no numbers from there. Columns that name shops, machines or products need no tick. If a column of people has none, an assistant can get numbers of a single person.`), open.map((t) => [t.node, h("p", null, `All columns of ${t.table}: ${firstOf(t.names)}. When you save, an assistant also gets these names. They come from the first row of the file. If that row holds data instead, import the file again and set the row with the column names to 0.`)]), who.filter((t) => t.new.length).map((t) => notice("info", `New columns of ${t.table}: ${firstOf(t.new)}. An assistant gets their places, not their names. When you save, it also gets the names. If they are data and not names, import the file again and set the row with the column names to 0.`)), send.node, h("p", null, found.limits), h("p", null, found.goes_to), h("p", null, found.connected), allow,
     before.length > 0 && fold("Columns that name people, as you said before", before.map((t) => t.node)),
     fold(found.never.length ? `More choices: ${plural(found.never.length, "column")} never sent` : "More choices", never, field("Keep what assistants did for this many days", days, "From 30 to 3,650.")),
+    found.databases && h("p", null, h("small", null, found.databases)),
     h("small", null, `Smallest group: ${num(found.smallest)}, as in the report. ${found.cannot}`)));
 }
 
