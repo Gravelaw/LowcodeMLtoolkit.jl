@@ -13,10 +13,10 @@ import polars as pl
 import pytest
 import xlsxwriter
 from test_gate import anyio_backend, ask, server  # noqa: F401
-from test_mcp import NO, YES
+from test_mcp import NO, YES, connect
 
 import lowcodeml as lc
-from lowcodeml import counted, data, doors, gate, sent
+from lowcodeml import assistants, by_place, counted, data, doors, gate, sent
 from lowcodeml.project import ACTOR
 
 FIRST, LAST = dt.date(1931, 3, 7), dt.date(2025, 11, 23)
@@ -588,7 +588,8 @@ async def test_no_name_of_a_column_is_sent_before_a_person_confirmed_it(tmp_path
         ("import_together", {**P, "folder": "shared", "path": "both", "table": "all"}),
         *(
             (tool, {**P, "table": "known", "folder": "shared", "file": "bare.csv"})
-            for tool in ("look_at_new_file", "do_again")
+            # A yes to `do_again` confirms the names, because its question shows them: see below.
+            for tool in ("look_at_new_file", *(("do_again",) if reply != YES else ()))
         ),
         ("check_file", {**bare, "contract": CONTRACT}),
         ("name_codes", {**P, "table": "known", "folder": "shared", "file": "bare.csv"}),
@@ -612,6 +613,68 @@ async def test_no_name_of_a_column_is_sent_before_a_person_confirmed_it(tmp_path
     p.assistants(people=["mine"])
     [(_, _, text)] = await ask(server(tmp_path), [("describe_project", P)], answered=False)
     assert first[0] in text
+
+
+@pytest.mark.anyio
+async def test_new_columns_of_a_newer_file_are_told_by_place_until_a_person_saw_them(tmp_path):
+    shared = tmp_path / "shared"
+    for folder in (tmp_path / "work", shared):
+        folder.mkdir()
+    rows = [f"i{i},{i * 1.25}" for i in range(60)]
+    (shared / "may.csv").write_text("\n".join(["item,pay", *rows]) + "\n")
+    (shared / "june.csv").write_text("\n".join(["item,Zabrinski", *rows]) + "\n")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(shared / "may.csv", "items")
+    counted.as_it_looks(p.store)
+    p.store.update(lambda m: m["tables"]["items"].pop("names_seen"))  # as before the names were kept
+    assert not counted.by_place(p.store)
+    june = {**P, "table": "items", "folder": "shared", "file": "june.csv"}
+    look = [("describe_project", P), ("profile_table", {**P, "table": "items"}), ("look_at_new_file", june)]
+    look += [("import_file", {**P, "folder": "shared", "file": "june.csv", "table": "other"})]
+
+    for reply in (NO, None):
+        for tool, _, text in await ask(server(tmp_path), [("do_again", june)], reply=reply, answered=False):
+            assert "Zabrinski" not in text, (tool, text)
+
+    # Somebody updates the table in the workbench: the assistant hears places until the page is saved.
+    p.add(shared / "june.csv", "items")
+    assert counted.new_names(p.store, "items") == ["Zabrinski"]
+    for tool, _, text in await ask(server(tmp_path), look, answered=False):
+        assert "Zabrinski" not in text, (tool, text)
+    assert "New columns of items: Zabrinski." in assistants.in_words(p.assistants())
+    counted.answer(p.store, ["items"])
+    assert not counted.new_names(p.store, "items")
+    [(_, _, text)] = await ask(server(tmp_path), look[:1], answered=False)
+    assert "Zabrinski" in text
+
+
+@pytest.mark.anyio
+async def test_a_yes_to_a_newer_file_confirms_the_names_that_it_shows(tmp_path):
+    shared = tmp_path / "shared"
+    for folder in (tmp_path / "work", shared):
+        folder.mkdir()
+    made = pl.DataFrame({"item": [f"i{i}" for i in range(60)], "pay": [i * 1.5 for i in range(60)]})
+    made.write_csv(shared / "may.csv")
+    made.with_columns(discount=pl.col("pay") * 0.1).write_csv(shared / "june.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(shared / "may.csv", "items")
+    counted.as_it_looks(p.store)
+    june = {**P, "table": "items", "folder": "shared", "file": "june.csv"}
+
+    client, seen = connect(server(tmp_path).mcp, YES)
+    async with client:
+        await client.call_tool("do_again", june)
+        said = await client.call_tool("describe_project", P)
+    assert "New columns in this file: discount." in seen[0]
+    assert "discount" in said.content[0].text
+
+
+def test_a_type_is_no_name_of_a_column():
+    at = {"date": "column 2", "who": "column 1"}
+    said = by_place.told({"types": {"who": "text", "date": "date"}}, at, {}, lambda name: name == "date")
+    assert said == {"types": {"column 1": "text", "column 2": "date"}}
+    said = by_place.told({"types": {"t": {"who": "date"}}}, {}, {"t": at}, lambda name: False)
+    assert said == {"types": {"t": {"column 1": "date"}}}
 
 
 @pytest.mark.parametrize(

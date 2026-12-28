@@ -969,6 +969,10 @@ def _name_table(
                 entry["names_seen"] = old["names_seen"]
             if "people_said" in old and not gone:
                 entry["people_said"] = old["people_said"]
+                # An answer from before the names were kept was given in sight of all columns that there were.
+                entry.setdefault(
+                    "names_seen", [*read_json(store.path / "data" / old["snapshot"] / "meta.json")["types"]]
+                )
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}

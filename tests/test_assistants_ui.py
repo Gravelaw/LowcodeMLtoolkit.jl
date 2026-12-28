@@ -95,6 +95,19 @@ def test_a_person_says_which_columns_name_people(page, workbench, tmp_path):
     until(lambda: p.assistants()["people"] == ["shops.shop"])
     assert p.assistants()["things"] == ["staff.Werkster"]
 
+    # A newer file brings a column. Its name is confirmed with the next save, and the answers stay.
+    pl.DataFrame([{**r, "extra": r["pay"] / 7} for r in rows]).write_csv(tmp_path / "staff.csv")
+    p.add(tmp_path / "staff.csv", "staff")
+    page.reload()
+    new = page.get_by_text("New columns of staff: extra.")
+    expect(new).to_be_visible()
+    assert faults(page, '"#main"') == []
+    page.get_by_role("button", name="Save the choice").click()
+    expect(new).to_have_count(0)
+    found = p.assistants()
+    assert (found["people"], found["things"]) == (["shops.shop"], ["staff.Werkster"])
+    assert not counted.new_names(p.store, "staff")
+
 
 def test_the_choice_and_the_record(page, workbench, tmp_path):
     people(50).write_csv(tmp_path / "people.csv")
