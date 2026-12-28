@@ -63,10 +63,17 @@ def test_a_question_is_found_by_the_name_of_its_test(page, workbench, tmp_path):
     search, found, says = asked.get_by_role("searchbox"), asked.locator("li"), asked.get_by_role("status")
     for typed, first, count in (
         ("t-test", "Is a difference real?", 1),  # not "Fisher's exact test"
+        ("t tests", "Is a difference real?", 1),
+        ("Student's t-test", "Is a difference real?", 1),
         ("Chi squared", "Do two things go together?", 1),
+        ("chi2", "Do two things go together?", 1),
+        ("table one", "How do the groups compare at a glance?", 1),
+        ("missing data", "Where are the blanks?", 1),
+        ("averages", "How do the groups compare at a glance?", 2),
         ("kaplan", "How long until it happens?", 2),
         ("trend", "Is there a trend or a season?", None),
         ("violin", "Violin plot", 1),
+        ("pie graphs", "Pie chart", 1),
     ):
         search.fill(typed)
         expect(found.first).to_contain_text(first)

@@ -170,6 +170,18 @@ def test_a_pie_has_five_shares_and_all_others(tmp_path):
             p.chart("t", "few", **asked, kind="pie")
 
 
+def test_hundreds_of_tiny_shares_are_no_circle(tmp_path):
+    p = project(
+        tmp_path, pl.DataFrame({"v": [f"v{i}" for i in range(600)], "w": [f"w{i}" for i in range(150)] * 4})
+    )
+    for kind in ("pie", "donut", "treemap"):
+        with pytest.raises(PipelineError, match=r"No value of v makes up 0\.5% or more, .* bar chart"):
+            p.chart("t", "v", kind=kind)
+    # Few can be seen, and none of them is said to be 0%.
+    assert "makes up 0.7% of all rows" in p.chart("t", "w", kind="pie")["result"]["sentence"]
+    assert p.chart("t", "v", kind="bars")["result"]["rows"]
+
+
 def test_a_matrix_has_every_pair(tmp_path):
     x = np.random.default_rng(2).normal(size=(1000, 4))
     x[:, 1] += 2 * x[:, 0]

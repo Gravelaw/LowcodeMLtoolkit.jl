@@ -125,11 +125,26 @@ def test_every_name_finds_a_kind():
         "likert": "lean",
         "dumbbell": "gaps",
         "lollipop": "lollipop",
+        # The way people write them: another word for a chart, and more than one.
+        "bar graph": "bars",
+        "Bar charts": "bars",
+        "pie graph": "pie",
+        "pie charts": "pie",
+        "error bars": "averages",
+        "forest plot": "averages",
+        "bubble plot": "bubbles",
+        "box plots": "box",
+        "line graph": "line",
+        "heat map": "heatmap",
+        "mark_point": "scatter",
+        "horizontal bar chart": "bars",
         "Kernel nonsense": None,
         "": None,
     }.items():
         found = find_kind(name)
         assert (found[0]["kind"] if found else None) == kind, name
+    assert find_kind("qq plot")[0]["title"] == "Quantile plot"
+    assert [f["whole"] for f in find_kind("missing values")] == [False] and find_kind("pie graph")[0]["whole"]
     assert "Left out, because" in find_kind("radar")[0]["why"]
 
 

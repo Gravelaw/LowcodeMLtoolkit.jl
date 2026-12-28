@@ -700,6 +700,11 @@ def treemap(
         top = tops.index(row["a"]) if row["a"] in tops else UPPER
         one = {"name": name, "value": row["figure"], "rows": row["rows"], "group": top if split else 0}
         fields.append(one | ({"upper": upper[row["a"]]} if split else {}))
+    if not split and not fits.height:
+        raise PipelineError(
+            f"No value of {by} makes up {TINY:.1%} or more, so all {df.height:,} would be one field. "
+            "A bar chart shows the largest of them, and its table has the others."
+        )
     small = df[fits.height :] if fits.height < df.height else df.clear()
     if small.height:
         place = pl.Series(
@@ -718,6 +723,7 @@ def treemap(
             )
     whole = "all rows" if how == "rows" else f"the {_called(how, value)}"
     name, most = charts._names(sums["a"].head(1))[0], sums["figure"][0]
+    share = f"{most / total:.0%}" if most >= 0.01 * total else f"{most / total:.1%}"
     rows = df.select(
         **{by: "a"},
         **({split: "b"} if split else {}),
@@ -735,7 +741,7 @@ def treemap(
         "columns": rows.columns,
         "rows": tables.json_rows(rows.head(20_000)),
         "pairs": rows.height,
-        "sentence": f"{by} = {name} makes up {most / total:.0%} of {whole}.",
+        "sentence": f"{by} = {name} makes up {share} of {whole}.",
         "notes": [f"{small.height:,} small parts are drawn together. The table has each of them."]
         if small.height
         else [],

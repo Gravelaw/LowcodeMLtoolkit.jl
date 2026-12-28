@@ -46,7 +46,7 @@ KINDS: dict[str, Kind] = {
     "averages": Kind(
         "Error bar chart", "The average of each group, with the range it most likely lies in.",
         "How sure is each average?", "a number, and a label or a date", "Compare amounts",
-        "point plot, confidence interval", "pointplot errorbar error bars error band confidence interval mark_errorbar mark_errorband error_y ci",
+        "point plot, confidence interval", "pointplot errorbar error bars error band confidence interval mark_errorbar mark_errorband error_y ci forest",
     ),
     "lean": Kind(
         "Likert chart", "Answers on a scale, laid out left and right of the middle one.",
@@ -254,22 +254,46 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
 }  # fmt: skip
 
 
+_NO_NAME = {"plot", "chart", "graph", "diagram"}  # words that many names have and that tell no kind
+
+
 def _plain(text: str) -> str:
     text = re.sub(r"^(px|sns|alt|go|ff|plt|plotly|seaborn|altair)\.", "", text.strip().lower())
     return re.sub(r"^mark_", "", text).replace("_", "").replace("-", "").replace(" ", "")
 
 
-def _fit(asked: str, title: str, names: str, also: str = "") -> int:
-    """How well a name fits: 3 the same, 2 begins with it, 1 holds it, 0 not at all."""
-    words = [_plain(w) for w in names.split()]
-    whole = [_plain(title), _plain(names), *words, *(_plain(a) for a in also.split(",") if a)]
-    if asked in whole:
+def _words(text: str) -> list[str]:
+    """The words that tell something, each in the singular and without "plot" or "chart" at its end."""
+    out = []
+    for word in map(_plain, text.split()):
+        one = re.sub(r"(?<=x)es$|(?<=[^suxi])s$", "", word) if len(word) > 3 else word
+        one = re.sub(r"(?<=..)(plot|chart|graph|diagram)$", "", one)
+        if one and one not in _NO_NAME:
+            out.append(one)
+    return out
+
+
+def _fit(text: str, title: str, names: str, also: str = "") -> float:
+    """How well a name fits: 6 it is the title, 5 a name as it is written, 3 or 4 but for a plural or "graph" in place
+    of "chart", 2 every word begins one of the names, 1 to 2 some of them do, 0 not at all."""
+    asked, words = _plain(text), _words(text)
+    key, own = "".join(words), [*_words(title), *_words(also), *_words(names)]
+    others = [a for a in also.split(",") if a]
+    written = [_plain(w) for w in [title, names, *others, *names.split()]]
+    if asked == _plain(title) or (key and key == "".join(_words(title))):
+        return 6
+    if asked in written and asked not in _NO_NAME:
+        return 5
+    if key and key in ("".join(_words(a)) for a in others):
+        return 4
+    if key and key in own:
         return 3
-    if any(w.startswith(asked) for w in whole):
+    if key and (any(w.startswith(key) for w in own) or all(any(o.startswith(w) for o in own) for w in words)):
         return 2
-    return int(
-        len(asked) > 2 and (any(asked in w for w in whole) or any(len(w) > 3 and w in asked for w in words))
-    )
+    if held := sum(len(w) > 2 and any(o.startswith(w) for o in own) for w in words):
+        return 1 + held / len(words) / 2
+    within = any(asked in w for w in written) or any(len(w) > 3 and w in key for w in own)
+    return int(len(asked) > 2 and within)
 
 
 def chart_kinds() -> dict:
@@ -284,13 +308,12 @@ def chart_kinds() -> dict:
 def find_kind(text: str) -> list[dict]:
     """The kinds of chart that go by this name here, in Plotly, in Seaborn or in Altair, the best first. For a kind
     that is not drawn, `drawn` is false, `kind` is the substitute and `why` says so. `drawn` is none for a
-    setting, which works with most kinds."""
-    asked = _plain(text)
-    if not asked:
+    setting, which works with most kinds. `whole` says whether every word was found, and not only some."""
+    if not _plain(text):
         return []
     found = [
         (
-            _fit(asked, k.title, f"{key} {k.names}", k.also),
+            _fit(text, k.title, f"{key} {k.names}", k.also),
             1,
             {"kind": key, "title": k.title, "why": f"Needs {k.needs}.", "drawn": True},
         )
@@ -299,20 +322,18 @@ def find_kind(text: str) -> list[dict]:
     for title, (names, instead) in LATER.items():
         why = f"Not drawn yet. Until then: {KINDS[instead].title}."
         found.append(
-            (_fit(asked, title, names), 0, {"kind": instead, "title": title, "why": why, "drawn": False})
+            (_fit(text, title, names), 0, {"kind": instead, "title": title, "why": why, "drawn": False})
         )
     for title, (names, reason, instead) in LEFT_OUT.items():
         why = f"Left out, because {reason}. Instead: {KINDS[instead].title}."
         found.append(
-            (_fit(asked, title, names), 0, {"kind": instead, "title": title, "why": why, "drawn": False})
+            (_fit(text, title, names), 0, {"kind": instead, "title": title, "why": why, "drawn": False})
         )
     for title, (names, kind, why) in SETTINGS.items():
-        found.append(
-            (_fit(asked, title, names), 0, {"kind": kind, "title": title, "why": why, "drawn": None})
-        )
+        found.append((_fit(text, title, names), 0, {"kind": kind, "title": title, "why": why, "drawn": None}))
     best = sorted((f for f in found if f[0]), key=lambda f: (-f[0], -f[1]))
-    exact = [f for f in best if f[0] == 3]
-    return [one | {"exact": bool(exact)} for *_, one in (exact or best)[:6]]
+    exact = [f for f in best if f[0] >= 3]
+    return [one | {"exact": bool(exact), "whole": fits >= 2} for fits, _, one in (exact or best)[:6]]
 
 
 def fitting(across: str | None, up: str | None, colour: str | None, summary: str | None) -> list[str]:

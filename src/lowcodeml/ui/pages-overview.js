@@ -37,12 +37,12 @@ const DATED = new Set(["pattern", "change"]);
  */
 const CALLED = {
   overview: ["Exploratory data analysis (EDA)", "Data profile", "Summary statistics", "Data quality report"],
-  blanks: ["Missing values", "Null values", "NaN"],
+  blanks: ["Missing values", "Missing data", "Null values", "NaN"],
   histogram: ["Histogram", "Distribution", "Density plot", "Skewness"],
   chart: ["Plot", "Graph", "Visualization", "Diagram"],
-  relate: ["Correlation", "Pearson correlation", "Spearman correlation", "Kendall correlation", "Chi-squared test", ["Chi-square test", "Chi-squared test"], "Fisher's exact test", "Cramér's V", "Odds ratio", "Contingency table", "Association"],
-  glance: ["Table 1", "Baseline characteristics", "Descriptive statistics", "Standardized difference"],
-  groups: ["t-test", "Welch's t-test", "Paired t-test", "ANOVA", "Wilcoxon signed-rank test", "Kruskal-Wallis test", "Brunner-Munzel test", ["Mann-Whitney U test", "Brunner-Munzel test, in place of Mann-Whitney"], ["Wilcoxon rank-sum test", "Brunner-Munzel test, in place of the rank-sum test"], "Games-Howell test", ["Tukey test", "Games-Howell test, in place of Tukey"], "Permutation test", "Effect size", "Significance test", "p-value", "A/B test"],
+  relate: ["Correlation", "Pearson correlation", "Spearman correlation", "Kendall correlation", "Chi-squared test", ["Chi-square test", "Chi-squared test"], ["Chi2 test", "Chi-squared test"], ["χ² test", "Chi-squared test"], "Fisher's exact test", "Cramér's V", "Odds ratio", "Contingency table", "Association"],
+  glance: ["Table 1", ["Table one", "Table 1"], "Averages for each group", "Means for each group", "Baseline characteristics", "Descriptive statistics", "Standardized difference"],
+  groups: ["t-test", "Welch's t-test", ["Student's t-test", "Welch's t-test, in place of Student's"], "Comparison of averages", "Comparison of means", "Paired t-test", "ANOVA", "Wilcoxon signed-rank test", "Kruskal-Wallis test", "Brunner-Munzel test", ["Mann-Whitney U test", "Brunner-Munzel test, in place of Mann-Whitney"], ["Wilcoxon rank-sum test", "Brunner-Munzel test, in place of the rank-sum test"], "Games-Howell test", ["Tukey test", "Games-Howell test, in place of Tukey"], "Permutation test", "Effect size", "Significance test", "p-value", "A/B test"],
   visits: ["MMRM", "Mixed model for repeated measures", "Repeated measures", "Longitudinal data"],
   pattern: ["Trend", "Seasonality", "Time series", "STL decomposition", "Autocorrelation"],
   standout: ["Top groups", "Key figures", "KPI", "Change against last year"],
@@ -56,13 +56,15 @@ const CALLED = {
   unusual: ["Anomaly detection", "Outliers", "Isolation forest"],
 };
 const bare = (text) => text.normalize("NFD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+/** What was typed, and the same without a plural s. */
+const forms = (typed) => (typed.length > 3 && /[^s]s$/.test(typed) ? [typed, typed.slice(0, -1)] : [typed]);
 /** Whether a word of the text begins what was typed, however its parts are joined: "t test" is in "Welch's t-test", not in "exact test". */
-const holds = (text, typed) => [...text.matchAll(/(?<![\p{L}\p{N}’'])[\p{L}\p{N}]/gu)].some(({ index }) => bare(text.slice(index)).startsWith(typed));
+const holds = (text, typed) => [...text.matchAll(/(?<![\p{L}\p{N}’'])[\p{L}\p{N}]/gu)].some(({ index }) => forms(typed).some((form) => bare(text.slice(index)).startsWith(form)));
 /** Whether a question is meant by these words: "" when its own words say so, a usual name when that does, else null. */
 function meant(asked, [key, words, , settings]) {
   const text = bare(asked), names = (CALLED[settings?.kind ?? key] ?? []).map((one) => (Array.isArray(one) ? one : [one, one]));
   if (holds(words, text)) return "";
-  const hit = names.find(([name]) => bare(name).startsWith(text)) ?? names.find(([name]) => holds(name, text));
+  const hit = names.find(([name]) => forms(text).some((form) => bare(name).startsWith(form))) ?? names.find(([name]) => holds(name, text));
   if (hit) return hit[1];
   const all = asked.split(/\s+/).map(bare).filter(Boolean);
   return all.length > 1 && all.every((word) => holds(words, word)) ? "" : null;
@@ -86,7 +88,8 @@ function questionList(app, name, dates) {
     // A kind of chart is found by its name, too, and opens at once.
     const charts = bare(asked).length > 2 ? await app.act("find_kind", { text: asked }).catch(() => []) : [];
     if (now !== mine) return;
-    const drawn = charts.filter((c) => c.drawn), out = found || drawn.length ? [] : charts.slice(0, 1);
+    // One that holds only some of the words is a guess, for when there is nothing better.
+    const drawn = charts.filter((c) => c.drawn && (c.whole || !found)), out = found || drawn.length ? [] : charts.slice(0, 1);
     show(group("Kinds of chart", drawn.map((c) => h("li", null, h("a", { href: app.address("explore", { table: name, q: "chart", kind: c.kind }) }, c.title)))), out.map((c) => h("p", null, `${c.title}: ${c.why}`)), !found && !charts.length && h("p", null, "No question goes by these words."));
     said.textContent = [`${plural(found, "question")}${drawn.length ? ` and ${plural(drawn.length, "kind")} of chart` : ""} found.`, ...out.map((c) => `${c.title}: ${c.why}`)].join(" ");
   };
