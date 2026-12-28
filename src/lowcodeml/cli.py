@@ -448,7 +448,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p = command("combine", "Put tables together: add columns from another table, or stack rows")
-    p.add_argument("tables", nargs="+", metavar="table", help="the table to start from, then what to add")
+    p.add_argument(
+        "tables",
+        nargs="+",
+        metavar="table",
+        help="the table to start from, then what to add; the same table twice adds figures from its earlier rows",
+    )
     p.add_argument("--stack", action="store_true", help="put the tables under each other instead")
     p.add_argument(
         "--on",
@@ -464,7 +469,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         type=_pair,
         metavar="column=average,highest",
-        help="how to summarize a column when several rows match",
+        help="how to summarize a column when several rows match: average, total, lowest, highest, median, spread, "
+        "different, most_common, share (of yes) or share=LABEL; by time also last, first, slope, change, average_of, "
+        "rows_back and days_since",
     )
     p.add_argument(
         "--rename",
@@ -529,6 +536,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         metavar="N",
         help="put the last N rows before each row side by side, as speed_back_1",
+    )
+    p.add_argument(
+        "--average-of",
+        type=int,
+        metavar="N",
+        help="for the measure average_of: the average over the last N rows before each row (default: 3)",
     )
     p.add_argument(
         "--same-day",
@@ -1920,16 +1933,17 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "same": dict(args.same) or None,
             }
             time = {k: _span(getattr(args, k)) for k in ("back", "delay")}
-            time |= {k: getattr(args, k) for k in ("known_by", "dated", "until", "rows_back")} | {
-                "same_day": args.same_day
-            }
+            time |= {
+                k: getattr(args, k) for k in ("known_by", "dated", "until", "rows_back", "average_of")
+            } | {"same_day": args.same_day}
             time["back_of"] = {c: _span(v) for c, v in args.back_of} or None
             if args.in_time:
                 recipe["repeats"] = "summary" if args.in_time == "before" else args.in_time
             if args.time_only:
                 recipe["on"] = []
                 recipe["repeats"] = recipe["repeats"] or "latest"
-            asked = {k: v for k, v in time.items() if v or (k == "rows_back" and v is not None)}
+            counted = ("rows_back", "average_of", "delay")  # a 0 says something there
+            asked = {k: v for k, v in time.items() if v or (k in counted and v is not None)}
             if args.like:
                 others = [v for k, v in recipe.items() if k not in ("base", "tables", "keep")]
                 if any(others) or asked or args.matching or args.time_only:
@@ -1956,6 +1970,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             or args.delay
             or args.same_day
             or args.rows_back is not None
+            or args.average_of is not None
             or args.like
             or args.fill
             or args.same

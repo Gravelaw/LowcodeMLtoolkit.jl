@@ -18,7 +18,7 @@ from typing import Any
 import duckdb
 import polars as pl
 
-from . import data, in_time, matches, origin, renames, sql
+from . import data, in_time, matches, origin, past_rows, renames, sql
 from .explore import doubts
 from .portable import PipelineError
 from .project import ACTOR, Store
@@ -42,12 +42,12 @@ LAST = "last"  # only with a moment, because the order of rows in a file says no
 ROWS_BACK = (
     "rows_back"  # not one number but several: the last rows before each row, side by side. See `in_time.py`
 )
-SUMMARIES = (*MEASURES, LAST, ROWS_BACK)
+SUMMARIES = (*MEASURES, LAST, ROWS_BACK, *past_rows.MEASURES)
 _FITS = {
-    "number": list(SUMMARIES),
-    "yes/no": ["average", "different", "most_common", LAST, ROWS_BACK],
-    "date": ["lowest", "highest", "different", LAST],
-    "text": ["most_common", "different", LAST],
+    "number": [*MEASURES, LAST, ROWS_BACK, "first", "slope", "change", "average_of", "days_since"],
+    "yes/no": ["average", "different", "most_common", LAST, ROWS_BACK, "first", "share", "average_of"],
+    "date": ["lowest", "highest", "different", LAST, "first", "days_since"],
+    "text": ["most_common", "different", LAST, "first", "share"],
 }
 SHOWN = 20  # rows of the preview, if nobody asks for more
 MOST_SHOWN = 10_000  # what a browser can still hold
@@ -111,6 +111,10 @@ def check(
     for the one before it, and so on. It belongs to such a summary, for the columns that have "rows_back" among their measures,
     or for all numbers when `measures` is left out. Drawn networks read them in order.
 
+    `base` can also be the only one of `tables`. Then each row gets figures from the earlier rows of the same table that
+    match it, such as the visits before of the same patient, never from itself or from a row of the same moment. See
+    `past_rows.py`, also for the measures first, share, slope, change, average_of and days_since.
+
     `fill` lists columns that both tables have. Their blanks get the value of the other table, instead of a second
     column. A value that is there is never changed.
 
@@ -131,7 +135,21 @@ def check(
     """
     say = progress or (lambda *_: None)
     own = _link(
-        store, tables, None, on, keep, repeats, measures, columns, loose, False, fill, ending, same, **time
+        store,
+        tables,
+        None,
+        on,
+        keep,
+        repeats,
+        measures,
+        columns,
+        loose,
+        False,
+        fill,
+        ending,
+        same,
+        base,
+        **time,
     )
     recipe = _by_new_names(store, _recipe(store, base, how, own, alike, links, rename, read), named)
     sample = _sample(sample)
@@ -166,7 +184,7 @@ def try_sample(store: Store, sample: dict, progress: Progress | None = None, **r
     """Only the preview of a finished recipe, for other rows. Nothing is counted again, so it is quick."""
     given = {k: recipe.pop(k) for k in ("base", "how", "alike", "links", "rename", "read") if k in recipe}
     recipe = _recipe(
-        store, given.get("base"), given.get("how", "columns"), _link(store, **recipe), given.get("alike"),
+        store, given.get("base"), given.get("how", "columns"), _link(store, **recipe, base=given.get("base")), given.get("alike"),
         given.get("links"), given.get("rename"), given.get("read"),
     )  # fmt: skip
     sample = _sample(sample)
@@ -248,6 +266,7 @@ def save(
         }
     recipe = recipe | {"named": {t: renames.names_kept(store, t) for t in _names(recipe)}}
     parts = [n for tables in _added_tables(recipe) for n in tables]
+    parts = ["its earlier rows" if n == recipe["base"] else n for n in dict.fromkeys(parts)]
     label = f"{recipe['base']} with {_and(parts)}" if recipe["base"] else f"{_and(parts)}, under each other"
     summary = any(s["repeats"] == "summary" for s in recipe.get("links", [recipe]))
     # What the time left out would otherwise not be seen again: a blank does not say why it is one.
@@ -274,7 +293,7 @@ def save(
         fits={"accept_blanks": accept_blanks, "own_types": own_types},
     )
     if recipe["how"] == "columns":
-        matches.remember(store, recipe["base"], used)
+        matches.remember(store, recipe["base"], [u for u in used if u[0]["tables"] != [recipe["base"]]])
     return saved | ({"sentence": found["sentence"]} if timed else {})
 
 
@@ -283,10 +302,11 @@ def again(store: Store, like: str, base: str, tables: list[str]) -> dict:
     recipe = dict(data.table_meta(store, like)["options"].get("combine") or {})
     if not recipe or recipe["how"] != "columns":
         raise PipelineError(f"'{like}' was not made by adding columns in Combine tables.", "not_found")
-    before = [n for names in _added_tables(recipe) for n in names]
+    before = [n for names in _added_tables(recipe) for n in names if n != recipe["base"]]
     if len(before) != len(tables):
         raise PipelineError(
-            f"'{like}' was made from {recipe['base']} with {_and(before)}. Name as many tables, in that order."
+            f"'{like}' was made from {recipe['base']} with {_and(before or ['its earlier rows'])}. Name as many tables, in "
+            "that order."
         )
     now = dict(zip([recipe["base"], *before], [base, *tables], strict=True))
     named = {now[t]: kept for t, kept in recipe.pop("named", {}).items()} if "named" in recipe else None
@@ -331,8 +351,8 @@ _LINK = (
 
 
 def _settings(link: dict) -> dict:
-    """Pairs of names are only there when somebody chose some, so that older combinations stay the same ones."""
-    return {k: link[k] for k in _LINK} | ({"same": link["same"]} if link.get("same") else {})
+    """What came later is only there when somebody chose it, so that older combinations stay the same ones."""
+    return {k: link[k] for k in _LINK} | {k: link[k] for k in ("same", *in_time.MORE) if link.get(k)}
 
 
 def _same_names(on: list[list[str]] | None, same: dict | None) -> dict[str, dict[str, str]] | None:
@@ -374,12 +394,13 @@ def _recipe(store: Store, base, how, link: dict, alike, links, rename=None, read
             raise PipelineError(
                 "With links, every link has its own tables and settings. Only base goes beside it."
             )
-        links = [_link(store, **link) for link in links]
+        links = [_link(store, **link, base=base) for link in links]
         names = [n for link in links for n in link["tables"]]
         if not base or not names:
             raise PipelineError("Choose the table to start from and at least one table to add.")
         store.table_entry(base)
-        if twice := [n for n in dict.fromkeys(names) if names.count(n) > 1 or n == base]:
+        others = [n for link in links if link["tables"] != [base] for n in link["tables"]]
+        if twice := [n for n in dict.fromkeys(others) if others.count(n) > 1 or n == base]:
             raise PipelineError(f"'{twice[0]}' is there more than once. Every table can be added once.")
         for link in links:
             if link["to"] not in (None, base, *names):
@@ -395,8 +416,11 @@ def _recipe(store: Store, base, how, link: dict, alike, links, rename=None, read
             raise PipelineError("Choose at least two tables to put under each other.")
     elif not base or not others:
         raise PipelineError("Choose the table to start from and at least one table to add.")
-    elif base in others:
-        raise PipelineError(f"'{base}' cannot be added to itself. Choose another table.")
+    elif base in others and others != [base]:
+        raise PipelineError(
+            f"'{base}' is among the tables to add. To add figures from its own earlier rows, give it alone or as a link "
+            "of its own."
+        )
     return {
         "how": how,
         "base": base,
@@ -423,6 +447,7 @@ def _link(
     fill=None,
     ending=None,
     same=None,
+    base=None,
     **time,
 ) -> dict:
     """One checked link with all its settings. An `on` that is empty stays so: somebody took the lines away.
@@ -436,8 +461,14 @@ def _link(
     tables = list(dict.fromkeys(tables or []))
     for name in tables:
         store.table_entry(name)
+    if base and tables == [base]:
+        found = past_rows.checked(
+            store, base, {**time, "to": to, "on": on, "repeats": repeats, "ending": ending}
+        )
+        to, on, repeats, ending = (found.pop(k) for k in ("to", "on", "repeats", "ending"))
+        time = found
     for column, asked in (measures or {}).items():
-        wrong = [m for m in asked if m not in SUMMARIES]
+        wrong = [m for m in asked if past_rows.plain(m) not in SUMMARIES]
         if wrong:
             raise PipelineError(f"Unknown summary '{wrong[0]}' for {column}. Use: {', '.join(SUMMARIES)}.")
     if on is not None and any(len(pair) != 2 for pair in on):
@@ -518,7 +549,8 @@ def _added_tables(recipe: dict) -> list[list[str]]:
 
 
 def _names(recipe: dict) -> list[str]:
-    return [n for n in (recipe["base"], *(n for tables in _added_tables(recipe) for n in tables)) if n]
+    names = (recipe["base"], *(n for tables in _added_tables(recipe) for n in tables))
+    return [n for n in dict.fromkeys(names) if n]
 
 
 def summarised_together(recipe: dict, target: str | None, columns: list[str]) -> list[str]:
@@ -545,7 +577,7 @@ def summarised_together(recipe: dict, target: str | None, columns: list[str]) ->
         passes = any(x.get("to") in link["tables"] for x in links)
         names = {f"number_of_{behind[0]}"}
         for column, measures in (link.get("measures") or {}).items():
-            names |= {f"{m}_{column}" for m in measures if m != ROWS_BACK}
+            names |= {past_rows.name_of(column, m, link) for m in measures if m != ROWS_BACK}
             if ROWS_BACK in measures:
                 names |= {f"{column}_back_{i}" for i in range(1, (link.get("rows_back") or 0) + 1)}
             # `_called` keeps the name of a total that comes from a table further on.
@@ -668,7 +700,8 @@ def _defaults(store: Store, found: dict) -> dict:
         if kind in ("category", "text"):
             types[column] = kind
         role = store.table_entry(table)["roles"].get(source)
-        if role and table == found["main"] and not (role == "id" and found["multiplied"]):
+        again = "made" in found and found["made"][column]["how"]  # from an earlier row of the first table
+        if role and table == found["main"] and not again and not (role == "id" and found["multiplied"]):
             roles[column] = role
         if names := store.table_entry(table).get("codes", {}).get(source):
             codes[column] = names
@@ -714,7 +747,10 @@ def _doubtful(store: Store, recipe: dict) -> list[str]:
     out = []
     for link in recipe.get("links", [recipe]):
         columns = [
-            c for c, m in (link.get("measures") or {}).items() if set(m) - {"different", "most_common", LAST}
+            c
+            for c, m in (link.get("measures") or {}).items()
+            if {past_rows.plain(x) for x in m}
+            - {"different", "most_common", LAST, "first", "share", "days_since"}
         ]
         if link.get("repeats") != "summary" or not columns:
             continue
@@ -1200,6 +1236,7 @@ class _Table:
         self.asked = False  # whether the first table of all has a target
         self.links: list[_Link] = []
         self.steady = True  # its links neither repeat rows nor leave some out
+        self.again = False  # the first table once more, for its earlier rows
 
     def count(self) -> int:
         return self.db.execute(f"SELECT count(*) FROM {self.source}").fetchall()[0][0]
@@ -1231,6 +1268,7 @@ class _Table:
                     "most_common",
                     LAST,
                     ROWS_BACK,
+                    "first",
                 ):
                     self.origin[name] = link.other.origin[column]
                 behind = link.other.made.get(column) or {
@@ -1280,6 +1318,8 @@ class _Table:
         """A query for all rows, with the columns that the links add."""
         if self.links:
             return self.query()
+        if self.again:
+            return f"SELECT * FROM {past_rows.once_more(self.names[0])}"
         return "\n  UNION ALL BY NAME\n  ".join(f"SELECT * FROM {quoted(n)}" for n in self.names)
 
     @staticmethod
@@ -1288,8 +1328,9 @@ class _Table:
         _, column, how = link.added[i]
         if column is None:
             return count
-        several = " " in (how or "")
-        return link.time.beside(column, how, first, joined) if several else f"{joined}.v{i}"
+        if how == "days_since":
+            return link.time.since(first, f"{joined}.v{i}")
+        return link.time.beside(column, how, first, joined) if in_time.place(how) else f"{joined}.v{i}"
 
     def numbered(self) -> str:
         if self.links:
@@ -1537,6 +1578,11 @@ class _Link:
 
     def _suggest_measures(self) -> dict[str, list[str]]:
         used = {b for _, b in self.recipe["on"]}
+        if self.other.again:
+            # Earlier answers have to be asked for, with the time after which they are known.
+            rest = [c for c in self.right if not self._says_which(c) and c not in self.answers]
+            found = {c: [LAST] for c in rest if self.right[c] in ("number", "yes/no")}
+            return found | {self.recipe["dated"]: ["days_since"]}
         # The number of different visit ids is the number of visits, which is there anyway.
         ids = [c for c in self.right if _is_id(c) and c not in used]
         own = set()
@@ -1882,6 +1928,8 @@ class _Link:
 
     def sentence(self) -> str:
         left, recipe = self.facts["left"], self.recipe
+        if self.other.again:
+            return past_rows.sentence(self)
         if self.time and left["shared"]:
             return self.time.sentence()
         if not left["matched"]:
@@ -1912,6 +1960,9 @@ class _Link:
         rows = f"{self.other.label}{f' with the same {same}' if same else ''}{f', {self.time.rule()}' if self.time else ''}"
         out = {}
         for name, column, how in self.added:
+            if said := past_rows.told(column, how, self):
+                out[name] = f"{said} {rows}"
+                continue
             way, _, place = (how or "").partition(" ")
             what = "how old the value is" if how == "age" else "number of rows" if column is None else column
             if place:
@@ -2178,18 +2229,20 @@ class _Link:
         for column, wanted in asked.items():
             if column not in self.right:
                 raise PipelineError(f"{self.other.label} has no column named '{column}'.", "column_missing")
-            if LAST in wanted and not self.time:
+            if (dated := [m for m in wanted if m == LAST or m in past_rows.DATED]) and not self.time:
                 raise PipelineError(
-                    f"The last {column} needs to know which row came last. Choose the dates with known_by and dated."
+                    f"The {dated[0].replace('_', ' ')} {column} needs to know which row came last. Choose the dates with known_by and dated."
                 )
-            wrong = [m for m in wanted if m not in _FITS[self.right[column]]]
+            wrong = [m for m in wanted if past_rows.plain(m) not in _FITS[self.right[column]]]
             if wrong:
                 raise PipelineError(
                     f"{column} holds {self.right[column]}, so it has no {wrong[0].replace('_', ' ')}. "
                     f"Use: {', '.join(_FITS[self.right[column]])}."
                 )
+            past_rows.check_measures(self, column, wanted)
             if wanted:
                 out[column] = list(dict.fromkeys(wanted))
+        past_rows.settle(self, out)
         several = [c for c, wanted in out.items() if ROWS_BACK in wanted]
         if several and not self.time:
             raise PipelineError(
@@ -2221,7 +2274,7 @@ class _Link:
                         measure == ROWS_BACK
                     ):  # 1 is the last one, so the names stay true however many there are
                         out += [(f"{column}_back_{i}", column, f"{ROWS_BACK} {i}") for i in places]
-                    else:
+                    elif not (measure == "days_since" and self.picked):
                         out.append((self._called(column, measure), column, measure))
             if age:
                 out += [
@@ -2241,7 +2294,7 @@ class _Link:
     def _called(self, column: str, measure: str) -> str:
         """total_price, also for the total of the column total_price that another link made."""
         same = measure in ("total", "lowest", "highest") and self.other.passed().get(column) == measure
-        return column if same else f"{measure}_{column}"
+        return column if same else past_rows.name_of(column, measure, self.recipe)
 
     def lost(self) -> str | None:
         """Columns that were chosen in a table behind this one and end here, because no summary uses them."""
@@ -2284,13 +2337,16 @@ class _Link:
             "behind it. That is not the figure for all rows behind them."
         )
 
-    def calculated(self, column: str, measure: str, alias: str = "") -> str:
+    def calculated(self, column: str, measure: str, alias: str = "", over: str = "") -> str:
+        """`over` is the window that the figure is taken over, if it is not the group."""
         value = f"{alias}{quoted(column)}"
+        if past_rows.plain(measure) in past_rows.MEASURES:
+            return past_rows.figure(self, column, measure, alias, over)
         if self.right[column] == "yes/no" and measure == "average":
             value = f"CAST({value} AS INTEGER)"
         if measure == LAST:  # a blank is no value. Of equal moments, the lower row of the table
-            return f"arg_max({value}, ({alias}{in_time.THEN}, {alias}{_NR}))"
-        return MEASURES[measure].format(value)
+            return f"arg_max({value}, ({alias}{in_time.THEN}, {alias}{_NR})){over}"
+        return MEASURES[measure].format(value) + over
 
     def summary(self, source: str) -> str:
         lines = [f"{k} AS key{i}" for i, k in enumerate(self.keys(1), 1)]
@@ -2331,6 +2387,7 @@ class _Columns:
             for column, dates in (x for name in other.names for x in (own or {}).get(name, {}).items()):
                 other.own[column] = other.own.get(column, dates) & dates
             other.asked = bool(self.root.targets)
+            other.again = spec["tables"] == [recipe["base"]]
         self.found: dict[int, _Link] = {}  # the links by their place in the recipe
 
     @property

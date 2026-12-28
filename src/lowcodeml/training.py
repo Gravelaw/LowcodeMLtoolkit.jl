@@ -38,6 +38,7 @@ from . import (
     originals,
     outcomes,
     own_code,
+    past_rows,
     portable_network,
     rare,
     related,
@@ -168,6 +169,7 @@ def make_split(
 
     from . import origin  # it reads runs, which are made here
 
+    past_rows.check_split(store, table, by_role, strategy)
     if fills := tables.fills_ahead(store.table_entry(table)["steps"], task):
         if not move_fills:
             columns = ", ".join(dict.fromkeys(c for s in fills for c in s["columns"]))

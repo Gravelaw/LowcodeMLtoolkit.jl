@@ -587,6 +587,12 @@ class InTime(BaseModel):
             "that read in order"
         ),
     ] = None
+    average_of: Annotated[
+        int | None,
+        Field(
+            description="For the measure average_of: how many of the last rows before each row it takes, 2 to 100"
+        ),
+    ] = None
 
 
 class Link(InTime):
@@ -631,7 +637,10 @@ class Recipe(InTime):
     tables: Annotated[
         list[str],
         Field(
-            description="The other tables. Tables of one kind, such as one per year, are put under each other first"
+            description="The other tables. Tables of one kind, such as one per year, are put under each other first. Only "
+            "base itself: each row gets figures from its earlier rows, such as the visits before of the same patient. Then "
+            "`on` says who a row is about, known_by the date, and measures what to take. For earlier values of the target "
+            "ask the user after how long they are known (delay)"
         ),
     ] = []
     on: Annotated[
@@ -654,7 +663,9 @@ class Recipe(InTime):
     measures: Annotated[
         dict[str, list[str]] | None,
         Field(
-            description=f"With summary, column to a list of: {', '.join(combine.SUMMARIES)}. last and rows_back need known_by and dated"
+            description=f"With summary, column to a list of: {', '.join(combine.SUMMARIES)}. For the share of "
+            "one label write share=LABEL. days_since belongs to the date itself. last, rows_back, first, slope (change per "
+            "day), change (the last value minus the one before), average_of and days_since need known_by and dated"
         ),
     ] = None
     columns: Annotated[list[str] | None, Field(description="With each: columns to add; all if left out")] = (

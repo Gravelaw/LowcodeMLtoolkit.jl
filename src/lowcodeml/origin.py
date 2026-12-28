@@ -591,7 +591,12 @@ def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict, d
     answers |= {(t, m) for t in all_.tables for m in mine} | all_.says_the_same(base)
     out, maybe, own = {}, {}, {}
     for name in names:
-        if name == base:
+        if name == base:  # for its own earlier rows
+            out[name] = {
+                c
+                for c, trail in all_.of(name).items()
+                if c in all_.target_of(name) or (trail.reads | trail.computed | trail.told) & answers
+            }
             continue
         known, known_as = all_.of(name), answers | all_.answers(name)
         chose = all_.rows_by(name)

@@ -160,6 +160,11 @@ class Project:
         summarizes only the time before each row, and rows_back=20 puts the last 20 rows before it side by side. on=[] matches
         by time alone.
 
+        `base` itself as the only table gives each row figures from its earlier rows, such as the visits before of the
+        same patient: p.combine("visits", "visits", on="patient", known_by="seen", measures={"hb": ["last", "change",
+        "average_of"], "seen": ["days_since"]}, average_of=3). Never from itself or a row of the same moment. Earlier values
+        of the target need a delay, the time after which they are known.
+
         `like` takes all settings from a saved combination, for new tables of the same kind: base and tables stand
         for those that it was made from, in the same order. Without `save`, sample chooses the rows of the preview:
         {"rows": 500}, {"rows": 500, "how": "random"} or {"column": "name", "values": ["Ann", "Bo"]}.
