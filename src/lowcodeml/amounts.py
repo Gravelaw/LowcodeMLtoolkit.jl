@@ -111,6 +111,7 @@ def area(
     figure, measure = _figure(schema, how, value)
     if split:
         charts._label(schema, split)
+    lf, scope = explore.groups_of(store, table, lf, scope, [across, split], value if how != "rows" else None)
     part = pl.col(split) if split else pl.lit("All rows")
     df = (
         lf.group_by(a=start, b=part)
@@ -198,6 +199,7 @@ def slope(
     charts._label(schema, split)
     figure, measure = _figure(schema, how, value)
     column = across.rpartition(":")[0]
+    lf, scope = explore.groups_of(store, table, lf, scope, [across, split], value if how != "rows" else None)
     spans = explore._spans(lf, column, period)
     ends = explore.unfinished_ends(spans, period)
     whole = [
@@ -286,6 +288,8 @@ def gaps(
     charts._label(schema, by)
     figure, measure = _figure(schema, how, value)
     notes: list[str] = []
+    for number in dict.fromkeys([value if how != "rows" else None, also]):
+        lf, scope = explore.groups_of(store, table, lf, scope, [by, None if also else split], number)
     if one:
         df = (
             lf.group_by(a=pl.col(by))
@@ -426,6 +430,7 @@ def lean(
     if by == answers:
         raise PipelineError("Choose two different columns.")
     figure, measure = _figure(schema, how, value)
+    lf, scope = explore.groups_of(store, table, lf, scope, [by, answers], value if how != "rows" else None)
     known = pl.col(answers).is_not_null()
     df = (
         lf.filter(known)
@@ -597,6 +602,9 @@ def calendar(
     if column not in schema or not schema[column].is_temporal():
         raise PipelineError(f"'{column}' is not a date, so it has no calendar.")
     figure, measure = _figure(schema, how, value)
+    lf, scope = explore.groups_of(
+        store, table, lf, scope, [f"{column}:day"], value if how != "rows" else None
+    )
     df = (
         lf.group_by(day=pl.col(column).cast(pl.Date))
         .agg(figure.alias("figure"), pl.len().alias("rows"))
@@ -660,6 +668,7 @@ def treemap(
     if split:
         charts._label(schema, split)
     figure, measure = _figure(schema, how, value)
+    lf, scope = explore.groups_of(store, table, lf, scope, [by, split], value if how != "rows" else None)
     keys = {"a": pl.col(by)} | ({"b": pl.col(split)} if split else {})
     df = lf.group_by(**keys).agg(figure.alias("figure"), pl.len().alias("rows")).collect(engine="streaming")
     _above_zero(df["figure"], value, "a treemap")

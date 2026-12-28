@@ -18,6 +18,8 @@ from lowcodeml import PipelineError, actions, data, insight, registry
 from lowcodeml.cli import main
 from lowcodeml.scoring import Scorer, check_fitted
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
 
 def make(folder, frame, task="analysis", split=None, **roles):
     frame.write_csv(folder / "t.csv")
@@ -149,7 +151,7 @@ def test_scores_on_other_rows_are_no_better_scores(tmp_path):
         p.split(name)
         run = p.train("ridge")
         p.final_evaluation(run)
-        p.register(run, "sales")
+        p.register(run, "sales", **SAID)
         if number == 1:
             p.promote("sales", 1, by="sam", reason="first")
     failed = [g for g in registry.gates(p.store, "sales", 2) if not g["passed"]]

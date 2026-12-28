@@ -1,0 +1,77 @@
+# Serve and stream
+
+## Over HTTP
+
+```
+ithax-ml serve --model titanic@production --port 8080
+curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
+  -d '{"rows": [{"PassengerId": 1, "Pclass": "1", "Sex": "female", "Age": 30, "SibSp": 0, "Parch": 0, "Fare": 80, "Embarked": "C"}]}'
+```
+
+| Address | Gives |
+| --- | --- |
+| `/v1/predict` | predictions |
+| `/v1/explain` | what pushed each one, for up to 1,000 rows |
+| `/v1/schema` | the columns and their types |
+| `/openapi.json` | a description from which other programs can make a client, with rows to try |
+| `/health`, `/metrics` | state, and numbers for Prometheus |
+
+- Send every column that `/v1/schema` lists, the id too.
+- To listen beyond your own computer, set `ITHAX_ML_API_KEY` and add `--host 0.0.0.0`. Callers send `Authorization: Bearer <key>`.
+- One bad row refuses the request. With `"on_error": "skip"`, the good rows get their answers, and `errors` names the others.
+- `"strict": true` also refuses unknown columns, new labels and numbers far outside the training rows.
+
+## On another computer
+
+```
+ithax-ml model package titanic@production --out titanic.lcml
+ithax-ml model verify titanic.lcml        # on the other computer
+ithax-ml serve --model titanic.lcml
+ithax-ml model dockerfile --model titanic.lcml > Dockerfile
+```
+
+To take the file into another project instead, see [versions](versions.md#bring-in-a-model-from-another-project).
+
+`verify` checks every file and 20 rows with known answers. These rows are mixed from real values, so the file can hold single real ids. Open models only from people you trust. A model with its own Python code runs only with `--allow-code`.
+
+## Keep it running
+
+A service that you start by hand ends with its window. On **Deploy**, under **For programmers**, "Always, on this computer" shows a file that starts the model with the computer and again after a fault, with the commands to install it and take it away. The same on the command line:
+
+```
+ithax-ml model autostart titanic
+ithax-ml model autostart titanic --stream --in "events-*.jsonl" --out scored.jsonl
+```
+
+It is made for Linux (systemd), as a scheduled task for Windows, or as a Windows service with WinSW (`--system`). Ithax-ML only writes the text, because installing needs an administrator. Make it on the computer that runs the model, and for WSL inside WSL, because it holds the paths of that computer.
+
+**The Windows task** needs no password and also runs when nobody is signed in.
+
+- It asks for a password only if files are on another computer or encrypted, or if it runs as another user.
+- A PIN is not that password. A computer where you only sign in with a PIN, your face or a fingerprint may refuse even the right one. Sign in with the password once and try again, or move the project to a normal folder.
+- While the model runs, "Last Result" can be 2147946720 (0x800710E0). That is no fault: Windows looks every five minutes and doesn't start the model twice.
+
+## As a Python project
+
+On a run, choose **More**, **Export…**, or:
+
+```
+ithax-ml export 1 --out folder
+```
+
+The project repeats the training without Ithax-ML. **It holds your whole table, with ids and test rows.** To pass on only the model, package it as above.
+
+## Follow a stream
+
+Records are JSON, one per line, from a growing file or from standard input.
+
+```
+ithax-ml stream --model titanic --in events.jsonl --out scored.jsonl
+```
+
+- It waits for more records. `--once` stops at the end of the file.
+- After a crash, the last batch may appear twice. Drop duplicates by `source` and `offset`. From standard input, nothing can be repeated.
+- For a new file every day, give a pattern in quotes: `--in "events-*.jsonl"`. The files are read in the order of their names, and `events-9` comes before `events-10`. A file is finished when a later one exists. Rows written to it after that are not read, and neither is a new file with an earlier name; a warning names the file. Put them in a file with a later name. Don't rename files that were read, or they are scored again.
+- Records that can't be scored go to `scored.jsonl.rejects.jsonl`, with the reason.
+- Blanks aren't filled from the record before, because the answer would depend on where a batch ends. If the records are a history in order, add `--fill-from-batch`.
+- For Kafka or another broker, write a class like `FileSource` in `stream.py`. None is included.

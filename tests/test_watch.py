@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, date, datetime, timedelta
+from typing import ClassVar
 
 import numpy as np
 import polars as pl
@@ -152,6 +153,7 @@ def test_the_range_of_a_score_is_honest():
 
     class Fake:
         spec, forecasts = {"task": "classification", "classes": ["a", "b"], "threshold": 0.5}, False
+        fitted: ClassVar[dict] = {}
 
     def sample(n):
         chance = rng.uniform(size=n)

@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
-from . import codes, ranks, renames
+from . import codes, counted, ranks, renames
 from . import data as tables
 from . import portable as core
 from .explore import doubts, filtered
@@ -29,6 +29,26 @@ LEVEL = 0.95
 # ---- shared helpers
 
 
+def _of_enough(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    columns: list[str],
+    groups: Sequence[str],
+    counts: Sequence[str],
+) -> pl.LazyFrame:
+    """The rows without the labels of a few people, counted among the complete rows: those are what a test looks at.
+    A label that goes takes rows along, so another one can become small."""
+    if counted.least(store) is None:
+        return lf
+    while small := counted.rare(store, table, lf.drop_nulls(columns), columns, groups, counts):
+        lf = counted.without(lf, small)
+    complete = lf.drop_nulls(columns)
+    if complete.head(1).collect().height:
+        counted.enough(store, table, complete, [])  # stops where it is about a few people
+    return lf
+
+
 def _rows(
     store: Store,
     table: str,
@@ -37,8 +57,13 @@ def _rows(
     *,
     independent: bool = True,
     only: tuple[str, list[str]] | None = None,
+    groups: Sequence[str] = (),
+    counts: Sequence[str] = (),
+    carry: Sequence[str] = (),
 ):
-    """The complete rows to test, how many were left out and why. `only` keeps some labels of one column."""
+    """The complete rows to test, how many were left out and why. `only` keeps some labels of one column, and
+    `groups` are the columns whose groups are compared, also when they hold numbers, and `counts` those of which only
+    rows are counted. `carry` are columns that come along and may be blank."""
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
     unknown = [c for c in columns if c not in schema]
@@ -48,6 +73,7 @@ def _rows(
         column, labels = only
         lf = lf.filter(_label(column, schema[column]).is_in(labels))
         scope["groups"] = f"{column}: {', '.join(labels)}"
+    lf = _of_enough(store, table, lf, columns, groups, counts)
     roles = store.table_entry(table)["roles"]
     id_column = next((c for c, r in roles.items() if r == "id" and c in schema), None)
     checks = []
@@ -73,14 +99,18 @@ def _rows(
                     "dependent_rows",
                 )
         for column in [c for c, r in roles.items() if r == "group" and c in schema]:
+            known = pl.col(column).drop_nulls()
+            if not lf.select(known.len() > known.n_unique()).collect().item():
+                continue  # each value stands in one row here
             checks.append(
                 _check("independence", False, f"Rows sharing a '{column}' may be alike. Consider clusters.")
             )
     if text := doubts(lf, columns):
         checks.append(_check("codes and spellings", False, text))
-    df = lf.select(list(dict.fromkeys(columns))).collect()
-    used = df.drop_nulls()
-    missing = {c: int(df[c].null_count()) for c in df.columns if df[c].null_count()}
+    columns = list(dict.fromkeys(columns))
+    df = lf.select(list(dict.fromkeys([*columns, *(c for c in carry if c in schema)]))).collect()
+    used = df.drop_nulls(columns)
+    missing = {c: int(df[c].null_count()) for c in columns if df[c].null_count()}
     n = {
         "not_chosen": scope["total"] - df.height,  # rows of groups the user did not ask for
         "supplied": df.height,
@@ -121,7 +151,9 @@ def _groups(df: pl.DataFrame, value: str, group: str, only: list[str] | None) ->
     if small:
         raise PipelineError(f"Group(s) with fewer than 2 values: {', '.join(small)}.")
     if len(out) < 2:
-        raise PipelineError(f"'{group}' has only one value, so there is nothing to compare.")
+        raise PipelineError(
+            f"'{group}' has only one value, so there is nothing to compare.{counted.left_out()}"
+        )
     return out
 
 
@@ -445,7 +477,9 @@ def compare_groups(
     known = codes.codes_of(store, table)
     chosen = [str(g) for g in codes.codes_for(known.get(group), groups)] if groups else None
     only = (group, chosen) if chosen else None
-    df, n, checks, scope = _rows(store, table, columns, where, independent=not pair, only=only)
+    df, n, checks, scope = _rows(
+        store, table, columns, where, independent=not pair, only=only, groups=[group]
+    )
     stored = df[group].dtype
     df = df.with_columns(words(df[group]))
     repeated = person is not None and df.select(person, group).is_duplicated().any()
@@ -872,7 +906,18 @@ def relate_categories(
     store: Store, table: str, first: str, second: str, *, where: str | None = None, family: str = ""
 ) -> dict:
     """Do two sets of labels go together?"""
-    df, n, checks, scope = _rows(store, table, [first, second], where)
+    try:
+        df, n, checks, scope = _rows(store, table, [first, second], where, counts=[first, second])
+    except PipelineError as error:
+        types = filtered(store, table, where)[0].collect_schema()
+        amount, other = (first, second) if types[first].is_numeric() else (second, first)
+        if error.code != "empty" or not types[amount].is_numeric():
+            raise
+        raise PipelineError(
+            f"Too few rows share a value of '{amount}' to count them, because it is a number. Compare its average "
+            f"between the groups of '{other}' instead.",
+            "empty",
+        ) from error
     checks += _repeated_check(store, table, [first, second], where)
     text = pl.DataFrame({"r": words(df[first]), "c": words(df[second])})
     rows, columns = sorted(text["r"].unique().to_list()), sorted(text["c"].unique().to_list())
@@ -1076,8 +1121,8 @@ def factor_matrix(
             continue
         levels = (
             column.cast(pl.String)
-            .value_counts(sort=True)
-            .sort(["count", f], descending=[True, False])[f]
+            .value_counts(name="__rows")
+            .sort(["__rows", f], descending=[True, False])[f]
             .to_list()
         )
         if len(levels) > 30:
@@ -1130,6 +1175,8 @@ def regression(
         df = df.with_columns(words(df[outcome]))
     values = sorted(df[outcome].cast(pl.String).unique().to_list())
     yes_no = len(values) == 2
+    if yes_no and values[0] == _said_yes(store, table, outcome):
+        values.reverse()
     y = (
         (df[outcome].cast(pl.String) == values[1]).cast(pl.Float64).to_numpy()
         if yes_no
@@ -1145,6 +1192,10 @@ def regression(
         )
     if len(y) <= x.shape[1] + 1:
         raise PipelineError(f"{len(y)} rows are too few for {x.shape[1]} terms.")
+    if yes_no:
+        _every_group_has_both(
+            df, factors, y, codes.say(known, outcome, values), compared, known, counted.least(store) is None
+        )
     covariance = (
         {
             "cov_type": "cluster",
@@ -1219,7 +1270,56 @@ def usual_reference(levels: list[str]) -> str:
     return next((plain[name] for name in _REFERENCES if name in plain), levels[0])
 
 
-_CODES = re.compile(r"(cd|code|type|cat|group)$", re.IGNORECASE)
+_CODES = re.compile(r"(cd|code|type|cat|group|year|month|week|weekday|day|hour|quarter)$", re.IGNORECASE)
+
+
+def _said_yes(store: Store, table: str, outcome: str) -> str | None:
+    """The answer that the models of a table give the chance of, so that a regression speaks of the same one."""
+    from .training import get_split
+
+    try:
+        split = get_split(store)
+    except PipelineError:
+        return None
+    mine = split["table"] == table and split["target"] == outcome and len(split["classes"] or []) == 2
+    return split["classes"][1] if mine else None
+
+
+def _every_group_has_both(
+    df: pl.DataFrame,
+    factors: list[str],
+    y: np.ndarray,
+    said: list[str],
+    compared: dict[str, str],
+    known: dict | None,
+    named: bool,
+) -> None:
+    """In a group with one outcome only, the odds are 0 or endless. The calculation then stops anywhere, and gives a
+    number such as 0.000000000006 with a range from 0 to infinity. An assistant isn't told which group it is (`named`),
+    because that says the outcome of everybody in it."""
+    for f in factors:
+        if core._is_numeric(df[f].dtype) and df[f].dtype != pl.Boolean:
+            continue
+        seen = pl.DataFrame({"label": df[f].cast(pl.String), "y": y}).group_by("label")
+        seen = seen.agg(pl.col("y").sum().alias("yes"), pl.len().alias("rows")).sort("rows", "label")
+        alone = seen.filter((pl.col("yes") == 0) | (pl.col("yes") == pl.col("rows")))
+        if alone.is_empty():
+            continue
+        if not named:
+            raise PipelineError(
+                f"A group of {f} has only one outcome, so there is no odds ratio for it. A person can see on Explore "
+                "which one it is. Join it with another label, or leave its rows out.",
+                "separation",
+            )
+        label, yes, rows = alone.row(0)
+        others = f" The same goes for {alone.height - 1} more." if alone.height > 1 else ""
+        base = " All others are compared with it." if compared.get(f) == label else ""
+        raise PipelineError(
+            f"{'All' if yes else 'None'} of the {rows:,} row(s) with {f} = {codes.say(known or {}, f, [label])[0]} "
+            f"{'have' if yes else 'has'} the outcome '{said[1]}', so there is no odds ratio for this group.{base}{others} "
+            "Join it with another label, or leave its rows out.",
+            "separation",
+        )
 
 
 def _code_checks(df: pl.DataFrame, factors: list[str]) -> list[dict]:
@@ -1279,6 +1379,12 @@ def _logistic(sm, y, x, terms, covariance, values, checks):
             fit = sm.Logit(y, x).fit(start_params=start, disp=0, maxiter=200, **covariance)
     except (PerfectSeparationError, PerfectSeparationWarning, np.linalg.LinAlgError) as error:
         raise PipelineError(message, "separation") from error
+    if not fit.mle_retvals.get("converged", True):
+        raise PipelineError(
+            "The calculation found no end, mostly because one group or one range of a number has a single outcome. "
+            "Remove a factor or join its rare labels.",
+            "separation",
+        )
     if not np.isfinite(fit.bse).all() or np.abs(fit.params[1:] * scale[1:]).max(initial=0) > 15:
         raise PipelineError(message, "separation")
     events = int(min(y.sum(), len(y) - y.sum()))

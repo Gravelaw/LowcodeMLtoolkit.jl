@@ -24,6 +24,7 @@ import keyword
 import math
 import os
 import re
+import sys
 import threading
 import warnings
 from collections.abc import Callable, Iterable
@@ -48,6 +49,9 @@ NULL_TOKENS = ["", "na", "n/a", "nan", "null", "none", "#n/a", "-", "?"]
 _NULL_SPELLINGS = sorted(
     {"".join(s) for token in NULL_TOKENS for s in itertools.product(*({c, c.upper()} for c in token))}
 )
+_BLANKS = pl.lit(
+    pl.Series(_NULL_SPELLINGS)
+).implode()  # made once: a wide table asks for it thousands of times
 TYPES = {
     "integer": "whole numbers",
     "number": "decimal numbers",
@@ -62,6 +66,7 @@ TYPES = {
     "text": "free text or codes, kept exactly as written",
 }
 NUMERIC_TYPES = {"integer", "number", "amount", "amount_comma"}
+YES, NO = ("true", "t", "yes", "y", "1"), ("false", "f", "no", "n", "0")  # how files write a boolean column
 DATE_TYPES = {"date", "date_dmy", "date_mdy", "datetime"}
 
 
@@ -106,7 +111,7 @@ def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
 
 def clean_text(name: str) -> pl.Expr:
     value = pl.col(name).cast(pl.String).str.strip_chars()
-    return pl.when(value.is_in(_NULL_SPELLINGS)).then(None).otherwise(value)
+    return pl.when(value.is_in(_BLANKS)).then(None).otherwise(value)
 
 
 def _first_fit(value: pl.Expr, attempts: list[Callable[[pl.Expr], pl.Expr]], dtype: Any) -> pl.Expr:
@@ -115,7 +120,10 @@ def _first_fit(value: pl.Expr, attempts: list[Callable[[pl.Expr], pl.Expr]], dty
 
     def read(column: pl.Series) -> pl.Series:
         rest, places = column.alias("v").to_frame(), None
-        if column.len() <= 10_000:  # too few to win back the cost of asking several times
+        if column.len() <= 10_000:  # too few to win back the cost of asking more than twice
+            first = rest.select(attempts[0](pl.col("v")).alias("v"))["v"]
+            if first.null_count() == column.null_count():
+                return first
             return rest.select(pl.coalesce(attempt(pl.col("v")) for attempt in attempts).alias("v"))["v"]
         out = pl.Series("v", [], dtype=dtype)
         for number, attempt in enumerate(attempts):
@@ -209,13 +217,7 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
         out = pl.when(out.is_finite()).then(out).otherwise(None)
     elif kind == "boolean":
         lower = value.str.to_lowercase()
-        out = (
-            pl.when(lower.is_in(["true", "t", "yes", "y", "1"]))
-            .then(True)
-            .when(lower.is_in(["false", "f", "no", "n", "0"]))
-            .then(False)
-            .otherwise(None)
-        )
+        out = pl.when(lower.is_in(YES)).then(True).when(lower.is_in(NO)).then(False).otherwise(None)
     elif kind == "date":
         out = _parse_dates(value, ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"])
     elif kind == "date_dmy":
@@ -230,7 +232,12 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
 
 
 def _had_value(name: str, dtype: pl.DataType) -> pl.Expr:
-    return pl.col(name).is_not_null() if dtype != pl.String else clean_text(name).is_not_null()
+    if dtype == pl.String:
+        return clean_text(name).is_not_null()
+    there = pl.col(name).is_not_null()
+    return (
+        there & pl.col(name).is_not_nan() if dtype.is_float() else there
+    )  # not a number is a blank, as in a text file
 
 
 def require_columns(schema: pl.Schema, types: dict[str, str]) -> None:
@@ -404,14 +411,14 @@ def compare(
             if count and (not before or (count == rows and before < 1)):
                 found["blanks"][column] = {"count": count, "of": rows}
     for column in [c for c, k in known.items() if "labels" in k]:
-        counts = typed.select(pl.col(column).cast(pl.String)).drop_nulls().group_by(column).len()
+        counts = typed.select(pl.col(column).cast(pl.String)).drop_nulls().group_by(column).len("__rows")
         fresh = counts.filter(~pl.col(column).is_in(known[column]["labels"] or [""]))
-        fresh = fresh.sort(["len", column], descending=[True, False]).collect(engine="streaming")
+        fresh = fresh.sort(["__rows", column], descending=[True, False]).collect(engine="streaming")
         if fresh.height:
             few = max(fresh.height, len(known[column]["labels"])) <= NAMED_LABELS
             found["labels"][column] = {
                 "count": fresh.height,
-                "rows": int(fresh["len"].sum()),
+                "rows": int(fresh["__rows"].sum()),
                 "labels": fresh[column].head(20).to_list() if few else [],
             }
     return found
@@ -691,6 +698,7 @@ FUNCTIONS = {
     "if_else": lambda test, yes, no: pl.when(test).then(yes).otherwise(no),
     "number": lambda a: a.cast(pl.Float64, strict=False),
     "text": _text,
+    "whole": lambda a: a.round(0).cast(pl.Int64, strict=False),
 }
 _PLAIN_ARGUMENTS = {"date": {0}, "round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
 _PLAIN_ARGUMENTS["read_date"] = {1}
@@ -734,12 +742,20 @@ def _source(formula: str) -> str:
     return _BRACKETS.sub(lambda m: m.group(1) or f"col({m.group(2)!r})", _plain(formula))
 
 
+class _TrueFalse(ast.NodeTransformer):
+    """true and false as SQL and spreadsheets write them. A column with such a name needs brackets: [true]."""
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        value = {"true": True, "false": False}.get(node.id.lower())
+        return node if value is None else ast.copy_location(ast.Constant(value, kind=node.id), node)
+
+
 def _parse_formula(formula: str) -> ast.expr:
     plain, source = _plain(formula), _source(formula)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # a pattern such as "\." is fine here
-            return ast.parse(source, mode="eval").body
+            return _TrueFalse().visit(ast.parse(source, mode="eval").body)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
         # A single = outside quotes. In a comparison it has to be two.
         bare = re.sub(r"\"[^\"]*\"|'[^']*'", '""', plain)
@@ -764,7 +780,7 @@ def formula_columns(formula: str) -> set[str]:
 def written(name: str) -> str:
     """A column as a formula names it."""
     words = {*FUNCTIONS, *keyword.kwlist, "col"}
-    if re.fullmatch(r"[^\W\d]\w*", name) and name not in words:
+    if re.fullmatch(r"[^\W\d]\w*", name) and name not in words and name.lower() not in ("true", "false"):
         return name
     return f"col({name!r})" if re.search(r"[\[\]\"'\\]", name) else f"[{name}]"
 
@@ -823,6 +839,8 @@ def compile_formula(formula: str, schema: pl.Schema, functions: dict[str, Callab
 
     def walk(node: ast.expr) -> pl.Expr:
         if isinstance(node, ast.Constant) and isinstance(node.value, str | int | float | bool | None):
+            if isinstance(node.value, bool) and node.kind in schema:
+                return column(node.kind)  # models from before true and false were words; see `check_written`
             return literal(node.value)
         if isinstance(node, ast.Name):
             return column(node.id)
@@ -897,8 +915,62 @@ _DATE_PARTS = (
     "months_between", "years_between",
 )  # fmt: skip
 
-_ON_NUMBERS = ("log", "log1p", "exp", "sqrt", "abs", "round", "floor", "ceil", "wave", "total", "average")
+_ON_NUMBERS = (
+    "whole",
+    "log",
+    "log1p",
+    "exp",
+    "sqrt",
+    "abs",
+    "round",
+    "floor",
+    "ceil",
+    "wave",
+    "total",
+    "average",
+)
 _DATES = ("a day", "a moment")
+
+
+def one_value(formula: str) -> str | None:
+    """min or max of a single value, which people write for the smallest or largest of a whole column."""
+    for node in ast.walk(_parse_formula(formula)):
+        if (
+            isinstance(node, ast.Call)
+            and len(node.args) == 1
+            and getattr(node.func, "id", "") in ("min", "max")
+        ):
+            return node.func.id
+    return None
+
+
+def check_written(formula: str, rows: pl.DataFrame) -> None:
+    """Refuse a new formula that would give something else than it says, judged by some rows."""
+    if name := one_value(formula):
+        raise PipelineError(
+            f"{name}(...) compares several values of one row, such as {name}(a, b), and here it has only one. Use "
+            "Combine tables for the smallest or largest value of a person, shop or day."
+        )
+    for node in ast.walk(_parse_formula(formula)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, bool) and node.kind in rows.columns:
+            raise PipelineError(
+                f"The table has a column called {node.kind}. Write [{node.kind}] for the column."
+            )
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        given = {"text": node.args[:1], "read_date": node.args[:1], "concat": node.args}.get(name, [])
+        for part in given:
+            try:
+                values = rows.select(v=compile_formula(ast.unparse(part), rows.schema))["v"].drop_nulls()
+            except (PipelineError, pl.exceptions.PolarsError):
+                return  # it has a message of its own
+            if values.dtype.is_float() and len(values) and (values == values.round(0)).all():
+                said = re.sub(r"\bcol\('([^'\"\[\]\\]+)'\)", r"[\1]", ast.unparse(part))
+                raise PipelineError(
+                    f"{name}(...) would write 5 as '5.0', because {said} can have decimals. Write whole({said}) there, "
+                    "which gives '5'."
+                )
 
 
 def check_kinds(formula: str, schema: pl.Schema) -> None:
@@ -1401,8 +1473,16 @@ STRATEGIES = {
 }
 
 
-def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
-    """Give each row a fold number, or TEST. Depends only on the data, the settings and the seed."""
+def assign_folds(
+    df: pl.DataFrame, split: dict, target: str, test: pl.Series | list[int] | None = None
+) -> np.ndarray:
+    """Give each row a fold number, or TEST. Depends only on the data, the settings and the seed. `test` are the numbers
+    of the test rows, when those of another table were kept."""
+    if test is not None:
+        held = df[ROW].is_in(pl.Series(test, dtype=df[ROW].dtype).implode()).to_numpy()
+        folds = np.full(df.height, TEST, dtype=np.int16)
+        folds[~held] = assign_folds(df.filter(pl.Series(~held)), {**split, "test_size": 0}, target)
+        return folds
     strategy, k, seed = split["strategy"], int(split["folds"]), int(split["seed"])
     share, n = float(split["test_size"]), df.height
     if strategy not in STRATEGIES:
@@ -1421,7 +1501,7 @@ def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
     elif strategy == "stratified":
         labels = df[target].cast(pl.String).to_numpy()
         offset = 0
-        sizes = sorted(df[target].cast(pl.String).value_counts().iter_rows())
+        sizes = sorted(df[target].cast(pl.String).value_counts(name="__rows").iter_rows())
         rare = [f"'{label}' ({size})" for label, size in sizes if size - round(size * share) < k]
         if rare:
             raise PipelineError(
@@ -1444,7 +1524,9 @@ def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
         # Splits made before 2026-12-27 have groups of an even size, whatever they hold.
         if split.get("balanced"):
             labels = df[target].cast(pl.String)
-            return _balanced_groups(codes, labels, k, share, rng, bool(split.get("once")))[codes]
+            # True is the first way, in which large groups went to the test rows too often.
+            way = int(split["balanced"])
+            return _balanced_groups(codes, labels, k, share, rng, bool(split.get("once")), way)[codes]
         # Where each ID counts once, the shares are shares of the IDs and not of their rows.
         sizes = np.ones(len(names), dtype=int) if split.get("once") else np.bincount(codes)
         whole = int(sizes.sum())
@@ -1488,12 +1570,21 @@ ONE_BY_ONE = (
 )
 
 
+PLACING = 2  # how `_balanced_groups` places groups in new splits; older ones say True, which is 1
+
+
 def _balanced_groups(
-    codes: np.ndarray, labels: pl.Series, k: int, share: float, rng: np.random.Generator, once: bool = False
+    codes: np.ndarray,
+    labels: pl.Series,
+    k: int,
+    share: float,
+    rng: np.random.Generator,
+    once: bool = False,
+    way: int = PLACING,
 ) -> np.ndarray:
     """The part of each group: a fold number, or TEST. Every part gets its share of the rows and of each outcome, as
     near as whole groups allow; with `once`, its share of the groups. An outcome that only one or two groups hold is
-    kept for learning."""
+    kept for learning. Groups of any size are as likely to be test rows, or scores would be those of large groups."""
     names, outcome = np.unique(labels.to_numpy(), return_inverse=True)
     groups = int(codes.max()) + 1
     held = np.bincount(codes * len(names) + outcome, minlength=groups * len(names)).reshape(groups, -1)
@@ -1512,8 +1603,11 @@ def _balanced_groups(
     empty, first = k, order[:ONE_BY_ONE]
     for i, g in enumerate(first):
         x = held[g]
-        # How much further from its share each part would be with this group.
-        cost = (x * (x + 2 * (have - goal[:, None]))).sum(axis=1)
+        if way == 1:  # how much further from its share each part would be with this group
+            cost = (x * (x + 2 * (have - goal[:, None]))).sum(axis=1)
+        else:  # how full each part is for its share. Chance decides between parts that are less than this group apart.
+            much = rng.random(k + 1)[:, None] * x
+            cost = (x * (have + much)).sum(axis=1) / np.maximum(goal, 1e-12)
         full = have[k, 0] + x[0] > 1.25 * share
         if not share or full or rare[g] or groups - i <= empty:
             cost[k] = np.inf
@@ -2901,7 +2995,7 @@ def _select(
     curves and combinations, so this is fairer than a correlation. Columns of words or of several answers are always
     kept.
     """
-    import lightgbm as lgb
+    lgb = lightgbm()
 
     n, part = sample.height, np.random.default_rng([seed, 7]).permutation(sample.height) % 5
     items: list[dict] = []
@@ -3993,6 +4087,10 @@ def packages(spec: dict) -> list[str]:
     needed = {
         {"random_forest": "lightgbm", STEP_TREES: "lightgbm"}.get(n, n) for n in names
     }  # a drawn network answers without PyTorch
+    if (spec.get("range") or {}).get(
+        "width"
+    ) == "row":  # the size of an error is learned by a small LightGBM model
+        needed.add("lightgbm")
     return sorted(needed & {"lightgbm", "xgboost"})
 
 
@@ -4097,7 +4195,7 @@ def fit_model(
         weight = 1 / np.abs(y) if weight is None else weight / np.abs(y)
         weight /= weight.mean()
     if name == "lightgbm":
-        import lightgbm as lgb
+        lgb = lightgbm()
 
         if ways and goal in LEVEL_GOALS:
             raise PipelineError(
@@ -4509,7 +4607,7 @@ def _fit_random_forest(
     For a chance, the trees average zeros and ones: the share of each leaf, as in a classic forest. With
     three or more classes, each class gets a forest.
     """
-    import lightgbm as lgb
+    lgb = lightgbm()
 
     leaf = int(params["min_child_samples"])
     settings = {
@@ -4525,7 +4623,11 @@ def _fit_random_forest(
         # Where a survey asked few people, a leaf of five rows can be five people out of a hundred thousand. So a leaf
         # must also stand for as many cases as five average rows.
         **({"min_sum_hessian_in_leaf": float(leaf)} if uneven else {}),
+        # LightGBM is careful with labels, because boosting comes back to a column a hundred times: it wants 100 rows on
+        # a side. In a forest each tree is on its own, and in a small table it would hardly ever use the labels.
         "cat_l2": 0.0,
+        "min_data_per_group": leaf,
+        "cat_smooth": 2.0,  # still a little, against labels that a few rows have
         **({"monotone_constraints": ways} if ways else {}),
         "num_threads": 1,
         "deterministic": True,
@@ -5022,6 +5124,20 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1, forest: bool
         raise PipelineError(f"The LightGBM model is damaged or was changed: {error}.", "integrity") from error
 
 
+def lightgbm() -> Any:
+    """The LightGBM package. It comes with the app, but it needs a file of the system that a new computer may lack."""
+    try:
+        import lightgbm
+    except OSError as error:
+        fix = {
+            "darwin": "Run: brew install libomp",
+            "win32": "Install the Visual C++ Redistributable from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe",
+        }.get(sys.platform, "Install libgomp, such as with: sudo apt install libgomp1")
+        text = "Boosted trees and forests need OpenMP, which this computer does not have. "
+        raise PipelineError(f"{text}{fix}. Then start the app again.", "usage") from error
+    return lightgbm
+
+
 def xgboost() -> Any:
     """The XGBoost package. The app installs it only when asked to."""
     try:
@@ -5055,7 +5171,7 @@ def load_boosters(model: dict, features: int) -> list[Any]:
             for booster in loaded:
                 booster.set_param({"device": "cpu"})
         else:
-            import lightgbm as lgb
+            lgb = lightgbm()
 
             for text in texts:
                 check_lightgbm_text(text, features, 1 if forest else classes, forest)
@@ -5072,7 +5188,7 @@ def _keep_boosters(key: tuple, boosters: list[Any]) -> None:
 
 def _train_booster(settings: dict, data: Any, rounds: int) -> tuple[str, Any]:
     """The text of a new LightGBM model, and the model as read back from it, so that it answers as stored."""
-    import lightgbm as lgb
+    lgb = lightgbm()
 
     # Without `keep_training_booster`, LightGBM writes and reads the text once more by itself.
     text = lgb.train(settings, data, num_boost_round=rounds, keep_training_booster=True).model_to_string()
@@ -7049,10 +7165,153 @@ def fit_pipeline(
     return fitted
 
 
+# ---------------------------------------------------------------- a range around a predicted number
+
+RANGE_ROWS = 50_000  # validation rows that ranges are learned from, at most
+LEAST_RANGE_ROWS, LEAST_RANGE_GROUPS = 50, 20
+LEAST_SIZE = 0.2  # of the usual error: no row is so easy that its range has no width
+WIDTHS = ["row", "same"]
+OUTPUTS = ("label", "probability", "both", "range")
+_SIZE_PARAMS = {"n_estimators": 60, "learning_rate": 0.05, "num_leaves": 7, "min_child_samples": 20}
+
+
+def check_range(asked: Any = 0.8, width: str = "row") -> dict | None:
+    """How many of the real values a range should hold, and whether hard rows get a wider one. None: no range."""
+    if asked is None or asked is False or asked in ("off", "none", 0):
+        return None
+    if isinstance(asked, dict):
+        return check_range(**{"asked" if k == "share" else k: v for k, v in asked.items()})
+    try:
+        share = float(str(asked).strip().removesuffix("%"))
+    except ValueError:
+        share = math.nan
+    share = share / 100 if share > 1 else share
+    if isinstance(asked, bool) or not 0.5 <= share <= 0.99:
+        raise PipelineError(
+            "A range should hold 50 to 99 percent of the real values, such as 0.8 or 80. For none, use off.",
+            "usage",
+        )
+    if width not in WIDTHS:
+        raise PipelineError('The width of a range is "row" (wider for hard rows) or "same".', "usage")
+    return {"share": round(share, 4), "width": width}
+
+
+def _error_size(spec: dict) -> dict:
+    """The settings of a small model that learns how large the error of a row is."""
+    away = (
+        "weight",
+        "once",
+        "learn_weight",
+        "directions",
+        "networks",
+        "seeds",
+        "smote",
+        "target_scale",
+        "scaled",
+    )
+    return {
+        **{k: v for k, v in spec.items() if k not in away},
+        "model": "lightgbm",
+        "params": check_model("lightgbm", "regression", _SIZE_PARAMS),
+        "log_target": False,
+    }
+
+
+def _level_for(ratio: np.ndarray, share: float, weight: np.ndarray | None) -> float:
+    """The width that holds this share of new values: a little more than of the known ones, because they are few."""
+    if weight is None:
+        return float(np.sort(ratio)[min(math.ceil((len(ratio) + 1) * share), len(ratio)) - 1])
+    known = effective_rows(weight)
+    return weighted_level(ratio, weight, min(share * (known + 1) / known, 1.0))
+
+
+def learn_range(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | None, str | None]:
+    """What a fitted model needs to give ranges, or why it cannot. `gaps`: how far each validation row was off, on the
+    scale that the model learned on. Rows that a model learned from would make every range too narrow."""
+    if not (wanted := spec.get("range")):
+        return None, None
+    if goal_of(spec)[0] == "quantile":
+        return (
+            None,
+            "This model answers with a level, which is one end of a range already, so there is no range around it.",
+        )
+    split, strategy = spec["split"], spec["split"]["strategy"]
+    fold = np.full(df.height, -1)
+    masks = [valid for _, valid in fold_masks(df[FOLD].to_numpy(), split)]
+    for number, valid in enumerate(masks):
+        if strategy != "time" or number >= len(masks) - 2:  # the latest errors say most about those to come
+            fold[valid] = number
+    known = np.flatnonzero((fold >= 0) & np.isfinite(gaps))
+    if (
+        strategy == "group"
+        and (count := alike(df[known], as_names(split["group"])).n_unique()) < LEAST_RANGE_GROUPS
+    ):
+        return (
+            None,
+            f"No range is given: it needs {LEAST_RANGE_GROUPS} groups in the validation rows, and there are {count}.",
+        )
+    if len(known) < LEAST_RANGE_ROWS:
+        return (
+            None,
+            f"No range is given: it needs {LEAST_RANGE_ROWS} validation rows, and there are {len(known)}.",
+        )
+    if len(known) > RANGE_ROWS:
+        known = np.sort(np.random.default_rng([spec["seed"], 25]).choice(known, RANGE_ROWS, replace=False))
+    far, fold, some = np.abs(gaps[known]), fold[known], df[known]
+    weight = row_weights(some, spec)
+    usual = _mean(far, weight)
+    out: dict[str, Any] = {**wanted, "rows": len(known), "least": LEAST_SIZE * usual if usual > 0 else 1.0}
+    size, numbers = np.ones(len(known)), np.unique(fold)
+    if spec["model"] == "baseline" or not usual or len(numbers) < 2:
+        out["width"] = "same"
+    if out["width"] == "row":
+        small, some = _error_size(spec), some.with_columns(pl.Series(spec["target"], far))
+        try:
+            for number in numbers:  # the size of an error is judged by a model that has not seen it, too
+                here = fold == number
+                said = _answer(_fit_part(some, small, ~here), small, some, here)[0]
+                size[here] = np.maximum(said, out["least"])
+            out["size"] = _fit_part(some, small, None)
+        except PipelineError as error:
+            if error.code != "too_few_rows":
+                raise
+            out["width"], size = "same", np.ones(len(known))
+    ratio, inside = far / size, np.zeros(len(known), dtype=bool)
+    out["level"] = _level_for(ratio, wanted["share"], weight)
+    if len(numbers) > 1:
+        for number in numbers:
+            here = fold == number
+            rest = None if weight is None else weight[~here]
+            inside[here] = ratio[here] <= _level_for(ratio[~here], wanted["share"], rest)
+        out["inside"] = _mean(inside.astype(np.float64), weight)
+    return out, None
+
+
+def range_ends(
+    fitted: dict, df: pl.DataFrame, said: np.ndarray, values: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Between which numbers the real value of each row probably lies. `said` is the answer on the scale that the model
+    learned on, `values` in the units of the target. Both ends are turned back without the correction of the average,
+    because half of the values stay half of the values on every scale, and an average does not."""
+    found, spec = fitted["around"], fitted["spec"]
+    size = np.ones(len(said))
+    if found["width"] == "row":
+        size = np.maximum(_answer(found["size"], _error_size(spec), df)[0], found["least"])
+    ends = [said - found["level"] * size, said + found["level"] * size]
+    target = fitted["model"].get("target")
+    low, high = (from_scale(e, target) if target else decode(e, spec) for e in ends)
+    return np.minimum(low, values), np.maximum(high, values)
+
+
+def range_columns(spec: dict) -> list[str]:
+    return [f"{spec['target']}_low", f"{spec['target']}_high"]
+
+
 def format_of(fitted: dict) -> int:
     """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
     parts = members_of(fitted) or [fitted]
     fresh = any(s["kind"] in ("answers", "date", "pieces") for p in parts for s in p.get("prep") or [])
+    fresh = fresh or "around" in fitted
     fresh = fresh or no_chances(fitted["spec"]) or any(p["model"].get("kind") == "steps" for p in parts)
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
 
@@ -7714,7 +7973,12 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
         members.append((member["share"], decode(values, spec, fitted["model"])))
     if answers is None:
         answers = _answer(fitted, spec, df, valid)[0]
+    gaps = None
+    if spec.get("range"):  # on the scale that this fold learned on
+        scaled = {"scaled": target} if (target := fitted["model"].get("target")) else {}
+        gaps = real_values(df, {**spec, **scaled}, valid) - answers
     return {
+        **({} if gaps is None else {"gaps": gaps}),
         "fitted": fitted,
         "prep": fitted["prep"],
         "answers": decode(answers, spec, fitted["model"]),
@@ -7730,6 +7994,7 @@ def cross_validate(
     on_member=None,
     results=None,
     own: dict | None = None,
+    gaps: np.ndarray | None = None,
 ):
     """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit.
 
@@ -7737,6 +8002,7 @@ def cross_validate(
     For a stack, `on_member(fold, number, rows, share, predictions)` also gets what each member said.
     `results` gives what `fit_fold` found for each fold, when the folds are computed elsewhere.
     `own` holds the user's own scores, see `own_scores`. Without it they are read from the settings.
+    `gaps`, a number per row, gets how far the answers were off, see `learn_range`.
     """
     learned = {} if learned is None else learned
     own = own_scores(spec) if own is None else own
@@ -7749,6 +8015,8 @@ def cross_validate(
         found = next(results) if results else fit_fold(df, spec, number, learned.get(number))
         learned[number] = found["prep"]
         oof[valid] = found["answers"]
+        if gaps is not None and "gaps" in found:
+            gaps[valid] = found["gaps"]
         much = None if weight is None else weight[valid]
         asked = {"own": own, "times": spec.get("times"), "weight": much}
         scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"], **asked))
@@ -7773,9 +8041,20 @@ def probability_columns(spec: dict) -> list[str]:
 
 
 def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
-    """Prediction table for rows that already went through the table steps, in input order."""
-    spec = fitted["spec"]
-    values, unseen = predict_pipeline(fitted, df)
+    """Prediction table for rows that already went through the table steps, in input order.
+
+    For a predicted number, `range` and `both` add the two ends of its range. Without one, `range` is refused."""
+    spec, ends = fitted["spec"], ()
+    if output == "range" or (output == "both" and "around" in fitted):
+        if "around" not in fitted:
+            raise PipelineError(
+                "This model gives no range around its answers. Train it again with a range.", "usage"
+            )
+        said, unseen = _answer(fitted, spec, df)
+        values = decode(said, spec, fitted["model"])
+        ends = range_ends(fitted, df, said, values)
+    else:
+        values, unseen = predict_pipeline(fitted, df)
     target, columns = spec["target"], []
     if spec.get("id"):
         columns.append(df[spec["id"]])
@@ -7796,7 +8075,8 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
             columns.append(pl.Series(target if output == "probability" else f"{target}_probability", values))
     else:
         # A number without end is no answer. It stays blank, and whoever writes the table says so.
-        columns.append(pl.Series(target, np.where(np.isfinite(values), values, np.nan)).fill_nan(None))
+        for name, some in zip([target, *range_columns(spec)], (values, *ends), strict=False):
+            columns.append(pl.Series(name, np.where(np.isfinite(some), some, np.nan)).fill_nan(None))
     return pl.DataFrame(columns), unseen
 
 

@@ -69,7 +69,7 @@ def _about(folder: Path, run_id: str) -> tuple[pl.DataFrame, dict[str, dict]]:
         usual = None
         if there.len() and entry["kind"] in ("label", "yes or no"):
             # The first of equally common ones by name, so that the row is the same every time.
-            counts = there.value_counts(sort=False).sort(["count", name], descending=[True, False])
+            counts = there.value_counts(name="__rows").sort(["__rows", name], descending=[True, False])
             usual = counts[name][0]
             entry["labels"] = counts[name].to_list() if counts.height <= CHOICES else None
         elif there.len():
@@ -214,6 +214,12 @@ def _number(scorer: Scorer, answer: dict, outcome: str | None) -> float | None:
     )
 
 
+def in_ten(share: float) -> str:
+    """Such as: 8 in 10."""
+    tenths = share * 10
+    return f"{tenths:.0f} in 10" if abs(tenths - round(tenths)) < 1e-9 else f"{share * 100:.0f} in 100"
+
+
 def _in_words(
     run: dict, was: float | None, now: float | None, before: dict, after: dict, outcome: str | None
 ):
@@ -228,6 +234,10 @@ def _in_words(
         "survival": "Risk",
         "anomaly": "How unusual",
     }.get(task, f"Predicted {target}")
+    if (around := run.get("range")) and now is not None and len(after) == 3:
+        ends = list(after.values())[1:]
+        said = f"{num(now)}, between {num(ends[0])} and {num(ends[1])} ({in_ten(around['share'])})"
+        return f"{what}: {said}." if was is None or was == now else f"{what}: was {num(was)}, now {said}."
     if now is None or was is None:
         return f"{what}: " + ("no number, it is too large to write." if now is None else f"{say(now)}.")
     if was == now:

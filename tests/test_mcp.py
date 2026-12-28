@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from pathlib import Path
 
 import anyio
 import polars as pl
@@ -12,7 +13,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import assistants, mcp_server, networks, report, report_page
+from lowcodeml import assistants, mcp_server, networks, report, report_page, store_files
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
@@ -21,6 +22,9 @@ from lowcodeml.mcp_server import LARGEST, Server, answer, brief, prune
 from lowcodeml.project import Store
 
 pytestmark = pytest.mark.anyio
+
+
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
 
 
 @pytest.fixture
@@ -170,7 +174,7 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         await call("final_evaluation", project="demo", run=first["id"])  # only shows the stored scores
         assert asked == []
 
-        await call("register_model", project="demo", run=first["id"], name="churn")
+        await call("register_model", project="demo", run=first["id"], name="churn", **SAID)
         assert all(g["passed"] for g in await call("check_model", project="demo", name="churn", version=1))
         await call("promote_model", project="demo", name="churn", version=1, reason="better than guessing")
         assert "version 1 of the model 'churn'" in asked.pop()
@@ -223,7 +227,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
     p.split("people")
     run = p.train("logistic")["id"]
     p.final_evaluation(run)
-    p.register(run, "churn")
+    p.register(run, "churn", **SAID)
     p.promote("churn", 1, by="Ada", reason="first")
     p.register(run, "churn")
     p.promote("churn", 2, by="Ada", reason="second")
@@ -244,7 +248,8 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             "withdraw_model": {"name": "churn", "version": 2, "reason": "I dislike it"},
             "put_back_model": {"name": "churn", "version": 3, "reason": "I like it"},
             "remove_table": {"table": "people"},
-            "free_disk_space": {"items": [i["id"] for i in unused]},
+            "free_disk_space": {"items": [unused["id"]]},
+            "change_storage": {"form": "duckdb"},
             "import_file": {"folder": "shared", "file": "people.csv", "table": "people", "replace": True},
             "set_project_task": {"task": "analysis"},
             "split_data": {"table": "people", "seed": 7},
@@ -262,6 +267,28 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
     assert p.disk_space()["items"] == unused
     assert p.models()[0]["production"] == 2
     assert p.frame("people").width == 8  # with the row number
+
+
+async def test_the_question_says_which_test_rows_come(home):
+    p = lc.create(home / "work" / "demo", task="classification")
+    for name in ("people", "copy"):
+        p.add(home / "shared" / "people.csv", name)
+        p.roles(name, left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        made = await call("split_data", project="demo", table="copy", keep="people")
+        assert (
+            "They stay locked, and the test rows of 'people' become the test rows of 'copy' too." in asked[0]
+        )
+        assert made["settings"]["keep"] == "people"
+        await call("split_data", project="demo", table="copy", seed=7)
+        assert "They are unlocked, and new ones are chosen in 'copy'" in asked[1]
+    client, _ = connect(server(home).mcp)
+    async with client:
+        said = await Assistant(client, []).refused("split_data", project="demo", table="copy", keep="people")
+        assert 'ithax-ml split "copy" --keep "people" -p' in said
 
 
 async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
@@ -284,7 +311,10 @@ async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
     client, asked = connect(server(home).mcp, YES)
     async with client:
         call = Assistant(client, asked)
-        assert (await call("promote_model", **go, waive=True))["waived"] == ["final evaluation"]
+        assert (await call("promote_model", **go, waive=True))["waived"] == [
+            "says what it is for",
+            "final evaluation",
+        ]
         assert "WARNING" in asked[0]
 
 
@@ -325,6 +355,43 @@ async def test_disk_space_is_freed_after_a_yes(home):
         assert (await call("free_disk_space", project="demo", items=[item["id"]]))["freed"] > 0
         assert "for good? people (" in asked[0]
     assert p.disk_space()["items"] == []
+
+
+async def test_tables_are_moved_to_the_other_form_after_a_yes(home):
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "people.csv", "people")
+    rows, other = p.frame("people"), {"parquet": "duckdb", "duckdb": "parquet"}[p.storage()["form"]]
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        done = await call("change_storage", project="demo", form=other)
+        assert done["converted"] == 1 and "Keep the tables of the project 'demo' as" in asked[0]
+        assert ("can never open the project again" in asked[0]) == (other == "duckdb")
+        assert (await call("storage", project="demo"))["other_form"] == 0
+    assert p.frame("people").equals(rows)
+
+
+async def test_the_user_reads_what_they_accept_with_a_new_file(home):
+    at = {"project": "demo", "table": "people"}
+    client, asked = connect(server(home).mcp, NO)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        await call.refused("do_again", **at)
+        assert "repeat rows" not in asked[-1] and "visit_4" not in asked[-1]
+        await call.refused("do_again", **at, accept_repeats=True, new_columns="fold")
+        assert (
+            "let combinations repeat rows, so that totals can count the same row more than once" in asked[-1]
+        )
+        assert "make rows of new numbered columns" in asked[-1]
+        await call.refused("do_again", **at, new_columns="leave")
+        assert "leave new numbered columns" in asked[-1] and "repeat rows" not in asked[-1]
+    client, asked = connect(server(home).mcp)  # an app that cannot ask names the whole command
+    async with client:
+        said = await Assistant(client, asked).refused(
+            "do_again", **at, accept_repeats=True, new_columns="fold"
+        )
+        assert "again people --accept-repeats --new-columns fold -p" in said
 
 
 async def test_the_model_cannot_answer_for_the_user(home):
@@ -385,7 +452,8 @@ async def test_locked_test_rows_cannot_be_reached_by_a_detour(home, split):
     async with client:
         call = Assistant(client, asked)
         take = {"project": "demo", "table": "again", "folder": root}
-        for inside in (f"demo/splits/{active}/test.parquet", "demo/data"):
+        locked = store_files.find(split.store.path / "splits" / active / "test").name
+        for inside in (f"demo/splits/{active}/{locked}", "demo/data"):
             await call.refused("import_file", **take, file=inside)
         assert asked == []
         assert "said no" in await call.refused("import_file", **take, file="people.csv")
@@ -456,9 +524,10 @@ async def test_questions_and_the_report(home):
         assert odd["result"]["top"][0]["reasons"]
         assert await call("get_run", project="demo", run=odd["id"]) == odd
         made = await call("make_check_list", project="demo", run=odd["id"], rows=3)
-        sheet = pl.read_csv(made["path"], infer_schema=False)
-        sheet.with_columns(verdict=pl.Series(["yes", *["no"] * (sheet.height - 1)])).write_csv(made["path"])
-        where = {"folder": "work", "file": f"demo/exports/{made['file']}"}
+        assert made["file"].endswith(".xlsx")
+        sheet, back = pl.read_excel(made["path"]), Path(made["path"]).with_name("checked.csv")
+        sheet.with_columns(verdict=pl.Series(["yes", *["no"] * (sheet.height - 1)])).write_csv(back)
+        where = {"folder": "work", "file": "demo/exports/checked.csv"}
         back = await call("read_check_list", project="demo", number=made["list"], **where)
         assert back["words"].endswith("real.") and back["table"] == "people checked" and "judge" not in back
         assert (await call("check_lists", project="demo"))[0]["checked"][0]["words"] == back["words"]
@@ -853,6 +922,90 @@ async def test_rows_that_belong_together_are_answered_through_the_assistant(home
         assert not (await call("split_data", project="demo", table="people"))["related"]["questions"]
         await call("set_columns", project="demo", table="people", not_independent=["day"])
         assert p.store.table_entry("people")["independent"] == []
+
+
+async def test_a_file_is_looked_at_and_its_parts_become_one_table(home):
+    """Names, types and what is in doubt, without a value from the file; then a folder as one table."""
+    (home / "shared" / "title.csv").write_text("Zanzibar report\n\nid,town\n1,Quito\n2,Lima\n")
+    folder = home / "shared" / "months"
+    folder.mkdir()
+    (folder / "jan.csv").write_text("id,Qty\n1,2\n")
+    (folder / "feb.csv").write_text("id,Quantity\n2,3\n")
+    (folder / "mar.csv").write_text("id,Qty\n3,4\n")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await call("create_project", name="demo")
+        seen = await call("look_at_file", project="demo", folder="shared", file="title.csv")
+        assert seen["questions"][0]["setting"] == {"header_row": 3}
+        assert [c["name"] for c in seen["columns"]] == ["id", "town"] and seen["rows_in_file"] == 2
+        assert "Quito" not in json.dumps(seen) and "rows" not in seen
+        into = {"project": "demo", "folder": "shared", "table": "towns", "file": "title.csv"}
+        assert "seem to be in row 3" in await call.refused("import_file", **into)
+        added = await call("import_file", **into, header_row=3, types={"id": "text"})
+        assert added["types"]["id"] == "text"
+        many = {"project": "demo", "folder": "shared", "path": "months", "table": "months"}
+        said = await call.refused("import_together", **many)
+        assert "feb.csv" in said and "Quantity" in said
+        one = await call("import_together", **many, same={"Quantity": "Qty"})
+        assert one["rows"] == 3
+    assert not list((home / "work" / "demo" / ".tmp").glob("*"))
+
+
+async def test_a_table_is_read_again_from_its_file(home):
+    """An unchanged file changes nothing; a longer one replaces the rows, and only after the user agreed."""
+    path = home / "shared" / "towns.csv"
+    path.write_text("id,town\n1,Quito\n2,Lima\n")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await call("create_project", name="demo")
+        await call("import_file", project="demo", folder="shared", table="towns", file="towns.csv")
+        said = await call("describe_project", project="demo")
+        assert said["tables"]["towns"]["can_refresh"] and str(home / "shared") not in json.dumps(said)
+        same = await call("refresh_table", project="demo", table="towns")
+        assert not same["fresh"]
+        path.write_text("id,town\n1,Quito\n2,Lima\n3,Cusco\n")
+        more = await call("refresh_table", project="demo", table="towns")
+        assert more["fresh"] and "3 rows now, 2 before" in more["said"]
+
+
+async def test_an_assistant_reuses_work_from_another_project(home, user_folder):
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        steps = [
+            {"op": "filter", "formula": "age > 20"},
+            {"op": "derive", "name": "old", "formula": "age * 2"},
+        ]
+        await call("set_table_steps", project="demo", table="people", steps=steps)
+        what = {"project": "demo", "kind": "fixes", "name": "grown up", "table": "people"}
+        first = await call("save_for_all_projects", **what)
+        assert first["saved"] is False and first["values"][0]["values"] == [20]
+        made = await call("save_for_all_projects", **what, values_seen=True)
+        assert made["version"] == 1
+        await call("set_table_steps", project="demo", table="people", steps=[])
+        use = {"project": "demo", "table": "people", "name": "grown up"}
+        tried = await call("use_saved_fixes", **use, save=False)
+        assert tried["removed"] > 0 and tried["rows"]
+        assert (await call("use_saved_fixes", **use))["added"] == 2
+        seen = await call("saved_things", project="demo", table="people")
+        assert [s["name"] for s in seen["saved"]] == ["grown up"]
+        await call("write_saved_file", project="demo", kind="fixes", name="grown up")
+        (file,) = (home / "work" / "demo" / "exports").glob("*.fixes.json")
+        (home / "shared" / "sent.json").write_text(file.read_text())
+        added = await call("add_saved_file", project="demo", folder="shared", file="sent.json", name="sent")
+        assert (added["name"], added["version"]) == ("sent", 1)
+        assert asked == []
+        await call("delete_saved_thing", project="demo", kind="fixes", name="sent")
+        assert "Delete all versions of 'sent'" in asked[0]
+        await call("set_preparation", project="demo", table="people", prep={"bins": 4})
+        await call("save_for_all_projects", project="demo", kind="preparation", name="few", table="people")
+        await call("set_preparation", project="demo", table="people", prep=None)
+        await call("split_data", project="demo", table="people")
+        run = await call("train_model", project="demo", model="logistic", prep="few@1")
+        assert any("few, version 1" in n for n in run["notes"])
 
 
 async def test_an_assistant_changes_a_network_and_trains_it(torch, tmp_path):

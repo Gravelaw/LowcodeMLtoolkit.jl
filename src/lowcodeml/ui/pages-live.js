@@ -55,7 +55,7 @@ function liveResult(app, model, r, redraw) {
       { key: "column", label: "Column" }, { key: "status", label: "Result", render: (c) => h("span", { class: TONE[c.status] }, c.status) }, { key: "psi", label: "Shift", num: true, sort: true, render: (c) => (c.psi == null ? "–" : c.psi.toFixed(3)) },
       { key: "missing_before", label: "Missing then", num: true, render: (c) => pct(c.missing_before) }, { key: "missing_now", label: "Missing now", num: true, sort: true, render: (c) => pct(c.missing_now) }, { key: "new_rows", label: "Rows with a new value", num: true, render: (c) => num(c.new_rows ?? 0) },
     ], r.columns)),
-    r.outcome && outcomeForm(app, model, r, redraw), r.arrival && arrivalForm(app, model, r, redraw), keepForm(app, model, r, redraw)];
+    r.outcome && outcomeForm(app, model, r, redraw), r.arrival && r.collected > 0 && r.outcome.key && againForm(app, model, r), r.arrival && arrivalForm(app, model, r, redraw), keepForm(app, model, r, redraw)];
 }
 
 /** What the record holds, and when it is deleted. */
@@ -89,8 +89,10 @@ function verdicts(r) {
   const most = r.drift && r.drift.status !== "ok" && r.columns.filter((c) => c.psi != null).sort((a, b) => b.psi - a.psi)[0];
   const right = r.accuracy && !r.chances && { ok: r.expected == null ? "Outcomes are known." : "Where outcomes are known, the model is about as good as in validation.", warning: "The newest answers with a known outcome were worse than in validation.", alert: "The model has been worse than in validation for two periods in a row. Train again on newer rows." }[r.accuracy.status];
   const waits = [!r.drift && r.task !== "forecasting" && `No verdict on drift yet: that takes ${num(r.limits.rows)} rows in one ${r.every}.`, r.waiting?.words].filter(Boolean);
+  const held = r.periods.findLast((p) => p.inside != null), narrow = held && !held.why && held.inside < held.promised - 2 * Math.sqrt(held.promised * (1 - held.promised) / held.known);
+  const ranges = held && h("p", { class: narrow ? "warn" : "" }, `${pct(held.inside, 0)} of the newest known outcomes lay inside the range of their answer. ${pct(held.promised, 0)} were promised${narrow ? ", so the ranges are too narrow now. Train again on newer rows" : ""}.`);
   const off = r.chances?.words && [h("p", { class: `lead ${TONE[r.chances.verdict] ?? ""}` }, { ok: "The chances were right, as far as this many outcomes can tell. ", warning: "The chances were off. ", alert: "The chances were clearly off. Train again on newer rows. " }[r.chances.verdict], r.chances.words)];
-  return [r.unit && notice("warn", r.unit), off, right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
+  return [r.unit && notice("warn", r.unit), off, right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), ranges, r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
 }
 
 /** For the time until something happens: what was said beside what happened, in three groups by risk. */
@@ -121,7 +123,7 @@ function averageChart(r, names, at, over, columns, keep) {
   const chance = r.task === "classification", title = chance ? "Expected and real share" : "Average answer and what happened", y = chance ? "Share" : r.outcome.actual;
   return titled(title, { title, keep: keep(title, "Rows with a known outcome."), legend: legendOf([["What the model said", "--c1"], ["What happened", "--ink"]]),
     svg: timeline(title, { times: names, lines: [{ name: "happened", tone: "--ink", points: at((p) => p.average_real), open: unfinished(r) }, { name: "said", tone: "--c1", points: at((p) => p.average_answer), open: unfinished(r) }] }, { ...over, y }),
-    data: { columns: [...columns, { key: "average_answer", label: "The model said", num: true, render: (p) => (p.average_answer == null ? "–" : num(p.average_answer)) }, { key: "average_real", label: "What happened", num: true, render: (p) => (p.average_real == null ? "–" : num(p.average_real)) }], rows: r.periods },
+    data: { columns: [...columns, { key: "average_answer", label: "The model said", num: true, render: (p) => (p.average_answer == null ? "–" : num(p.average_answer)) }, { key: "average_real", label: "What happened", num: true, render: (p) => (p.average_real == null ? "–" : num(p.average_real)) }, ...(r.periods.some((p) => p.inside != null) ? [{ key: "inside", label: "Inside the range", num: true, render: (p) => (p.inside == null ? "–" : pct(p.inside, 0)) }] : [])], rows: r.periods },
     note: `Only rows with a known outcome. When the lines part, the answers are too high or too low on the whole.${unfinished(r).length ? " A ring: outcomes are still missing, and the first to arrive are often not like the rest." : ""}` });
 }
 
@@ -166,6 +168,19 @@ function outcomeForm(app, model, r, redraw) {
     toast(`${num(done.added)} matched${done.not_answered ? `, ${num(done.not_answered)} ${done.not_answered === 1 ? "belongs" : "belong"} to no answer` : ""}.${done.note ? ` ${done.note}` : ""}`, Boolean(done.note));
     redraw();
   }, field(forecast ? "The history with the new periods" : "Table with the outcomes", rows, "Import the file on the Data page first. Sending a row again replaces its outcome."), holder));
+}
+
+/** The live model learns again with the rows whose outcome is known. The new version waits for a comparison. */
+function againForm(app, model, r) {
+  const tables = Object.keys(app.view.tables), key = r.outcome.key, fits = tables.filter((t) => key in app.view.tables[t].types && t !== app.view.split?.table);
+  const rows = select([...(fits.length ? [] : [["", `No other table has the column ${key}`]]), ...fits], fits.at(-1) ?? ""), result = h("div", { class: "form" });
+  rows.required = true;
+  return fold(`Train again with ${plural(r.collected, "collected outcome")}`, form("Train again", async (say) => {
+    const made = await app.run("train_again", { model, source: rows.value, by: localStorage.getItem("person") ?? "" }, `Train ${model.split("@")[0]} again`, { say });
+    if (!made) return;
+    result.replaceChildren(h("p", { class: "lead" }, made.words), ...made.notes.map((n) => notice("warn", n)), h("p", null, h("a", { href: app.address("deploy", { tab: "versions" }) }, "Compare it with the live version")));
+  }, field("Table with these rows", rows, `The record keeps no values, only what was answered and what happened. So choose the table with the rows that were asked about: the column ${key} tells which outcome belongs to which row.`),
+  h("p", null, "The new rows go under those that the live version learned from, in a table of their own. The settings stay the same, and other test rows are set aside. The new version is not in production.")), result);
 }
 
 // ---- how outcomes arrive

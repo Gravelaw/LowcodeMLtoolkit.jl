@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import warnings
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
-from . import links
+from . import counted, links
 from . import portable as core
 from .data import names_rows
-from .explore import doubts, filtered
+from .explore import doubts, filtered, groups_of
 from .portable import ROW, PipelineError
-from .project import Store
-from .stats import cramers_v, words
+from .project import Store, Threads
+from .stats import _label, cramers_v, words
 
 METHODS = ("spearman", "pearson", "strength")
 MAX_COLUMNS = 40
@@ -72,8 +71,20 @@ def clustermap(
             raise PipelineError(f"Choose at most {MAX_COLUMNS} columns.")
         notes.append(f"The first {MAX_COLUMNS} of {len(chosen)} columns.")
         chosen = chosen[:MAX_COLUMNS]
+    if counted.least(store) is not None and (who := counted.names_people(store, table).intersection(chosen)):
+        if columns:
+            raise PipelineError(f"{', '.join(sorted(who))}: this says who a row is about, and is no amount.")
+        chosen = [c for c in chosen if c not in who]
+        notes.append(f"Left out, because they say who a row is about: {', '.join(sorted(who))}.")
+    if thin := counted.thin(store, table, lf, chosen):
+        notes.append(
+            f"Left out, because too few people have a value: {', '.join(c for c in chosen if c in thin)}."
+        )
+        chosen = [c for c in chosen if c not in thin]
     doubt = doubts(lf, [*([by] if by else []), *chosen])
-    result = _groups(lf, chosen, by) if by else _pairs(lf, chosen, method, scope["total"])
+    if by:
+        lf, scope = groups_of(store, table, lf, scope, [by])
+    result = _groups(store, table, lf, chosen, by) if by else _pairs(lf, chosen, method, scope["total"])
     return {
         "by": by,
         "method": None if by else method,
@@ -140,7 +151,7 @@ def _strengths(df: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
             out[i, i] = 1.0
     fit = [i for i in range(len(ready)) if out[i, i] == 1]
     pairs = [(i, j) for i in fit for j in fit if j < i]
-    with ThreadPoolExecutor() as pool:
+    with Threads() as pool:
         found = pool.map(lambda pair: abs(links.measure(table, *pair).strength), pairs)
         for (i, j), strength in zip(pairs, found, strict=True):
             out[i, j] = out[j, i] = strength
@@ -234,7 +245,7 @@ def linked(df: pl.DataFrame, limit: float = LINKED) -> list[list[str]]:
 # ---- groups against columns
 
 
-def _groups(lf: pl.LazyFrame, columns: list[str], by: str) -> dict:
+def _groups(store: Store, table: str, lf: pl.LazyFrame, columns: list[str], by: str) -> dict:
     if not columns:
         raise PipelineError("Choose at least one column with numbers to compare the groups on.")
     df = lf.select(by, *columns).collect(engine="streaming")
@@ -263,6 +274,16 @@ def _groups(lf: pl.LazyFrame, columns: list[str], by: str) -> dict:
         notes.append(f"The {MAX_GROUPS} largest of {grouped.height:,} groups.")
         grouped = grouped.head(MAX_GROUPS)
     averages = grouped.select(columns).to_numpy().astype(float)
+    if (fewest := counted.least(store)) is not None:  # an average of a few people is not said
+        people = [p for p in counted.people(store, table) if p in lf.collect_schema()]
+        sizes = [counted.size(people, pl.col(c).is_not_null()).alias(c) for c in columns]
+        behind = lf.group_by(_label(by, lf.collect_schema()[by]).fill_null("(missing)").alias("__group")).agg(
+            sizes
+        )
+        behind = grouped.select("__group").join(
+            behind.collect(), on="__group", how="left", maintain_order="left"
+        )
+        averages[behind.select(columns).to_numpy() < fewest] = np.nan
     values = (averages - mean) / sd
     order, tree = _tree(scipy.spatial.distance.pdist(np.nan_to_num(values)))
     across, column_tree = _tree_of_columns(values)

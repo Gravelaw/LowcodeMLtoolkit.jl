@@ -8,13 +8,13 @@ from dataclasses import dataclass
 
 import numpy as np
 import polars as pl
-from scipy import stats
+import scipy  # its parts load when they are first used
 
-from . import codes, explore, links, overview
+from . import codes, counted, explore, links, overview
 from . import data as tables
 from .links import _codes
 from .portable import PipelineError
-from .profile import profile
+from .profile import column_facts
 from .project import Progress, Store, silent
 from .stats import show
 
@@ -58,7 +58,7 @@ def stands_out(
         if waits and value == target:
             raise PipelineError(f"Set test rows aside, then see what stands out for {value}.", "no_split")
     progress("Finding the columns to look inside")
-    facts = profile(store, table, progress=progress)["columns"]
+    facts = column_facts(store, table, progress)
     usable, _ = overview._comparable(store, table, facts, {value, *([target] if waits else [])} - {None})
     sides = [f["name"] for f in facts if f["name"] in usable and _makes_groups(store, table, f)][:LOOK]
     person = tables.person_of(store, table, lf)
@@ -72,9 +72,8 @@ def stands_out(
     if spans:
         progress("Comparing the periods")
         out |= {"months": spans.months, "spans": spans.fit, "date": spans.date}
-        read = rows.select(
-            "__v", *sides, *([person] if person and person not in sides else []), __now=spans.now
-        )
+        who = {*counted.people(store, table), *([person] if person else [])} & set(schema) - set(sides)
+        read = rows.select("__v", *sides, *sorted(who), __now=spans.now)
         df = read.filter(pl.col("__now").is_not_null()).collect(engine="streaming")
         out |= _moved(store, table, df, sides, person, how, spans)
     out["chart"] = _chart(store, table, out, schema)
@@ -154,30 +153,33 @@ def _called(start: datetime.date, months: int) -> str:
 def _largest(store: Store, table: str, rows: pl.LazyFrame, sides: list[str], how: str) -> list[dict]:
     """The group of every column with the most of the total, or with the highest average."""
     out, known = [], codes.codes_of(store, table)
-    figures = [pl.len().alias("rows"), pl.col("__v").sum().alias("sum"), pl.col("__v").mean().alias("mean")]
+    most = "__mean" if how == "mean" else "__sum"  # a column of the table may be named "sum" or "rows"
+    figures = [
+        pl.len().alias("__rows"),
+        pl.col("__v").sum().alias("__sum"),
+        pl.col("__v").mean().alias("__mean"),
+    ]
     whole = rows.select(figures).collect(engine="streaming").row(0, named=True)
-    if not whole["rows"]:
+    if not whole["__rows"]:
         return out
     for column in sides:
-        df = (
-            rows.filter(pl.col(column).is_not_null())
-            .group_by(column)
-            .agg(figures)
-            .collect(engine="streaming")
-        )
-        df = df.filter(pl.col("rows") >= FEWEST).sort(
-            ["mean" if how == "mean" else "sum", column], descending=[True, False]
-        )
+        known_rows = rows.filter(pl.col(column).is_not_null())
+        try:
+            known_rows = counted.enough(store, table, known_rows, [column])
+        except PipelineError:  # nobody shares a label with enough others
+            continue
+        df = known_rows.group_by(column).agg(figures).collect(engine="streaming")
+        df = df.filter(pl.col("__rows") >= FEWEST).sort([most, column], descending=[True, False])
         if not df.height:
             continue
         top = df.row(0, named=True)
         one = {
             "column": column,
             "label": _said(known, column, top[column]),
-            "rows": top["rows"],
-            "figure": top["mean" if how == "mean" else "sum"],
-            "whole": whole["mean" if how == "mean" else "sum"],
-            "of_rows": top["rows"] / whole["rows"],
+            "rows": top["__rows"],
+            "figure": top[most],
+            "whole": whole[most],
+            "of_rows": top["__rows"] / whole["__rows"],
         }
         one["share"] = one["figure"] / one["whole"] if how != "mean" and one["whole"] > 0 else None
         out.append(one)
@@ -209,7 +211,12 @@ def _moved(
     whole = _figure(v, now, np.ones(len(v), dtype=bool), how)
     known, looked, found = codes.codes_of(store, table), 0, []
     for column in sides:
-        labels = df[column].drop_nulls().unique().sort().to_list()
+        sets = [df.lazy().filter(pl.col("__now") == side) for side in (True, False)]
+        try:
+            shared = counted.enough(store, table, df.lazy(), [column], sets=sets).select(column).collect()
+        except PipelineError:
+            continue
+        labels = shared[column].drop_nulls().unique().sort().to_list()
         for label in labels:
             inside = (df[column] == label).fill_null(False).to_numpy()
             count = [int((inside & ~now).sum()), int((inside & now).sum())]
@@ -279,7 +286,7 @@ def _by_chance(v: np.ndarray, now: np.ndarray, inside: np.ndarray | None, who, h
         growth = v[now].sum() / whole if whole else 1.0
         parts = v * (inside - share) * np.where(now, 1.0, -growth)
     error = _spread(parts, who)
-    return float(2 * stats.norm.sf(abs(parts.sum()) / error)) if error else 1.0
+    return float(2 * scipy.stats.norm.sf(abs(parts.sum()) / error)) if error else 1.0
 
 
 def _means_apart(v: np.ndarray, cells: list[tuple[np.ndarray, int]], who: np.ndarray | None) -> float:
@@ -313,7 +320,7 @@ def _means_apart(v: np.ndarray, cells: list[tuple[np.ndarray, int]], who: np.nda
         sizes = [sum(two) for two in zip(sizes[::2], sizes[1::2], strict=True)]
         fewest = [min(two) for two in zip(fewest[::2], fewest[1::2], strict=True)]
     free = sum(sizes) ** 2 / sum(s**2 / f for s, f in zip(sizes, fewest, strict=True))
-    return float(2 * stats.t.sf(abs(gap) / error, free))
+    return float(2 * scipy.stats.t.sf(abs(gap) / error, free))
 
 
 # ---------------------------------------------------------------- in words

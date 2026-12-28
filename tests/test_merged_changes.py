@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, combine, data, own_code, profile, scores
+from lowcodeml import PipelineError, combine, data, own_code, profile, scores, sql, store_files
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 
@@ -171,7 +171,7 @@ def test_codes_are_not_averaged(visits):
     assert any(w.startswith("place may hold codes") for w in found["warnings"])
 
 
-def test_saving_the_same_combination_again_keeps_the_test_rows_locked(visits):
+def test_saving_the_same_combination_again_keeps_the_test_rows_locked(visits, tmp_path):
     settings = {"measures": {"dose": ["average"], "label": ["most_common"]}}
     first = visits.combine("patients", ["visits"], save="all", **settings)
     visits.roles("all", died="target")
@@ -181,15 +181,20 @@ def test_saving_the_same_combination_again_keeps_the_test_rows_locked(visits):
     assert visits.store.manifest()["active_split"] == before
     # What another order of adding up does: the last digits differ. The rows that are stored win.
     file = data.source_file(visits.store, first["id"])
-    noisy = pl.read_parquet(file).with_columns(pl.col("average_dose") * (1 + 1e-15))
-    assert not noisy.equals(pl.read_parquet(file))
+    noisy = store_files.read(file).with_columns(pl.col("average_dose") * (1 + 1e-15))
+    assert not noisy.equals(store_files.read(file))
     noisy.write_parquet(file)
+    about = file.with_name("meta.json")
+    about.write_text(json.dumps(json.loads(about.read_text()) | {"checksum": store_files.rows_sha256(noisy)}))
     again = visits.combine("patients", ["visits"], save="all", **settings)
-    assert again["source"]["sha256"] == core.sha256_file(file) != first["source"]["sha256"]
+    assert again["id"] == first["id"] and visits.store.manifest()["active_split"] == before
+    assert store_files.read(data.source_file(visits.store, again["id"])).equals(noisy)
     # A real difference is another table.
-    noisy.with_columns(pl.col("average_dose") + 1).write_parquet(data.source_file(visits.store, again["id"]))
-    fresh = visits.combine("patients", ["visits"], save="all", **settings)
-    assert fresh["id"] != again["id"]
+    other = tmp_path / "other.parquet"
+    noisy.with_columns(pl.col("average_dose") + 1).write_parquet(other)
+    inputs = data.table_meta(visits.store, "all")["source"]["inputs"]
+    assert sql._same_rows(visits.store, "all", inputs, other) is None
+    assert sql._same_rows(visits.store, "all", inputs, file)
 
 
 def test_the_most_common_value_does_not_depend_on_the_order(visits):

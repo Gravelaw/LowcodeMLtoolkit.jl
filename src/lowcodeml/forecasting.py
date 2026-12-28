@@ -5,6 +5,7 @@ The calculations of a run are in portable_forecast.py. This file connects them t
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import math
@@ -20,8 +21,21 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from . import (
+    as_shown,
+    counted,
+    further,
+    kept,
+    networks,
+    originals,
+    own_code,
+    portable_network,
+    pretrained,
+    scores,
+    store_files,
+    tuning,
+)
 from . import data as tables
-from . import kept, networks, own_code, portable_network, pretrained, renames, scores, tuning
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -653,7 +667,7 @@ def _panel(store: Store, split: dict) -> dict:
     """The development periods. Periods without any row at their end still count as time that passed."""
     settings = split["settings"]
     columns = _columns(split)
-    df = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=columns, glob=False)
+    df = store_files.read(tables.split_file(store, split["id"], "dev"), columns)
     end = settings["last"] - (settings["horizon"] if settings["test_size"] else 0)
     return pf.reach(pf.build_panel(df, settings, split["target"]), end, settings)
 
@@ -672,9 +686,13 @@ def train(
     progress,
     plan: tuning.Plan | None = None,
     graphs: dict[str, dict] | None = None,
+    link: further.Picked | further.Earlier | None = None,
+    settings_from: dict | None = None,
+    asked: dict | None = None,
 ) -> dict:
     """Test one setting, each in `trials` or those of a search on every window, then learn from all development
     periods."""
+    from . import origin
     from .training import (
         PeakMemory,
         _beats,
@@ -732,7 +750,10 @@ def train(
         log, best, tests, leaders = [], None, {}, {}
         several = plan or len(trials) > 1
         words = score_words(metric, spec)
-        keep = kept.Kept(store, getattr(progress, "trials", None), metric, words) if several else None
+        about = further.head(asked, plan, split, mine, label, graphs or {}, link)
+        keep = kept.Kept(store, getattr(progress, "trials", None), metric, words, about) if several else None
+        if isinstance(link, further.Earlier):
+            link.check(split, mine)
 
         def test(number: int, trial: dict, stage: str, share: Callable[[float], float]) -> float:
             """Test one setting on every window. Returns its loss."""
@@ -787,6 +808,7 @@ def train(
             summary = core.summarize(tested["scores"])
             mean, sd = summary[metric]["mean"], summary[metric]["sd"]
             entry = {"trial": number, "params": trial["params"], "mean": mean, "sd": sd}
+            entry["folds"] = [one[metric] for one in tested["scores"]]
             entry |= {k: summary[metric][k] for k in ("size",) if k in summary[metric]}
             entry["seconds"] = round(time.perf_counter() - begun, 3)
             log.append(entry | ({"model": trial["model"]} if plan else {}))
@@ -799,16 +821,57 @@ def train(
             return loss
 
         if plan:
-            standards = {m: pf.check_forecaster(m, plan.fixed) for m in plan.models}
+            standards = {m: pf.check_forecaster(m, plan.fixed_of(m)) for m in plan.models}
             if graphs:  # the search starts from the settings in the drawing
                 standards[plan.models[0]] |= networks.drawn_settings(graphs, plan.space[plan.models[0]])
-            search, problem = tuning.Search(plan, standards, {}, seed), None
-            while found := search.round(enough):
+            problem = None
+            notes += [f"Not tried: {one['why']}" for one in plan.unfit]
+
+            def new() -> tuning.Search:
+                return tuning.Search(plan, standards, {}, seed)
+
+            def params_of(trial: tuning.Trial) -> dict:
+                return pf.check_forecaster(trial.model, standards[trial.model] | trial.params)
+
+            search, waiting = new(), []
+            if link:
+                search, waiting = further.take_up(
+                    new, link, lambda t: {"params": params_of(t), "prep": {}}, metric, spec, seed
+                )
+                most, waiting = waiting, waiting[: max(0, plan.trials - len(link.trials))]
+                if len(most) > len(waiting):
+                    search.forget(most[len(waiting) :])
+            keep.clock = lambda: search.seconds
+            if link:
+                keep.head |= {} if search.exact else {"adopted": True}
+                further.write_down(keep, link, search)
+                old, writer, keep = link.best, keep, None
+                test(
+                    old["trial"],
+                    {**spec, "model": old["model"], "params": old["params"]},
+                    f"Testing the best trial of {link.name} again, ",
+                    lambda part: None,
+                )
+                device = further.device_of(best["tested"]["last"])
+                link.still_so(log.pop(), device, environment())
+                keep = writer
+                log += [{k: v for k, v in t.items() if k != "loss"} for t in link.trials]
+                fresh = tests[old["trial"]]
+                tests |= {
+                    t["trial"]: [{metric: v} for v in t["folds"]]
+                    for t in link.trials
+                    if t["mean"] is not None
+                }
+                tests[old["trial"]] = fresh
+            while found := waiting or search.round(enough):
+                if not waiting:
+                    keep.round(search.rounds[-1])
+                waiting = []
                 for place, trial in enumerate(found):
                     if best and search.time_left() <= 0:
                         search.cut(found[place:])
                         break
-                    params = pf.check_forecaster(trial.model, standards[trial.model] | trial.params)
+                    params = params_of(trial)
                     kind = pf.FORECASTERS[trial.model]["label"].partition(" (")[0]
                     of = "" if plan.minutes else f" of {plan.trials}"
                     done = trial.number
@@ -830,9 +893,11 @@ def train(
                         problem = problem or error
                         entry = {"trial": done + 1, "model": trial.model, "params": params, "mean": None}
                         log.append(entry | {"sd": None, "seconds": 0.0, "problem": str(error)})
+                        keep.add(log[-1], trial.model)
                         search.tell(trial, None, problem=str(error))
                     else:
                         search.tell(trial, loss)
+            path = {"rounds": search.rounds, "exact": search.exact, "seconds": round(search.seconds, 3)}
             if best is None:
                 raise problem
             settled = lambda t: pf.check_forecaster(t.model, standards[t.model] | t.params)  # noqa: E731
@@ -850,11 +915,16 @@ def train(
                     )
                 except PipelineError as error:
                     notes.append(str(error))
+            log.sort(key=lambda t: t["trial"])
+            if link:
+                old = len(link.trials)
+                notes.append(f"Continues {link.name}: {old} trials from there, {search.tried - old} new.")
+                notes += link.notes
             if said := search.words():
                 notes.append(said)
-            if failed := sum("problem" in t for t in log):
+            if failed := [t["problem"] for t in log if "problem" in t]:
                 notes.append(
-                    f"{failed} of {len(log)} trials could not be trained. The first reason: {problem}"
+                    f"{len(failed)} of {len(log)} trials could not be trained. The first reason: {failed[0]}"
                 )
         else:
             for number, params in enumerate(trials, 1):
@@ -888,6 +958,11 @@ def train(
             _check_history(store, split, spec, panel, code)
         explanation |= _found(fitted, panel)
 
+    known = tables.known_before(store, split["table"], target)
+    read = [c for c in _columns(split) if c != target and c not in known]
+    notes += [
+        f"'{s['column']}': {s['evidence']}" for s in origin.with_chosen(store, split["table"], read, [])
+    ]
     baseline = core.summarize(base["scores"])
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
     windows, count, steps = tested["predicted"].shape
@@ -895,6 +970,10 @@ def train(
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     itself = is_guess({"model": model, "spec": spec, "guess": guess})
+    if settings_from:
+        notes = [further.chosen_words(settings_from), *notes]
+    if isinstance(link, further.Picked):
+        notes = link.note(metric, tested["scores"]) + notes
     if not itself and not _beats(summary, baseline, metric, spec):
         said = score_words(metric, spec)
         notes.append(f"By {said}, this model is not better than {guess['label']}.")
@@ -941,12 +1020,14 @@ def train(
             (work / "metrics.py").write_bytes(score_code)
         write_json(work / "model.json", fitted)
         oof = _window_table(panel, spec, tested)
-        oof.write_parquet(work / "oof.parquet")
+        store_files.write(store, oof, work / "oof")
+        behind = originals.remember(store, split["snapshot"], fitted["spec"], work)
         if fitted.get("totals"):
-            sums.write_parquet(work / "totals.parquet")
+            store_files.write(store, sums, work / "totals")
         write_json(
             work / "run.json",
             {
+                **behind,
                 "created": started,
                 "label": label or (_usual_label(model, spec) if graphs else pf.named(spec)),
                 "task": "forecasting",
@@ -967,6 +1048,11 @@ def train(
                 **({"totals": totals} if totals else {}),
                 "trials": log,
                 "best_trial": best["number"],
+                "asked": asked,
+                **({"drawings": graphs} if graphs else {}),
+                **({"path": path} if plan else {}),
+                **further.linked(link, len(log)),
+                **({"settings_from": settings_from} if settings_from else {}),
                 "tuning": against(search, best["number"], tests, spec, "horizon") if plan else None,
                 "suggested_threshold": None,
                 "explanation": explanation,
@@ -995,6 +1081,7 @@ def train(
         )
     if keep:
         keep.done()
+    further.finished(link)
     return trained(store, "model trained")
 
 
@@ -1176,7 +1263,7 @@ def _check_history(store: Store, split: dict, spec: dict, panel: dict, code: byt
     """Prove that raw rows lead to the history the model learned from, as they must when it is used."""
     from .training import raw_inputs
 
-    rows = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=[ROW], glob=False)
+    rows = store_files.read(tables.split_file(store, split["id"], "dev"), [ROW])
     problem = "they give another history"
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
         steps = Path(folder) / "steps.py"
@@ -1445,10 +1532,7 @@ def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = No
     """Forecast the locked periods from the development periods, then compare. Opens the test rows."""
     settings = split["settings"]
     history, columns = _panel(store, split), _columns(split)
-    parts = [
-        pl.read_parquet(tables.split_file(store, split["id"], p), columns=columns, glob=False)
-        for p in ("dev", "test")
-    ]
+    parts = [store_files.read(tables.split_file(store, split["id"], p), columns) for p in ("dev", "test")]
     whole = pf.reach(pf.build_panel(pl.concat(parts), settings, split["target"]), settings["last"], settings)
     mine = pf.some(whole, np.array([whole["names"].index(n) for n in history["names"]]))
     actual = mine["y"][:, -settings["horizon"] :]
@@ -1551,8 +1635,8 @@ def backtest_view(store: Store, run_id: str | int, series: str | None = None) ->
     shown = min(len(y), max(span + max(3 * settings["season"], 2 * horizon, 24), 60), MAX_POINTS)
     numbers = panel["first"] + np.arange(len(y))
     history = _rows(pf.period_dates(numbers[-shown:], settings), value=y[-shown:])
-    file = "oof.parquet" if total is None else "totals.parquet"
-    oof = pl.read_parquet(store.path / "runs" / run["id"] / file, glob=False)
+    file = "oof" if total is None else "totals"
+    oof = store_files.read(store.path / "runs" / run["id"] / file)
     mine = oof.filter(pl.col(pf.SERIES) == name).drop("level", strict=False)
     windows = [
         {"window": int(f), "points": tables.json_rows(part.drop(FOLD, pf.SERIES))}
@@ -1617,11 +1701,10 @@ def forecast_view(
     if not scorer.forecasts:
         raise PipelineError("This model does not forecast.", "usage")
     settings = scorer.spec["split"]
-    lf = tables.source_scan(store, source).rename(
-        renames.for_model(store, source, core.read_inputs(scorer.spec))
-    )
-    frame = scorer.frame(lf)
+    shown = as_shown.for_scorer(store, scorer, source)
+    frame = scorer.frame(shown.named)
     out, panel, notes = pf.forecast_rows(scorer.fitted, frame)
+    notes = [*shown.notes, *notes]
     other = pf.forecast_rows(scorer.fitted, frame, plan)[0] if plan else None
     if plan:
         notes.append(
@@ -1723,6 +1806,35 @@ def _share(share: float) -> str:
     return "under 1%" if share < 0.01 else f"{share:.0%}"
 
 
+def _shared_periods(
+    store: Store, table: str, df: pl.DataFrame, settings: dict, value: str
+) -> tuple[pl.DataFrame, pl.DataFrame, int | None]:
+    """For an assistant only the periods with enough people, also without blanks, and how many are enough. None for a
+    person, who sees every period."""
+    fewest = counted.least(store)
+    if fewest is None:
+        return df, df.drop_nulls(value), None
+    known = df.drop_nulls(value)
+    known = known.with_columns(__at=pl.Series(pf.period_numbers(known[settings["time"]], settings)))
+    left = counted.enough(store, table, known.lazy(), ["__at"]).drop("__at").collect()
+    return left, left, fewest if left.height < known.height else 0
+
+
+def _shared_length(store: Store, table: str, df: pl.DataFrame, every: str, time: str) -> str | None:
+    """The shortest longer period in which most rows stand with enough others, for an assistant. None: this one."""
+    if counted.least(store) is None or every not in (*LONGER, "weekday"):
+        return None
+    for length in dict.fromkeys([every, *LONGER[LONGER.index("day" if every == "weekday" else every) :]]):
+        at = pl.Series(
+            "__at", pf.period_numbers(df[time], {**pf.period_settings(df[time], length), "time": time})
+        )
+        with contextlib.suppress(PipelineError):
+            left = counted.enough(store, table, df.lazy().with_columns(at), ["__at"])
+            if left.select(pl.len()).collect().item() >= ENOUGH * df.height:
+                return length if length != every else None
+    return None
+
+
 def time_pattern(
     store: Store,
     table: str,
@@ -1744,7 +1856,7 @@ def time_pattern(
     from statsmodels.tsa.seasonal import STL
     from statsmodels.tsa.stattools import acf
 
-    from .explore import doubts, filtered
+    from .explore import doubts, filtered, groups_of
 
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
@@ -1753,7 +1865,10 @@ def time_pattern(
             raise PipelineError(f"No column named '{column}'.", "column_missing")
     if not schema[value].is_numeric():
         raise PipelineError(f"'{value}' is not a number, so it has no trend.")
-    df = lf.select(list(dict.fromkeys(filter(None, (time, value, group))))).collect()
+    lf, scope = groups_of(store, table, lf, scope, [group], value)
+    who = counted.people(store, table) if counted.least(store) else []
+    read = dict.fromkeys(c for c in (time, value, group, *who) if c in schema)
+    df = lf.select(list(read)).collect()
     names: list[str] = []
     series_total = 0
     if group:
@@ -1789,11 +1904,19 @@ def time_pattern(
                 f"period is {_one(longer[0])} here. You can choose another length."
             )
             period, longer = pf.period_settings(df[time], longer[0]), None
+    if not every and (shared := _shared_length(store, table, df, period["every"], time)):
+        notes.append(f"Each period is {_one(shared)} here, so that enough people are in most of them.")
+        period = pf.period_settings(df[time], shared)
     settings = {**period, "time": time, "combine": combine, "gaps": gaps}
+    with_blanks, df, some = _shared_periods(store, table, with_blanks, settings, value)
     panel = pf.build_panel(with_blanks, settings, value)
     raw = panel["y"][0]
     season = pf.EVERY[settings["every"]][0]
-    notes += pf.partial_period(df, settings) + pf.blank_values(panel, settings)
+    if some is None:
+        notes += pf.partial_period(df, settings)
+    elif some:
+        notes.append(f"{_periods_of(settings['every']).capitalize()} of fewer than {some} are left out.")
+    notes += pf.blank_values(panel, settings)
     n = len(raw)
     if n < 8:
         raise PipelineError(f"{n} {_periods_of(settings['every'])} are too few to see a pattern.", "too_few")
@@ -2083,7 +2206,12 @@ def known_rows(raw: pl.DataFrame, dev: pl.DataFrame, fitted: dict) -> pl.DataFra
         rows = dev.filter(pl.Series(at > at.max() - needed))[ROW]
         return raw.filter(pl.col(ROW).is_in(rows.to_list()))
     if group := settings["group"]:
-        counts = dev[group].cast(pl.String).value_counts().sort(["count", group], descending=[True, False])
+        counts = (
+            dev[group]
+            .cast(pl.String)
+            .value_counts(name="__rows")
+            .sort(["__rows", group], descending=[True, False])
+        )
         dev = dev.filter(pl.col(group).cast(pl.String) == counts[group][0])
     rows = dev.sort(settings["time"], ROW)[ROW]
     if settings["combine"]:

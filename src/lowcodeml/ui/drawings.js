@@ -49,7 +49,7 @@ function visits(r, p) {
   const figures = [
     { title, data, svg: intervals(title, r.visits.map((v) => ({ label: `${p.visit} = ${v.visit}`, estimate: v.estimate, interval: v.interval, tip: `${num(v.estimate)}\n${range(v.interval)}\n${v.patients.join(" and ")} patients` })), { label: `'${treated}' minus '${base}'. The dashed line means no difference.` }), note: `The p-value is that of ${p.visit} = ${r.main_visit}. The ranges of the other visits are not adjusted for looking at several.` },
     { title: along, legend: legendOf(r.arms.map((a, i) => [`${p.arm} = ${a}`, tones[i]])), svg: timeline(along, { times: names, lines: r.arms.map((a, i) => ({ name: a, tone: tones[i], dashed: i === 1, points: points(a, (one) => [one.estimate]) })), bands: r.arms.map((a, i) => ({ name: a, tone: tones[i], points: points(a, (one) => one.interval) })) }, { x: p.visit, y: `Average ${p.outcome}` }),
-      data: { columns: [{ key: "visit", label: p.visit }, { key: "arm", label: p.arm }, { key: "patients", num: true }, { key: "estimate", label: "average", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }], rows: r.averages.map((a) => ({ ...a, low: a.interval[0], high: a.interval[1] })) }, note: "Averages of the model, also for patients who missed a visit. The bands are 95% ranges." },
+      data: { columns: [{ key: "visit", label: p.visit }, { key: "arm", label: p.arm }, { key: "patients", num: true }, { key: "estimate", label: "average", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }], rows: r.averages.map((a) => ({ ...a, low: a.interval[0], high: a.interval[1] })) }, note: `Averages of the model, also for patients who missed a visit. The bands are 95% ranges. ${r.averages_note ?? ""}`.trim() },
   ];
   return { figures };
 }
@@ -171,7 +171,7 @@ export async function drawAgain(app, old, answer) {
     [...box.querySelectorAll("*")].find((n) => n.keep)?.keep();
     return kept;
   }
-  if (action === "query") return old.image && old.columns?.length === 2 ? asPart(queryChart(answer.rows, old.columns[0].label, old.columns[1].label)) : {};
+  if (action === "query") return (old.image || old.drawing) && old.columns?.length === 2 ? asPart(queryChart(answer.rows, old.columns[0].label, old.columns[1].label)) : {};
   const drawn = drawAnswer(action, answer, params), one = drawn.figures.find((f) => f.title === old.title);
   if (one && !drawn.plain) return asPart(one);
   return findingOf(answer, drawn);

@@ -12,7 +12,7 @@ from conftest import PATIENCE
 from fastapi.testclient import TestClient
 
 import lowcodeml as lc
-from lowcodeml import forecasting, registry
+from lowcodeml import forecasting, registry, store_files
 from lowcodeml import portable_forecast as pf
 from lowcodeml.actions import set_task
 from lowcodeml.cli import main
@@ -20,6 +20,8 @@ from lowcodeml.forecasting import _panel, forecast_view
 from lowcodeml.portable import PipelineError
 from lowcodeml.serve import create_app
 from lowcodeml.training import get_split
+
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
 
 
 def shops(months: int = 72, seed: int = 0) -> pl.DataFrame:
@@ -108,7 +110,7 @@ def test_rows_of_one_period_need_a_decision(tmp_path):
 
 def test_windows_are_the_last_periods_and_the_test_comes_last(sales):
     split = sales.store.path / "splits" / sales.store.manifest()["active_split"]["id"]
-    dev, test = (pl.read_parquet(split / f"{n}.parquet") for n in ("dev", "test"))
+    dev, test = (store_files.read(split / n) for n in ("dev", "test"))
     assert test["month"].unique().sort().to_list() == [date(2023, m, 1) for m in (9, 10, 11, 12)]
     last = dev.filter(pl.col("__fold") == 3)["month"]
     assert (last.min(), last.max()) == (date(2023, 5, 1), date(2023, 8, 1))
@@ -141,7 +143,7 @@ def test_a_forecast_never_depends_on_later_values(sales, model):
 
 def test_training_never_opens_the_test_rows(sales):
     folder = sales.store.path / "splits" / sales.store.manifest()["active_split"]["id"]
-    (folder / "test.parquet").unlink()
+    store_files.find(folder / "test").unlink()
     run = sales.train("ridge")
     sales.backtest(run)
     sales.time_pattern("sales", "sales", "month")
@@ -335,14 +337,16 @@ def test_filters_and_derived_targets_also_apply_to_new_history(tmp_path):
     run = p.train("ets")
     assert set(run["spec"]["inputs"]) == {"month", "shop", "sales", "price", "kind"}
     assert p.forecast(run, "sales")["income"].max() < 30_000
-    with pytest.raises(PipelineError, match="give the answer away"):  # it would, in any other task
-        set_task(p.store, "regression")
+    set_task(p.store, "regression")  # in any other task, what the target is made from gives it away
+    p.roles("sales", shop=None)
+    warned = p.split("sales")["warnings"]
+    assert any("'income' is worked out from price" in w and "answer away" in w for w in warned), warned
 
 
 def test_a_registered_forecaster_in_production(sales, tmp_path, capsys):
     run = sales.train("lightgbm", params={"n_estimators": 30})
     sales.final_evaluation(run)
-    made = sales.register(run, "demand")
+    made = sales.register(run, "demand", **SAID)
     assert made["forecast"] == {"horizon": 4, "every": "month", "time": "month", "group": "shop"}
     sales.promote("demand", 1, by="Sam", reason="first")
     folder = str(sales.store.path)

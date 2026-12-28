@@ -167,6 +167,11 @@ def _answer(scorer: Scorer, rows: list[dict]) -> tuple[dict, list[dict]]:
         properties[name] = {"type": [kind, "null"]}
     if spec.get("classes") and spec["target"] in properties:
         properties[spec["target"]]["description"] = "One of: " + ", ".join(map(str, spec["classes"])) + "."
+    if around := scorer.fitted.get("around"):
+        for name, end in zip(core.range_columns(spec), ("Lower", "Upper"), strict=True):
+            properties[name]["description"] = (
+                f"{end} end of the range that should hold {around['share']:.0%} of the real values."
+            )
     answers = tables.json_rows(result)
     return {"type": "object", "required": list(properties), "properties": properties}, answers
 

@@ -14,6 +14,7 @@ from test_multiclass import medals, start
 
 import lowcodeml as lc
 from lowcodeml import portable as core
+from lowcodeml import store_files
 from lowcodeml.answers import _Part
 from lowcodeml.cli import main
 from lowcodeml.scoring import Scorer
@@ -231,7 +232,7 @@ def test_rows_of_one_group_do_not_tell_on_each_other():
 def test_validation_rows_change_nothing_that_is_learned(store, model):
     spec = store.train(model, prep=EVERYTHING)["spec"]
     split = store.store.manifest()["active_split"]["id"]
-    df = pl.read_parquet(store.store.path / "splits" / split / "dev.parquet")
+    df = store_files.read(store.store.path / "splits" / split / "dev")
     train, valid = core.fold_masks(df[core.FOLD].to_numpy(), spec["split"])[0]
     outside = pl.Series(valid)
     ruined = df.with_columns(
@@ -412,7 +413,8 @@ def test_an_estimate_follows_when_its_source_changes():
         part.prep, part.x, part.places = prep, x, core.matrix_columns(prep)
         part.used = np.ones(x.shape[1], dtype=bool)
         other = df.select(pl.col("height") + 10)
-        places, entries, others = part.touched({"height"})
+        places, entries, others, apart = part.touched({"height"})
+        assert not apart  # estimated values change with all others, so they are prepared together
         table = other.with_columns(df[c] for c in others)
         again = x.copy()
         again[:, places] = core.apply_prep(table, entries)[0]

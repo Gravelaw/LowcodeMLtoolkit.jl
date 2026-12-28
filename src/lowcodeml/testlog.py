@@ -6,11 +6,12 @@ inside a question that the user named (the `family` of a test).
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
 import platform
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from importlib import metadata
 
@@ -24,6 +25,34 @@ SAID = {HOLM: "Holm", FDR: "false discovery rate"}
 _TESTS: dict[str, Callable] = {}
 _asked: ContextVar[dict | None] = ContextVar("asked", default=None)
 PART_OF_ANOTHER: ContextVar[bool] = ContextVar("part_of_another", default=False)
+# Tests of results that are made ready beside the project, for as long as they are not in it.
+_WAITING: ContextVar[list[dict] | None] = ContextVar("tests_waiting", default=None)
+
+
+@contextlib.contextmanager
+def tests_waiting() -> Iterator[list[dict]]:
+    """Keep the tests that are run now out of the log. `log_waiting` writes them when their results are in place."""
+    waiting: list[dict] = []
+    before = _WAITING.set(waiting)
+    try:
+        yield waiting
+    finally:
+        _WAITING.reset(before)
+
+
+def log_waiting(store: Store, waiting: list[dict]) -> None:
+    with file_lock(store.path / ".tests.lock"):
+        earlier = entries(store)
+        last = earlier[-1]["number"] if earlier else 0
+        for number, entry in enumerate(waiting, last + 1):
+            _write(store, {**entry, "number": number})
+
+
+def _write(store: Store, entry: dict) -> None:
+    path = store.path / "tests.jsonl"
+    torn = path.exists() and not path.read_bytes().endswith(b"\n")
+    with open(path, "a", encoding="utf-8", newline="\n") as handle:
+        handle.write(("\n" if torn else "") + json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def logged(test: Callable) -> Callable:
@@ -51,7 +80,8 @@ def entries(store: Store) -> list[dict]:
     renamed = functools.cache(
         lambda table, names: _new_names(store, {"table": table, "names": json.loads(names)})
     )
-    for line in path.read_text(encoding="utf-8").split("\n") if path.exists() else []:
+    lines = path.read_text(encoding="utf-8").split("\n") if path.exists() else []
+    for line in [*lines, *(json.dumps(e, ensure_ascii=False) for e in _WAITING.get() or [])]:
         try:
             entry = json.loads(line)
         except ValueError:
@@ -71,8 +101,11 @@ def entries(store: Store) -> list[dict]:
 
 
 def _versions() -> dict[str, str]:
-    names = ("lowcodeml", "scipy", "statsmodels", "numpy", "polars")
-    return {"python": platform.python_version()} | {n: metadata.version(n) for n in names}
+    from . import __version__
+
+    names = ("scipy", "statsmodels", "numpy", "polars")
+    ours = {"python": platform.python_version(), "lowcodeml": __version__}  # the name that older entries have
+    return ours | {n: metadata.version(n) for n in names}
 
 
 def _earlier(store: Store, log: list[dict], entry: dict) -> dict | None:
@@ -128,7 +161,7 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
     if weight := next((c for c, r in roles.items() if r == "weight"), None):
         text = f"Each row counts once here. The weights in {weight} are only used by models, so this tells about the rows of the table and not about what they stand for."
         result["checks"].append(_check("weights not used", False, text))
-    path = store.path / "tests.jsonl"
+    path, waiting = store.path / "tests.jsonl", _WAITING.get()
     with file_lock(store.path / ".tests.lock"):
         earlier = entries(store)
         effect = result.get("effect") or {}
@@ -156,16 +189,19 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
             entry["by"] = actor
         if "terms" in result:
             entry["factor_p_values"] = sum(t["term"] != "(intercept)" for t in result["terms"])
-        line = json.dumps(entry, ensure_ascii=False, default=str)
-        entry = json.loads(line)
-        torn = path.exists() and not path.read_bytes().endswith(b"\n")
+        entry = json.loads(json.dumps(entry, ensure_ascii=False, default=str))
         old = path.stat().st_size if path.exists() else 0
-        with open(path, "a", encoding="utf-8", newline="\n") as handle:
-            handle.write(("\n" if torn else "") + line + "\n")
+        if waiting is None:
+            _write(store, entry)
+        else:
+            waiting.append(entry)
         log = entries(store)
         if family and log[-1]["repeat_of"] is None and _settings(store, family)["closed"]:
-            with open(path, "r+b") as handle:
-                handle.truncate(old)
+            if waiting is not None:
+                waiting.pop()
+            else:
+                with open(path, "r+b") as handle:
+                    handle.truncate(old)
             raise PipelineError(
                 f"The list of tests of the question '{family}' is closed, and this would be a new one. Open the list "
                 "again under the test log, or choose another question.",

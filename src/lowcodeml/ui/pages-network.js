@@ -1,11 +1,12 @@
 // The network builder: blocks at the left, the drawing in the middle, the settings of the chosen block at the right.
 // Also the part of the Model page that trains a network, and the picture of one in a run.
-import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, section, select, table, tell, tick, toast, url, when } from "./core.js";
+import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when } from "./core.js";
 import { bars, chart } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { STEP_DOWN, lossName, after, arrange, before, bendName, brief, canvas, downstream, nameOf, picture, places } from "./network-canvas.js";
-import { searchForm } from "./tuning.js";
+import { fill as fillIn, searchForm } from "./tuning.js";
+import { savedDialog } from "./saved.js";
 
 // ---- words
 
@@ -139,7 +140,7 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
       networks.length > 0 && section("Your networks", null, h("ul", { class: "cards" }, mine)),
       section(networks.length ? "Begin a new one" : "Begin with one of these", null, h("p", null, "Each can be trained as it is, and changed as you like."), h("ul", { class: "cards" }, templates.map((t) => card(t.label, t.about, app.address("model", { view: "network", from: t.name }), t.graph)),
         card("Empty sheet", "Only the columns and the answer. Everything between them is yours.", app.address("model", { view: "network", from: "empty" }), null))),
-      section("Blocks to use again", null, h("p", null, "Several blocks that you choose on the drawing can be saved as one. It then stands in the list of blocks, in every project on this computer."),
+      section("Blocks to use again", button("Saved…", () => savedDialog(app, "block", { changed: () => app.reload() }), "", { title: "Save blocks as files, or add one from a file" }), h("p", null, "Several blocks that you choose on the drawing can be saved as one. It then stands in the list of blocks, in every project on this computer."),
         h("ul", { class: "cards" }, blocks.map((b) => h("li", null, h("h2", null, b.name), picture(b, parts, { height: 170 }), h("p", null, b.about), h("div", { class: "row above" }, h("small", null, b.built_in ? "Comes with the app" : `Your own, version ${b.version}`), !b.built_in && button("Delete…", () => forget(b), "text", { "aria-label": `Delete the block ${b.name}` })))))),
     ].filter(Boolean),
   };
@@ -724,8 +725,8 @@ function builder(app, state) {
     if (!act) return;
     e.preventDefault();
     Promise.resolve(act()).catch((error) => toast(error.message, true));
-  } }, h("div", { class: "net-builder", "data-whole": "true" }, palette, paneEdge("Width of the blocks", "blocks", { pane: () => palette, least: 150, usual: 196, most: () => Math.max(150, Math.min(400, Math.round(root.clientWidth * 0.3))) }),
-    paneEdge("Width of the settings", "block", { pane: () => side, least: 240, usual: 286, most: () => Math.max(240, Math.min(560, Math.round(root.clientWidth * 0.4))), turned: true }),
+  } }, h("div", { class: "net-builder", "data-whole": "true" }, palette, paneEdge("Width of the blocks", "blocks", { pane: () => palette, least: 150, usual: 196, most: () => Math.max(150, Math.min(400, Math.floor(root.clientWidth * 0.4 - (room(930).matches ? 157 : 0)))) }),
+    paneEdge("Width of the settings", "block", { pane: () => side, least: 240, usual: 286, most: () => Math.max(240, Math.min(560, Math.floor(root.clientWidth * 0.6 - 236))), turned: true }),
     h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.arrange, fullScreen()), board.tools), board.hint, board.node, lower, status), side), below);
 
   high(heightOf("drawing"));
@@ -904,7 +905,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       const optimizer = own.boxes.optimizer, sizes = app.info.models.custom_network.usual.learning_rate.optimizer;
       const search = () => { // the check gives the ranges for the first optimizer; another one takes other steps
         const { from, to } = answer.ranges.learning_rate, by = sizes[optimizer.value] / sizes.adamw, right = (v) => Number((v * by).toPrecision(6));
-        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } } });
+        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } }, saved: { params: () => plain().params, apply: (params) => fillIn({ ...own.boxes, ...Object.fromEntries(boxes.map((b) => [b.key, b.box])) }, params) } });
       };
       let usual = search();
       optimizer.onchange = () => {

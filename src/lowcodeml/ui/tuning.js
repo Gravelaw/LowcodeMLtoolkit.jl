@@ -1,40 +1,125 @@
 // Automatic tuning: what to search on the left, and what the search found on the right.
-import { checkbox, checks, field, fold, h, input, num, pct, plural, select, table, tick } from "./core.js";
+import { button, checkbox, checks, closer, dialog, field, fold, form, get, h, input, num, pct, plural, select, table, tick } from "./core.js";
 import { bars, chart, legendOf, lines, scatterPlot, swarm } from "./charts.js";
-import { costOf, higher, metricName, scoreText } from "./scores.js";
+import { GOAL, costOf, higher, metricName, scoreText } from "./scores.js";
+import { savedDialog, stampOf, stampWords } from "./saved.js";
 
 const AUTO = ["auto", "Find the best model", "Tries several kinds of models and many settings, and keeps the best. A good start when you do not know which one to take."];
 /** The choices for "Model", with the one that searches in front. */
 export const withAuto = (options) => [AUTO, ...options];
 
+/** Put settings by name into their boxes, as if somebody had typed them. */
+export function fill(boxes, params) {
+  for (const [name, value] of Object.entries(params)) {
+    if (!boxes[name]) continue;
+    boxes[name].value = String(value);
+    boxes[name].dispatchEvent(new Event("change", { bubbles: true }));
+  }
+}
+
 /**
  * The limits and the ranges of a search. `kinds`: [[key, label]] for the model "auto". `boxes`: the fields of the
- * settings of one model by name, hidden while a search looks after them. `space`: its ranges, when they are not the usual ones. `read()` gives what the engine wants.
+ * settings of one model by name, hidden while a search looks after them. `space`: its ranges, when they are not the usual ones. `more`: the search goes on
+ * from an earlier one, so the limits are about what comes on top. `read()` gives what the engine wants.
+ * `saved` offers values that are kept for all projects: `params()` are the settings that stay, `apply(params)` sets them.
  */
-export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, changed = () => {} }) {
+export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, more = false, rest = false, changed = () => {}, saved = null }) {
   const info = app.info.search, auto = model === "auto", spaces = info.spaces[task];
-  const trials = input(auto ? info.trials.auto : info.trials.one, { type: "number", min: 2, max: info.trials.most }), minutes = input(10, { type: "number", min: 0.1, step: "any" });
+  const trials = input(rest ? "" : more ? info.trials.more : auto ? info.trials.auto : info.trials.one, { type: "number", min: more ? 1 : 2, max: info.trials.most, ...(rest ? { placeholder: "what was left" } : {}) }), minutes = input(more ? "" : 10, { type: "number", min: 0.1, step: "any" });
   const forecast = task === "forecasting", each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" });
-  const limits = [h("div", { class: "two" }, field("Trials, at most", trials), field("Minutes, at most", minutes)),
+  const limits = [h("div", { class: "two" }, field(more ? "More trials" : "Trials, at most", trials), field(more ? "More minutes, at most" : "Minutes, at most", minutes)),
     h("small", null, forecast ? "It ends at whichever comes first. Leave the minutes empty for no time limit. No new trial starts after that time, and the one that runs is finished."
       : "It ends at whichever comes first. The model is ready when the minutes are over: a trial that still runs is stopped. Only the first trial and the last training on all rows are always finished. Leave the minutes empty for no time limit."),
-    !forecast && fold("A limit for each trial", field("Seconds for one trial, at most", each, "All folds of a trial together. Slower trials are stopped, and the search looks elsewhere."))];
+    !forecast && !more && fold("A limit for each trial", field("Seconds for one trial, at most", each, "All folds of a trial together. Slower trials are stopped, and the search looks elsewhere."))];
   const number = (box, words) => {
     const value = Number(box.value);
     if (box.value.trim() === "" || Number.isNaN(value)) throw Object.assign(new Error(`${words}: "${box.value}" is not a number.`), { control: box });
     return value;
   };
-  const limit = () => ({ trials: number(trials, "Trials"), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}) });
+  const limit = () => ({ ...(rest && !trials.value.trim() ? {} : { trials: number(trials, "Trials") }), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}) });
+  // Values of another project. What this form has no place for, such as preparations to try, is kept and named.
+  let from = null, started = "", beside = {};
+  const came = h("div", { role: "status" }), stays = (now) => now.fixed ?? saved.params?.() ?? {}, plainly = (read) => JSON.stringify([read(), stays(read())]);
+  const whole = (read) => {
+    const now = read();
+    return Object.keys(beside).length ? { ...now, space: { ...now.space, ...beside } } : now;
+  };
+  const marked = (read) => {
+    const now = whole(read);
+    return { ...now, ...(from ? { saved: { ...from, ...(plainly(read) === started ? {} : { changed: true }) } } : {}) };
+  };
+  const limitsOf = (search) => {
+    trials.value = search.trials ?? trials.value;
+    minutes.value = search.minutes ?? "";
+    each.value = search.trial_seconds ?? "";
+  };
+  const offer = (read, take) => saved && h("div", { class: "form" }, h("div", { class: "row" }, button("Saved…", () => savedDialog(app, "search", {
+    keep: { given: () => {
+      const { fixed, ...search } = whole(read), stay = Object.entries(stays({ fixed })).filter(([k]) => !(k in (search.space ?? {})));
+      return { model, search, params: Object.fromEntries(stay) };
+    } },
+    fits: (one) => (one.model !== model ? `These values are for ${one.model === "auto" ? "Find the best model" : app.info.models[one.model]?.label ?? app.info.forecasters[one.model]?.label ?? one.model}.` : one.task !== task ? `These values are for ${one.task}.` : null),
+    use: (one) => {
+      limitsOf(one.search);
+      saved.apply?.(one.params);
+      beside = take(one.search, one.params);
+      from = stampOf(one);
+      started = plainly(read);
+      const extra = Object.entries(beside).map(([k, v]) => `${names[k] ?? k} (${Array.isArray(v) ? v.join(", ") : `${v.from} to ${v.to}`})`);
+      came.replaceChildren(h("small", null, `From ${stampWords(from)}.${extra.length ? ` It also tries ${extra.join("; ")}.` : ""}`));
+      changed();
+    },
+  }), "", { title: "Values to try that you keep for all projects" })), came);
+  if (auto && more) return { node: h("div", { class: "form" }, limits), read: limit };
   if (auto) {
     const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network", "average", "pretrained"].includes(key)), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity) && (key !== "xgboost" || info.xgboost));
     const mix = checks("Kinds of models to try", known, usual, "All start with their usual settings. The weaker half drops out after each stage, so most of the time goes to the ones that suit your data."), stack = checkbox(false);
-    mix.addEventListener("change", changed);
+    const all = task === "forecasting" ? app.info.forecasters : app.info.models, each = Object.fromEntries(known.filter(([key]) => Object.keys(spaces[key] ?? {}).length).map(([key, label]) => [key, kindForm(label.split(" (")[0], spaces[key], { ...all[key].params, ...all[key].also?.[task] }, names, number)]));
+    const aim = aims(all, task, () => mix.chosen), card = checkbox(false), onCard = h("div", { hidden: true }, tick("Use the graphics card for XGBoost", card), rows < info.card_rows && h("small", null, `With fewer than ${num(info.card_rows)} rows the processor is faster, so it is used anyway.`));
+    let found = null;
+    const show = () => {
+      for (const [key, one] of Object.entries(each)) one.node.hidden = !mix.chosen.includes(key);
+      onCard.hidden = !found || !mix.chosen.includes("xgboost");
+      aim.show();
+    };
+    let others = {}; // settings of a kind that this form has no place for
+    const read = () => {
+      if (!mix.chosen.length) throw new Error("Choose at least one kind of model to try.");
+      const space = {}, params = { ...others, ...aim.read(), ...(card.checked && !onCard.hidden ? { "xgboost.device": "auto" } : {}) };
+      for (const key of mix.chosen) {
+        const mine = each[key]?.read();
+        for (const [k, v] of Object.entries(mine?.space ?? {})) space[`${key}.${k}`] = v;
+        for (const [k, v] of Object.entries(mine?.params ?? {})) params[`${key}.${k}`] = v;
+      }
+      return { ...limit(), models: mix.chosen, ...(stack.checked ? { stack: true } : {}), ...(Object.keys(space).length ? { space } : {}), fixed: params };
+    };
+    const take = (search, params = {}) => {
+      for (const box of mix.querySelectorAll("input")) box.checked = (search.models ?? usual).includes(box.value);
+      stack.checked = Boolean(search.stack);
+      const left = { ...search.space };
+      others = { ...params };
+      aim.take(others);
+      card.checked = others["xgboost.device"] === "auto";
+      if (card.checked) delete others["xgboost.device"];
+      for (const [key, one] of Object.entries(each)) one.take(`${key}.`, left, others);
+      show();
+      return left;
+    };
+    const kindsFold = fold("Kinds of models", mix, offer(read, take), h("small", null, "Open a kind to change the values to try, or to give a setting one value."), Object.values(each).map((one) => one.node), aim.node, onCard);
+    kindsFold.addEventListener("toggle", async () => {
+      if (found != null || !info.xgboost) return;
+      found = false;
+      found = await get("gpu").then((said) => said.usable, () => false);
+      show();
+    });
+    mix.addEventListener("change", () => {
+      show();
+      changed();
+    });
+    show();
     return {
-      node: h("div", { class: "form" }, limits, fold("Kinds of models", mix), tick(task === "forecasting" ? "Also try the average of the best ones" : "Also try the best ones together (a stack). This needs much of the time", stack)),
-      read() {
-        if (!mix.chosen.length) throw new Error("Choose at least one kind of model to try.");
-        return { ...limit(), models: mix.chosen, ...(stack.checked ? { stack: true } : {}) };
-      },
+      node: h("div", { class: "form" }, limits, kindsFold, tick(task === "forecasting" ? "Also try the average of the best ones" : "Also try the best ones together (a stack). This needs much of the time", stack)),
+      read: () => marked(read),
     };
   }
   const lines_ = Object.entries(space ?? spaces[model] ?? {}).map(([name, place]) => {
@@ -46,19 +131,104 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     };
     on.addEventListener("change", show);
     show();
-    return { name, words, on, low, high, node: h("div", { class: "search-range" }, tick(words, on), h("span", { class: "row" }, low, high && "to", high)) };
+    const take = (wanted) => {
+      on.checked = wanted !== undefined;
+      if (Array.isArray(wanted)) low.value = wanted.join(", ");
+      else if (wanted) [low.value, high.value] = [wanted.from, wanted.to];
+      show();
+    };
+    return { name, words, on, low, high, list, take, node: h("div", { class: "search-range" }, tick(words, on), h("span", { class: "row" }, low, high && "to", high)) };
   });
   const value = (text) => (text.trim() !== "" && !Number.isNaN(Number(text)) ? Number(text) : text.trim());
+  const read = () => {
+    const space = {};
+    for (const l of lines_) if (l.on.checked) space[l.name] = l.high ? { from: number(l.low, `${l.words}, from`), to: number(l.high, `${l.words}, to`) } : l.low.value.split(",").map(value).filter((v) => v !== "");
+    return { ...limit(), space };
+  };
+  const take = (search) => {
+    const left = { ...search.space };
+    for (const l of lines_) {
+      const fits = left[l.name] && l.list === Array.isArray(left[l.name]); // a range where the form has values, or the other way round
+      l.take(fits ? left[l.name] : undefined);
+      if (fits) delete left[l.name];
+    }
+    return left;
+  };
   return {
-    node: h("div", { class: "form" }, limits, fold("Where to look", h("small", null, "The usual ranges are filled in. A setting without a tick keeps its value from below."), lines_.map((l) => l.node))),
+    node: h("div", { class: "form" }, limits, fold("Where to look", h("small", null, "The usual ranges are filled in. A setting without a tick keeps its value from below."), lines_.map((l) => l.node), offer(read, take))),
     names: () => lines_.filter((l) => l.on.checked).map((l) => l.name),
     show: () => lines_.forEach((l) => l.on.dispatchEvent(new Event("change"))),
+    read: () => marked(read),
+  };
+}
+
+const plainValue = (text) => (text.trim() !== "" && !Number.isNaN(Number(text)) ? Number(text) : text.trim());
+
+/** The settings of one kind of model in a search over several: values to try, one value, or its usual one. `read()` gives
+ * nothing while all is as usual, so that the engine chooses as it always does. */
+function kindForm(label, space, usual, names, number) {
+  let touched = false;
+  const rows = Object.entries(space).map(([name, place]) => {
+    const list = Array.isArray(place), called = (names[name] ?? name).split(",")[0], of = `${label}, ${called}`;
+    const low = input(list ? place.join(", ") : place.from, { "aria-label": list ? `${of}: values to try` : `${of}: from` }), high = list ? null : input(place.to, { "aria-label": `${of}: to` }), one = input(usual[name] === "auto" ? place.from ?? place[0] : usual[name], { "aria-label": `${of}: value` });
+    const tried = h("span", { class: "row" }, low, high && "to", high), way = select([["try", "Try"], ["fix", "One value"], ["usual", `Do not try (${words(usual[name])})`]], "try", () => {
+      tried.hidden = way.value !== "try";
+      one.hidden = way.value !== "fix";
+    }, { "aria-label": of, style: { width: "auto" } });
+    one.hidden = true;
+    return { name, of, list, place, low, high, one, way, node: h("div", { class: "search-range" }, h("span", null, called), h("span", { class: "row" }, way, tried, one)) };
+  });
+  const node = fold(label, rows.map((r) => r.node));
+  for (const kind of ["input", "change"]) node.addEventListener(kind, () => (touched = true));
+  return {
+    node,
     read() {
-      const space = {};
-      for (const l of lines_) if (l.on.checked) space[l.name] = l.high ? { from: number(l.low, `${l.words}, from`), to: number(l.high, `${l.words}, to`) } : l.low.value.split(",").map(value).filter((v) => v !== "");
-      return { ...limit(), space };
+      const out = { space: {}, params: {} };
+      if (!touched) return out;
+      for (const r of rows) {
+        if (r.way.value === "try") out.space[r.name] = r.list ? r.low.value.split(",").map(plainValue).filter((v) => v !== "") : { from: number(r.low, `${r.of}, from`), to: number(r.high, `${r.of}, to`) };
+        else out.params[r.name] = r.way.value === "fix" ? plainValue(r.one.value) : usual[r.name];
+      }
+      return out;
+    },
+    /** Put saved values into the form, and take them out of `space` and `params`. */
+    take(before, space, params) {
+      const named = rows.some((r) => `${before}${r.name}` in space);
+      touched = false;
+      for (const r of rows) {
+        const name = `${before}${r.name}`, wanted = space[name], place = r.list === Array.isArray(wanted) ? wanted : undefined, show = place ?? r.place;
+        if (r.list) r.low.value = show.join(", ");
+        else [r.low.value, r.high.value] = [show.from, show.to];
+        if (!place && name in params) r.one.value = String(params[name]);
+        r.way.value = place ? "try" : name in params ? "fix" : named ? "usual" : "try";
+        r.way.dispatchEvent(new Event("change"));
+        touched ||= Boolean(place) || name in params;
+        if (place) delete space[name];
+        delete params[name];
+      }
     },
   };
+}
+
+/** What all kinds of models aim for, asked once. Those that cannot do it are named before the search starts. */
+function aims(models, task, chosen) {
+  const name = { regression: "objective", forecasting: "objective", classification: "class_weight" }[task], has = (key) => name in { ...models[key].params, ...models[key].also?.[task] };
+  const able = name ? Object.keys(models).filter((key) => key !== "custom_network" && models[key].choices?.[name] && has(key)) : [];
+  if (!able.length) return { node: "", show() {}, read: () => ({}), take() {} };
+  const usual = name === "objective" ? "squared" : "none", level = input(0.9, { type: "number", min: 0.01, max: 0.99, step: "any" }), high = field("Level, 0 to 1", level), said = h("small", { role: "status" });
+  const show = () => {
+    const out = way.value === usual ? [] : chosen().filter((key) => !able.includes(key));
+    high.hidden = way.value !== "quantile";
+    said.textContent = out.length ? `Left out, because they cannot do that: ${out.map((key) => models[key].label.split(" (")[0]).join(", ")}.` : "";
+  };
+  const way = select(models[able[0]].choices[name].map((v) => [v, GOAL[v] ?? v]), usual, () => show());
+  return { node: h("div", null, field(name === "objective" ? "What all of them aim for" : "How much outcomes count, for all of them", way), high, said), show, take(params) {
+    way.value = params[name] ?? usual;
+    if (params.quantile != null) level.value = params.quantile;
+    delete params[name];
+    delete params.quantile;
+    show();
+  }, read: () => (way.value === usual ? {} : { [name]: way.value, ...(way.value === "quantile" ? { quantile: Number(level.value) } : {}) }) };
 }
 
 // ---- what a search found
@@ -66,8 +236,34 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
 const words = (v) => (v === true ? "yes" : v === false ? "no" : typeof v === "number" ? num(v, 4) : String(v));
 const settingsOf = (t) => ({ ...t.params, ...Object.fromEntries(Object.entries(t.prep ?? {}).map(([k, v]) => [k === "target.scale" ? k : `prep.${k}`, v])) });
 
-/** `label(model)` and `setting(name)` give the names in plain words. */
-export function searchResult(run, keep, { label, setting }) {
+/** Choosing a trial of a list brings up one button, which trains it as a model of its own. `column` is the first one of
+ * the list, `node` goes above it. `run.quicker` is a trial that is about as good and much faster. */
+export function trialChoice(app, run) {
+  const train = async (number) => {
+    const made = await app.run("train", { from_trial: [run.id, number] }, `Train trial ${number} of run ${run.id}`, { at: (one) => app.address("model", { run: one.id }) });
+    if (made) app.go("model", { run: made.id });
+  };
+  const offer = (number) => button(`Train trial ${number}`, () => train(number)), chosen = h("div", { class: "row", role: "status" });
+  const hint = run.quicker, first = hint && h("div", { class: "row" }, h("span", null, hint.said), offer(hint.trial));
+  return {
+    node: [first, h("small", null, "Choose a trial by its number to train it as a model of its own, on the same rows and with the same settings."), chosen],
+    column: { key: "trial", label: "#", num: true, sort: true, render: (t) => (t.mean == null || t.trial === run.best_trial ? String(t.trial) : button(String(t.trial), () => chosen.replaceChildren(offer(t.trial)), "text", { "aria-label": `Choose trial ${t.trial}` })) },
+  };
+}
+
+/** A dialog that lets a search go on. `source`: a run, or a job that was stopped. `names`: settings in plain words. */
+export function goOn(app, source, { title, task, model, space, names, stopped = false }, open) {
+  const part = searchForm(app, { task, model, space, names, more: true, rest: stopped }), before = space && JSON.stringify(part.read().space);
+  const { close } = dialog(title, form("Continue", async (say) => {
+    const { space: now, ...limits } = part.read();
+    const made = await app.run("train", { continue_from: source, search: { ...limits, ...(now && JSON.stringify(now) !== before ? { space: now } : {}) } }, title, { say, at: (one) => app.address("model", { run: one.id }) });
+    close();
+    if (made) open(made);
+  }, h("p", null, "It learns from the trials so far and makes a new run, which keeps them. Rows, columns, score and all other settings stay as they were. The best trial is trained once more, to check that old and new trials can be compared."), part.node), [closer("Cancel")]);
+}
+
+/** `label(model)` and `setting(name)` give the names in plain words, `pick` is a `trialChoice`. */
+export function searchResult(run, keep, { label, setting, pick }) {
   const { tuning } = run, own = run.spec.metrics?.[run.metric], name = metricName(run.metric), up = higher(run.metric, own);
   const rows = run.trials.map((t) => ({ ...t, all: settingsOf(t) })), done = rows.filter((t) => t.mean != null), cost = (t) => costOf(run.metric, t, own);
   const best = done.find((t) => t.trial === run.best_trial), several = tuning.auto, better = run.metric === "bias" ? "Closer to 0" : up ? "Higher" : "Lower";
@@ -113,13 +309,15 @@ export function searchResult(run, keep, { label, setting }) {
   const usual = run.trials.length > 1 ? tuning.kinds.length : 0, stopped = rows.filter((t) => t.first_fold != null).length, slow = rows.filter((t) => t.slow).length, failed = rows.filter((t) => t.problem && !t.slow).length;
   const order = [...done].sort((a, b) => cost(a) - cost(b)).concat(rows.filter((t) => t.mean == null)), one = several ? null : tried(run.model);
   return h("div", { class: "form" },
+    run.honest?.expected != null && h("p", { class: "lead" }, `Best of ${done.length} trials: ${num(run.summary[run.metric].mean)}. Expect about ${num(run.honest.expected)} on new rows${run.honest.luck > 0 ? ", because part of the best score is luck" : ""}.`),
     h("p", null, tuning.said),
     h("div", { class: "pair" }, parts.map(([title, node]) => h("div", { class: "form" }, h("h3", null, title), node))),
     fold(`All ${rows.length} trials, best first`,
       stopped > 0 && h("small", null, `${plural(stopped, "trial")} stopped after the first fold, because it was worse than any fold of the best one. The table shows the score on that fold.`),
       slow > 0 && h("small", null, `${plural(slow, "trial")} took longer than ${num(tuning.asked.trial_seconds)} seconds and ${slow === 1 ? "was" : "were"} stopped.`),
+      pick.node,
       failed > 0 && h("small", null, `${plural(failed, "trial")} could not be trained.`),
-      table([{ key: "trial", label: "#", num: true, sort: true }, several && { key: "model", label: "Model", render: (t) => label(t.model) },
+      table([pick.column, several && { key: "model", label: "Model", render: (t) => label(t.model) },
         ...(one ?? []).map((k) => ({ key: k, label: setting(k), num: true, render: (t) => words(t.all[k]) })),
         several && { key: "settings", label: "Settings", wrap: true, render: (t) => (t.trial <= usual ? "the usual ones" : tried(t.model).map((k) => `${setting(k).toLowerCase()} ${words(t.all[k])}`).join(", ") || (["stack", "average"].includes(t.model) ? t.params.models.map(label).join(" + ") : "")) },
         { key: "mean", label: name, num: true, render: (t) => (t.mean != null ? scoreText(run.metric, t.mean) : t.slow ? "too slow" : t.problem ? h("span", { class: "bad", title: t.problem }, "failed") : `stopped at ${num(t.first_fold)}`) },

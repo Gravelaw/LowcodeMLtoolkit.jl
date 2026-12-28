@@ -83,12 +83,18 @@ _HEAD = re.compile(r"^(.*) \(([\d,]+)\)$")
 # ---- which figures must go
 
 
-def settled(cells: dict[tuple, int], gone: set[tuple], sides: tuple[bool, bool] = (True, True)) -> set[tuple]:
+def settled(
+    cells: dict[tuple, int],
+    gone: set[tuple],
+    sides: tuple[bool, bool] = (True, True),
+    unknown: Iterable[tuple] = (),
+) -> set[tuple]:
     """The hidden cells of a table of counts that still have only one possible value.
 
     `cells`: the count at (row, column). `sides`: whether the totals of the rows and of the columns are known. A cell
     can be another number if a ring of hidden cells can take one row from here and give it there, and nobody has less
-    than none. That ring is a way back through the hidden cells, so no equations are needed.
+    than none. That ring is a way back through the hidden cells, so no equations are needed. `unknown`: single totals
+    that nobody hears, each as ("row" or "column", label).
     """
     ways: dict[tuple, set[tuple]] = {}
     for cell in gone:
@@ -102,6 +108,9 @@ def settled(cells: dict[tuple, int], gone: set[tuple], sides: tuple[bool, bool] 
             for node in {(side, cell[side == "column"]) for cell in gone}:
                 ways.setdefault(node, set()).add(("free", ""))
                 ways.setdefault(("free", ""), set()).add(node)
+    for node in unknown:
+        ways.setdefault(node, set()).add(("free", ""))
+        ways.setdefault(("free", ""), set()).add(node)
 
     def reaches(start: tuple, end: tuple, without: tuple[tuple, tuple]) -> bool:
         seen, waiting = {start}, [start]
@@ -125,10 +134,15 @@ def settled(cells: dict[tuple, int], gone: set[tuple], sides: tuple[bool, bool] 
     return out
 
 
-def to_hide(cells: dict[tuple, int], small: Iterable[tuple], sides: tuple[bool, bool] = (True, True)) -> set:
+def to_hide(
+    cells: dict[tuple, int],
+    small: Iterable[tuple],
+    sides: tuple[bool, bool] = (True, True),
+    unknown: Iterable[tuple] = (),
+) -> set:
     """The small cells and as many others as it takes that none of them can be worked out."""
     gone = set(small)
-    while told := settled(cells, gone, sides):
+    while told := settled(cells, gone, sides, unknown):
         cell = min(told, key=lambda c: (cells[c], c))
         if all(sides) and (ring := _ring(cells, gone, cell)):
             gone |= ring
@@ -157,8 +171,11 @@ def _ring(cells: dict[tuple, int], gone: set[tuple], cell: tuple) -> set[tuple]:
     return best
 
 
-def _alike(keys: list[tuple], counts: list[int], small: set[int]) -> set[int]:
-    """`to_hide` for lines with one, two or three labels each. The total of any label may be known."""
+def _alike(
+    keys: list[tuple], counts: list[int], small: set[int], unknown: tuple[set[str], ...] = ()
+) -> set[int]:
+    """`to_hide` for lines with one, two or three labels each. The total of any label may be known, unless it is in
+    `unknown`, which has a set of labels for each place."""
     if not small:
         return set()
     gone, wide = set(small), len(keys[0]) if keys else 1
@@ -172,7 +189,10 @@ def _alike(keys: list[tuple], counts: list[int], small: set[int]) -> set[int]:
             back = {place: i for i, place in places.items()}
             cells = {place: counts[i] for i, place in places.items()}
             sides = (True, wide > 1)  # with one label, only the total of all lines is there to subtract from
-            gone |= {back[c] for c in to_hide(cells, {places[i] for i in gone}, sides)}
+            never = {("row", label) for label in unknown[at]} if unknown and wide > 1 else set()
+            if unknown and wide == 2:
+                never |= {("column", (label,)) for label in unknown[1 - at]}
+            gone |= {back[c] for c in to_hide(cells, {places[i] for i in gone}, sides, never)}
         if len(gone) == before:
             return gone
 
@@ -337,13 +357,25 @@ def _people(finding: dict) -> dict[tuple, int]:
     return {tuple(line[:-1]): line[-1] for line in (finding.get("facts") or {}).get("groups", [])}
 
 
+def _known(finding: dict) -> list[list]:
+    """The cells of an overview in which few people have a value: the column, the group, and how many."""
+    return (finding.get("facts") or {}).get("cells", [])
+
+
+def _of_few(finding: dict, smallest: int) -> int:
+    """How many people are behind the whole result, if they are few and it is no table of groups. Else 0."""
+    behind = (finding.get("facts") or {}).get("people", smallest)
+    return behind if behind < smallest else 0
+
+
 _FILTERED = re.compile(r"^([\d,]+) of ([\d,]+) rows")
 
 
-def _few_of(finding: dict, smallest: int) -> bool:
-    """Whether the filter of a result left only a few rows, which its line about the filter would tell."""
+def _few_of(finding: dict, smallest: int) -> int:
+    """How many rows the filter of a result left, if they are few. Its line about the filter would tell. Else 0."""
     found = _FILTERED.match(finding.get("scope") or "")
-    return bool(found) and 0 < int(found[1].replace(",", "")) < smallest
+    left = int(found[1].replace(",", "")) if found else 0
+    return left if left < smallest else 0
 
 
 def _small_lines(finding: dict, part: dict, look: dict, smallest: int) -> list[tuple[int, tuple, int]]:
@@ -457,7 +489,9 @@ def _without_lines(finding: dict, part: dict, look: dict, smallest: int, gone: _
     return True
 
 
-def _overview(part: dict, smallest: int) -> tuple[list[tuple[str, int]], dict[tuple, int], list[dict]]:
+def _overview(
+    part: dict, smallest: int, known: Iterable[list] = ()
+) -> tuple[list[tuple[str, int]], dict[tuple, int], list[dict]]:
     """The groups of an overview with their rows, and its cells with a number of rows, by line and group."""
     heads = []
     for c in part["columns"]:
@@ -466,8 +500,13 @@ def _overview(part: dict, smallest: int) -> tuple[list[tuple[str, int]], dict[tu
             heads.append({"key": c["key"], "label": found[1], "n": int(found[2].replace(",", ""))})
     small = [(h["label"], h["n"]) for h in heads if 0 < h["n"] < smallest]
     cells = {}
+    few = {(column, group): n for column, group, n in known if 0 < n < smallest}
     for i, row in enumerate(part["rows"]):
         for h in heads:
+            column = str(row["name"]).rpartition(", ")[0]  # such as "age, median (quartiles)"
+            if n := few.get((column, h["label"].rpartition(" = ")[2])):
+                cells[i, h["key"]] = n
+                small.append((f"{column} in {h['label']}", n))
             if found := _CELL.match(str(row.get(h["key"]))):
                 share, n = float(found[2]) / 100, int(found[1].replace(",", ""))
                 rest = round(n / share) - n if share else h["n"]
@@ -478,8 +517,8 @@ def _overview(part: dict, smallest: int) -> tuple[list[tuple[str, int]], dict[tu
     return small, cells, heads
 
 
-def _without_groups(part: dict, smallest: int, gone: _Gone) -> bool:
-    small, cells, heads = _overview(part, smallest)
+def _without_groups(part: dict, smallest: int, gone: _Gone, known: Iterable[list] = ()) -> bool:
+    small, cells, heads = _overview(part, smallest, known)
     if not small:
         return False
     rows = [dict(r) for r in part["rows"]]
@@ -489,6 +528,10 @@ def _without_groups(part: dict, smallest: int, gone: _Gone) -> bool:
         gone.words.add(heads[i]["label"].rpartition(" = ")[2])
         for row in rows:
             row[heads[i]["key"]] = HIDDEN
+    for i, key in cells:  # a number that few people have
+        if rows[i][key] != HIDDEN and not _CELL.match(str(rows[i][key])):
+            gone.words |= set(re.findall(r"\d[\d.,]*\d|\d", str(rows[i][key])))
+            rows[i][key] = HIDDEN
     # The labels of one column add up to its rows, so one hidden label needs a second one.
     for h in (h for i, h in enumerate(heads) if i not in lost):
         lines: dict[str, list[int]] = {}
@@ -566,12 +609,12 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
         out.pop("more")
     gone, told = _Gone(), []
     looks = [_look(finding, p) for p in _parts(finding)]
-    few = False
+    few = 0
     if choice.get("groups") != "keep":
         done = False
         for part, look in zip(_parts(out), looks, strict=True):
             if look["shape"] == "overview":
-                done |= _without_groups(part, smallest, gone)
+                done |= _without_groups(part, smallest, gone, _known(finding))
             elif look["shape"] == "cross":
                 done |= _without_cells(out, part, smallest, gone)
             elif look["counts"]:
@@ -584,6 +627,14 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
             if 0 < n < smallest:
                 gone.words |= {w for w in label if w != "blank"}
                 done = True
+        if _of_few(finding, smallest):  # all of it is about a few people
+            for part in _parts(out):
+                if part.get("columns") and part.get("rows"):
+                    gone.words |= _values(part, range(len(part["rows"])), _about_columns(part))
+                for key in ("columns", "rows", "rows_total", "draw", "image", "text"):
+                    part.pop(key, None)
+            out.pop("answer", None)
+            done = True
         if few := _few_of(finding, smallest):  # the filter left only a few rows
             done = True
         if done:
@@ -621,6 +672,8 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
                 part[key] = _said(part[key], pattern)
         if few and part.get("scope"):
             part["scope"] = _FILTERED.sub(rf"fewer than {smallest} of \2 rows", part["scope"])
+    if few:  # the sentence and the numbers of the test say once more how many rows are left
+        _without_size(out, few, smallest)
     if pattern and out.get("answer"):  # a text of the report could take such a number in
         out["answer"] = _numbers_left(out["answer"], pattern)
     for name in ("next", "drawing", "former"):  # they still have every line
@@ -635,6 +688,27 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
         out["title"] = "A result with hidden values"
     out["left_out"] = " ".join(told)
     return out
+
+
+def _without_size(finding: dict, count: int, smallest: int) -> None:
+    """Take out how many rows the filter left, wherever the result says so: "3 rows, described by 1 column"."""
+    size, few = (
+        re.compile(rf"(?<![\w.,]){count}(?= (?:\w+ )?(?:rows?|values?|people)\b)"),
+        f"fewer than {smallest}",
+    )
+
+    def said(text: str) -> str:
+        text = size.sub(few, text)
+        return text[0].upper() + text[1:] if text else text
+
+    for part in _parts(finding):
+        for key in ("text", "note", "method"):
+            if part.get(key):
+                part[key] = said(part[key])
+    if finding.get("notes"):
+        finding["notes"] = [said(n) for n in finding["notes"]]
+    if answer := finding.get("answer"):
+        finding["answer"] = {k: v for k, v in answer.items() if k != "n"}
 
 
 def _numbers_left(answer: dict, gone: re.Pattern) -> dict:
@@ -658,39 +732,157 @@ def _about_columns(part: dict) -> set[str]:
 
 
 def facts(store: Store, finding: dict) -> dict | None:
-    """The size of each group behind a result, in people where a column says who. None if there are no groups."""
-    from .describe import person_of
+    """The size of each small group behind a result, in people where a column says who. `count` is how many are behind
+    all of it and `smallest` how many behind its smallest group. Without a `count`, nobody knows."""
+    from . import counted
     from .explore import _key, filtered, with_parts
 
     action, params = _asked(finding)
-    keys = _grouped_by(action, params, finding.get("chart") or params)
+    if finding.get("run") or action in _OF_RUNS:
+        return _of_trained(store, action, finding)
+    settings = finding.get("chart") or params
+    keys = _grouped_by(action, params, settings)
     table = params.get("table") or finding.get("table")
-    if not keys or table not in store.manifest()["tables"]:
+    if finding.get("query") or table not in store.manifest()["tables"]:
         return None
     try:
         lf, _ = filtered(store, table, params.get("where") or (finding.get("chart") or {}).get("where"))
-        lf = with_parts(lf, keys)
+        cells = keys or _cells(action, params, lf.collect_schema())
+        lf = with_parts(lf, cells)
         schema = lf.collect_schema()
-        items = [_key(k, schema)[1].alias(f"key {i}") for i, k in enumerate(keys)]
+        items = [_key(k, schema)[1].alias(f"key {i}") for i, k in enumerate(cells)]
         if action == "compare_groups":
             lf = lf.filter(pl.col(params["value"]).is_not_null())
             if only := params.get("groups"):
                 lf = lf.filter(pl.col(params["group"]).cast(pl.String).is_in([str(g) for g in only]))
-        person = person_of(lf, store.table_entry(table)["roles"], None)
-        if person in keys:
-            person = None
-        size = pl.col(person).n_unique() if person else pl.len()
-        found = lf.group_by(items).agg(n=size).collect()
+        people = [p for p in counted.people(store, table, unknown=False) if p in schema]
+        could_be = [p for p in counted.people(store, table, unknown=True) if p in schema]
+        found = lf.group_by(items).agg(n=counted.different(people)).collect() if keys else None
+        behind = {}
+        if keys or action in _COUNTED:
+            behind = _behind(lf, action, params, settings, items, could_be)
+        if people and action == "describe_groups":
+            behind |= _few_cells(lf, params, items, people)
+        elif people and action in _COUNTED - {"explain_change"}:
+            known = _all_known(params, settings, schema)
+            behind |= {"people": lf.select(counted.different(people, known)).collect().item()}
+            behind = {k: v for k, v in behind.items() if k != "people" or 0 < v < MOST}
     except (PipelineError, pl.exceptions.PolarsError):
         return None
-    small = (
-        found.filter(pl.col("n") < MOST)
-        if person or action in ("compare_groups", "survival_curves", "survival_table")
-        else found.head(0)
-    )
-    groups = [[*(_words(v) for v in line[:-1]), line[-1]] for line in zip(*_columns(small), strict=True)]
-    out = {**({"unit": person} if person else {}), **({"groups": groups} if groups else {})}
+    out = {**behind, **({"unit": " and ".join(people)} if people else {})}
+    if found is not None and (people or action in ("compare_groups", "survival_curves", "survival_table")):
+        lines = zip(*_columns(found.filter(pl.col("n") < MOST)), strict=True)
+        if groups := [[*(_words(v) for v in line[:-1]), line[-1]] for line in lines]:
+            out["groups"] = groups
     return out or None
+
+
+# Results about whole tables or two sets of rows, of which `facts` can say how many people are behind them.
+_COUNTED = {
+    *("relate_columns", "relate_numbers", "relate_categories", "regression", "survival_factors"),
+    *("survival_curves", "survival_table", "describe_groups", "compare_visits", "explain_change"),
+}
+_OF_RUNS = {"compare_runs", "compare", "importance", "summary"}
+
+
+def _cells(action: str, params: dict, schema: pl.Schema) -> list[str]:
+    """What a result is split by, where its own lines are no groups that `_grouped_by` knows."""
+    if action in ("relate_columns", "relate_categories"):
+        return [c for c in (params["first"], params["second"]) if not schema[c].is_numeric()]
+    if action == "compare_visits":
+        return [params["arm"], params["visit"]]
+    return list(params["segments"]) if action == "explain_change" else []
+
+
+def _behind(
+    lf: pl.LazyFrame, action: str, params: dict, settings: dict, items: list[pl.Expr], people: list[str]
+) -> dict:
+    """How many people have a value in what a result is about: in all of it, and in its smallest group."""
+    from . import counted
+
+    sets = [lf]
+    if action == "explain_change":
+        from .portable import filter_rows
+
+        sets = [filter_rows(lf, params[k]) for k in ("before", "after")]
+    schema = lf.collect_schema()
+    whole = _all_known(params, settings, schema)
+    each = [whole & pl.col(c).is_not_null() for c in params.get("columns") or [] if c in schema] or [whole]
+    sizes = [counted.size(people, known).alias(f"n{i}") for i, known in enumerate(each)]
+    out = {"count": min(min(s.select(sizes).collect().row(0)) for s in sets)}
+    labels = [pl.col(c) for c in params.get("factors") or [] if not schema[c].is_numeric()]  # each on its own
+    if splits := [[c] for c in labels] or ([items] if items else []):
+        found = [
+            s.group_by(by).agg(sizes).select(f"n{i}" for i in range(len(sizes)))
+            for s in sets
+            for by in splits
+        ]
+        counts = [n for one in pl.collect_all(found) for row in one.iter_rows() for n in row if n]
+        out["smallest"] = min(counts, default=0)
+    return out
+
+
+def _all_known(params: dict, settings: dict, schema: pl.Schema) -> pl.Expr:
+    """The rows with a value in every column that a result is about."""
+    one = [
+        *(params.get(k) for k in ("value", "first", "second", "outcome", "time", "event", "patient")),
+        *(settings.get(k) for k in ("up", "size")),
+        *(params.get("factors") or []),
+    ]
+    return pl.all_horizontal(pl.lit(True), *(pl.col(c).is_not_null() for c in one if c in schema))
+
+
+def _few_cells(lf: pl.LazyFrame, params: dict, items: list[pl.Expr], people: list[str]) -> dict:
+    """The numbers of an overview that few people have, in each of its groups."""
+    from . import counted
+
+    schema = lf.collect_schema()
+    columns = [c for c in params.get("columns") or schema if c in schema and schema[c].is_numeric()]
+    columns = [c for c in columns if c != data.ROW]
+    if not columns:
+        return {}
+    sizes = [counted.different(people, pl.col(c).is_not_null()).alias(f"n{i}") for i, c in enumerate(columns)]
+    found = lf.group_by(items or [pl.lit("all rows").alias("key 0")]).agg(sizes)
+    lines = data.json_rows(found.collect(engine="streaming").head(MOST))
+    cells = [
+        [c, _words(line["key 0"]), line[f"n{i}"]]
+        for line in lines
+        for i, c in enumerate(columns)
+        if 0 < line[f"n{i}"] < MOST
+    ]
+    return {"cells": cells} if cells else {}
+
+
+def _of_trained(store: Store, action: str, finding: dict) -> dict | None:
+    """The people behind the runs that a result is about. What it says of single rows or clusters has no count."""
+    from . import counted, training
+
+    if action not in _OF_RUNS:
+        return None
+    params = (finding.get("request") or {}).get("params") or {}
+    runs = params.get("run_ids") or params.get("runs") or [params.get("run") or finding.get("run")]
+    counts = []
+    try:
+        for table in {training.get_run(store, r)["table"] for r in runs}:
+            lf, _ = data.scoped_scan(store, table)
+            counts.append(
+                lf.select(counted.size(counted.people(store, table, unknown=True))).collect().item()
+            )
+    except (PipelineError, pl.exceptions.PolarsError):
+        return None
+    return {"count": min(counts)} if counts else None
+
+
+def why_not_sent(finding: dict, least: int) -> str | None:
+    """Why an assistant gets no sentence and no number of a result, where only results are sent."""
+    known = finding.get("facts") or {}
+    if "count" not in known:
+        return "Not sent: nobody counted the people behind it."
+    if known["count"] < least:
+        return f"Not sent: fewer than {least} people are behind it."
+    if known.get("smallest", least) < least:
+        return f"Not sent: one of its groups has fewer than {least} people."
+    return None
 
 
 def _columns(df: pl.DataFrame) -> list[list]:
@@ -754,7 +946,7 @@ def of_result(finding: dict, smallest: int = SMALLEST) -> dict:
     small: dict[str, int] = {}
     for part, look in looks:
         if look["shape"] == "overview":
-            small |= dict(_overview(part, smallest)[0])
+            small |= dict(_overview(part, smallest, _known(finding))[0])
         elif look["shape"] == "cross":
             small |= dict(_small_cross(part, smallest))
         elif look["counts"]:
@@ -771,6 +963,8 @@ def of_result(finding: dict, smallest: int = SMALLEST) -> dict:
     small |= {
         ", ".join(k): n for k, n in _people(finding).items() if 0 < n < smallest and ", ".join(k) not in small
     }
+    if n := _of_few(finding, smallest):
+        small["all of it"] = n
     groups = None
     if small:
         unit = (finding.get("facts") or {}).get("unit")

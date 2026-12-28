@@ -9,7 +9,7 @@ from . import blanks, clean, codes, explore, inside, links, measures, overview, 
 from . import data as tables
 from . import portable as core
 from .portable import PipelineError
-from .profile import profile
+from .profile import column_facts
 from .project import Progress, Store, silent
 from .stats import show
 
@@ -52,11 +52,11 @@ def about(
 
 def _one(store: Store, table: str, lf, scope: dict, column: str, waits: bool, progress: Progress) -> dict:
     samples.prepare(store, table)
-    facts = profile(store, table, progress=progress)
-    fact = next(f for f in facts["columns"] if f["name"] == column)
+    facts = column_facts(store, table, progress)
+    fact = next(f for f in facts if f["name"] == column)
     out: dict = {"columns": [column], "note": None, "blanks": None, "odd": [], "with": [], "time": None}
     progress("Looking for faults")
-    suggested = clean.suggest(store, table)
+    suggested = clean.suggest(store, table, about=column)
     if fact["missing"]:
         share = overview._share(fact["missing"] / max(scope["total"], 1))
         text = f"Blank in {overview._plural(fact['missing'], 'row')}, {share} of all."
@@ -65,7 +65,7 @@ def _one(store: Store, table: str, lf, scope: dict, column: str, waits: bool, pr
             for f in suggested["found"]
             if f["kind"] == "blanks"
         ]
-        seen = blanks.look(store, table, {"found": groups}, facts["columns"]) if groups else []
+        seen = blanks.look(store, table, {"found": groups}, facts) if groups else []
         clue = next((g["clue"] for g in seen if g["clue"]), None)
         out["blanks"] = f"{text} {clue}" if clue else text
     skip = {"blanks", "no target"}
@@ -74,10 +74,10 @@ def _one(store: Store, table: str, lf, scope: dict, column: str, waits: bool, pr
     ]
     mixed, usable = (
         measures.mixed(store, table),
-        overview._comparable(store, table, facts["columns"], set())[0],
+        overview._comparable(store, table, facts, set())[0],
     )
     if column in usable and not codes.is_label(store, table, column):
-        shape = overview._shape(lf, facts["columns"], [column])
+        shape = overview._shape(store, table, lf, facts, [column])
         out["odd"] += [f["sentence"] for f in shape if f["sentence"] not in out["odd"]][:2]
     if waits:
         out["note"] = f"Set test rows aside, then see what goes with {column}."
@@ -85,7 +85,7 @@ def _one(store: Store, table: str, lf, scope: dict, column: str, waits: bool, pr
         out["note"] = f"{column} is something else for each {mixed[column]}, so nothing is compared with it."
     elif column in usable:
         progress("Looking for columns that go with it")
-        found = overview.strongest(store, table, facts["columns"], column)
+        found = overview.strongest(store, table, facts, column)
         out["compared"] = found.get("with_compared") or 0
         for link in found.get("with", [])[:PARTNERS]:
             other = next(c for c in link["columns"] if c != column)
@@ -134,7 +134,7 @@ def _two(store: Store, table: str, lf: pl.LazyFrame, first: str, second: str) ->
     mixed = measures.mixed(store, table)
     if by := next((mixed[c] for c in pair if c in mixed), None):
         return out | {"note": f"One of them is something else for each {by}, so they are not compared."}
-    facts = profile(store, table)["columns"]
+    facts = column_facts(store, table)
     names, why = overview._comparable(store, table, facts, set())
     if gone := next((c for c in pair if c not in names), None):
         return out | {"note": f"{gone} is not compared with others. {why[gone]}"}
@@ -166,7 +166,7 @@ def _two(store: Store, table: str, lf: pl.LazyFrame, first: str, second: str) ->
         link["inside"] = inside.notes(df, whole, [(0, 1)], [*few, *dated])[0]
     named = overview._said(store, table, lf)
     rows = {"most_rows": per, "used": df.height, "rows": df.height}
-    said = overview._link_finding(named, named.collect_schema(), link, rows, 3)
+    said = overview._link_finding(store, table, named, named.collect_schema(), link, rows, 3)
     out |= {k: said[k] for k in ("word", "hint", "rows")}
     test = said["next"][0]
     out["test"] = (
