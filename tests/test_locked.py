@@ -1015,11 +1015,23 @@ def test_a_part_of_the_rows(project, tmp_path):
 
 def test_missing_test_rows_are_named_when_a_file_is_added_by_hand(project, tmp_path):
     p = project
+    p.roles("orders", number=None)
     p.split("orders")
     changed = orders().with_columns(size=pl.col("size") + 1)
     made = add(p, tmp_path, changed, "orders")
     [said] = [n for n in made["notes"] if n.startswith(locked.NOT_FOUND)]
     assert "200 of the 200 test rows of orders" in said
+
+
+def test_an_id_finds_test_rows_with_another_value(project, tmp_path):
+    p = project
+    p.split("orders")
+    test = test_rows(p)
+    changed = orders().with_columns(size=pl.col("size") + 1)
+    made = add(p, tmp_path, changed, "orders")
+    assert not [n for n in made["notes"] if n.startswith(locked.NOT_FOUND)]
+    assert any("200 of its 200 test rows were found" in n for n in made["notes"])
+    assert shown(p, "orders") == set(range(1000)) - test
 
 
 def test_new_test_rows_of_a_newer_file_end_the_old_ones(project, tmp_path):

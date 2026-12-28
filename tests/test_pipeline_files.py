@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 import time
 
 import polars as pl
@@ -96,11 +97,14 @@ def test_a_file_that_is_still_written_waits(store, folder, monkeypatch):
 
 def test_a_file_rests_as_long_as_it_was_said(store, folder, monkeypatch):
     """A program can write a line and pause for longer than anybody watches: so the last change counts, too."""
-    slept, start = [], time.time()
+    slept, start, resting = [], time.time(), threading.Event()
     monkeypatch.setattr(refresh, "QUIET", 3)
     monkeypatch.setattr(refresh, "SETTLE", 10)
     monkeypatch.setattr(time, "time", lambda: start)
-    monkeypatch.setattr(time, "sleep", slept.append)
+    mine = threading.main_thread()  # another thread keeps connections open and sleeps in between
+    monkeypatch.setattr(
+        time, "sleep", lambda s: slept.append(s) if threading.current_thread() is mine else resting.wait(s)
+    )
 
     def run(age):
         write(folder, "3.csv", [("a", float(age))])
