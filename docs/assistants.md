@@ -56,6 +56,7 @@ Every project starts with **Results only**. You change it under **Project settin
 | Totals, averages, tests, scores | for groups of at least 5 people | yes |
 | Names of tables | yes | yes |
 | Names of columns | once you said which name people; until then "column 3" | yes |
+| Tables and columns of a [connected database](data/databases.md): names and explanations | yes, see [below](#what-it-sees-in-a-database) | yes |
 | Labels, such as a city | if at least 5 share them | yes |
 | Single rows, free text, ids, names of people | no | yes |
 | Smallest and largest value | no; the 5% and 95% points stand in | yes |
@@ -77,6 +78,15 @@ Under **Project settings and log**, look at the ticks, change what is wrong, and
 - **Closed columns** don't exist for an assistant, not even their names.
 
 Your answer also holds for newer files and for tables made from this one. If a newer file brings a new column, an assistant hears only its place, until you save this page again or say yes to the question that lists the new names.
+
+## What it sees in a database
+
+If you connected a [database](data/databases.md), an assistant can read the names and explanations of its tables and columns, also under **Results only**. A table with a column for each person shows those names.
+
+- **No rows are read there.** It copies a table only after your yes, and then you [say which columns name people](#say-which-columns-name-people), as for a file.
+- **A name that is itself a number, a date or an e-mail address** is told as "column 3".
+
+If the names themselves must not leave, remove the connection before you work with an assistant, or connect with an account that doesn't see those tables.
 
 ## What stays possible
 

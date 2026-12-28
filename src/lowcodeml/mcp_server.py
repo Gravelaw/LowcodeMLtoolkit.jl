@@ -1648,14 +1648,19 @@ def _projects_and_data(app: Server) -> None:
 
     @app.tool("Describe a table of a database", reads=True)
     def describe_database_table(connection: Connection, table: RemoteTable) -> dict:
-        """The columns of a table in a database. No rows are read. Those that look personal are not copied unless named."""
+        """The columns of a table in a database. No rows are read. Those that look personal are not copied unless named. A
+        name that is a number, a date or an e-mail address is told by its place, "column 3", which a copy takes as well."""
         found = remote.list_columns(connection, table)["columns"]
+
+        def told(name: str, at: int) -> str:
+            return f"column {at}" if sources.is_value(name) else name
+
         return {
             "columns": [
-                {"name": c["name"], "type": c["type"], "about": one_line(c.get("about") or "")}
+                {"name": told(c["name"], i), "type": c["type"], "about": one_line(c.get("about") or "")}
                 | ({"looks_personal": True} if c["personal"] else {})
                 | ({} if c["usable"] else {"can_be_copied": False})
-                for c in found[:500]
+                for i, c in enumerate(found[:500], 1)
             ],
             "more": max(0, len(found) - 500),
         }
@@ -1673,6 +1678,7 @@ def _projects_and_data(app: Server) -> None:
     ) -> Elicit[Approval]:
         try:
             place = remote.split_name(connection, source)
+            columns, where, since = remote.by_name(connection, place, [columns, where, since])
             known = [c for c in remote.list_columns(connection, place)["columns"] if c["usable"]]
             chosen = columns or [c["name"] for c in known if not c["personal"]]
             about = remote.estimate(connection, place, chosen, where, since)
@@ -1733,6 +1739,10 @@ def _projects_and_data(app: Server) -> None:
         """Copy rows of a database into a project. The user is asked, with the table, columns and rows. The
         database itself is only read, never changed."""
         approved(answer)
+        asked = [columns, where, since, accept_blanks, own_types]
+        columns, where, since, accept_blanks, own_types = await anyio.to_thread.run_sync(
+            remote.by_name, connection, source, asked
+        )
         options = {"columns": columns, "where": where, "since": since, "like": like, "large": True}
         options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(
