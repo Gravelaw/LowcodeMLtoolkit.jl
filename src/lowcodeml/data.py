@@ -3269,7 +3269,7 @@ def rows_per_id(store: Store, table: str) -> dict | None:
     if group is None:
         return None
     lf = store_files.scan(view_path(store, table)).select(group).drop_nulls()
-    counts = lf.group_by(group).len("rows").select(pl.col("rows").cast(pl.Float64)).collect()["rows"]
+    counts = lf.group_by(group).len("__rows").select(pl.col("__rows").cast(pl.Float64)).collect()["__rows"]
     if not len(counts):
         return None
     like = float(counts.sum() ** 2 / (counts**2).sum())

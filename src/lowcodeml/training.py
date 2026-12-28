@@ -268,7 +268,7 @@ def make_split(
         event, ended = without_chances(df, event)
         warnings += [*found, *ended]
         if chosen is None and strategy == "stratified":  # too few of one kind to spread them over the folds
-            fewest = df[event["column"]].cast(pl.String).value_counts()["count"].min()
+            fewest = df[event["column"]].cast(pl.String).value_counts(name="__rows")["__rows"].min()
             strategy = "stratified" if fewest * (1 - test_size) >= settings["folds"] + 1 else "random"
             settings["strategy"] = strategy
     if task in ("regression", "forecasting") and not df[target].dtype.is_numeric():
@@ -311,10 +311,8 @@ def make_split(
         test = folds_of_rows == TEST
         if rows_apart["copies"] and test.any():
             copied = related.copied_tests(store, table, used, test)
-            if copied >= related.COPIED * test.sum() and not related.alike_by_chance(
-                store, table, rows_apart["copies"]
-            ):
-                warnings.append(related.copied_words(copied, int(test.sum())))
+            if copied >= related.COPIED * test.sum():
+                warnings.append(related.copied_words(copied, int(test.sum()), "unsure" in rows_apart))
     outcome_rows = per_class = None
     if classes:
         warnings += _missing_classes(df[target], classes, folds_of_rows, settings, labels)
