@@ -440,9 +440,9 @@ _WORDS = {
     "proxy": "The web proxy for {name} did not let the connection through. Check the proxy.",
     "redirect": "{name} sent us on to another address. This is not followed, because the password was typed for this one.",
     "not_this_kind": "What answers there is not a ClickHouse database. For ClickHouse, use its port for HTTP, usually 8443.",
-    "missing_extra": 'Reading PostgreSQL needs one more package. Install it with: pip install "lowcodeml[postgres]"',
-    "extra_version": "The package for PostgreSQL does not fit the DuckDB that is installed. Install both again with: pip "
-    'install --upgrade "lowcodeml[postgres]"',
+    "missing_extra": 'Reading PostgreSQL needs one more package. Install it with: uv tool install "ithax-ml[postgres]"',
+    "extra_version": "The package for PostgreSQL does not fit the DuckDB that is installed. Install both again with: uv "
+    "tool upgrade ithax-ml",
     "helper": "The part that talks to {name} ended without a word. Try again.",
     "nan": "{name} sent a number that can't be read.",
 }

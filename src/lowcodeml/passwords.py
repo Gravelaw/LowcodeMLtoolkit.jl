@@ -123,7 +123,7 @@ def _store():
     try:
         importlib.import_module("keyring")
     except ImportError:
-        return None, 'the package for it is missing. Install it with: pip install "lowcodeml[databases]"'
+        return None, 'the package for it is missing. Install it with: uv tool install "ithax-ml[databases]"'
     for module, cls, called in _STORES.get(sys.platform, _LINUX):
         with contextlib.suppress(Exception):  # each has errors of its own when it is not there
             backend = getattr(importlib.import_module(f"keyring.backends.{module}"), cls)

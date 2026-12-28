@@ -1,8 +1,8 @@
 """Command line. Results go to standard output, messages to standard error.
 
 Exit codes: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data does not fit, 4 a gate failed,
-5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy (try again),
-9 a database could not be reached or refused.
+5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy (try again) or test rows in the way,
+9 a file or a database could not be reached, or it refused.
 """
 
 from __future__ import annotations
@@ -338,8 +338,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("ui", "Open the workbench in your browser", project=False)
     p.add_argument("workspace", nargs="?", default=".", help="folder that holds your projects")
     p.add_argument("--root", action="append", default=[], help="another folder whose files the app may open")
-    p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--no-browser", action="store_true")
+    p.add_argument("--port", type=int, default=8765, help="port to listen on (default: 8765)")
+    p.add_argument("--no-browser", action="store_true", help="print the address, open no browser")
 
     p = command(
         "mcp", "Let an AI assistant such as Claude work with your projects (MCP server)", project=False
@@ -395,7 +395,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("create", "Start a project in a new folder", project=False)
     p.add_argument("path")
-    p.add_argument("--task", choices=TASKS, default="analysis")
+    p.add_argument(
+        "--task", choices=TASKS, default="analysis", help="what the project is for (default: analysis)"
+    )
 
     p = command("practice", "Start or open a project with made-up customers and orders", project=False)
     p.add_argument("path", nargs="?", default="practice")
@@ -587,11 +589,11 @@ def build_parser() -> argparse.ArgumentParser:
     actions = p.add_subparsers(dest="action", required=True, metavar="action")
     p = command("add", "Keep a connection for all projects; asks for what is missing", actions, project=False)
     p.add_argument("name", help="what you want to call it, such as shop")
-    p.add_argument("--kind", choices=KINDS)
+    p.add_argument("--kind", choices=KINDS, help="which database it is")
     p.add_argument("--address", help="name of the server, such as db.example.org")
-    p.add_argument("--port", type=int)
-    p.add_argument("--database")
-    p.add_argument("--user")
+    p.add_argument("--port", type=int, help="its port (default: the usual one of the database)")
+    p.add_argument("--database", help="name of the database on the server")
+    p.add_argument("--user", help="account to read with, best one that may only read")
     p.add_argument(
         "--encryption",
         choices=ENCRYPTION,
@@ -633,7 +635,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--colour", "--color", metavar="COLUMN", help="split by this label")
     p.add_argument("--panels", metavar="COLUMN", help="the same chart for each value of this label")
-    p.add_argument("--summary", choices=("sum", "mean", "median", "min", "max", "unique"))
+    p.add_argument(
+        "--summary",
+        choices=("sum", "mean", "median", "min", "max", "unique"),
+        help="what the height shows of the numbers",
+    )
     p.add_argument("--kind", help="another kind than the suggested one, such as averages or share")
     p.add_argument("--columns", nargs="+", metavar="COLUMN", help="for the kinds together, groups and matrix")
     p.add_argument(
@@ -980,7 +986,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("profile", "Describe every column and warn about leakage")
     p.add_argument("table")
-    p.add_argument("--scoring-table")
+    p.add_argument("--scoring-table", help="also compare with this table of new rows")
 
     p = command("storage", "Show or choose how the project keeps its tables: DuckDB or Parquet files")
     p.add_argument(
@@ -989,7 +995,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--convert", action="store_true", help="also move the tables that are stored already")
 
     p = command("save-all", "Write every table to a file of its own in the exports folder")
-    p.add_argument("--kind", choices=storage.KINDS, default="parquet")
+    p.add_argument("--kind", choices=storage.KINDS, default="parquet", help="kind of file (default: parquet)")
 
     p = command("space", "Show what can be deleted to free disk space, and delete it")
     p.add_argument("--delete", nargs="+", metavar="ID", help="delete these for good (ids are in the list)")
@@ -1159,12 +1165,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("split", "Set test rows aside and make validation folds")
     p.add_argument("table")
-    p.add_argument("--strategy", choices=STRATEGIES)
+    p.add_argument(
+        "--strategy", choices=STRATEGIES, help="how the test rows are chosen (default: what fits the columns)"
+    )
     p.add_argument(
         "--folds", type=int, help="folds, or starts of a forecast (default: 5, or up to 10 for a forecast)"
     )
-    p.add_argument("--test-size", type=float, default=0.2)
-    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--test-size", type=float, default=0.2, help="share of rows to set aside (default: 0.2)")
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="start of the random numbers: the same seed gives the same result (default: 42)",
+    )
     p.add_argument(
         "--positive",
         help="with two classes: the one to predict the probability of; survival: the value that means it happened",
@@ -1215,7 +1228,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--prep-from", metavar="NAME", help="start from a saved preparation, such as customers@3")
-    p.add_argument("--feature", action="append", default=None, dest="features")
+    p.add_argument(
+        "--feature",
+        action="append",
+        default=None,
+        dest="features",
+        help="use only this column; can be given more than once",
+    )
 
     command("target", "Show a target of numbers as it is and on other scales, and whether one may help")
 
@@ -1226,7 +1245,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="RUN:TRIAL",
         help="train one trial of an earlier run as a model of its own, such as 12:7; everything else stays as it was",
     )
-    p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
+    p.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="name=value",
+        help="a setting of the model; can be given more than once",
+    )
     p.add_argument(
         "--grid",
         action="append",
@@ -1282,7 +1308,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--prep-from", metavar="NAME", help="start from a saved preparation, such as customers@3")
-    p.add_argument("--feature", action="append", default=None, dest="features")
+    p.add_argument(
+        "--feature",
+        action="append",
+        default=None,
+        dest="features",
+        help="use only this column; can be given more than once",
+    )
     p.add_argument("--metric", help="the score to choose by; `metric list` shows them all")
     p.add_argument(
         "--target-scale",
@@ -1360,9 +1392,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="LightGBM and XGBoost: average N models with other seeds (2 to 20); takes N times as long",
     )
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--threads", type=int)
-    p.add_argument("--label", default="")
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="start of the random numbers: the same seed gives the same result (default: 42)",
+    )
+    p.add_argument("--threads", type=int, help="processor cores to use")
+    p.add_argument("--label", default="", help="a name for the run")
     group = p.add_argument_group("survival projects")
     group.add_argument("--at", type=float, help="the time that chances are about, such as 365")
     group.add_argument(
@@ -1379,7 +1416,7 @@ def build_parser() -> argparse.ArgumentParser:
         p = command(name, text)
         p.add_argument("table")
         methods = [k for k, m in PATTERNS.items() if m["task"] == task]
-        p.add_argument("--method", choices=methods, default=methods[0])
+        p.add_argument("--method", choices=methods, default=methods[0], help="how it is worked out")
         if name == "groups":
             p.add_argument("--groups", type=int, help="how many (default: 2 to 10 are tried)")
             p.add_argument(
@@ -1401,17 +1438,42 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument(
                 "--rest-checked", action="store_true", help="all other rows were checked too, and are fine"
             )
-            p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
-        p.add_argument("--prep", action="append", default=[], type=_pair, metavar="name=value")
-        p.add_argument("--feature", action="append", default=None, dest="features")
+            p.add_argument(
+                "--param",
+                action="append",
+                default=[],
+                type=_pair,
+                metavar="name=value",
+                help="a setting of the model; can be given more than once",
+            )
+        p.add_argument(
+            "--prep",
+            action="append",
+            default=[],
+            type=_pair,
+            metavar="name=value",
+            help="a setting of the preparation; can be given more than once",
+        )
+        p.add_argument(
+            "--feature",
+            action="append",
+            default=None,
+            dest="features",
+            help="use only this column; can be given more than once",
+        )
         p.add_argument(
             "--no-weight",
             action="store_true",
             help="count every row the same, also with a column of the role weight",
         )
-        p.add_argument("--seed", type=int, default=42)
-        p.add_argument("--threads", type=int)
-        p.add_argument("--label", default="")
+        p.add_argument(
+            "--seed",
+            type=int,
+            default=42,
+            help="start of the random numbers: the same seed gives the same result (default: 42)",
+        )
+        p.add_argument("--threads", type=int, help="processor cores to use")
+        p.add_argument("--label", default="", help="a name for the run")
         p.add_argument("--save", metavar="NAME", help="also keep the rows with their answer as a table")
 
     p = command("unusual-side-by-side", "What two or three searches for unusual rows agree on")
@@ -1422,7 +1484,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--rows", type=int, help="flagged rows, the most unusual first; all, at most 500, if left out"
     )
     p.add_argument("--others", type=float, default=0.2, help="random rows, as a share of the flagged ones")
-    p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="start of the random numbers: the same seed gives the same result (default: 42)",
+    )
     p.add_argument("--file", help="name of a new .csv or .xlsx file in the exports folder")
     p.add_argument(
         "--kind", choices=("csv", "xlsx"), help="kind of file; csv, if left out. xlsx is for Excel"
@@ -1437,7 +1504,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("name-groups", "Give groups a name. It goes along into answers, versions and exports")
     p.add_argument("run")
     p.add_argument("names", nargs="*", type=_pair, metavar="NUMBER=NAME", help='such as 2="big spenders"')
-    p.add_argument("--note", action="append", default=[], type=_pair, metavar="NUMBER=TEXT")
+    p.add_argument(
+        "--note",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NUMBER=TEXT",
+        help="a sentence about a group; can be given more than once",
+    )
     p.add_argument(
         "--offered", action="store_true", help="take the names of the earlier groups they resemble"
     )
@@ -1517,7 +1591,7 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     p = saved_command("list", "List what is saved", kind=False)
-    p.add_argument("--kind", choices=kinds)
+    p.add_argument("--kind", choices=kinds, help="only this kind")
     p = saved_command("show", "Show what one holds, the columns it needs and values that were typed into it")
     p = saved_command("file", "Write one to a file, for another computer")
     p.add_argument("out", type=Path)
@@ -1568,22 +1642,22 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("keep", "Make a forecast and keep it, so that it can be corrected", actions)
     p.add_argument("source", help="table or file with the history")
     which = p.add_mutually_exclusive_group(required=True)
-    which.add_argument("--run")
+    which.add_argument("--run", help="number of the run")
     which.add_argument("--model", help="name@version or name@production")
     file_options(p)
     p = command("show", "Show a kept forecast with your numbers", actions)
     p.add_argument("forecast")
-    p.add_argument("--series")
+    p.add_argument("--series", help="one series")
     p = command("set", "Put your number in the place of one forecast value", actions)
     p.add_argument("forecast")
     p.add_argument("time", help="the period, such as 2024-05-01")
     p.add_argument("value", help='your number, or "none" to take a correction back')
-    p.add_argument("--series")
-    p.add_argument("--reason", default="")
+    p.add_argument("--series", help="one series")
+    p.add_argument("--reason", default="", help="why, for the record")
     p.add_argument("--by", required=True, help="your name")
     p = command("write", "Write it as a CSV file with a column your_number, to fill in with Excel", actions)
     p.add_argument("forecast")
-    p.add_argument("--out", type=Path)
+    p.add_argument("--out", type=Path, help="file to write to")
     p = command("read", "Take over the numbers of the filled-in file", actions)
     p.add_argument("forecast")
     p.add_argument("source")
@@ -1617,7 +1691,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hide", action=argparse.BooleanOptionalAction, help="put it out of sight in the list")
     p = command("compare", "Compare runs fold by fold")
     p.add_argument("runs", nargs="+")
-    p.add_argument("--metric")
+    p.add_argument("--metric", help="the score to compare by (default: as trained)")
     p.add_argument(
         "--detail", action="store_true", help="two runs: what was set otherwise, and errors in common"
     )
@@ -1625,7 +1699,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run")
     p.add_argument("--smallest", type=int, default=50, help="rows a group needs in each half (default: 50)")
     p.add_argument("--columns", nargs="+", help="only groups of these columns (default: all)")
-    p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="start of the random numbers: the same seed gives the same result (default: 42)",
+    )
     p.add_argument("--again", action="store_true", help="work it out anew, even if it is kept")
     p = command("slices", "Show the scores of a run for each value of a column")
     p.add_argument("run")
@@ -1635,7 +1714,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rows", type=int, default=10, help="how many (default: 10)")
     p = command("evaluate", "Score a run on the test rows. This is recorded")
     p.add_argument("run")
-    p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
+    p.add_argument(
+        "--by",
+        default=os.environ.get("USER", os.environ.get("USERNAME", "")),
+        help="your name, for the record (default: your name on this computer)",
+    )
     p = command("prepared", "Show or save the table that a model gets, after the preparation")
     p.add_argument("run")
     p.add_argument("--out", help="write all learning rows to this .csv or .parquet file")
@@ -1660,17 +1743,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--class", dest="outcome", help="class to follow, with three or more classes")
     p = command("backtest", "Show what a forecasting run said for each window beside what happened")
     p.add_argument("run")
-    p.add_argument("--series")
+    p.add_argument("--series", help="one series")
     p = command("pattern", "Show the trend, season and autocorrelation of a number over time")
     p.add_argument("table")
     p.add_argument("value")
     p.add_argument("time")
     p.add_argument("--group", help="column that names the series")
     p.add_argument("--series", help="one series (default: all together)")
-    p.add_argument("--every", choices=EVERY)
-    p.add_argument("--combine", choices=COMBINE, default="mean")
-    p.add_argument("--gaps", choices=["missing", "zero"], default="missing")
-    p.add_argument("--where")
+    p.add_argument("--every", choices=EVERY, help="put the rows of each period together")
+    p.add_argument(
+        "--combine",
+        choices=COMBINE,
+        default="mean",
+        help="how the numbers of a period become one (default: mean)",
+    )
+    p.add_argument(
+        "--gaps",
+        choices=["missing", "zero"],
+        default="missing",
+        help="periods without a row stay missing, or count as zero",
+    )
+    p.add_argument("--where", help="only rows for which this formula is true")
     p = command("limit", "Show what a model would find if you can handle so many rows")
     p.add_argument("run")
     p.add_argument("--handle", metavar="SHARE", help="such as 10/1000 or 1%% (default: as trained, or 1%%)")
@@ -1683,10 +1776,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--class", dest="outcome", help="class to follow, with three or more classes")
     p = command("export", "Write a run as a standalone Python project")
     p.add_argument("run")
-    p.add_argument("--out")
-    p.add_argument("--score-table")
+    p.add_argument("--out", help="folder to write to (default: exports/run-0001 in the project)")
+    p.add_argument("--score-table", help="also write the predictions for this table")
     under_way_options(p)
-    p.add_argument("--contract")
+    p.add_argument("--contract", help="TOML file with the data contract")
     p.add_argument(
         "--output",
         choices=OUTPUTS,
@@ -1696,7 +1789,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("score", "Score a file with a run, a registered model or a bundle")
     source = p.add_mutually_exclusive_group(required=True)
-    source.add_argument("--run")
+    source.add_argument("--run", help="number of the run")
     source.add_argument("--model", help="name@version, name@production, or a bundle file or folder")
     p.add_argument("--in", dest="source", help="CSV, Excel or Parquet file, or a Parquet folder or pattern")
     _tables_option(p)
@@ -1744,12 +1837,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-key", help="repeat the same key safely: finished work is not redone")
     watch_option(p)
     file_options(p)
-    p.add_argument("--allow-code", action="store_true")
+    p.add_argument(
+        "--allow-code",
+        action="store_true",
+        help="run Python code that came with the model; only for models from people you trust",
+    )
 
     p = command("stream", "Score JSON lines from a growing file or standard input")
-    p.add_argument("--model", required=True)
+    p.add_argument("--model", required=True, help="name@version or name@production")
     p.add_argument("--in", dest="source", default="-", help="JSONL file, or - for standard input")
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", required=True, help="file for the answers, one JSON line each")
     p.add_argument("--rejects", help="file for records that cannot be scored (default: OUT.rejects.jsonl)")
     p.add_argument("--checkpoint", help="where the position is kept (default: OUT.checkpoint.json)")
     p.add_argument("--once", action="store_true", help="stop at the end of the file")
@@ -1759,31 +1856,59 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fill-from-batch", action="store_true", help=text)
     under_way_options(p)
     watch_option(p)
-    p.add_argument("--allow-code", action="store_true")
+    p.add_argument(
+        "--allow-code",
+        action="store_true",
+        help="run Python code that came with the model; only for models from people you trust",
+    )
 
     p = command("check", "Check a file against a data contract", project=False)
     p.add_argument("file")
-    p.add_argument("--contract", required=True)
+    p.add_argument("--contract", required=True, help="TOML file with the data contract")
     file_options(p)
     p = command("contract", "Print a starting data contract for a table")
     p.add_argument("table")
 
     p = command("drift", "Compare new rows with a model's training data, or check a forecaster's accuracy")
-    p.add_argument("--model", required=True)
-    p.add_argument("--in", dest="source")
+    p.add_argument("--model", required=True, help="name@version or name@production")
+    p.add_argument("--in", dest="source", help="table or file with the new rows")
     _tables_option(p)
-    p.add_argument("--warn", type=float, default=0.1)
-    p.add_argument("--alert", type=float, default=0.25)
-    p.add_argument("--min-rows", type=int, default=1000)
+    p.add_argument(
+        "--warn",
+        type=float,
+        default=0.1,
+        help="the shift (PSI) from which a column gets a warning (default: 0.1)",
+    )
+    p.add_argument(
+        "--alert",
+        type=float,
+        default=0.25,
+        help="the shift (PSI) from which a column counts as changed (default: 0.25)",
+    )
+    p.add_argument(
+        "--min-rows", type=int, default=1000, help="with fewer rows there is no verdict (default: 1000)"
+    )
     p.add_argument("--allow-code", action="store_true", help="for a packaged model with its own steps.py")
     _rename_option(p)
     file_options(p)
     p = command("live", "Show drift and accuracy over time of a model that is watched")
     p.add_argument("--model", required=True, help="name@version or name@production")
-    p.add_argument("--every", choices=["day", "week", "month"])
-    p.add_argument("--warn", type=float, default=0.1)
-    p.add_argument("--alert", type=float, default=0.25)
-    p.add_argument("--min-rows", type=int, default=1000)
+    p.add_argument("--every", choices=["day", "week", "month"], help="show one line per day, week or month")
+    p.add_argument(
+        "--warn",
+        type=float,
+        default=0.1,
+        help="the shift (PSI) from which a column gets a warning (default: 0.1)",
+    )
+    p.add_argument(
+        "--alert",
+        type=float,
+        default=0.25,
+        help="the shift (PSI) from which a column counts as changed (default: 0.25)",
+    )
+    p.add_argument(
+        "--min-rows", type=int, default=1000, help="with fewer rows there is no verdict (default: 1000)"
+    )
     p.add_argument("--outcomes", help="first add what really happened, from this table or file")
     p.add_argument("--key", help="column with the ids in the outcomes (default: the id column of the model)")
     p.add_argument("--actual", help="column with the real outcome (default: the target)")
@@ -1894,14 +2019,22 @@ def build_parser() -> argparse.ArgumentParser:
     command("list", "List registered models", actions)
     p = command("verify", "Check that a model or bundle is intact and predicts as it should", actions)
     p.add_argument("model")
-    p.add_argument("--allow-code", action="store_true")
+    p.add_argument(
+        "--allow-code",
+        action="store_true",
+        help="run Python code that came with the model; only for models from people you trust",
+    )
     p = command("card", "Show the card of a version, or complete it", actions)
     p.add_argument("model", help="name@version or name@production")
     _card_options(p)
     text = "Print the description for programmers (OpenAPI): columns, types, answers and a row to try"
     p = command("describe", text, actions)
     p.add_argument("model", help="name@version, name@production, or a bundle file or folder")
-    p.add_argument("--allow-code", action="store_true")
+    p.add_argument(
+        "--allow-code",
+        action="store_true",
+        help="run Python code that came with the model; only for models from people you trust",
+    )
     p = command("check", "Show the promotion gates for a version", actions)
     p.add_argument("model", help="name@version")
     p = command("compare", "Is a version better than the live one, on rows neither learned from?", actions)
@@ -1910,7 +2043,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--in", dest="source", help="table or file with outcomes (default: the locked test rows)")
     p.add_argument("--key", help="column with the id of each row (default: as in training)")
     p.add_argument("--actual", help="column with what happened (default: the target)")
-    p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
+    p.add_argument(
+        "--by",
+        default=os.environ.get("USER", os.environ.get("USERNAME", "")),
+        help="your name, for the record (default: your name on this computer)",
+    )
     file_options(p)
     p = command("renew", "Train a model again with the rows whose outcome is known by now", actions)
     p.add_argument("model", help="name, or name@version (default: the one in production)")
@@ -1923,12 +2060,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="then compare it with the live version on its locked test rows, which opens them",
     )
-    p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
+    p.add_argument(
+        "--by",
+        default=os.environ.get("USER", os.environ.get("USERNAME", "")),
+        help="your name, for the record (default: your name on this computer)",
+    )
     file_options(p)
     p = command("promote", "Make a version the production version", actions)
     p.add_argument("model", help="name@version")
-    p.add_argument("--by", required=True)
-    p.add_argument("--reason", required=True)
+    p.add_argument("--by", required=True, help="your name, for the record")
+    p.add_argument("--reason", required=True, help="why, for the record")
     p.add_argument(
         "--waive", action="store_true", help="promote although a check failed; recorded in the audit log"
     )
@@ -1938,11 +2079,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--from", dest="expected", type=int, help="only when this version is in production at that moment"
     )
-    p.add_argument("--by", required=True)
-    p.add_argument("--reason", required=True)
+    p.add_argument("--by", required=True, help="your name, for the record")
+    p.add_argument("--reason", required=True, help="why, for the record")
     p = command("package", "Write a version as one .lcml file", actions)
     p.add_argument("model")
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", required=True, help="file to write to, such as shop.lcml")
     p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions)
     p.add_argument("--model", help="the bundle or version, to install what this model needs")
 
@@ -1952,9 +2093,17 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="name (goes along with production), name@version (never changes), or a bundle file or folder",
     )
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8080)
-    p.add_argument("--allow-code", action="store_true")
+    p.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="address to listen on; 0.0.0.0 lets other computers in and needs ITHAX_ML_API_KEY",
+    )
+    p.add_argument("--port", type=int, default=8080, help="port to listen on (default: 8080)")
+    p.add_argument(
+        "--allow-code",
+        action="store_true",
+        help="run Python code that came with the model; only for models from people you trust",
+    )
     under_way_options(p)
     watch_option(p)
     command("gpu", "Test whether XGBoost and PyTorch can really train on this machine's GPU", project=False)

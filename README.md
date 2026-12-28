@@ -9,6 +9,8 @@
 
 This is a beta. It works and is tested on Windows and Linux, but screens and commands may still change. Please [report what goes wrong](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues).
 
+**[Read the docs](https://gravelaw.github.io/LowcodeMLtoolkit.jl/)** for your first project, a way in for each role, and a short page for every task.
+
 ## Install
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), a small program that also brings Python.
@@ -73,7 +75,7 @@ print(run["summary"]["roc_auc"])
 
 Name several at once, such as `"ithax-ml[gpu,mcp]"`.
 
-**What an AI assistant asks for goes to the company that runs it, rows included.** Connect it only to data that may leave your computer. With "Results only", the setting at the start, it gets totals, averages and middle values, but no names and no rows, once you ticked the columns that name people. Two answers together can still show the number of one person. A table with a column for each person is not protected. An assistant that may also run commands or open files on your computer can go around that setting. [More about assistants](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/guide.md#ai-assistants)
+**What an AI assistant asks for goes to the company that runs it, rows included.** Connect it only to data that may leave your computer. With "Results only", the setting at the start, it gets totals, averages and middle values, but no names and no rows, once you ticked the columns that name people. Two answers together can still show the number of one person. A table with a column for each person is not protected. An assistant that may also run commands or open files on your computer can go around that setting. [More about assistants](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/assistants.md)
 
 ## Limits
 
@@ -83,7 +85,6 @@ Name several at once, such as `"ithax-ml[gpu,mcp]"`.
 
 ## More
 
-- [Guide by role](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/guide.md): analyst, statistician, data scientist, MLOps engineer, data engineer
 - [Changelog](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CHANGELOG.md)
 - [Contributing](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CONTRIBUTING.md)
 

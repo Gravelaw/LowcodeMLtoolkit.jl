@@ -296,6 +296,7 @@ class Project:
         )
 
     def types(self, table: str, accept_blanks: bool = False, **types: str) -> dict:
+        """The type of each column. With `types`, such as price="amount", change them first."""
         from .data import set_types, table_types
 
         set_types(self.store, table, types, accept_blanks=accept_blanks)
@@ -617,6 +618,7 @@ class Project:
         return free_space(self.store, items, accept_losses)
 
     def profile(self, table: str, **options: Any) -> dict:
+        """Describe every column, and warn about columns that give the answer away. Options: columns, scoring_table."""
         from .profile import profile
 
         return profile(self.store, table, **options)
@@ -624,6 +626,7 @@ class Project:
     # ---- questions
 
     def summarize(self, table: str, by: str | list[str], **options: Any) -> dict:
+        """One row per group, with the number of rows behind each figure. Options: value, how, where, limit."""
         from .explore import summarize
 
         return summarize(self.store, table, [by] if isinstance(by, str) else by, **options)
@@ -678,6 +681,7 @@ class Project:
         return find_kind(text)
 
     def saved_charts(self) -> list[dict]:
+        """The charts saved in the project."""
         from .chartmaker import saved_charts
 
         return saved_charts(self.store)["charts"]
@@ -695,11 +699,13 @@ class Project:
         return open_chart(self.store, name)
 
     def delete_chart(self, name: str) -> dict:
+        """Delete a saved chart. The tables stay as they are."""
         from .chartmaker import delete_chart
 
         return delete_chart(self.store, name)
 
     def dashboards(self) -> list[dict]:
+        """The dashboards of the project."""
         from .dashboards import dashboards
 
         return dashboards(self.store)
@@ -738,6 +744,7 @@ class Project:
         return one_number(self.store, table, up, summary, **options)
 
     def delete_dashboard(self, name: str) -> dict:
+        """Delete a dashboard. Its charts stay saved."""
         from .dashboards import delete_dashboard
 
         return delete_dashboard(self.store, name)
@@ -745,6 +752,7 @@ class Project:
     def explain_change(
         self, table: str, value: str, before: str, after: str, segments: list[str], **options
     ) -> dict:
+        """Why an average or total changed between two sets of rows, given as filters. Options: how, where, family."""
         from .explore import explain_change
 
         return explain_change(self.store, table, value, before, after, segments, **options)
@@ -771,6 +779,8 @@ class Project:
         return describe_groups(self.store, table, columns, group, **options)
 
     def compare_groups(self, table: str, value: str, group: str, **options: Any) -> dict:
+        """Whether a number differs between groups. Options: groups, pair, method, permutation, one_row,
+        smallest_effect, where, family."""
         from .stats import compare_groups
 
         return compare_groups(self.store, table, value, group, **options)
@@ -794,6 +804,7 @@ class Project:
         return test(self.store, table, first, second, **options)
 
     def regression(self, table: str, outcome: str, factors: list[str], **options: Any) -> dict:
+        """The effect of each factor with the others held equal. Options: cluster, references, where, family."""
         from .stats import regression
 
         return regression(self.store, table, outcome, factors, **options)
@@ -1098,6 +1109,7 @@ class Project:
         return allow_file(self.store, file, show_file(self.store, file)["sha256"])
 
     def remove_metric(self, name: str) -> dict:
+        """Take a score of your own off the list. Runs scored with it keep their numbers."""
         from .scores import remove_metric
 
         return remove_metric(self.store, name)
@@ -1138,6 +1150,7 @@ class Project:
         return show(self.store, _run_id(run), metric)
 
     def compare(self, *runs: dict | str | int, metric: str | None = None) -> dict:
+        """Compare runs fold by fold: the difference, its range, and whether it could be chance."""
         from .training import compare
 
         return compare(self.store, [_run_id(r) for r in runs], metric)
@@ -1308,6 +1321,7 @@ class Project:
         return store_files.read(self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof")
 
     def final_evaluation(self, run: dict | str | int, by: str = "") -> dict:
+        """Score a run on the locked test rows. This is recorded, with your name in `by`."""
         from .training import final_evaluation
 
         return final_evaluation(self.store, _run_id(run), by)
@@ -1451,6 +1465,7 @@ class Project:
         return lineage(self.store, file)
 
     def models(self) -> list[dict]:
+        """The registered models and their versions."""
         from .registry import list_models
 
         return list_models(self.store)
@@ -1517,11 +1532,13 @@ class Project:
         return compare_versions(self.store, first, second, source, key, actual, options, by)
 
     def promote(self, name: str, version: int, *, by: str, reason: str, **options: Any) -> dict:
+        """Make a version the one in use. A failed check stops it, unless `waive=True`."""
         from .registry import promote
 
         return promote(self.store, name, version, by=by, reason=reason, **options)
 
     def rollback(self, name: str, *, by: str, reason: str, **options: Any) -> dict:
+        """Go back to the version in use before, or to the version `to`."""
         from .registry import rollback
 
         return rollback(self.store, name, by=by, reason=reason, **options)
@@ -1572,7 +1589,8 @@ def _run_id(run: dict | str | int) -> str | int:
 
 
 def create(path: str | Path, task: str = "analysis", name: str | None = None) -> Project:
-    """Start a project in a new folder. Task: analysis, classification, regression or forecasting."""
+    """Start a project in a new folder. Task: analysis, classification, regression, survival or
+    forecasting."""
     Store.create(path, task, name)
     return Project(path)
 

@@ -638,7 +638,7 @@ def table(traits: dict[str, dict]) -> str:
     lines = ["| About | Tools |", "| --- | --- |"]
     for group, title in GROUPS.items():
         names = [
-            f"`{t}`" + "*" * traits[t]["changes"] + " (asks)" * traits[t]["asks"]
+            f"`{t}`" + "\\*" * traits[t]["changes"] + " (asks)" * traits[t]["asks"]
             for t, (g, _) in TOOLS.items()
             if g == group
         ]

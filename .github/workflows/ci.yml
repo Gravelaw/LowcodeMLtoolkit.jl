@@ -47,7 +47,7 @@ jobs:
           fi
           echo "code=true" >> "$GITHUB_OUTPUT"
 
-  # What reads the documents: the package its README, and one test the design system.
+  # What reads the documents: the package its README, the docs site its pages, and one test the design system.
   docs:
     needs: changes
     if: needs.changes.outputs.code == 'false'
@@ -62,7 +62,8 @@ jobs:
           python-version: "3.13"
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run --no-sync pytest tests/test_design.py
+      - run: uv run --no-sync pytest tests/test_design.py tests/test_docs.py tests/test_package.py
+      - run: uv run --no-sync scripts/docs.py
 
   # All tests, shared out over eight machines for each system: .github/ci_parts.py.
   part:
