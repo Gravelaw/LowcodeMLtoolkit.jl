@@ -135,7 +135,7 @@ const MANY = 300; // lines that can be dragged. In a wider table the ticked colu
 
 /** The columns in their order, to drag or to move with the keyboard, and those that are left out. */
 export function orderForm(context) {
-  const { columns } = context, picked = context.pick("Columns", columns, { hint: "Or drag a line below. Up and Down go through the lines, and with Alt they move the column." });
+  const { columns } = context, picked = context.pick("Columns", columns, { hint: "Tick columns to move them, or drag a line below. Up and Down go through the lines, and with Alt they move the column." });
   let order = [...columns], out = [], dragged = null, here = 0;
   const list = h("ol", { class: "sortable", "aria-label": "Order of the columns" }), away = h("div", { class: "form" }), rest = h("small");
   const put = (names, at) => {
@@ -201,7 +201,15 @@ export function orderForm(context) {
     list.dispatchEvent(new Event("change", { bubbles: true }));
     return undefined;
   };
-  const tools = h("div", { class: "row" }, button("Move to the start", ticked((names) => {
+  /** The ticked lines go past one neighbour. Those that stand together stay together, and none passes the end. */
+  const step = (by) => ticked((names) => {
+    const held = new Set(names), from = by < 0 ? [...order] : [...order].reverse();
+    for (let i = 1; i < from.length; i++) if (held.has(from[i]) && !held.has(from[i - 1])) [from[i - 1], from[i]] = [from[i], from[i - 1]];
+    order = by < 0 ? from : from.reverse();
+    draw();
+    tell(names.length === 1 ? `${names[0]} is number ${order.indexOf(names[0]) + 1} of ${order.length}.` : `${plural(names.length, "column")} moved ${by < 0 ? "up" : "down"}.`);
+  });
+  const tools = h("div", { class: "row" }, button("Move up", step(-1)), button("Move down", step(1)), button("Move to the start", ticked((names) => {
     put(names, 0);
     tell(`${plural(names.length, "column")} moved to the start.`);
   })), button("Move to the end", ticked((names) => {

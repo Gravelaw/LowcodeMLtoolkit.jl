@@ -105,7 +105,7 @@ export function nearPage(app, name) {
   const sentence = () => (found.likely + found.perhaps ? `${found.likely ? plural(found.likely, "pair") : "No pair"} ${found.likely < 2 ? "is" : "are"} very alike, ${num(found.perhaps)} perhaps the same.` : found.answered.same + found.answered.different + found.answered.unsure ? "No more pairs are alike." : "No rows are nearly the same.");
   function draw() {
     const { pairs } = found, more = h("div", { class: "row" });
-    const holder = h("div", { class: "alike" }, pairs.slice(0, shown).map(pairOf));
+    const holder = h("div", { class: "says" }, pairs.slice(0, shown).map(pairOf));
     const drawMore = () => more.replaceChildren(...[shown < pairs.length && button(pairs[shown].alike === "little" ? "Show pairs that are little alike" : "Show more pairs", () => {
       const from = shown;
       shown += AT_ONCE;

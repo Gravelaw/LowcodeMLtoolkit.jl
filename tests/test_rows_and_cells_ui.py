@@ -87,6 +87,11 @@ def test_columns_are_moved_by_keyboard_and_mouse_and_left_out(page, staff):  # n
     line.and_(page.locator("[data-column=code]")).drag_to(line.and_(page.locator("[data-column=town]")))
     expect(line.first).to_have_attribute("data-column", "code")
     page.get_by_label("Tick weight", exact=True).check()
+    page.get_by_role("button", name="Move up", exact=True).click()
+    expect(line.nth(2)).to_have_attribute("data-column", "weight")
+    page.get_by_role("button", name="Move down", exact=True).click()
+    page.get_by_role("button", name="Move down", exact=True).click()  # it is the last one already
+    expect(line.last).to_have_attribute("data-column", "weight")
     page.get_by_role("button", name="Leave out", exact=True).click()
     save(page, 1)
     assert names(staff) == ["code", "town", "person"]

@@ -3345,6 +3345,11 @@ dialog.large {
   .says > details {
     padding: var(--space-16);
   }
+  .panel > .stay,
+  .panel form > .go {
+    margin-inline: calc(-1 * var(--space-16));
+    padding-inline: var(--space-16);
+  }
   .next {
     width: 100%;
     margin: 0;
