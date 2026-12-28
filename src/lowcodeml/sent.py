@@ -64,6 +64,7 @@ SENT: dict[str, dict[str, str]] = {
     "set_columns": {ALL: "rows ids most usual notes text warnings"},
     "name_outcomes": {ALL: "**"},
     "rename_columns": {SETTING: "**"},
+    "change_from_base": {SETTING: "**"},
     "name_codes": {SETTING: "**"},
     "column_origin": {SETTING: "**"},
     "similar_spellings": {GATE: "groups.** values rows", SETTING: "times", ALL: f"{SCOPE} more"},

@@ -204,12 +204,19 @@ def sentence(link: _Link) -> str:
 
 
 def notes(link: _Link) -> list[str]:
-    k = link.recipe.get("average_of")
+    out, k = [], link.recipe.get("average_of")
+    if told := [c for c in link.recipe["measures"] or {} if c in link.answers]:
+        out.append(
+            f"The new columns hold earlier values of {in_time.few(told)}. A model may only learn from them when the last "
+            f"rows by {link.recipe['dated']} are the test rows, or when all rows with the same "
+            f"{in_time.listed([a for a, _ in link.recipe['on']])} stay together."
+        )
     if not k or not (fewer := link.time.facts.get("fewer")):
-        return []
+        return out
     return [
+        *out,
         f"{in_time.counted(fewer)} of {link.base} {'has' if fewer == 1 else 'have'} fewer than {k} rows before "
-        f"{'it' if fewer == 1 else 'them'}. There, the average is over those that there are."
+        f"{'it' if fewer == 1 else 'them'}. There, the average is over those that there are.",
     ]
 
 
@@ -286,7 +293,12 @@ def _stays_inside(store: Store, table: str, group: str) -> bool:
             return False
         if group in on:
             continue
-        of_one = rows.select(*on, group).drop_nulls(on).group_by(on).agg(pl.col(group).n_unique().alias("n"))
-        if of_one.select((pl.col("n") > 1).any()).collect(engine="streaming").item():
+        of_one = (
+            rows.select(*on, group)
+            .drop_nulls(on)
+            .group_by(on)
+            .agg(pl.col(group).n_unique().alias("__groups"))
+        )
+        if of_one.select((pl.col("__groups") > 1).any()).collect(engine="streaming").item():
             return False
     return bool(links)

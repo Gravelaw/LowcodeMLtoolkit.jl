@@ -306,6 +306,16 @@ class Project:
 
         return (rename if save else plan)(self.store, table, names, tidy)
 
+    def change(
+        self, table: str, base: str, columns: list[str], percent: bool = False, **options: Any
+    ) -> dict:
+        """How much each of `columns` differs from `base`, such as every later visit from the first one: one new column
+        for each, as hb_v2_change, which are ordinary steps. In percent, a base of 0 gives a blank. Options: save=False
+        only shows them, many=True allows more than 200."""
+        from .from_base import change_columns
+
+        return change_columns(self.store, table, base, columns, percent, **{"save": True, **options})
+
     def rules(self, table: str, rules: list[dict]) -> list[dict]:
         """Set the rules of a table and return what they find. A rule has one of these: `column` with `min`, `max`,
         `allowed` or `pattern`; `unique` with columns; or a `formula` that must be true, such as "end >= start".

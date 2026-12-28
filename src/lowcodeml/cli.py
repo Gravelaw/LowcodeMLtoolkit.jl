@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import json
 import os
 import re
@@ -671,6 +672,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
     p.add_argument("file", nargs="?")
+
+    p = command("change", "One new column for each of many: its change against a base column")
+    p.add_argument("table")
+    p.add_argument("base", help="the column that the others are compared with, such as hb_v1")
+    p.add_argument(
+        "columns", nargs="+", metavar="column", help="such as hb_v2 hb_v3; hb_v* takes all of these"
+    )
+    p.add_argument("--percent", action="store_true", help="in percent of the base; a base of 0 gives a blank")
+    p.add_argument("--many", action="store_true", help="allow more than 200 new columns")
+    p.add_argument("--save", action="store_true", help="keep them as steps of the table")
 
     p = command("origin", "Say where a column comes from, and what uses it")
     p.add_argument("table")
@@ -2061,6 +2072,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
             ), 0
         return store.table_entry(args.table)["steps"], 0
+    if name == "change":
+        from . import from_base
+
+        there = [c for c in data.scoped_scan(store, args.table)[0].collect_schema() if c != data.ROW]
+        columns = [c for asked in args.columns for c in (fnmatch.filter(there, asked) or [asked])]
+        more = {"percent": args.percent, "many": args.many, "save": args.save}
+        return from_base.change_columns(store, args.table, args.base, columns, **more), 0
     if name == "origin":
         from . import origin
 
@@ -3355,6 +3373,8 @@ def show(result: Any) -> str:
         return show_list(result)
     if "by_hand" in result and "names" in result:
         return show_names(result)
+    if "base_zero" in result:
+        return show_changes(result)
     if "made_from" in result and "suggested" in result:
         return show_chart(result)
     if "charts" in result and "filters" in result:
@@ -4396,6 +4416,18 @@ def show_metrics(result: dict) -> str:
         wrong = wrong or ("" if own.get("ready", True) else "  (metrics.py is not allowed to run here)")
         lines.append(f"  {name}: {own['kind']} {what}, {own['better']} is better{wrong}")
     return "\n".join(lines)
+
+
+def show_changes(result: dict) -> str:
+    lines = [result["sentence"]]
+    width = max(len(c["name"]) for c in result["changes"])
+    for one in result["changes"]:
+        average = "no value" if one["average"] is None else f"on average {one['average']:+,.4g}"
+        lines.append(f"  {one['name']:<{width}}  {average} in {one['rows']:,} rows")
+    lines += [f"note: {text}" for text in result["notes"]]
+    return "\n".join(
+        [*lines, "Saved." if result["saved"] else "Nothing is saved yet. Add --save to keep them."]
+    )
 
 
 def show_names(result: dict) -> str:

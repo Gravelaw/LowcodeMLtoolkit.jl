@@ -782,6 +782,7 @@ def look(
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
     settings = core.check_prep(training.prep_settings(prep, names), names)
+    [settings], names, _ = training.with_groups(store, split, [settings], names)
     numbers = store.manifest()["task"] == "regression"
     log_target = bool(log_target) and numbers
     scale = (core.check_target_scale(target_scale) or {}).get("scale", "none") if numbers else "none"

@@ -110,11 +110,14 @@ def follow(entry: dict, steps: list[dict], columns: list[str]) -> dict:
     def name(column: str) -> str:
         return new.get(column, column)
 
+    def renamed(settings: dict) -> dict:
+        return {**settings, "against": name(settings["against"])} if settings.get("against") else settings
+
     out: dict = {"roles": {name(c): r for c, r in entry["roles"].items()}}
     if "columns" in entry.get("prep", {}):
         out["prep"] = {
             **entry["prep"],
-            "columns": {name(c): s for c, s in entry["prep"]["columns"].items()},
+            "columns": {name(c): renamed(s) for c, s in entry["prep"]["columns"].items()},
         }
     if known := entry.get("known_before"):
         out["known_before"] = {
@@ -364,7 +367,8 @@ def _uses(store: Store, table: str, columns: set[str]) -> dict:
         follows.append(f"{name} keeps its use, {entry['roles'][name]}")
     if count := sum(bool(core.rule_columns(r) & columns) for r in entry.get("rules", [])):
         follows.append(f"{count} {'rule uses' if count == 1 else 'rules use'} it")
-    if set(entry.get("prep", {}).get("columns", {})) & columns:
+    own = entry.get("prep", {}).get("columns", {})
+    if {*own, *(s["against"] for s in own.values() if s.get("against"))} & columns:
         follows.append("its settings in the preparation")
     if set(entry.get("codes", {})) & columns:
         follows.append("the names of its codes")

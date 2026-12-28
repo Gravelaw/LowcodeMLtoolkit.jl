@@ -54,6 +54,7 @@ from . import (
     data,
     doors,
     formulas,
+    from_base,
     holds,
     library,
     locked,
@@ -178,6 +179,11 @@ def lineage(tables: dict, split: dict | None, runs: list[dict], models: list[dic
         }
         out[name] = {k: v for k, v in out[name].items() if v}
     return out
+
+
+def _without_count(found: dict) -> dict:
+    """How many rows have no real place may be about a few people, so an assistant hears only that there are some."""
+    return found | {"notes": [f"Some rows have {formulas.NO_PLACE}"]} if "notes" in found else found
 
 
 def brief(value: Any, items: int) -> Any:
@@ -2038,7 +2044,7 @@ def _projects_and_data(app: Server) -> None:
         ctx: Context,
     ) -> dict:
         """What one more step would change: rows, values and examples. Nothing is saved."""
-        return await app.job(ctx, project, "preview_step", table=table, step=step)
+        return _without_count(await app.job(ctx, project, "preview_step", table=table, step=step))
 
     @app.tool("Set the preparation")
     def set_preparation(project: Project, table: Table, prep: Prep) -> dict:
@@ -2116,6 +2122,32 @@ def _projects_and_data(app: Server) -> None:
         the next file may have the old names. Tell the user what `by_hand` lists: it still uses the old names."""
         approved(answer)
         return app.act(project, "rename", table=table, names=names, tidy=tidy, save=save)
+
+    @app.tool("Work out changes against a base column")
+    def change_from_base(
+        project: Project,
+        table: Table,
+        base: Annotated[str, Field(description="The column that the others are compared with")],
+        columns: Annotated[list[str], Field(description="Every column that gets a change of its own")],
+        percent: Annotated[bool, Field(description="In percent of the base, not as a difference")] = False,
+        many: Annotated[
+            bool, Field(description=f"The user agreed to more than {from_base.MOST} new columns")
+        ] = False,
+        save: Annotated[bool, Field(description="false: only the names of the new columns")] = True,
+    ) -> dict:
+        """One new column for each of many, such as every later visit minus the first one: hb_v2_change. They are
+        ordinary steps of the table. In percent, a base of 0 gives a blank."""
+        found = app.act(
+            project,
+            "change_columns",
+            table=table,
+            base=base,
+            columns=columns,
+            percent=percent,
+            many=many,
+            save=save,
+        )
+        return {k: found[k] for k in ("sentence", "names", "saved")}
 
     @app.tool("Write a table to a file")
     async def write_table(
@@ -4541,7 +4573,7 @@ def _operations(app: Server) -> None:
         to change. Nothing is saved. A formula sees one row at a time."""
         if not formula.strip():
             return {"functions": formulas.functions(app.store(project), table)}
-        return app.act(project, "check_formula", table=table, formula=formula)
+        return _without_count(app.act(project, "check_formula", table=table, formula=formula))
 
     @app.tool("Check the rules of a table", reads=True)
     async def check_rules(project: Project, table: Table, ctx: Context, rules: Rules | None = None) -> dict:

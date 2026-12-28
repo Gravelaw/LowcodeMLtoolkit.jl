@@ -72,6 +72,7 @@ from .target import advice as target_advice
 from .target import words as target_words
 from .tuning import MAX_TRIALS
 from .watched import FEW_WATCHED, input_checks, older_note
+from .words import listed
 
 RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
 SMALL_TABLE = 10_000  # rows
@@ -833,6 +834,36 @@ def feature_choice(
     return chosen, notes + _found_notes([c for c in chosen if c in found])
 
 
+def with_groups(
+    store: Store, split: dict, preps: list[dict], chosen: list[str]
+) -> tuple[list[dict], list[str], list[str]]:
+    """The settings, the inputs with the columns that only say which rows are compared, and notes about them."""
+    answers = [split["target"], *([split["event"]["column"]] if split.get("event") else [])]
+    pairs = {c: g for p in preps for c, g in core.compared_with(p, chosen).items()}
+    schema = store_files.schema(tables.split_file(store, split["id"], "dev")) if pairs else {}
+    for one in preps:
+        core.check_compared(schema, chosen, one)
+    for column, group in pairs.items():
+        if group in (*answers, split.get("weight")):
+            what = "the target" if group in answers else "the weight of the rows"
+            raise PipelineError(
+                f"'{column}' cannot be compared within '{group}': that is {what}. Choose a column that is known for "
+                "new rows, such as the hospital."
+            )
+    apart = split["settings"].get("group") if split["settings"]["strategy"] == "group" else None
+    alone = [c for c, g in pairs.items() if g == apart]
+    notes = []
+    if alone:
+        it = f"'{alone[0]}'" if len(alone) == 1 else "those columns"
+        notes.append(
+            f"{listed(alone)}: compared with the average of the same '{apart}', but the test rows are of "
+            f"'{apart}' that training never sees. There the new column only repeats {it}, so the scores do not show "
+            "what the comparison is worth."
+        )
+    preps, chosen = core.read_groups(preps, chosen)
+    return preps, chosen, notes
+
+
 def features_of_cells(store: Store, split: dict, column: str) -> bool:
     """Whether the cells of a text column clearly hold several answers each. Automatic never goes by a comma."""
     rows = store_files.scan(tables.split_file(store, split["id"], "dev")).select(column)
@@ -1395,6 +1426,9 @@ def train(
             same["threshold"] = None
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
         started, clock = now(), time.perf_counter()  # their time is not that of this run
+    only, chosen, said = with_groups(store, split, [p for p, _ in preps], chosen)
+    preps, prep = [(p, scale) for p, (_, scale) in zip(only, preps, strict=True)], only[0]
+    notes += said
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")
     event = split.get("event")

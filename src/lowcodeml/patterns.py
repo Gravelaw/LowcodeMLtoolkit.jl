@@ -349,6 +349,8 @@ def _find(
     weight = _weighed(source, method, chosen, learn_weight, notes)
     once = source["once"] if weight else None
     core.check_prep(prep, chosen)
+    core.check_compared(schema, chosen, prep)
+    [prep], chosen = core.read_groups([prep], chosen)
     id_column = next((c for c, r in store.table_entry(table)["roles"].items() if r == "id"), None)
     inputs, steps = scoring_plan(
         source["steps"], {*chosen, *filter(None, [id_column])}, source["types"], source["target"] or ""

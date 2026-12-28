@@ -27,6 +27,7 @@ const plain = (value) => (value !== "" && !Number.isNaN(Number(value)) ? Number(
  * `saved`: { app, table, from, newer } offers saved preparations; `from` says which one the settings came from. */
 export function prepForm(info, old, columns, preview, saved = null) {
   const all = { ...info.standard, ...old }, prep = { ...all, scale: scaleOf(all.scale) }, own = structuredClone(prep.columns ?? {});
+  for (const [name, settings] of Object.entries(own)) if (settings.only_groups) delete own[name]; // the app sets it by itself
   const choice = (options, key) => select(known(options, prep[key]), String(prep[key]));
   const boxes = {
     numeric_missing: choice(NUMBER_FILLS, "numeric_missing"), label_missing: choice(LABEL_FILLS, "label_missing"), missing_flag: checkbox(prep.missing_flag), scale: choice(SCALE, "scale"), max_categories: input(prep.max_categories, { type: "number", min: 1 }),
@@ -93,19 +94,51 @@ export function prepForm(info, old, columns, preview, saved = null) {
     });
     return field(label, box, help);
   });
-  const draw = () => rows.replaceChildren(...Object.entries(own).map(([name, settings]) => h("fieldset", null, h("legend", null, name),
-    Object.entries(OWN).map(([key, [label, options]]) => field(label, select([["", "As for all columns"], ...options], settings[key] == null ? "" : String(settings[key]), (value) => {
-      if (value === "") delete settings[key];
-      else settings[key] = plain(value);
-      if (key === "text") draw();
-    }))), ["answers", "pieces"].includes(settings.text) && splitting(settings),
-    button("Remove", () => {
-      delete own[name];
+  // Numbers beside the average of their own group. The two settings live with the other settings of the column.
+  const there = saved?.app.view.tables[saved.table], kind = (c) => there?.types[c], numbers = columns.filter((c) => !there || !kind(c) || /^(u?int|float|decimal|amount|number)/.test(kind(c)));
+  const others = there ? [...Object.keys(there.types), ...there.derived].filter((c) => there.roles?.[c] !== "target") : columns, pairs = h("div", { class: "form" });
+  const drawPairs = () => pairs.replaceChildren(...Object.entries(own).filter(([, settings]) => settings.against).map(([name, settings]) => {
+    const extra = input(settings.against_rows ?? 10, { type: "number", min: 0, max: 10000, onchange: () => (settings.against_rows = Math.min(10000, Math.max(0, Number(extra.value) || 0))) });
+    return h("fieldset", null, h("legend", null, `${name} compared with others of the same ${settings.against}`), field("Draw small groups to the average of all", extra, "As if so many more rows of each group had the average of all. 0: not at all."), button("Remove", () => {
+      delete settings.against;
+      delete settings.against_rows;
+      if (!Object.keys(settings).length) delete own[name];
       draw();
-    }, "text", { "aria-label": `Remove the settings for ${name}` }))));
+      node.dispatchEvent(new Event("change", { bubbles: true }));
+    }, "text", { "aria-label": `Do not compare ${name}` }));
+  }));
+  /** `opened`: columns whose other settings were asked for, so that they show although nothing is chosen yet. */
+  const number = select([["", "Choose a number"], ...numbers], ""), group = select([["", "Choose a column"], ...others], ""), opened = new Set(), wrong = h("div", { role: "alert" });
+  const compare = h("div", { class: "form" }, h("small", null, "One new column: the number minus the average of its group, such as hb compared with others of the same hospital. The averages come from the training rows of each fold, and the number itself stays."), pairs, field("Number", number), field("Compared with others of the same", group, "Such as the hospital, the shop or the product."),
+    h("div", null, button("Compare", () => {
+      const text = !number.value || !group.value ? "Choose a number and a column." : number.value === group.value ? "Choose two different columns." : "";
+      wrong.replaceChildren(...(text ? [h("p", { class: "warn" }, text)] : []));
+      if (text) return;
+      own[number.value] = { ...own[number.value], against: group.value };
+      number.value = group.value = "";
+      draw();
+      node.dispatchEvent(new Event("change", { bubbles: true }));
+    })), wrong);
+  const draw = () => {
+    drawPairs();
+    const shown = Object.entries(own).filter(([name, settings]) => !settings.against || opened.has(name) || Object.keys(settings).some((k) => OWN[k]));
+    rows.replaceChildren(...shown.map(([name, settings]) => h("fieldset", null, h("legend", null, name),
+      Object.entries(OWN).map(([key, [label, options]]) => field(label, select([["", "As for all columns"], ...options], settings[key] == null ? "" : String(settings[key]), (value) => {
+        if (value === "") delete settings[key];
+        else settings[key] = plain(value);
+        if (key === "text") draw();
+      }))), ["answers", "pieces"].includes(settings.text) && splitting(settings),
+      button("Remove", () => {
+        opened.delete(name);
+        if (settings.against) own[name] = { against: settings.against, against_rows: settings.against_rows ?? 10 };
+        else delete own[name];
+        draw();
+      }, "text", { "aria-label": `Remove the settings for ${name}` }))));
+  };
   draw();
   const add = select([["", "Choose a column"], ...columns], "", (name) => {
     if (name) own[name] ??= {};
+    opened.add(name);
     add.value = "";
     draw();
   });
@@ -120,7 +153,7 @@ export function prepForm(info, old, columns, preview, saved = null) {
     field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), tick("Of columns that say the same, keep one", boxes.copies), h("small", null, "Such as a country and its code. Together they share one effect, so each looks unimportant. The one with fewer blanks stays."), howAlike, field("Mix numbers into components (PCA)", boxes.pca),
     field("Tell the model which group of similar rows a row is in", boxes.groups, "The groups are learned from the training rows of each fold, without the target."), tick("Tell the model how unusual each row is", boxes.unusual),
     field("Columns to add that sum up the row (autoencoder)", boxes.squeeze, "A network learns to rebuild each row from so few numbers, and these become columns. 0 for none. It needs PyTorch and takes longer. Try components (PCA) first."), squeezing,
-    single,
+    fold("Compare a number within its group", compare), single,
     preview && [button("Show what this does", preview), h("small", null, "Learned from the training folds only.")]);
   /** Take over a few settings, as an advice names them. */
   const apply = ({ columns: single = {}, ...values }) => {
@@ -263,6 +296,12 @@ export function prepResult(prep, target, keep, from) {
     const weights = c.map((p) => names.map((n) => p.weights.find((w) => w.column === n).weight));
     return [chart({ title: "Variation in each component", keep: keep("Variation in each component", `Together ${pct(total)} of the variation.`), svg: bars("Variation in each component", c.map((p) => ({ label: p.name, value: p.share })), { format: (v) => pct(v) }), data: { columns: [{ key: "name", label: "Component" }, { key: "share", num: true }], rows: c }, note: `Together they hold ${pct(total)} of the variation in ${plural(names.length, "number column")}.` }),
       chart({ title: "What each component is made of", keep: keep("What each component is made of", "Weight of each column."), svg: heatmap("What each component is made of", { rows: c.map((p) => p.name), columns: names, values: weights, row_tree: [], column_tree: [] }, { limit: 1, scaleLabel: "weight", tip: (i, j) => `${c[i].name}, ${names[j]}\n${num(weights[i][j], 2)}` }), data: { columns: [{ key: "component" }, { key: "column" }, { key: "weight", num: true }], rows: c.flatMap((p) => p.weights.map((w) => ({ component: p.name, ...w }))) } })];
+  }]);
+  for (const a of prep.against ?? []) views.push([`${a.column} compared within ${a.group}`, () => {
+    const title = `Average ${a.column} per ${a.group}`, part = (name, counts, label) => chart({ title: name, keep: keep(name, `Each value minus the average of its ${a.group}.`), svg: histogram(name, counts, label), data: { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }], rows: counts.counts.map((rows, i) => ({ from: counts.edges[i], to: counts.edges[i + 1], rows })) } });
+    return [h("h3", null, title), chart({ title, keep: keep(title, "What is taken off the value of each row."), svg: bars(title, [...a.groups.map((g) => ({ label: g.label, value: g.average, tip: `${num(g.average)}\n${plural(g.rows, "row")}` })), { label: "All rows", value: a.average, tone: "--c-rest", tip: `${num(a.average)}\nfor a ${a.group} that training never saw` }]),
+      data: { columns: [{ key: "label", label: a.group }, { key: "rows", num: true }, { key: "average", num: true }], rows: a.groups }, note: `Taken off the value of each row. Small groups are drawn to the average of all, ${num(a.average)}, as if ${plural(a.smoothing, "more row")} had it. A new ${a.group} gets that one.${a.count > a.groups.length ? ` The largest of ${num(a.count)} are shown.` : ""}` }),
+    h("div", { class: "pair" }, part(`${a.column} before`, a.before, a.column), part(`${a.column} compared`, a.after, `${a.column} minus its average`))];
   }]);
   if (prep.groups) views.push(["Groups of similar rows", () => {
     const g = prep.groups, known = g.groups.some((r) => r.average != null), title = known ? `${typical[0].toUpperCase()}${typical.slice(1)} per group of rows` : "Size of each group of rows", apart = "What sets the groups apart", limit = Math.max(...g.away.flat().map(Math.abs), 0.1);

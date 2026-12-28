@@ -2223,7 +2223,9 @@ class _Link:
             asked = {
                 c: [ROWS_BACK]
                 for c, kind in self.right.items()
-                if ROWS_BACK in _FITS[kind] and not self._says_which(c)
+                if ROWS_BACK in _FITS[kind]
+                and not self._says_which(c)
+                and not (self.other.again and c in self.answers)  # earlier answers have to be asked for
             }
         out = {}
         for column, wanted in asked.items():

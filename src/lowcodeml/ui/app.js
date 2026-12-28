@@ -16,6 +16,7 @@ import { unsavedFix } from "./pages-quality.js";
 import { reportPage, unsavedWords } from "./pages-report.js";
 import { queryDone, unsavedQuery } from "./pages-sql.js";
 import { unsavedCombination } from "./pages-combine.js";
+import { unsavedEarlier } from "./pages-earlier.js";
 import { unsavedShape } from "./pages-reshape.js";
 import { unsavedNetwork } from "./pages-network.js";
 import { learnNames } from "./scores.js";
@@ -582,7 +583,7 @@ async function projectPage() {
   };
 }
 
-addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedShape() || unsavedFix() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
+addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedShape() || unsavedEarlier() || unsavedFix() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
 addEventListener("hashchange", () => {
   if (location.hash.startsWith("#token=")) return location.reload(); // the address of a new start, pasted into this tab
   if (returning && location.hash === here.hash) return void (returning = false);

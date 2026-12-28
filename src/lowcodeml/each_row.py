@@ -116,7 +116,7 @@ def new_labels(fitted: dict, frame: pl.DataFrame) -> dict[str, np.ndarray]:
             continue
         if state.get("other") and "rare" not in state:  # an older model, which did not keep its rare labels
             continue
-        name = state["name"]
+        name = state["of"][1] if state["kind"] == "against" else state["name"]
         known = [*state["levels"], *([] if state.get("reference") is None else [state["reference"]])]
         column = frame[name]
         if state.get("common") is not None:

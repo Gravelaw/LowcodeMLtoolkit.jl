@@ -36,6 +36,7 @@ FILES = {
             "folds",
             "in_time",
             "originals",
+            "past_rows",
             "portable",
             "portable_forecast",
         ),

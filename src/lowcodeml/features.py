@@ -47,6 +47,9 @@ def preview(
         model = "svm"
     if prep is None:
         prep = training.saved_prep(store, split["table"], chosen)
+    settings = core.check_prep(training.prep_settings(prep, chosen), chosen)
+    [settings], chosen, said = training.with_groups(store, split, [settings], chosen)
+    notes += said
     spec = {
         "task": task,
         "target": split["target"],
@@ -54,7 +57,7 @@ def preview(
         "classes": split["classes"],
         "labels": split["labels"],
         "log_target": log_target,
-        "prep": core.check_prep(training.prep_settings(prep, chosen), chosen),
+        "prep": settings,
     }
     df = store_files.read(
         tables.split_file(store, split["id"], "dev"), [ROW, FOLD, *core.answer_columns(spec), *chosen]
@@ -104,6 +107,7 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
         "answers": [],
         "pieces": [],
         "words": [],
+        "against": [],
         "products": [],
         "components": [],
         "groups": None,
@@ -118,6 +122,9 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
             out["products"].append(
                 {"name": name, "strength": s["strength"], **_steady(folds, name, "product")}
             )
+            continue
+        if kind == "against":
+            out["against"].append(_compared(df, s))
             continue
         if kind == "component":
             weights = sorted(zip(s["of"], s["weights"], strict=True), key=lambda w: -abs(w[1]))
@@ -370,6 +377,8 @@ def _steady(folds: list[list[dict]] | None, name: str, kind: str | None) -> dict
 def _words_for(s: dict, spec: dict) -> str:
     """One phrase per column for the table."""
     kind = s["kind"]
+    if kind == "against":
+        return f"minus the average of the same {s['of'][1]}, learned from {len(s['levels']):,} of them"
     if kind == "dropped":
         return f"dropped: {s['why']}"
     if kind == "empty":
@@ -465,6 +474,24 @@ def _bins(column: pl.Series, s: dict, truth: np.ndarray | None) -> list[dict]:
             average = float(truth[here].mean()) if truth is not None and rows else None
             out.append({"group": label, "rows": rows, "average": average})
     return out
+
+
+def _compared(df: pl.DataFrame, s: dict) -> dict:
+    """The learned averages of the largest groups, as they are taken off."""
+    column, group = s["of"]
+    away = core._away(s, df[column], core._label_codes(df[group], s["levels"]))
+    shown = zip(s["levels"][:MAX_SHOWN], s["rows"], s["values"][2:], strict=False)
+    return {
+        "name": s["name"],
+        "column": column,
+        "group": group,
+        "smoothing": s["smoothing"],
+        "average": s["overall"],
+        "count": len(s["levels"]),
+        "before": histogram(core._as_float(df[column].drop_nulls())),
+        "after": histogram(away[~df[column].is_null().to_numpy()]),
+        "groups": [{"label": n, "rows": r, "average": v} for n, r, v in shown],
+    }
 
 
 def _label_averages(

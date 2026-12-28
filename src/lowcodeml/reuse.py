@@ -56,7 +56,8 @@ def preparation_of(store: Store, table: str, prep: dict | str | None = None) -> 
         core.AUTO_PREP if prep == "auto" else entry.get("prep", {}) if prep is None else prep
     )
     schema = tables.scoped_scan(store, table)[0].collect_schema()
-    kinds = {c: kind_of(schema[c]) if c in schema else ANY for c in settings["columns"]}
+    named = [*settings["columns"], *core.compared_with(settings, settings["columns"]).values()]
+    kinds = {c: kind_of(schema[c]) if c in schema else ANY for c in dict.fromkeys(named)}
     return {"prep": settings, "columns": kinds}
 
 

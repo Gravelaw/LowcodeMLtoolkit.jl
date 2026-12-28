@@ -65,6 +65,7 @@ RIGHT = [
     ("similar_spellings", {**T, "column": "city"}),
     ("similar_spellings", {**T, "column": "email"}),
     ("rename_columns", {**T, "tidy": True, "save": False}),
+    ("change_from_base", {**T, "base": "income", "columns": ["age"], "save": False}),
     ("column_origin", {**T, "column": "income"}),
     ("check_formula", {**T, "formula": "income / age"}),
     ("check_formula", {**T, "formula": "note"}),
