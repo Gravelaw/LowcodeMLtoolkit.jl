@@ -1063,17 +1063,32 @@ def repeating(p, table, test):
     return left - set(store_files.read(data.view_path(p.store, table))["number"].to_list())
 
 
+def with_goal(p, table):
+    """Predict what a formula makes of two columns, which is all that a file holds of it."""
+    if "goal" not in p.frame(table).columns:
+        made = {"op": "derive", "name": "goal", "formula": "churn / price"}
+        p.steps(table, [*p.store.table_entry(table)["steps"], made])
+    p.roles(table, goal="target", number="id", churn="ignore", price="ignore")
+
+
 @pytest.mark.parametrize("seed", range(8))
-@pytest.mark.parametrize("steps", [False, True], ids=["files", "files and steps"])
-def test_files_in_any_order(tmp_path, seed, steps):
+@pytest.mark.parametrize("what", ["files", "files and steps", "files and a formula"])
+def test_files_in_any_order(tmp_path, seed, what):
     """Files are added, updated, renamed, removed and put back, and tables get test rows of their own. No row that was
     a test row comes into sight, until its table gets new ones. Nor does one that a step left out because of it."""
-    rng = np.random.default_rng(seed)
+    rng, steps, formula = (
+        np.random.default_rng(seed),
+        what == "files and steps",
+        what == "files and a formula",
+    )
     p = lowcodeml.create(tmp_path / "p", task="regression")
     every, names, test, done = orders(0, 600), ["a", "b", "c"], set(), []
     every.write_csv(tmp_path / "first.csv")
     p.add(tmp_path / "first.csv", name="a")
-    p.roles("a", churn="target", number="id")
+    if formula:
+        with_goal(p, "a")
+    else:
+        p.roles("a", churn="target", number="id")
     p.split("a", seed=seed)
     test = test_rows(p, data.locks(p.store.manifest())["a"])
     live, repeats = {data.locks(p.store.manifest())["a"]: ("a", test)}, {}
@@ -1107,7 +1122,9 @@ def test_files_in_any_order(tmp_path, seed, steps):
                 p.add(files[-1], name=name, keep_test_rows=True)
             elif do == "split" and name in there:
                 roles = p.store.table_entry(name)["roles"]
-                if "target" not in roles.values():
+                if formula and roles.get("goal") != "target":
+                    with_goal(p, name)
+                elif "target" not in roles.values():
                     p.roles(name, churn="target", number="id")
                 offers = locked.keepable(p.store, name)
                 kept = offers[0] if offers and rng.random() < 0.5 else None
@@ -1134,7 +1151,7 @@ def test_files_in_any_order(tmp_path, seed, steps):
                 here = p.frame(name).columns
                 by = "customer" if "customer" in here else "buyer"
                 p.steps(name, [*kept, {"op": "dedupe", "columns": [by]}] if do == "once" else kept)
-            elif do == "rename" and name in there:
+            elif do == "rename" and name in there and not formula:
                 p.rename(name, {str(rng.choice(["size", "churn", "price"])): f"new{turn}"})
             elif there and name not in there:
                 source = str(rng.choice(there))

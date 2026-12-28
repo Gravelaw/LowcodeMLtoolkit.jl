@@ -100,6 +100,8 @@ p.split("orders_june", keep="orders_may")
 
 The same rows stay locked in copies, combined tables and newer files, even after you remove their table. That ends when you set test rows aside again in newer rows of the same table, or delete the old files under [Free up disk space](../data/storage.md#free-up-disk-space).
 
+If a formula, two dates or a query made what you predict, a file with any of the columns behind it counts too.
+
 Rows that "remove repeated rows" left out stay locked too if you undo it and they repeat a test row. They count in no score. To use them, set test rows aside again.
 
 If every row of a newer file differs in the same column, nothing is locked, and a note says that they may be the same rows.
