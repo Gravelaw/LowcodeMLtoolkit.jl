@@ -31,7 +31,7 @@ MAY_ASK = {
     "portable_forecast.py periods that are numbers": {
         "period_numbers", "period_dates", "period_settings", "_calendar", "partial_period",
     },
-    "forecasting.py periods that are numbers": {"_periods_of"},
+    "forecasting.py periods that are numbers": {"_periods_of", "real_time", "how_far"},
     "described.py periods that are numbers": {"_moments"},
     "alone.py families of types of DuckDB": {"_text_pair"},
     "combine.py families of types of DuckDB": {
