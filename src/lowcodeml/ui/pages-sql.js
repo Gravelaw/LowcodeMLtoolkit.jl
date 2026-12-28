@@ -1,6 +1,6 @@
 // "Query with SQL": choices on the left write the query, the pad on the right shows it and can be typed in. Both
 // always say the same, or the page says why not. The rows below follow while somebody chooses.
-import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, post, problem, progress, section, select, split, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, button, byProject, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, post, problem, progress, section, select, split, table, tell, tick, toast, url, when } from "./core.js";
 import { chart } from "./charts.js";
 import { builder, fresh } from "./builder.js";
 import { queryChart } from "./drawings.js";
@@ -11,12 +11,12 @@ import { columnsOf, placeColumn, placeTable, quoted, tablesIn, tidy } from "./sq
 const SHOWN = 200, KEPT = 50, CHARTED = 60, HITS = 60;
 const WIDE = 40; // columns drawn at first: hundreds would hold up every click and key
 // What was typed stays while the app is open, also when the page is drawn anew.
-const drafts = new Map();
+const drafts = byProject(new Map());
 let opened = 0; // queries that came from another page
 let known = null; // reserved words, functions and which summary fits what: the same for every project
 
 /** Queries that are also somewhere else: the one a page starts with, and those that were run or saved. */
-const safe = new Set(), nameOf = (id, sql) => JSON.stringify([id, sql.trim()]);
+const safe = byProject(new Set()), nameOf = (id, sql) => JSON.stringify([id, sql.trim()]);
 const isSafe = (id, sql) => !sql.trim() || safe.has(nameOf(id, sql)), makeSafe = (id, sql) => safe.add(nameOf(id, sql));
 const remember = (id, sql) => post(`projects/${url(id)}/actions/remember_query`, { text: sql }).then(() => makeSafe(id, sql)).catch(() => {});
 /** Whether closing the tab would lose a query. */
@@ -33,7 +33,7 @@ export function sqlFrom(app, sql, id = app.id) {
   location.hash === next ? app.reload() : (location.hash = next);
 }
 /** Results of queries that took long, for as long as the project stays the same. */
-const finished = new Map(), resultOf = (id, revision, sql) => JSON.stringify([id, revision, sql.trim()]);
+const finished = byProject(new Map()), resultOf = (id, revision, sql) => JSON.stringify([id, revision, sql.trim()]);
 /** A query that went on while the page was loaded again is ready. */
 export function queryDone(app, id, sql, result, revision) {
   finished.set(resultOf(id, revision, sql), result);

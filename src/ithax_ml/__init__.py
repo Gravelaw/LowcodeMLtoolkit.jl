@@ -5,6 +5,6 @@ import ithax_ml as ix
 p = ix.create("titanic", task="classification")
 """
 
-from lowcodeml import PipelineError, Project, __version__, create, open, practice
+from lowcodeml import PipelineError, Project, __version__, create, databases, open, practice
 
-__all__ = ["PipelineError", "Project", "__version__", "create", "open", "practice"]
+__all__ = ["PipelineError", "Project", "__version__", "create", "databases", "open", "practice"]

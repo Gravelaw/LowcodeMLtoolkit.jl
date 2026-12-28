@@ -322,9 +322,11 @@ OTHER_FILES = {
     "portable.py": 1,  # goes along with saved models, so it knows no project
     "portable_sources.py": 14,  # goes along too
     "prepared.py": 1,  # a file that somebody takes away
+    "remote.py": 1,  # the piece that a database has just sent, before the project stores it
     "reshape.py": 1,  # a preview
     "samples.py": 3,  # rows for a quick first look, which can be made again at any time
     "scoring.py": 1,  # predictions
+    "source_helper.py": 3,  # writes that piece, in a process that knows no project
     "sql.py": 3,  # results of a query
     "statfiles.py": 3,  # rows of a file of the user, in pieces
 }

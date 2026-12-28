@@ -75,6 +75,38 @@ def test_silence_is_asked_for_once_and_then_there_is_a_verdict(page, workbench, 
     assert not problems, problems
 
 
+def test_the_record_ends_when_you_say_so_and_not_before_you_agree(page, workbench, shop):  # noqa: F811
+    record = shop.store.path / "live" / "churn" / "0001"
+
+    def days():
+        return {p.name for p in record.iterdir() if p.name != "verdict.json"}
+
+    before = days()
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/shop/deploy?tab=watch")
+    main, window = page.locator("#main"), page.get_by_role("dialog")
+    main.get_by_text("How long is it kept? Always").click(timeout=60_000)
+    kept = main.locator("details", has_text="How long is it kept?")
+    expect(kept.get_by_label("Days", exact=True)).to_be_hidden()
+    kept.get_by_label("Keep the record").select_option(label="For some days")
+    kept.get_by_label("Days", exact=True).fill("45")
+    picture(page, "keep-form")
+    kept.get_by_role("button", name="Save").click()
+    expect(window.get_by_text("It cannot be brought back.")).to_be_visible()
+    picture(page, "keep-sure")
+    window.get_by_role("button", name="Cancel").click()
+    assert days() == before
+    assert "keep" not in shop.store.manifest().get("live", {}).get("churn", {})
+
+    kept.get_by_role("button", name="Save").click()
+    window.get_by_role("button", name="Delete older days").click()
+    expect(main.get_by_text("How long is it kept? For 45 days")).to_be_visible(timeout=60_000)
+    assert shop.store.manifest()["live"]["churn"]["keep"] == 45
+    first = (TODAY - timedelta(days=46)).date().isoformat()
+    left = [p.name for p in record.iterdir() if p.name.startswith("answers")]
+    assert left and all(re.search(r"\d{4}-\d\d-\d\d", n)[0] >= first for n in left)
+
+
 def test_an_alert_is_seen_without_opening_the_page(page, workbench, shop, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(watch, "clock", lambda: (TODAY - timedelta(days=1)).timestamp())
     use(shop, tmp_path, newcomers(1200, 77, 900_000).with_columns(pl.col("income") * 4))
@@ -120,6 +152,84 @@ def test_rows_that_do_not_fit_stand_apart(page, workbench, shop, tmp_path):  # n
         page.get_by_role("button", name="Save the description of the service (OpenAPI)").click()
     about = json.loads(got.value.path().read_text())
     assert about["components"]["schemas"]["Row"]["properties"]["income"]["type"] == "number"
+
+
+def test_a_model_comes_from_a_file_and_goes_out_of_use(page, workbench, split, tmp_path):  # noqa: F811
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    run = split.train("lightgbm", params={"n_estimators": 20})
+    split.register(run, "churn", meant_for="calls", not_meant_for="prices", contact="Ada")
+    split.package("churn@1", tmp_path / "churn.lcml")
+    there = lc.create(tmp_path / "projects" / "shop", task="classification")
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/shop/deploy?tab=versions")
+    page.get_by_role("button", name="Add a model file…").click()
+    box = page.get_by_role("dialog")
+    box.get_by_label("Model file (.lcml)").set_input_files(tmp_path / "churn.lcml")
+    picture(page, "add-model")
+    box.get_by_role("button", name="Add", exact=True).click()
+    table = page.locator("#main").get_by_role("region", name="Table")
+    expect(table).to_contain_text("from churn.lcml", timeout=60_000)
+
+    # What only the other project knows is said, and somebody has to agree.
+    page.get_by_role("button", name="Promote churn version 1").click()
+    expect(box).to_contain_text("Not known: this model was trained in another project.")
+    picture(page, "not-known")
+    box.get_by_label("Your name").fill("Ada")
+    box.get_by_label("Reason").fill("tested there")
+    box.get_by_label("Promote although 4 checks are not known here").check()
+    box.get_by_role("button", name="Promote", exact=True).click()
+    expect(table).to_contain_text("1, in production")
+
+    page.get_by_role("button", name="More for churn version 1").click()
+    picture(page, "version-menu")
+    page.get_by_role("button", name="Take out of use…").click()
+    expect(box).to_contain_text("a copied file cannot know")
+    box.get_by_label("Reason").fill("It says yes to everybody")
+    picture(page, "take-out")
+    box.get_by_role("button", name="Take out of use").click()
+    expect(page.get_by_text("Version 1 was taken out of use on")).to_contain_text(
+        "Nothing is in production since."
+    )
+    assert there.models()[0]["production"] is None
+    picture(page, "taken-out")
+    page.get_by_role("link", name="Use", exact=True).click()  # nothing to use, and no error
+    expect(page.get_by_text("No model to use yet")).to_be_visible()
+    page.get_by_role("link", name="Versions").click()
+    page.get_by_role("button", name="Put churn version 1 back into use").click()
+    expect(box).to_contain_text("It says yes to everybody")
+    box.get_by_label("Reason").fill("It was the data")
+    box.get_by_role("button", name="Put back").click()
+    expect(table).to_contain_text("1, in production")
+    assert not problems, problems
+
+
+def test_what_keeps_a_model_running_is_written_for_each_system(page, workbench, shop):  # noqa: F811
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/shop/deploy")
+    page.get_by_text("For programmers").click()
+    page.get_by_role("combobox", name="Where to run it").select_option(label="Always, on this computer")
+    page.get_by_role("combobox", name="System").select_option(label="Linux (systemd)")
+    file = page.locator("#main pre").filter(has_text="[Service]")
+    expect(file).to_contain_text("WantedBy=multi-user.target")
+    expect(page.locator("#main pre").filter(has_text="enable --now")).to_be_visible()
+    picture(page, "always")
+    page.get_by_role("combobox", name="What").select_option(label="The stream")
+    expect(file).to_contain_text("events-*.jsonl")
+    page.get_by_role("combobox", name="System").select_option(label="Windows, as a scheduled task")
+    page.get_by_label("User it runs as").fill("dana")
+    page.get_by_label("Start it with the computer").uncheck()
+    expect(page.locator("#main pre").filter(has_text='/RU "dana" /RP *')).to_be_visible()
+    expect(page.locator("#main pre").filter(has_text="<BootTrigger>")).to_have_count(0)
+    with page.expect_download() as got:
+        page.get_by_role("button", name="Save the file").click()
+    assert got.value.suggested_filename == "ithax-ml-churn-stream.xml"
+    page.get_by_role("combobox", name="Where to run it").select_option(label="On a schedule")
+    expect(page.get_by_role("button", name="Save the file")).to_be_hidden()
+    expect(page.get_by_text("Scores a file once per key")).to_be_visible()
+    assert not problems, problems
 
 
 def test_a_live_model_learns_from_the_collected_outcomes(page, workbench, shop, tmp_path):  # noqa: F811

@@ -19,6 +19,18 @@ ithax-ml live --model titanic@production --outcomes what_happened.csv
 
 One clearly worse period is a warning, two in a row are an alert. The record holds counts, answers and outcomes, not the values of new rows.
 
+Ids are kept as checksums that need a secret, so the record alone doesn't tell whose rows they are. The secret is `live-secrets.json` in the project folder: don't send it along with a record. Without it, later outcomes no longer find the older rows. A packaged model that writes to its own folder (`--watch use/`) has `use.secret.json` beside it. Copy both before you bring the record in with `--collect use/`.
+
+## How long it is kept
+
+Always, unless you set a number of days under "How long is it kept?" on **Deploy**, **Watch**. It holds for all versions of the model, and older days are deleted once a day while a watched model or the workbench runs. To delete once:
+
+```
+ithax-ml live --model titanic --forget 90
+```
+
+A record in a folder of its own has no such limit. Delete its files yourself.
+
 ## Say what really happened
 
 Give a table with the id of each row and its outcome, on **Deploy**, with `--outcomes`, or to `/v1/outcomes`. Without an id column, use the prediction id that comes with each answer.

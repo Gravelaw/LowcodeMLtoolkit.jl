@@ -127,6 +127,16 @@ export const del = async (path) => (await send("DELETE", path)).json();
 export const blob = async (path, body) => (await send(body ? "POST" : "GET", path, body)).blob();
 export const url = encodeURIComponent;
 
+// ---- what the pages remember while the app is open
+
+const remembered = [];
+/** For a Map or Set whose keys begin with the project, as JSON or before a slash: it is emptied when the project is deleted, so that a new one of the same name begins without it. */
+export const byProject = (kept) => (remembered.push(kept), kept);
+export function forgetProject(id) {
+  const begins = JSON.stringify([id]).slice(0, -1);
+  for (const kept of remembered) for (const key of [...kept.keys()]) if (key === id || key.startsWith(`${id}/`) || key === `${begins}]` || key.startsWith(`${begins},`)) kept.delete(key);
+}
+
 // ---- numbers and words
 
 export function num(value, digits = 4) {

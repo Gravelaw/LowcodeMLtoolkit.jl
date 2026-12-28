@@ -1,6 +1,6 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { blob, button, checkbox, closer, copyText, dialog, empty, facts, field, fold, form, get, h, input, list, more, namesRows, notice, num, pct, plural, rowsGone, save, section, select, table, tell, tick, toast, upload, when } from "./core.js";
+import { blob, button, byProject, checkbox, closer, copyText, dialog, empty, facts, field, fold, form, get, h, input, list, more, namesRows, notice, num, pct, plural, rowsGone, save, section, select, table, tell, tick, toast, upload, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { TRAINING, TRAINING_CHOICE } from "./pages-network.js";
@@ -201,7 +201,7 @@ function readList(app, run, one) {
 }
 
 /** The lists made from a search, and what was found on them. Redrawn where it stands. */
-const places = new Map();
+const places = byProject(new Map());
 function listsOf(app, run) {
   const key = `${app.id}/${run.id}`, box = places.get(key) ?? h("div", { class: "form" });
   places.set(key, box);

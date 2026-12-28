@@ -1,5 +1,5 @@
 // Columns to rows, and rows to columns: the choices on the left, five rows before and after on the right.
-import { ApiError, button, checkbox, empty, field, fold, form, h, input, notice, num, picks, plural, problem, section, select, split, step, table, tell, tick, toast } from "./core.js";
+import { ApiError, button, byProject, checkbox, empty, field, fold, form, h, input, notice, num, picks, plural, problem, section, select, split, step, table, tell, tick, toast } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { wants } from "./pages-combine.js";
 import { sqlFrom } from "./pages-sql.js";
@@ -7,7 +7,7 @@ import { sqlFrom } from "./pages-sql.js";
 const SUMMARIES = [["", "Choose…"], ["first", "The first one"], ["average", "Their average"], ["total", "Their total"], ["lowest", "The lowest"], ["highest", "The highest"]];
 const FRESH = { families: {}, counter: "", drop_blank: false, row: null, names: "", values: [], summary: "", most: 200 };
 // What was chosen stays while the app is open, also when the page is drawn anew.
-const drafts = new Map();
+const drafts = byProject(new Map());
 /** Whether closing the tab would lose choices that somebody began. */
 export const unsavedShape = () => [...drafts.values()].some((one) => one.touched);
 

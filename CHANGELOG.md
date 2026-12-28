@@ -6,6 +6,7 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b2 (soon)
 
+- A project can be deleted under "Project settings and log", or with `ithax-ml delete`. You see what goes first, and files that you put into its folder yourself stay.
 - The guide is now a site with one short page for each task, with search and a list of all commands and Python methods.
 - A copy or a newer version of a file can keep the test rows of the first one, so that the scores of both can be compared. "Set test rows aside" proposes it. A test row stays one when its answer is another one now.
 - A run says when it learned from test rows of another table, and when its test rows were open before it was scored.
@@ -16,6 +17,10 @@ A project made with one version opens in every later one. It may not open in an 
 - "Fix…" for repeated rows works beside a column with row numbers. Before, it removed nothing there.
 - Columns may have names such as "count", "rows" or "sum" in many more places. Before, about twenty parts of the app failed with them, and a target of words named "count" could not be used to set test rows aside.
 - Months whose numbers start again at 1 no longer hide rows of each other, and a table with few different values can be updated while its old rows are all there.
+- Tables from PostgreSQL, TimescaleDB and ClickHouse can be copied into a project, all rows or only what is new or changed. Passwords stay in the password store of the system.
+- A pipeline runs everything again that leads to a finished table: it copies the sources, makes the tables behind it and checks your rules. All tables are replaced at once, or none, and you can go back to an earlier version. It can run on a schedule and write the answers of a model to a file.
+- Test rows are also found by the column that names each row, so a corrected value no longer hides them. If some are gone after a run, nothing learns from the table until you say what to do.
+- When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".
 - Without a mouse: a list or table is one stop of the Tab key, however many columns it has. The arrow keys move inside it, and letters go to a name. After "Save" and "Set aside", Enter goes on to the next step.
 - The pattern of a report can be saved for other projects. Titles and texts that hold a number or a label stay in the project unless you tick them.
 - Tables of a report show the unit in the heading.
@@ -24,10 +29,21 @@ A project made with one version opens in every later one. It may not open in an 
 - XGBoost comes with every installation. Before, it needed the extra `gpu`; that name still works. The download grows by about 56 MB on Windows, 3 MB on a Mac and 270 MB on Linux, where it brings a library for graphics cards.
 - When PyTorch or the part for AI assistants is missing, the app gives the command that fits how it was installed and keeps the parts you have. Forecasts, unusual rows and the preparation say it before you start, too.
 - If you close a column to assistants or take rows back while one is at work, its messages follow at once.
+- A model file from another project can be added as a version: "Add a model file…" on Deploy, or `ithax-ml model add`. It does not go live by itself, and what only its own project knows is shown as "not known".
+- A version can be taken out of use, with a reason, and put back. Services and streams that use the project stop answering with it within seconds.
+- A model can start with the computer: Deploy and `ithax-ml model autostart` write the file for Linux or Windows and the commands to install it. The Windows task usually needs no password.
+- A stream can read a new file every day, with a pattern such as `--in "events-*.jsonl"`.
+- The record of a watched model keeps ids as checksums that need a secret from the project folder, and it can be deleted after a number of days. To bring in a record from another computer, copy the file `use.secret.json` beside it as well.
+- A request over HTTP that cannot be read now gets error 422 in the same form as all other errors. Before, it was 400.
+- The app asks about columns that together give the target also when the target was cut, such as the days left but never more than 130. It asks on the Data page already, not only after training.
+- When the same rows were added again under a new number, such as a new patient number, the split tells how many test rows have a twin among the rows to learn from.
+- The note on the word "none" says how many real blanks the column has beside it, because filling the blanks gives them the same word.
 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
 
 If your table has a column with row numbers and you removed its repeated rows with "Fix…", look at the Data page once more: they may still be there. Remove them, set test rows aside again and train again.
+
+If your target was cut at a highest or lowest value, or a row can be there twice under different numbers, look at the notes on the Data page and set test rows aside again. If a new note is there, follow it and train again.
 
 ## 0.2.0b1
 

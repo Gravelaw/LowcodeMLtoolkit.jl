@@ -1,6 +1,6 @@
 // Cleaning one table: looking through it, fixes to pick without a formula, and the preparation for models. The page
 // that shows them is in pages-quality.js.
-import { ApiError, asStored, button, chain, checkbox, closer, dialog, field, fold, form, h, input, list, namesRows, notice, num, pct, picks, plural, problem, select, table, tell, tick, toast } from "./core.js";
+import { ApiError, asStored, button, byProject, chain, checkbox, closer, dialog, field, fold, form, h, input, list, namesRows, notice, num, pct, picks, plural, problem, select, table, tell, tick, toast } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { formulaBox } from "./formula.js";
 import { brief, families, familyOf } from "./columns.js";
@@ -407,7 +407,7 @@ export const describeStep = (step, full = false) => {
 // ---- what was found, for the page for cleaning, the Clean step and the next step
 
 // Looking through a large table takes a while, so the answer is kept until the table changes.
-const looked = new Map(), looking = new Map(), seen = new Set();
+const looked = byProject(new Map()), looking = byProject(new Map()), seen = byProject(new Set());
 export const lookedAt = (app, name) => {
   if (!app.view.tables[name]) return null; // removed while somebody looked through it
   const { rows, counted, log, ...info } = app.view.tables[name]; // these are only known once the steps have run

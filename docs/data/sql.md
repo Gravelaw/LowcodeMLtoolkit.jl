@@ -1,6 +1,6 @@
 # Query with SQL
 
-Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). There is no database to set up. Put names with spaces in double quotes.
+Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). There is no database to set up. To bring in a table of a database server, [copy it first](databases.md). Put names with spaces in double quotes.
 
 ## In the browser
 

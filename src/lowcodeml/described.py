@@ -221,7 +221,7 @@ def with_columns(general: dict, scorer: Scorer, manifest: dict) -> dict:
     rows = example_rows(scorer, baseline)
     answer, answers = _answer(scorer, rows)
     names = {
-        "name": manifest["name"],
+        "name": scorer.name,
         "version": scorer.version,
         "run": manifest["run"],
         "sha256": scorer.sha256,

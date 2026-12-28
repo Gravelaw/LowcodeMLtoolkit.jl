@@ -1,7 +1,7 @@
 // Cleaning one table on a page of its own. Left: the ticked columns and what to do with them. Right: every column with
 // its quality, where columns are ticked, and what a fix would change. The fixes themselves are in pages-clean.js.
 import { blankBar, shortly, valuesOf } from "./column-list.js";
-import { button, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, room, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
+import { button, byProject, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, room, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
 import { blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
@@ -13,7 +13,7 @@ import { beforeAfter, changesList, changesOf, saveAsDialog, savedFixes, savedWor
 import { strip } from "./strip.js";
 
 /** What somebody ticked, searched and opened, per table. It outlives a saved fix, which draws the page again. */
-const states = new Map();
+const states = byProject(new Map());
 const stateOf = (app, name) => {
   const key = JSON.stringify([app.id, name]);
   if (!states.has(key)) states.set(key, { ticked: new Set(), open: new Set(), order: {}, find: "", show: "", together: true, tab: "columns", said: "", asked: null });
@@ -549,7 +549,7 @@ function cleaning(app, name, mine) {
       level("Hardly blank", "Less than 5% is blank. Leaving it as it is does little harm.", 0, 0.05))];
   }
   const changesPane = () => [beforeAfter(live()), changesList(app, name, live(), changed, (step, at) => edit(step.op === "derive" ? "derive" : "where", { step, at })) ?? h("p", null, "Nothing yet."),
-    h("p", null, h("small", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `Your file ${info.source.name} never changes.`}`)),
+    h("p", null, h("small", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `${info.source.remote ? "The table" : "Your file"} ${info.source.name} never changes.`}`)),
     changesOf(info).count > 0 && h("p", null, h("a", { href: app.address("data", { table: name, view: "rows", as: "imported" }) }, "See it as imported")),
     live().steps.length > 0 && h("p", null, button("Save them for all projects…", openSaved, "text"))].filter(Boolean);
 

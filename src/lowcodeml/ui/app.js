@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, byProject, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { showWork, tableLinks, tableList } from "./menu-tables.js";
@@ -9,6 +9,7 @@ import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { askDates } from "./pages-watched.js";
 import { toBoard } from "./pages-boards.js";
 import { storedTables } from "./pages-saved.js";
+import { deletePart } from "./pages-delete.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
@@ -162,7 +163,7 @@ function askUntil(error) {
 // Several parts of a page can need the same file or table at once: they share one question. A "not now" holds until the next page.
 const asked = new Map();
 // Here a "not now" holds as long as the app is open in this tab. The overview keeps the question.
-const explored = new Map();
+const explored = byProject(new Map());
 /** A table can show locked test rows and nobody can tell which. Resolves with true once the person says that it may be explored. */
 const mayExplore = (error) => {
   const { table, of } = error.details[0], whose = of.join(" and "), key = `${app.id}/${table}/${whose}`;
@@ -463,9 +464,9 @@ function recentJobs() {
   return box;
 }
 const JOBS = {
-  import: "Import a file", import_together: "Import several files as one table", refresh: "Update a table from its file", look: "Look into a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", alone: "Show rows without a match", save_alone: "Save rows without a match", suggest_names: "Look for nearly the same names", profile: "Measure columns",
+  import: "Import a file", copy_table: "Copy a table of a database", update_copy: "Copy a table once more", refresh_pipeline: "Run a pipeline", save_pipeline: "Keep a pipeline", pipeline_proposal: "Look at what leads to a table", import_together: "Import several files as one table", refresh: "Update a table from its file", look: "Look into a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", alone: "Show rows without a match", save_alone: "Save rows without a match", suggest_names: "Look for nearly the same names", profile: "Measure columns",
   suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", blank_patterns: "Look at the blanks", compare_tables: "Compare two tables", about: "Look at a column", stands_out: "See what stands out", keep_differences: "Save rows as a table", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
-  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", prepared: "Show the table a model gets", save_prepared: "Write the table a model gets", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
+  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", prepared: "Show the table a model gets", save_prepared: "Write the table a model gets", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", add_model: "Add a model file", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
   add_outcomes: "Add outcomes", free_space: "Free up disk space", convert_storage: "Convert the stored tables", save_tables: "Save all tables as files",
 };
 /** Where the form of the Model page opens with the best settings that a tuning found before it was stopped. */
@@ -474,7 +475,7 @@ jobs.again = (project, job) => ({ words: "Use its settings", act: () => (locatio
 const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " "), named = (job) => job.title ?? jobWords(job.kind);
 jobs.words = jobWords;
 /** Pick up jobs that were already going when the page was opened. */
-const resumed = new Set();
+const resumed = byProject(new Set());
 async function resume(id) {
   if (resumed.has(id)) return;
   resumed.add(id);
@@ -508,7 +509,7 @@ function jump() {
   if (!app.id || document.querySelector("dialog")) return;
   const places = [
     ...(Object.keys(app.view.tables).length ? [["page", "Combine tables", app.address("data", { view: "combine" })], ["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
-    ["page", "Disk space", app.address("data", { view: "space" })], ["page", "Project settings and audit log", app.address("project")],
+    ["page", "Disk space", app.address("data", { view: "space" })], ["page", "Project settings and audit log", app.address("project")], ["page", "Delete this project", app.address("project")],
     ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression", "survival"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.place(page, query)]) : []),
     ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.place(key)]),
     ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
@@ -581,6 +582,7 @@ async function projectPage() {
       fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
+      deletePart(app),
     ], assistants), section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
       h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, how tables are stored, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
       audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them are in audit.jsonl in the project's folder.`)),

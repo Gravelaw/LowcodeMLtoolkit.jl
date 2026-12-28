@@ -207,7 +207,9 @@ def held_back(store: Store, table: str) -> str | None:
 
 
 def changed(store: Store, finding: dict) -> str | None:
-    """One line about a result whose table is not the same any more."""
+    """One line about a result whose table is not the same any more, or older than it should be."""
+    from . import pipelines
+
     known, now = store.manifest()["tables"], []
     for name, was in (finding.get("made") or {}).items():
         if name not in known:
@@ -217,6 +219,8 @@ def changed(store: Store, finding: dict) -> str | None:
         elif older := data.outdated(store, name):
             verb = "has" if len(older) == 1 else "have"
             now.append(f"{' and '.join(older)} {verb} changed since the table {name} was made.")
+        if name in known and (late := pipelines.late_words(store, name)):
+            now.append(late)
         if finding.get("run"):
             continue
         if "held" not in was:  # kept by a version that did not write it down

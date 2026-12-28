@@ -231,10 +231,12 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
     p.promote("churn", 1, by="Ada", reason="first")
     p.register(run, "churn")
     p.promote("churn", 2, by="Ada", reason="second")
+    p.register(run, "churn")
+    p.withdraw("churn@3", by="Ada", reason="broken")
     other = p.train("baseline")["id"]
     p.add(home / "shared" / "people.csv", "copy", header_row=2)
     run_action(p.store, "remove_table", {"table": "copy"})
-    [unused] = p.disk_space()["items"]
+    unused = p.disk_space()["items"]
     before = p.store.audit_log()
     client, asked = connect(server(home).mcp, reply, mode)
     async with client:
@@ -243,8 +245,10 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             "final_evaluation": {"run": other},
             "promote_model": {"name": "churn", "version": 1, "reason": "I like it"},
             "rollback_model": {"name": "churn", "reason": "I like it"},
+            "withdraw_model": {"name": "churn", "version": 2, "reason": "I dislike it"},
+            "put_back_model": {"name": "churn", "version": 3, "reason": "I like it"},
             "remove_table": {"table": "people"},
-            "free_disk_space": {"items": [unused["id"]]},
+            "free_disk_space": {"items": [i["id"] for i in unused]},
             "change_storage": {"form": "duckdb"},
             "import_file": {"folder": "shared", "file": "people.csv", "table": "people", "replace": True},
             "set_project_task": {"task": "analysis"},
@@ -260,7 +264,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             assert words in await call.refused(tool, project="demo", **arguments), tool
         assert len(asked) == (len(risky) if reply else 0)
     assert p.store.audit_log() == before
-    assert p.disk_space()["items"] == [unused]
+    assert p.disk_space()["items"] == unused
     assert p.models()[0]["production"] == 2
     assert p.frame("people").width == 8  # with the row number
 
@@ -312,6 +316,30 @@ async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
             "final evaluation",
         ]
         assert "WARNING" in asked[0]
+
+
+async def test_an_assistant_moves_models_in_and_stops_them_after_a_yes(home):
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "people.csv", "people")
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    p.register(p.train("logistic"), "churn")
+    p.package("churn@1", home / "shared" / "churn.lcml")
+    p.promote("churn", 1, by="Ada", reason="first", waive=True)
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        file = {"project": "demo", "folder": "shared", "file": "churn.lcml"}
+        assert (await call("add_model", **file))["already_here"]
+        assert (await call("add_model", **file, name="leavers"))["version"] == 1
+        assert asked == []  # nothing goes live by it
+        gone = {"project": "demo", "name": "churn", "version": 1, "reason": "wrong answers"}
+        assert (await call("withdraw_model", **gone))["was_live"]
+        assert "It is live now" in asked.pop()
+        seen = (await call("describe_project", project="demo"))["models"][0]
+        assert (seen["production"], seen["versions"][0]["taken_out_of_use"]) == (None, True)
+        assert (await call("put_back_model", **gone))["production"] == 1
+        assert "wrong answers" in asked.pop()
 
 
 async def test_disk_space_is_freed_after_a_yes(home):
@@ -816,6 +844,59 @@ async def test_a_second_app_leaves_waiting_jobs_alone(split):
     assert len(split.runs()) == 1
 
 
+async def test_a_table_of_a_database_needs_a_yes(home, monkeypatch):
+    from standin import StandIn
+
+    from lowcodeml import connections, remote
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(home / "own"))
+    shop = StandIn("a-secret")
+    connections.save(shop.connection(), "a-secret")
+    lc.create(home / "work" / "demo")
+    take = {"project": "demo", "connection": "shop", "source": "shop.orders", "table": "orders"}
+    take |= {"where": [{"column": "amount", "op": ">", "value": 8}]}
+    try:
+        for reply in (None, NO, YES):
+            client, asked = connect(server(home).mcp, reply)
+            async with client:
+                call = Assistant(client, asked)
+                known = await call("list_databases")
+                assert known == [{"name": "shop", "kind": "clickhouse"}]
+                assert (await call("list_database_tables", connection="shop", search="buys"))["tables"] == [
+                    {"table": "shop.customers", "rows": "about 50", "about": "Who buys"}
+                ]
+                columns = (await call("describe_database_table", connection="shop", table="shop.orders"))[
+                    "columns"
+                ]
+                assert [c["name"] for c in columns if c.get("looks_personal")] == ["email"]
+                if reply is not YES:
+                    await call.refused("copy_database_table", **take)
+                    assert lc.open(home / "work" / "demo").store.manifest()["tables"] == {}
+                    continue
+                made = await call("copy_database_table", **take)
+                assert made["rows"] == 44 and "email" not in made["types"]
+                assert "Copy shop.orders from shop" in asked[0] and "amount is above 8" in asked[0]
+                assert "Columns: id, day, amount, state." in asked[0]
+                assert not any(s in json.dumps([made, known]) for s in ("a-secret", "127.0.0.1", "reader"))
+                await call.refused("copy_database_table", **take)  # the table exists now
+                asked.clear()
+                name = take["table"]
+                made = await call("make_pipeline", project="demo", table=name, expected="1 day")
+                assert made["late"] and "Copy shop.orders from shop" in asked[0]
+                shop.changed = lambda df: df.head(90)
+                await call.refused("refresh_pipeline", project="demo", name=name)
+                found = (await call("list_pipelines", project="demo"))["pipelines"][0]
+                shop.changed = lambda df: df.with_columns(id=pl.lit("a private word"))
+                said = await call.refused("refresh_pipeline", project="demo", name=name)
+                assert "column id" in said and "a private word" not in said
+                assert found["stopped"]["unmet"][0]["rule"] == "At least half of the last rows"
+                assert found["runs"][0]["who"] == "assistant" and "a-secret" not in json.dumps(found)
+    finally:
+        remote.close_all()
+        connections.remove("shop")
+        shop.close()
+
+
 async def test_what_the_assistant_reads_is_short(home):
     client, _ = connect(server(home).mcp)
     async with client:
@@ -924,7 +1005,7 @@ async def test_a_file_is_looked_at_and_its_parts_become_one_table(home):
     assert not list((home / "work" / "demo" / ".tmp").glob("*"))
 
 
-async def test_a_table_is_read_again_from_its_file(home):
+async def test_a_table_is_read_again_from_its_file(home, monkeypatch):
     """An unchanged file changes nothing; a longer one replaces the rows, and only after the user agreed."""
     path = home / "shared" / "towns.csv"
     path.write_text("id,town\n1,Quito\n2,Lima\n")
@@ -940,6 +1021,17 @@ async def test_a_table_is_read_again_from_its_file(home):
         path.write_text("id,town\n1,Quito\n2,Lima\n3,Cusco\n")
         more = await call("refresh_table", project="demo", table="towns")
         assert more["fresh"] and "3 rows now, 2 before" in more["said"]
+        # The same file as the source of a pipeline. Outside the approved folders nothing is read.
+        await call("make_pipeline", project="demo", table="towns", name="nightly")
+        path.write_text("id,town\n1,Quito\n2,Lima\n3,Cusco\n4,Piura\n")
+        assert (await call("refresh_pipeline", project="demo", name="nightly"))["result"] == "done"
+        store = lc.Project(home / "work" / "demo").store
+        # What to do about lost test rows is for a person to say.
+        with monkeypatch.context() as m:
+            m.setattr("lowcodeml.locked.question", lambda store, table: {"says": "Some are lost."})
+            assert "until a person" in await call.refused("split_data", project="demo", table="towns")
+        store.update(lambda m: m["tables"]["towns"]["place"].update(path=str(home / "elsewhere.csv")))
+        assert "outside the folders" in await call.refused("refresh_pipeline", project="demo", name="nightly")
 
 
 async def test_an_assistant_reuses_work_from_another_project(home, user_folder):
