@@ -1522,18 +1522,28 @@ def _comparable(
     one: pl.LazyFrame, two: pl.LazyFrame, columns: list[str]
 ) -> tuple[pl.LazyFrame, pl.LazyFrame]:
     """The same columns in the same types: 5 in one file is 5.0 in the next, when that has a 5.5 further down, and a day
-    in a workbook is midnight in a text file."""
+    in a workbook is midnight in a text file. A time of day is a number of hours, and was text in tables from before."""
     a, b = one.collect_schema(), two.collect_schema()
+    text = pl.String | pl.Categorical | pl.Enum
 
-    def plain(column: str) -> pl.Expr:
+    def hours(column: str, dtype: pl.DataType) -> pl.Expr:
+        if not isinstance(dtype, text):
+            return pl.col(column).cast(pl.String)
+        value = pl.col(column).cast(pl.String)
+        return pl.coalesce(core.cast_expr(column, "time", pl.String()).cast(pl.String), value)
+
+    def plain(column: str, dtype: pl.DataType) -> pl.Expr:
         if a[column].is_numeric() and b[column].is_numeric():
             return pl.col(column).cast(pl.Float64)
+        if a[column].is_numeric() != b[column].is_numeric():
+            return hours(column, dtype)
         if {a[column].base_type(), b[column].base_type()} == {pl.Date, pl.Datetime}:
             return pl.col(column).cast(pl.Datetime("us"))
         return pl.col(column) if a[column] == b[column] else pl.col(column).cast(pl.String)
 
-    each = [plain(c) for c in columns]
-    return one.select(ROW, *each), two.select(KEY, *each)
+    return one.select(ROW, *(plain(c, a[c]) for c in columns)), two.select(
+        KEY, *(plain(c, b[c]) for c in columns)
+    )
 
 
 def _keep(store: Store, rows: pl.Series) -> str:
