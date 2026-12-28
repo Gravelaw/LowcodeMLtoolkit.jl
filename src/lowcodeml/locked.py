@@ -276,8 +276,9 @@ def find(
     """Which rows of an imported table are test rows of these splits. `rows` are as imported, with row numbers.
 
     `own` are the splits of tables with the very same rows, for a table that has test rows itself: of another table it
-    leaves out what is found, and nothing is hidden or asked. `locks` are the splits in use, if others than now. `before` are the splits whose test
-    rows were locked in this table until now, or in the one that it replaces: then a newer file may hold them for sure."""
+    leaves out what is found, and nothing is hidden or asked. `locks` are the splits in use, if others than now.
+    `before` are the splits whose test rows were locked in this table until now, or in the one that it replaces: then
+    a newer file may hold them for sure."""
     in_use = set((tables.locks(store.manifest()) if locks is None else locks).values())
     parts, facts, hidden, unclear, ask, maybe = [], {}, set(), [], [], []
 
@@ -293,6 +294,7 @@ def find(
             facts[name] |= {"found": near[1], "of": split["rows"]["test"]}
             maybe.append(name)
 
+    back = {c: b for c, b in _before_copy(meta).items() if c in rows.collect_schema()}
     for name, split_id in splits.items():
         folder = store.path / "splits" / split_id
         if not _snapshot(store, split_id):
@@ -348,6 +350,11 @@ def find(
         if unknown:
             doubt(name)
         found = _match(store, rows, split, related)
+        if back and not related and not (found and found.seen):
+            found = _match(store, rows.rename(back), split, related) or found
+            found = found and found._replace(
+                target={b: c for c, b in back.items()}.get(found.target, found.target)
+            )
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
         usual = of / max(total, 1)
         uses = taken.Held()
@@ -868,6 +875,15 @@ class _Variant(NamedTuple):
     every: Callable[[], pl.LazyFrame]  # all rows of the file
 
 
+def _before_copy(meta: dict) -> dict[str, str]:
+    """The names that the columns of a copy had before the fixes of its table gave them new ones: {name now: name then}.
+    A newer file comes with those."""
+    steps = (meta["source"].get("copied") or {}).get("steps") or []
+    named = [old for step in steps if step["op"] == "rename" for old in step["names"]]
+    before, columns = core.names_before(steps, [*meta["columns"], *named]), meta["columns"]
+    return {c: before[c] for c in columns if before.get(c, c) not in columns}
+
+
 def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
     """The test rows with the name of the target: as they were in the file, and after the cleaning. A fix can have given
     columns new names, before the split or since."""
@@ -906,6 +922,8 @@ def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
     out = [in_file({}, {n: c for c, n in then.items()}.get(target, target))]
     if any(c != n for c, n in then.items()):
         out.append(in_file(then, target))
+    if back := _before_copy(tables.snapshot_meta(store, split["snapshot"])):
+        out.append(in_file(back, back.get(out[0].target, out[0].target)))
     if related:  # joins and queries read the cleaned rows
         out.append(cleaned({}, target))
     entry = store.manifest()["tables"].get(split["table"])

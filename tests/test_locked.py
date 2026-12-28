@@ -1051,7 +1051,7 @@ def test_files_in_any_order(tmp_path, seed):
     p.split("a", seed=seed)
     test = test_rows(p, data.locks(p.store.manifest())["a"])
     live = {data.locks(p.store.manifest())["a"]: ("a", test)}
-    files, told = [tmp_path / "first.csv"], {}
+    files = [tmp_path / "first.csv"]
     for turn in range(14):
         there, name = list(p.store.manifest()["tables"]), str(rng.choice(names))
         do = str(
@@ -1073,11 +1073,11 @@ def test_files_in_any_order(tmp_path, seed):
         try:
             if do in ("new", "back"):
                 file = files[-1] if do == "new" else files[rng.integers(len(files))]
-                told[name] = p.add(file, name=name)["notes"]
+                p.add(file, name=name)
             elif do == "remove" and len(there) > 1:
                 actions.remove_table(p.store, str(rng.choice(there)))
             elif do == "update" and name in there:
-                told[name] = p.add(files[-1], name=name, keep_test_rows=True)["notes"]
+                p.add(files[-1], name=name, keep_test_rows=True)
             elif do == "split" and name in there:
                 roles = p.store.table_entry(name)["roles"]
                 if "target" not in roles.values():
@@ -1103,15 +1103,13 @@ def test_files_in_any_order(tmp_path, seed):
                 p.rename(name, {str(rng.choice(["size", "churn", "price"])): f"new{turn}"})
             elif there and name not in there:
                 source = str(rng.choice(there))
-                told[name] = told.get(source, [])
                 p.save_copy(source, name) if do == "copy" else p.save_query(f"SELECT * FROM {source}", name)
         except PipelineError as error:
             assert error.code in ("empty", "column_missing", "test_rows", "too_few", "invalid"), error
         done.append((do, name))
         for table in p.store.manifest()["tables"]:
             seen = shown(p, table) & test
-            assert not seen or any("test rows" in n for n in told.get(table, [])), (done, table, len(seen))
-            assert not seen, (done, table, len(seen), "with a note")
+            assert not seen, (done, table, len(seen))
 
 
 def test_another_table_under_the_name_of_a_removed_one(project):
@@ -1330,6 +1328,22 @@ def test_an_update_of_a_table_with_few_different_values(tmp_path):
     )
     with pytest.raises(PipelineError, match="were not found in the new rows"):
         add(p, tmp_path, changed[:1000], "answers", keep_test_rows=True)
+
+
+def test_a_copy_with_new_names_and_a_newer_file_with_the_old_ones(project, tmp_path):
+    p = project
+    p.rename("orders", {"churn": "left", "size": "area"})
+    p.save_copy("orders", "copy")
+    p.roles("copy", left="target", number="id")
+    p.split("copy")
+    test = test_rows(p, data.locks(p.store.manifest())["copy"])
+    add(p, tmp_path, orders(0, 1200), "newer")
+    assert len(test) == 200 and shown(p, "newer") == set(range(1200)) - test
+    assert shown(p, "orders") == set(range(1000)) - test
+    # And the other way round, when the newer file gets test rows and the copy is there already.
+    p.roles("newer", churn="target", number="id")
+    p.split("newer", seed=4)
+    assert not shown(p, "copy") & (test | test_rows(p, data.locks(p.store.manifest())["newer"]))
 
 
 def test_the_same_file_in_three_tables(project, tmp_path):
