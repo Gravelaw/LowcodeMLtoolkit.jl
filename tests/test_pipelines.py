@@ -443,17 +443,9 @@ def test_a_stop_at_any_moment_leaves_all_old_or_all_new(store, two, tmp_path):
         assert pipelines.refresh(store, "daily")["result"] in ("done", "nothing new")
         assert rows(store, "customers").height == 398 - (STOPS - 1) % 40 - 355
         assert "cut off" in {r["result"] for r in pipelines.history(store, "daily")}
-
-        def unused():
-            stored = {p.parent.name for p in (store.path / "data").glob("*/source.*")}
-            used = {e["snapshot"] for e in entries(store).values()} | pipelines.kept_rows(store)
-            return stored - used - by_hand
-
-        for _ in range(10 if os.name == "nt" else 0):  # Windows keeps a file that is open until the next run
-            if unused():
-                time.sleep(1)
-                pipelines.refresh(store, "daily")
-        assert not unused(), "rows that a killed run made and nobody uses are gone"
+        stored = {p.parent.name for p in (store.path / "data").glob("*/source.*")}
+        used = {e["snapshot"] for e in entries(store).values()} | pipelines.kept_rows(store)
+        assert stored <= used | by_hand, "rows that a killed run made and nobody uses are gone"
     finally:
         for name in ("SHOP", "CRM"):
             os.environ.pop(f"ITHAX_ML_PASSWORD_FILE_{name}")
