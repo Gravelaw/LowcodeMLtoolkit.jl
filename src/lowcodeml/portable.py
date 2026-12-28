@@ -4592,8 +4592,25 @@ def uneven(spec: dict) -> bool:
 # ---- one direction per column
 
 DIRECTIONS = {"up": 1, "down": -1}
-LEVEL_GOALS = ("absolute", "percentage", "quantile")  # LightGBM keeps no direction with these
+LEVEL_GOALS = (
+    "absolute",
+    "percentage",
+    "quantile",
+)  # LightGBM and XGBoost before 3.4 keep no direction with these
 DIRECTED = ("lightgbm", "xgboost", "random_forest")
+
+
+def xgboost_keeps_levels() -> bool:
+    """Whether this XGBoost keeps a direction for the goals of `LEVEL_GOALS`. Before 3.4 it set the answers of the
+    leaves anew after each tree and forgot the direction."""
+    return tuple(int(n) for n in xgboost().__version__.split(".")[:2]) >= (3, 4)
+
+
+def _no_direction(who: str) -> str:
+    return (
+        f"{who} cannot keep a direction per column while it aims for the middle, for small errors in percent or for a "
+        "level. XGBoost 3.4 can, with Python 3.12 or newer. Or aim for the average."
+    )
 
 
 def check_directions(
@@ -4851,10 +4868,7 @@ def fit_model(
         lgb = lightgbm()
 
         if ways and goal in LEVEL_GOALS:
-            raise PipelineError(
-                "LightGBM cannot keep a direction per column while it aims for the middle, for small errors in percent or "
-                "for a level. XGBoost can, or aim for the average."
-            )
+            raise PipelineError(_no_direction("LightGBM"))
 
         settings = {
             "objective": _cox_goal(y)
@@ -4928,6 +4942,8 @@ def fit_model(
     more |= {"tweedie_variance_power": TWEEDIE_POWER} if goal == "tweedie" else {}
     settings = {"objective": aim, **several, **more}
     if ways:
+        if goal in LEVEL_GOALS and not xgboost_keeps_levels():
+            raise PipelineError(_no_direction(f"XGBoost {xgboost().__version__}"))
         settings["monotone_constraints"] = f"({','.join(map(str, ways))})"
     if survival:  # it learns from our own slopes, so that both kinds of trees learn for the same goal
         settings["base_score"] = 0.0

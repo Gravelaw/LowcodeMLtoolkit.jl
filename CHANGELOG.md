@@ -33,6 +33,7 @@ Update with `uv tool upgrade ithax-ml`, then read **Do again** below: some score
 - Columns named "count", "rows" or "sum" stopped about twenty parts of the app.
 - Rows are called copies only when there are far more than chance makes. Otherwise you get the number and decide.
 - The app asks about columns that together give the target also when the target was cut, such as "at most 130 days".
+- With Python 3.11, XGBoost could move against a direction that you set for a column. The app now says when this needs Python 3.12.
 
 **Changed for programs**
 
@@ -46,6 +47,7 @@ Update with `uv tool upgrade ithax-ml`, then read **Do again** below: some score
 - **A table may hold copies of rows,** also under different numbers such as a second patient number: remove repeated rows on the Data page, set test rows aside and train again. Do this also if you used "Fix…" beside a column with row numbers.
 - **Your target was cut** at a highest or lowest value: look at the notes on the Data page. If a column gives the target away, leave it out and train again.
 - **A column of clock times,** such as 16:55:52, was added as text: tables from before keep it so. Choose "Time of day" for it on the Data page, then train again if a model uses it.
+- **You use Python 3.11 and trained XGBoost with a direction for a column,** aiming for the middle, for small errors in percent or for a level: train again with Python 3.12 or newer, or aim for the average.
 
 ## 0.2.0b1
 
