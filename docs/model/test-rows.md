@@ -60,9 +60,27 @@ If "Oslo" and "OSLO" are the same outcome, join them before the split:
 ithax-ml outcomes cities --name OSLO=Oslo --unknown "not sure"
 ```
 
+## Keep the test rows for next month's file
+
+Next month's file holds last month's rows. With new test rows, a model would learn from most of the old ones, and the scores of both tables couldn't be compared. So the app proposes **Keep the test rows of** the first table when at least half of them are in the new one.
+
+```
+ithax-ml split orders_june --keep orders_may
+```
+
+```python
+p.split("orders_june", keep="orders_may")
+```
+
+- Use the column that names each row as **Identifier**. Then a test row stays one even if its answer changed.
+- If the latest rows are the test, and in forecasts, new ones are always drawn.
+- If you draw new ones, each run says how many test rows of the other table it learned from.
+
 ## How long they stay locked
 
 The same rows stay locked in copies, combined tables and newer files, even after you remove their table. That ends when you set test rows aside again in newer rows of the same table, or delete the old files under [Free up disk space](../data/storage.md#free-up-disk-space).
+
+If every row of a newer file differs in the same column, nothing is locked, and a note says that they may be the same rows.
 
 ## Use the test rows once
 

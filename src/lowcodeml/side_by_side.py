@@ -349,6 +349,7 @@ def _rows(store: Store, one: dict, other: dict, add: Any) -> None:
         "strategy": "Way to split",
         "folds": "Folds",
         "test_size": "Share of test rows",
+        "keep": "Test rows kept from",
         "seed": "Seed of the split",
     }
     for key, name in names.items():

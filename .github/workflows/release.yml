@@ -142,7 +142,13 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           python3 scripts/release_notes.py "$version" > notes.md
           beta=$([[ "$version" =~ [a-z] ]] && echo --prerelease || true)
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Ithax-ML $version" --notes-file notes.md $beta
+          # Whoever sets the tag on the release page of GitHub has made the release already.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "Ithax-ML $version" --notes-file notes.md $beta
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Ithax-ML $version" --notes-file notes.md $beta
+          fi
 
   # The docs site of this version. It is started on main, the only branch that may publish to GitHub Pages.
   docs:

@@ -16,7 +16,7 @@ from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
 from .scoring import Scorer, refuse_same_file, score_file
-from .training import GROUP_NAMES, get_run, get_split, rows_known_to
+from .training import GROUP_NAMES, get_run, get_split, rows_known_to, test_rows
 
 # Both scripts are templates: names in single braces are filled in, double braces stay.
 SCRIPT_START = '''\
@@ -63,7 +63,7 @@ if once := spec.get("once"):
 SPLIT_AGAIN = (
     """\
 # 3. Recreate the split: the same rows are set aside for the test.
-folds = pipeline.assign_folds(table, spec["split"], plan["event"] or spec["target"])
+folds = pipeline.assign_folds(table, spec["split"], plan["event"] or spec["target"], plan.get("test_rows"))
 if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), folds) != expected["split_checksum"]:
     sys.exit("The split differs from the original run.")
 table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
@@ -122,7 +122,7 @@ PATTERN_SCRIPT = (
     + """\
 # 3. Leave out the rows that were set aside for a test, if there were any.
 if spec["split"]:
-    folds = pipeline.assign_folds(table, spec["split"], plan["target"])
+    folds = pipeline.assign_folds(table, spec["split"], plan["target"], plan.get("test_rows"))
     table = table.filter(pipeline.pl.Series(folds != pipeline.TEST))
 if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), 0.0 * table[pipeline.ROW].to_numpy()) != expected["rows_checksum"]:
     sys.exit("The rows differ from the original run.")
@@ -366,6 +366,7 @@ def _build(
             "original": meta["source"],
         },
         "score": None,
+        **({"test_rows": test_rows(store, run["split"])} if (spec["split"] or {}).get("keep") else {}),
         "expected": {
             **({"rows_checksum": run["rows_checksum"]} if pattern else {"split_checksum": split["checksum"]}),
             # Without scores that were added or worked out again later: the export repeats the training.

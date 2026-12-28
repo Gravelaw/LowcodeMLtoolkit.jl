@@ -3356,16 +3356,25 @@ def _model(entry: dict, task: str) -> dict:
 
 
 def _models(app: Server) -> None:
-    def may_split(project: str, table: str, ctx: Context) -> Approval | Elicit[Approval]:
+    def may_split(
+        project: str, table: str, ctx: Context, keep: str | None = None
+    ) -> Approval | Elicit[Approval]:
         split = app.locked(project)
         if split is None:
             return ALREADY
         app.store(project).table_entry(table)
+        new = (
+            f"the test rows of '{keep}' become the test rows of '{table}' too"
+            if keep
+            else f"new ones are chosen in '{table}', maybe rows that were seen before"
+        )
+        also = f' --keep "{keep}"' if keep else ""
+        old = "are unlocked" if split["table"] == table else "stay locked"
         question = (
             f"Make a new split of '{table}' in '{project}'? '{split['table']}' already has {split['rows']['test']:,} "
-            f"locked test rows. They are unlocked, and new ones are chosen, maybe rows that were seen before."
+            f"locked test rows. They {old}, and {new}."
         )
-        return ask(ctx, question, f'run: ithax-ml split "{table}" -p "{app.store(project).path}"')
+        return ask(ctx, question, f'run: ithax-ml split "{table}"{also} -p "{app.store(project).path}"')
 
     @app.tool("Set test rows aside", risky=True)
     async def split_data(
@@ -3439,12 +3448,19 @@ def _models(app: Server) -> None:
                 "from training rows"
             ),
         ] = None,
+        keep: Annotated[
+            str | None,
+            Field(
+                description="Another table with the same rows, such as an older version of the file: its test rows are "
+                "the test rows here too. Best when a warning says that they are in this table"
+            ),
+        ] = None,
     ) -> dict:
         """Lock test rows away and make validation folds. Set the target role first. Training needs this.
         The user is asked first if there is a split already."""
         approved(answer)
         options = {"strategy": strategy, "folds": folds, "test_size": test_size, "positive": positive}
-        options |= {"move_fills": move_fills, "ended_by": ended_by}
+        options |= {"move_fills": move_fills, "ended_by": ended_by, "keep": keep}
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
         time_options |= {"step": step, "delay": delay, "level": level, "events": events}
         time_options |= {"before_events": before_events, "after_events": after_events, "levels": levels}
