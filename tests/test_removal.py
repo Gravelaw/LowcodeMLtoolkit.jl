@@ -59,7 +59,8 @@ def test_a_project_goes_with_all_that_the_app_made(full, csv):
     folder = full.store.path
     found = removal.before_deleting(full.store)
     assert found["stays"] == [] and found["loses"] == []
-    assert (found["tables"], found["runs"], found["models"], found["exports"]["files"]) == (1, 1, 1, 1)
+    assert (found["tables"], found["runs"], found["models"], found["exports"]["files"]) == (1, 1, 1, 2)
+    # the exported table, and the small file with its types
     done = full.delete("demo")
     assert not folder.exists()
     assert done["freed"] == found["bytes"] > 0
