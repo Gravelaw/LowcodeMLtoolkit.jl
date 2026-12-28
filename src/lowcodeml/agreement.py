@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from itertools import combinations
+from statistics import NormalDist
 
 import numpy as np
 import polars as pl
@@ -22,7 +23,7 @@ ALPHA = round(1 - stats.LEVEL, 6)
 WEIGHTS = ("linear", "squared")
 MOST_RATERS, MOST_LABELS = 10, 20
 FEW = 30  # below this many rows the range of kappa is rough
-WITHIN = float(scipy.stats.norm.ppf(0.975))  # 95% of single differences
+WITHIN = NormalDist().inv_cdf(0.975)  # 95% of single differences; SciPy would load at every start
 DRAWN = 2_000
 
 
