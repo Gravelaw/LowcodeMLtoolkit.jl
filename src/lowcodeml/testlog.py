@@ -396,7 +396,7 @@ _COLUMNS = {
     "references",
 }
 _COLUMNS |= {"time", "event", "within", "columns", "visit_column", "segments", "patient", "arm", "baseline"}
-_COLUMNS |= {"entry", "adjust"}
+_COLUMNS |= {"entry", "adjust", "person", "moment"}
 
 
 def _named(value, names: dict[str, str]):
@@ -427,7 +427,7 @@ def _by_new_names(asked: dict, names: dict[str, str]) -> dict:
 
 def test_again(store: Store, number: int) -> dict:
     """Do a test of the log again with the same settings. `earlier` in the answer compares the two."""
-    from . import describe, explore, stats, survival, visits  # noqa: F401  they hold the tests
+    from . import describe, explore, share_tests, stats, survival, visits  # noqa: F401  they hold the tests
 
     entry = logged_test(store, number)
     return _TESTS[entry["asked"]["test"]](store, **entry["asked"]["settings"])

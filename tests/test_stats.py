@@ -109,10 +109,10 @@ def test_chi_squared_matches_r(tmp_path):
     assert r["df"] == 9
 
 
-def test_small_two_by_two_uses_fisher(tmp_path):
+def test_small_two_by_two_with_the_exact_test(tmp_path):
     rows = [("milk", "milk")] * 3 + [("milk", "tea")] + [("tea", "milk")] + [("tea", "tea")] * 3
     r = table(tmp_path, pl.DataFrame(rows, schema=["truth", "guess"], orient="row")).relate(
-        "t", "truth", "guess"
+        "t", "truth", "guess", exact=True
     )
     assert "Fisher" in r["method"]
     assert r["p"] == pytest.approx(0.4857, abs=5e-5)
@@ -204,9 +204,11 @@ def test_smallest_effect_with_three_groups_and_with_ranks(tmp_path):
     assert "does not apply to ranks" in ranks["verdict"]
 
 
-def test_fisher_says_why_and_gives_its_own_code(tmp_path):
+def test_the_exact_test_gives_its_own_code(tmp_path):
     rows = [("drug", "well")] * 9 + [("drug", "ill")] + [("placebo", "well")] * 4 + [("placebo", "ill")] * 6
-    r = table(tmp_path, pl.DataFrame(rows, schema=["arm", "state"], orient="row")).relate("t", "arm", "state")
+    r = table(tmp_path, pl.DataFrame(rows, schema=["arm", "state"], orient="row")).relate(
+        "t", "arm", "state", exact=True
+    )
     assert r["p"] == pytest.approx(0.0573, abs=5e-5)
     assert "50% of cells" in r["checks"][-1]["detail"]
     assert "fisher_exact" in r["code"]

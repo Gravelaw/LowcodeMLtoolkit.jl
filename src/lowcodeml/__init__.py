@@ -723,8 +723,17 @@ class Project:
 
         return compare_visits(self.store, table, outcome, patient, arm, visit, **options)
 
+    def compare_shares(self, table: str, outcome: str, **options: Any) -> dict:
+        """How large is a share, and is it different? With `expected` (0.3 for 30%) it is compared with that share, and
+        with `person` and `moment` the answers of the same people at two or more moments are compared. Options: label,
+        expected, person, moment, moments, where, family."""
+        from .share_tests import compare_shares
+
+        return compare_shares(self.store, table, outcome, **options)
+
     def relate(self, table: str, first: str, second: str, **options: Any) -> dict:
-        """Test two columns together: a correlation for numbers, a chi-squared test for labels."""
+        """Test two columns together: a correlation for numbers, a chi-squared test for labels. Options: method and
+        factors (held equal) for numbers, exact for labels, where, family."""
         from . import stats
 
         schema = self.frame(table).schema

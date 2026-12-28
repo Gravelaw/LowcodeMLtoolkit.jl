@@ -87,6 +87,7 @@ TOOLS: dict[str, tuple[str, str]] = {
     "describe_groups": ("explore", "Described groups side by side"),
     "compare_groups": ("explore", "Tested a difference between groups"),
     "compare_visits": ("explore", "Tested two arms over several visits"),
+    "compare_shares": ("explore", "Tested a share"),
     "relate_columns": ("explore", "Tested two columns together"),
     "regression": ("explore", "Fitted a regression"),
     "time_from_dates": ("explore", "Worked out times from dates"),
@@ -159,6 +160,7 @@ TOOLS: dict[str, tuple[str, str]] = {
 
 # The tools that write something into the project. A test compares them with the hints that the server gives.
 CHANGES = {
+    "compare_shares",
     "write_table",
     "save_for_all_projects",
     "use_saved_fixes",
@@ -437,6 +439,7 @@ ACTIONS: dict[str, str] = {
     "overview_since": "overview",
     "set_aside": PERSON,
     "compare_visits": "compare_visits",
+    "compare_shares": "compare_shares",
     "rename": "rename_columns",
     "forget_names": PERSON,
     "look_at_target": DRAWS,

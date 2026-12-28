@@ -62,6 +62,7 @@ ELSEWHERE = {
             "explore._lines",
             "explore._contributions",
             "overview._outcome_of",
+            "share_tests._same_people",
         ),
         *(
             "stats._repeated_check",

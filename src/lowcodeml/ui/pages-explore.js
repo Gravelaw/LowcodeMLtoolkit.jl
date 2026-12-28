@@ -25,6 +25,7 @@ const QUESTIONS = {
   glance: ["How do the groups compare at a glance?", glanceForm, "One row per column, one figure per group: the first table of a study."],
   groups: ["Is a difference real?", groupsForm, "Tests whether groups differ, or whether it may be chance."],
   visits: ["Do two groups differ over several visits?", visitsForm, "For the same people measured again and again: the difference at each visit, also when some visits were missed."],
+  share: ["Is a share different?", shareForm, "How large a share is, whether it differs from the one you expected, or whether the same people changed."],
   relate: ["Do two things go together?", relateForm, "Tests whether two columns are linked."],
   standout: ["What stands out for this number?", standoutForm, "Its largest groups, how it changed against an earlier time, and the group that moved it."],
   change: ["Why did a number change?", changeForm, "Which parts moved a total or an average between two periods."],
@@ -50,7 +51,7 @@ export async function explorePage(app) {
     holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     const asked = QUESTIONS[q][1](context);
     // These answer on a button, so a change beside an answer makes it an older one.
-    if (["glance", "groups", "visits", "relate", "change", "regression", "howlong", "paper", "sooner"].includes(q)) {
+    if (["glance", "groups", "visits", "share", "relate", "change", "regression", "howlong", "paper", "sooner"].includes(q)) {
       const choices = () => JSON.stringify([...asked.querySelectorAll("input:not([type=search]), select, textarea")].map((n) => (n.type === "checkbox" ? n.checked : n.value)));
       const shown = { answer: null, choices: "" };
       let sent = "";
@@ -232,16 +233,68 @@ function relateForm({ app, name, columns, was = {}, ...rest }) {
   put(second, was.second);
   const method = select([["pearson", "Straight line (Pearson)"], ["spearman", "Steady rise or fall (Spearman)"], ["kendall", "Steady rise or fall, few rows (Kendall)"]], was.method ?? "pearson"), [family, familyBox] = belongs(app, was);
   const kind = select([["auto", "Decide from the types"], ["numbers", "Two numbers"], ["labels", "Two sets of labels"]], { relate_numbers: "numbers", relate_categories: "labels" }[was.test] ?? "auto"), [where, whereBox] = whereField(was.where ? { query: was } : app);
+  const held = columnPicker("Hold equal too", columns.all, listed(was.factors), { hint: "The link that is left when these are the same, up to 10 columns." }), exact = checkbox(!!was.exact);
+  const looks = field("Look for", method), few = h("div", null, tick("Exact test (Fisher)", exact), h("small", null, "Also holds with few rows. The answer says when it is needed."));
+  const numeric = () => kind.value === "numbers" || (kind.value === "auto" && columns.numbers.includes(first.value) && columns.numbers.includes(second.value));
+  const fit = () => {
+    looks.hidden = held.hidden = !numeric();
+    few.hidden = numeric();
+    held.leaveOut(first.value, second.value);
+  };
+  for (const box of [first, second, kind]) box.addEventListener("change", fit);
+  fit();
   return form("Test", async () => {
-    const numeric = kind.value === "numbers" || (kind.value === "auto" && columns.numbers.includes(first.value) && columns.numbers.includes(second.value));
     const shared = { table: name, first: first.value, second: second.value, where: where(), family: family() };
-    if (numeric) return answer({ app, name, ...rest }, await app.act("relate_numbers", { ...shared, method: method.value }), { figures: [] });
-    const r = await app.act("relate_categories", shared);
-    const drawn = drawAnswer("relate_categories", r, shared), { data } = drawn, residuals = r.table.standardized_residuals;
-    const shares = data.columns.map((c, j) => (/^c\d/.test(c.key) ? { ...c, render: (row) => [`${pct(row[c.key] / row.total)} `, h("i", null, `(${num(row[c.key])})`), Math.abs(residuals[row.i][j - 1]) > 2 && (residuals[row.i][j - 1] > 0 ? " ▲" : " ▼")] } : c));
-    return answer({ app, name, ...rest }, r, drawn, section(`${second.value} within each ${first.value}`, button("Copy", () => copyTable(data.columns, data.rows), "text"), table(shares, data.rows),
-      h("p", null, h("small", null, "Shares add up to 100% across a row. ▲ and ▼ mark cells clearly higher or lower than if the two had nothing to do with each other."))));
-  }, field("First", first), field("Second", second), fold("Options", field("Treat them as", kind), field("For two numbers, look for", method), familyBox, whereBox));
+    if (!numeric()) return linked({ app, name, ...rest }, { ...shared, exact: exact.checked });
+    const asked = { ...shared, method: method.value, factors: held.chosen.length ? held.chosen : null };
+    const r = await app.act("relate_numbers", asked);
+    return answer({ app, name, ...rest }, r, drawAnswer("relate_numbers", r, asked));
+  }, field("First", first), field("Second", second), held, fold("Options", field("Treat them as", kind), looks, few, familyBox, whereBox));
+}
+
+/** Two sets of labels: the test, and the shares of one within the other. */
+async function linked(context, asked) {
+  const { first, second } = asked, r = await context.app.act("relate_categories", asked);
+  const drawn = drawAnswer("relate_categories", r, asked), { data } = drawn, residuals = r.table.standardized_residuals;
+  const shares = data.columns.map((c, j) => (/^c\d/.test(c.key) ? { ...c, render: (row) => [`${pct(row[c.key] / row.total)} `, h("i", null, `(${num(row[c.key])})`), Math.abs(residuals[row.i][j - 1]) > 2 && (residuals[row.i][j - 1] > 0 ? " ▲" : " ▼")] } : c));
+  return answer(context, r, drawn, section(`${second} within each ${first}`, button("Copy", () => copyTable(data.columns, data.rows), "text"), table(shares, data.rows),
+    h("p", null, h("small", null, "Shares add up to 100% across a row. ▲ and ▼ mark cells clearly higher or lower than if the two had nothing to do with each other."))));
+}
+
+function shareForm({ app, name, columns, was = {}, ...rest }) {
+  const { roles } = app.view.tables[name], { a = was.outcome } = app.query, people = Object.entries(roles).find(([, role]) => role === "group")?.[0] ?? columns.all.find((c) => /patient|subj|person|participant|customer|user/i.test(c)) ?? columns.all.find(namesRows);
+  const outcome = select(columns.labels, columns.labels.includes(a) ? a : columns.labels.find((c) => app.view.tables[name].types[c] === "boolean") ?? columns.labels.find((c) => c !== people)), label = select([], "");
+  const against = select([["", "Nothing, only show it"], ["expected", "A share I expected"], ["people", "Other people"], ["moment", "The same people at another time"]], was.moment ? "moment" : was.expected != null ? "expected" : "");
+  const expected = input(was.expected == null ? "" : +(100 * was.expected).toFixed(6), { type: "number", step: "any", min: 0, max: 100 });
+  const others = columns.labels.filter((c) => c !== outcome.value && c !== people), whens = [...new Set([...columns.dates, ...columns.labels, ...columns.all])].filter((c) => c !== people);
+  const group = select(columns.labels, others[0]), person = chain("Who answered", columns.all, was.person ? listed(was.person) : people ? [people] : [], { hint: "The same person needs one row for each time.", then: "And by" });
+  const moment = select(whens, whens.find((c) => /visit|week|month|day|wave|time|when|before|phase/i.test(c)) ?? others[0]), moments = input(listed(was.moments).join(", "));
+  const [family, familyBox] = belongs(app, was), [where, whereBox] = whereField(was.where ? { query: was } : app);
+  put(outcome, was.outcome);
+  put(moment, was.moment);
+  const labelField = field("Share of", label), only = field("Only these times", moments, "Names with commas between, in order. Empty means all.");
+  const parts = { expected: [field("Expected share in %", expected, "Decide it before you look.")], people: [field("Who differ in", group)], moment: [field("Time", moment), person.node, only] };
+  const fit = () => {
+    for (const [key, boxes] of Object.entries(parts)) for (const box of boxes) box.hidden = against.value !== key;
+    labelField.hidden = against.value === "people";
+  };
+  against.addEventListener("change", fit);
+  fit();
+  const fill = async () => {
+    const { values } = await app.act("column_values", { table: name, column: outcome.value }).catch(() => ({ values: [] })), yes = values.find((v) => /^(yes|true|1|y|ja|oui|s[ií])$/i.test(v.value)) ?? values[0];
+    label.replaceChildren(...values.slice(0, 100).map((v) => h("option", { value: v.value, selected: v === yes }, { true: "yes", false: "no" }[v.value] ?? v.value)));
+  };
+  outcome.addEventListener("change", fill);
+  const ready = fill().then(() => put(label, was.label));
+  return Object.assign(form("Answer", async () => {
+    const shared = { table: name, where: where(), family: family() }, way = against.value;
+    if (way === "people") return linked({ app, name, ...rest }, { ...shared, first: group.value, second: outcome.value, exact: false });
+    if (way === "expected" && !(expected.value > 0 && expected.value < 100)) throw new Error("Give the expected share, such as 30 for 30%.");
+    if (way === "moment" && !person.chosen.length) throw new Error("Choose the column that says who answered. Without it nobody knows whose answer changed.");
+    const asked = { ...shared, outcome: outcome.value, label: label.value || null, expected: way === "expected" ? Number(expected.value) / 100 : null, ...(way === "moment" ? { person: person.chosen, moment: moment.value, moments: moments.value.trim() ? moments.value.split(",").map((m) => m.trim()).filter(Boolean) : null } : {}) };
+    const r = await app.act("compare_shares", asked);
+    return answer({ app, name, ...rest }, r, drawAnswer("compare_shares", r, asked));
+  }, field("Column with the answers", outcome), labelField, field("Compare with", against), ...Object.values(parts).flat(), fold("Options", familyBox, whereBox)), { ready });
 }
 
 /** A column is not offered as an explanation of itself. */

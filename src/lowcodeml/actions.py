@@ -69,6 +69,7 @@ from . import (
     reuse,
     samples,
     scores,
+    share_tests,
     side_by_side,
     similar,
     space,
@@ -625,6 +626,7 @@ IMMEDIATE: dict[str, Callable] = {
     "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
     "compare_visits": visits.compare_visits,
+    "compare_shares": share_tests.compare_shares,
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
@@ -718,6 +720,7 @@ IMMEDIATE: dict[str, Callable] = {
 # other, so two threads that load it for the first time together can lock each other out.
 _FIRST_USE = threading.Lock()
 _STATISTICS = {
+    "compare_shares",
     "compare_visits",
     "describe_groups",
     "compare_groups",

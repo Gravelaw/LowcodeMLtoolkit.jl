@@ -375,7 +375,14 @@ _OF_STEP = {
 # Tools whose answers hold nothing that somebody else typed: a proposal, or the code of what was just asked.
 _OWN_ANSWER = {
     *("month_filters", "time_from_dates", "suggest_cleaning", "suggest_fills", "similar_spellings"),
-    *("describe_groups", "compare_groups", "compare_visits", "relate_columns", "regression"),
+    *(
+        "describe_groups",
+        "compare_groups",
+        "compare_visits",
+        "compare_shares",
+        "relate_columns",
+        "regression",
+    ),
     *("survival_curves", "survival_table", "survival_factors"),
 }
 _WRITTEN = {"formula", "where", "filter", "code", "sql"}
@@ -418,7 +425,7 @@ _FIGURES_OF = {
     **dict.fromkeys(("averages", "grouped_bars", "summarize", "compare_groups", "time_pattern"), ("value",)),
     "explain_change": ("value",),
     "value_spread": ("column",),
-    "compare_visits": ("outcome",),
+    **dict.fromkeys(("compare_visits", "compare_shares"), ("outcome",)),
     **dict.fromkeys(("survival_curves", "survival_table", "survival_factors"), ("time",)),
     "regression": ("outcome",),
 }
@@ -2810,6 +2817,7 @@ OF_VALUES = {
     *("describe_groups", "compare_groups", "relate_columns", "regression", "survival_curves"),
     *("survival_factors", "clustermap", "time_pattern", "month_filters", "suggest_fills", "suggest_cleaning"),
     *("about_column", "stands_out", "compare_tables"),
+    "compare_shares",
     *("overview", "compare_visits", "check_rules", "similar_spellings", "survival_table", "time_from_dates"),
     *("preview_table_step", "find_groups", "find_unusual", "split_data", "forecast", "check_drift"),
 }

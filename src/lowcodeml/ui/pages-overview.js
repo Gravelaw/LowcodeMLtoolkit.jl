@@ -23,7 +23,7 @@ const findBox = (key) => {
 /** All questions, by what they are about: [key, words, whether it counts as a test, settings]. */
 export const STATIONS = [
   ["The whole table", [["overview", "What is in it?"], ["blanks", "Where are the blanks?"]]],
-  ["One or two columns", [["chart", "How is a column spread?", false, { kind: "histogram" }], ["chart", "Make a chart"], ["relate", "Do two things go together?", true]]],
+  ["One or two columns", [["chart", "How is a column spread?", false, { kind: "histogram" }], ["chart", "Make a chart"], ["relate", "Do two things go together?", true], ["share", "Is a share different?", true]]],
   ["Groups", [["glance", "How do the groups compare at a glance?"], ["groups", "Is a difference real?", true], ["visits", "Do two groups differ over several visits?", true]]],
   ["Time", [["pattern", "Is there a trend or a season?"], ["standout", "What stands out for this number?"], ["change", "Why did a number change?"], ["howlong", "How long until it happens?", true], ["sooner", "What makes it happen sooner?", true], ["paper", "How long, as a table for a paper?", true]]],
   ["Many columns", [["chart", "Which columns move together?", false, { kind: "together" }], ["regression", "What goes with an outcome, all else equal?", true]]],

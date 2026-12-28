@@ -15,7 +15,7 @@ import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
-from . import codes, counted, ranks, renames
+from . import codes, counted, ranks, renames, shares
 from . import data as tables
 from . import portable as core
 from .explore import doubts, filtered
@@ -276,7 +276,9 @@ def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[d
             _check(
                 "skew",
                 False,
-                f"The values are strongly skewed in {' and '.join(skewed)}. {advice}",
+                f"The values are strongly skewed in {' and '.join(skewed)}. {advice}"
+                # Tried on made-up values: 86 to 95 of 100 ranges held the true share.
+                + (" The range of omega squared is then a little too narrow." if len(groups) > 2 else ""),
             )
         )
     flat = [g for g, v in groups.items() if v.std() == 0]
@@ -765,7 +767,9 @@ def _paired(a: np.ndarray, b: np.ndarray, names: list[str], method: str) -> dict
         "differences": _describe(differences),  # draw this against zero, not the two group averages
     }
     if differences.std() > 0:
-        base["effect"]["value"] = float(differences.mean() / differences.std(ddof=1))
+        size = float(differences.mean() / differences.std(ddof=1))
+        span = shares.paired_size_range(size * math.sqrt(len(a)), len(a), 1 - LEVEL)
+        base["effect"] |= {"value": size, "interval": span}
     if method == "rank":
         found = ranks.within_pairs(differences, 1 - LEVEL)
         middle, p, span = found["estimate"], found["p"], ""
@@ -851,7 +855,7 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
         "effect": {
             "name": "Omega squared (share of variation between groups)",
             "value": omega,
-            "interval": None,
+            "interval": shares.variation_range(values, 1 - LEVEL),
         },
         "pairs": table,
         "quantile_plot": _quantile_plot(np.concatenate([v - v.mean() for v in values])),
@@ -903,9 +907,17 @@ def cramers_v(chi2: float, observed: np.ndarray) -> float | None:
 
 @logged
 def relate_categories(
-    store: Store, table: str, first: str, second: str, *, where: str | None = None, family: str = ""
+    store: Store,
+    table: str,
+    first: str,
+    second: str,
+    *,
+    exact: bool = False,
+    where: str | None = None,
+    family: str = "",
 ) -> dict:
-    """Do two sets of labels go together?"""
+    """Do two sets of labels go together? The chi-squared test, or with `exact` Fisher's test, which also holds when
+    there are few rows."""
     try:
         df, n, checks, scope = _rows(store, table, [first, second], where, counts=[first, second])
     except PipelineError as error:
@@ -936,7 +948,7 @@ def relate_categories(
     effect = {
         "name": "Cramér's V (bias-corrected, 0 to 1)",
         "value": cramers_v(chi2, observed),
-        "interval": None,
+        "interval": shares.strength_range(chi2, observed, 1 - LEVEL),
     }
     sparse = float((expected < 5).mean())
     result = {
@@ -944,35 +956,36 @@ def relate_categories(
         "estimand": "Whether the share of each label is the same in every row group",
         "estimate": None,
         "interval": None,
-        **label_test(observed),
+        **label_test(observed, exact),
         "effect": effect,
     }
     if observed.shape == (2, 2):
-        from statsmodels.stats.contingency_tables import Table2x2
-        from statsmodels.stats.proportion import confint_proportions_2indep
-
-        (a, b), (c, d) = observed
-        difference = float(b / (a + b) - d / (c + d))
-        low, high = confint_proportions_2indep(b, a + b, d, c + d, method="newcomb", compare="diff")
+        (a, b), (c, d) = (map(int, row) for row in observed)
+        span = shares.difference(b, a + b, d, c + d, 1 - LEVEL)
         result |= {
             "estimand": f"Share of '{columns[1]}' in '{rows[0]}' minus the share in '{rows[1]}'",
-            "estimate": difference,
-            "interval": [float(low), float(high)],
+            "estimate": b / (a + b) - d / (c + d),
+            "interval": shares.agree(span, 0.0, result["p"], 1 - LEVEL) if exact else span,
             "null_value": 0.0,
+            "effect": _odds(observed[:, ::-1], exact, result["p"]),
         }
-        if (observed > 0).all():
-            odds = Table2x2(observed[:, ::-1])
-            low, high = odds.oddsratio_confint()
-            result["effect"] = {
-                "name": "Odds ratio",
-                "value": float(odds.oddsratio),
-                "interval": [float(low), float(high)],
-            }
-    fisher = result["method"].startswith("Fisher")
-    advice = "so Fisher's exact test was used" if fisher else "up to 20% is usual"
-    detail = f"{sparse:.0%} of cells expect fewer than 5 rows{',' if fisher else ';'} {advice}."
-    checks.append(_check("expected counts", fisher or sparse <= 0.2, detail))
-    call = "fisher_exact({})" if fisher else "chi2_contingency({}, correction=False)"
+        if not observed.all():
+            text = "One combination has no rows. For the odds ratio half a row was added to each of the four."
+            checks.append(_check("empty combination", True, text))
+    if exact:
+        text = f"{sparse:.0%} of cells expect fewer than 5 rows, which is no problem for the exact test."
+        if observed.shape != (2, 2):
+            text += f" Its p-value comes from {SHUFFLED_TABLES:,} tables with shuffled labels."
+    else:
+        text = f"{sparse:.0%} of cells expect fewer than 5 rows; up to 20% is usual."
+        if sparse > 0.2:
+            text += " The p-value is rough then. Choose the exact test, which holds with few rows, too."
+    checks.append(_check("expected counts", exact or sparse <= 0.2, text))
+    call = "chi2_contingency({}, correction=False)"
+    if exact and observed.shape == (2, 2):
+        call = "fisher_exact({})"
+    elif exact:
+        call = f"fisher_exact({{}}, method=stats.MonteCarloMethod(n_resamples={SHUFFLED_TABLES}, rng=0))"
     call = call.format(f"table.drop({first!r}).to_numpy()")
     residual = (observed - expected) / np.sqrt(
         expected * (1 - expected.sum(1, keepdims=True) / total) * (1 - expected.sum(0, keepdims=True) / total)
@@ -991,17 +1004,45 @@ def relate_categories(
         "code": _load(store, table, [first, second], where)
         + f"\ntable = df.group_by({first!r}, {second!r}).len().pivot({second!r}, index={first!r}, values='len').fill_null(0)\nprint(stats.{call})\n",
     }
-    return record(store, table, result, {"first": first, "second": second, "where": where}, family)
+    variables = {"first": first, "second": second, "exact": exact, "where": where}
+    return record(store, table, result, variables, family)
 
 
-def label_test(observed: np.ndarray) -> dict:
-    """Whether two sets of labels go together: chi-squared, or Fisher's exact test for a 2 by 2 table with a cell that
-    expects fewer than 5 rows."""
-    chi2, p, df, expected = scipy.stats.chi2_contingency(observed, correction=False)
-    if observed.shape == (2, 2) and (expected < 5).any():
-        p = scipy.stats.fisher_exact(observed).pvalue
-        return {"method": "Fisher's exact test", "statistic": None, "df": None, "p": float(p)}
-    return {"method": "Pearson chi-squared test", "statistic": float(chi2), "df": int(df), "p": float(p)}
+def _odds(observed: np.ndarray, exact: bool, p: float) -> dict:
+    """The odds ratio of a table of two by two, with a range of the same kind as the test."""
+    if exact and observed.all():
+        found = scipy.stats.contingency.odds_ratio(observed)  # as R's fisher.test
+        span = found.confidence_interval(LEVEL)
+        value, interval = found.statistic, [span.low, span.high]
+    else:
+        counts = observed + (0 if observed.all() else 0.5)
+        value = counts[0, 0] * counts[1, 1] / (counts[0, 1] * counts[1, 0])
+        reach = float(scipy.stats.norm.ppf((1 + LEVEL) / 2)) * math.sqrt((1 / counts).sum())
+        interval = [value * math.exp(-reach), value * math.exp(reach)]
+    interval = shares.agree(interval, 1.0, p, 1 - LEVEL)
+    return {"name": "Odds ratio", "value": float(value), "interval": interval}
+
+
+SHUFFLED_TABLES = 9_999
+
+
+def label_test(observed: np.ndarray, exact: bool = False) -> dict:
+    """Whether two sets of labels go together: chi-squared, or Fisher's exact test when somebody chose it."""
+    if not exact:
+        chi2, p, df, _ = scipy.stats.chi2_contingency(observed, correction=False)
+        return {"method": "Pearson chi-squared test", "statistic": float(chi2), "df": int(df), "p": float(p)}
+    if observed.shape == (2, 2):
+        method, p = "Fisher's exact test", scipy.stats.fisher_exact(observed).pvalue
+    else:
+        shuffled = scipy.stats.MonteCarloMethod(n_resamples=SHUFFLED_TABLES, rng=0)
+        method = "Fisher's exact test (Freeman-Halton), with shuffled labels"
+        p = scipy.stats.fisher_exact(observed, method=shuffled).pvalue
+    return {"method": method, "statistic": None, "df": None, "p": float(p)}
+
+
+def few_expected(observed: np.ndarray) -> bool:
+    """Whether more than a fifth of the cells expect fewer than 5 rows, so that chi-squared is rough."""
+    return float((scipy.stats.contingency.expected_freq(observed) < 5).mean()) > 0.2
 
 
 def _category_sentence(result: dict, rows: list[str], columns: list[str]) -> str:
@@ -1024,23 +1065,44 @@ def relate_numbers(
     second: str,
     *,
     method: str = "pearson",
+    factors: list[str] | None = None,
     where: str | None = None,
     family: str = "",
 ) -> dict:
-    """Do two numbers move together? pearson: straight line; spearman and kendall: any steady rise or fall."""
-    df, n, checks, scope = _rows(store, table, [first, second], where)
-    checks += _repeated_check(store, table, [first, second], where)
+    """Do two numbers move together? pearson: straight line; spearman and kendall: any steady rise or fall.
+
+    With `factors` held equal (a partial correlation), the question is whether what they leave unexplained of the two
+    numbers moves together.
+    """
+    if method not in ("pearson", "spearman", "kendall"):
+        raise PipelineError("method must be pearson, spearman or kendall.")
+    factors = list(dict.fromkeys(factors or []))
+    if factors and method == "kendall":
+        raise PipelineError("With others held equal, choose Pearson or Spearman.")
+    if len(factors) > MOST_HELD:
+        raise PipelineError(f"Hold at most {MOST_HELD} columns equal.")
+    if {first, second} & set(factors):
+        raise PipelineError("A column cannot be compared and held equal at the same time.")
+    df, n, checks, scope = _rows(store, table, [first, second, *factors], where)
+    checks += _code_checks(df, factors)
+    checks += _repeated_check(store, table, [first, second, *factors], where)
     a, b = _numeric(df, first), _numeric(df, second)
     if a.std() == 0 or b.std() == 0:
         raise PipelineError("One of the columns never changes, so a correlation is not defined.")
-    if method not in ("pearson", "spearman", "kendall"):
-        raise PipelineError("method must be pearson, spearman or kendall.")
+    held = 0
+    if factors:
+        a, b, held = _left_over(df, a, b, factors, codes.codes_of(store, table), method == "spearman")
+        others = "Other columns that matter may be missing, so this is not proof of a direct link."
+        checks.append(_check("held equal", True, others))
     result = {
         "pearson": scipy.stats.pearsonr,
-        "spearman": scipy.stats.spearmanr,
+        "spearman": scipy.stats.pearsonr if factors else scipy.stats.spearmanr,  # those are ranks already
         "kendall": scipy.stats.kendalltau,
     }[method](a, b)
-    r, p, count = float(result.statistic), float(result.pvalue), len(a)
+    r, p, count = float(result.statistic), float(result.pvalue), len(a) - held
+    if factors:  # each column held equal costs a degree of freedom
+        t = r * math.sqrt((count - 2) / max(1 - r * r, 1e-300))
+        p = float(2 * scipy.stats.t.sf(abs(t), count - 2))
     interval = None
     if count > 4 and abs(r) < 1:
         spread = {
@@ -1050,7 +1112,7 @@ def relate_numbers(
         }[method]
         middle, margin = math.atanh(r), 1.959964 * math.sqrt(spread)
         interval = [math.tanh(middle - margin), math.tanh(middle + margin)]
-    if method == "pearson":
+    if method == "pearson" and not factors:
         gap = abs(float(scipy.stats.spearmanr(a, b).statistic)) - abs(r)
         checks.append(
             _check(
@@ -1061,22 +1123,26 @@ def relate_numbers(
                 else "Ranks agree much better than values: the relation is curved or has outliers. Look at the plot.",
             )
         )
+    equal = f" with {', '.join(factors)} held equal" if factors else ""
     shown = f"95% range {interval[0]:.2f} to {interval[1]:.2f}, " if interval else ""
     if interval[0] <= 0 <= interval[1] if interval else p >= 1 - LEVEL:
         doubt = "the range includes zero" if interval else "the test does not rule out chance"
-        sentence = f"No clear link: the correlation is {r:.2f} ({shown}{_p_text(p)}), and {doubt}."
+        sentence = f"No clear link{equal}: the correlation is {r:.2f} ({shown}{_p_text(p)}), and {doubt}."
     else:
         direction = "rise together" if r > 0 else "move in opposite directions"
-        sentence = (
-            f"They {direction}: {r:.2f} ({shown}{_p_text(p)}). This does not show that one causes the other."
-        )
+        sentence = f"They {direction}{equal}: {r:.2f} ({shown}{_p_text(p)}). This does not show that one causes the other."
+    drawn = np.arange(len(a))
+    if len(a) > DRAWN_POINTS:
+        drawn = np.sort(np.random.default_rng(0).choice(len(a), DRAWN_POINTS, replace=False))
+    whole = {"pearson": "pearsonr", "spearman": "spearmanr", "kendall": "kendalltau"}[method]
     out = {
-        "question": f"Do {first} and {second} move together?",
+        "question": f"Do {first} and {second} move together{equal}?",
         "method": {
             "pearson": "Pearson correlation",
             "spearman": "Spearman rank correlation",
             "kendall": "Kendall's tau-b",
-        }[method],
+        }[method]
+        + (f", partial: what {', '.join(factors)} leave unexplained of each" if factors else ""),
         "estimand": "Correlation, from -1 to 1",
         "estimate": r,
         "interval": interval,
@@ -1084,17 +1150,77 @@ def relate_numbers(
         "statistic": None,
         "df": count - 2 if method == "pearson" else None,
         "p": p,
-        "effect": {"name": "Shared variation (r squared)", "value": r * r, "interval": None}
+        "effect": {
+            "name": "Shared variation (r squared)",
+            "value": r * r,
+            "interval": _squared(interval) if interval else None,
+        }
         if method == "pearson"
         else None,
         "n": n,
         "checks": checks,
         "scope": scope,
         "sentence": sentence,
-        "code": _load(store, table, [first, second], where)
-        + f"\nprint(stats.{ {'pearson': 'pearsonr', 'spearman': 'spearmanr', 'kendall': 'kendalltau'}[method] }(df[{first!r}].cast(pl.Float64), df[{second!r}].cast(pl.Float64)))\n",
+        "code": _load(store, table, [first, second, *factors], where)
+        + (
+            _partial_code(first, second, factors, method, held)
+            if factors
+            else f"\nprint(stats.{whole}(df[{first!r}].cast(pl.Float64), df[{second!r}].cast(pl.Float64)))\n"
+        ),
+        # For the picture: some rows of a large table, always the same ones.
+        "points": {"x": a[drawn].tolist(), "y": b[drawn].tolist(), "of": len(a)},
     }
-    return record(store, table, out, {"first": first, "second": second, "where": where}, family)
+    variables = {"first": first, "second": second, "factors": factors, "where": where}
+    return record(store, table, out, variables, family)
+
+
+MOST_HELD = 10  # columns held equal
+DRAWN_POINTS = 2_000
+
+
+def _squared(interval: list[float]) -> list[float]:
+    low, high = sorted(v * v for v in interval)
+    return [0.0 if interval[0] <= 0 <= interval[1] else low, high]
+
+
+def _left_over(
+    df: pl.DataFrame, a: np.ndarray, b: np.ndarray, factors: list[str], known: dict, by_rank: bool
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """What the factors leave unexplained of two numbers, or of their ranks, and how many terms the factors take."""
+    _, x, _ = factor_matrix(df, factors, None, known)
+    if by_rank:
+        a, b, x = (scipy.stats.rankdata(v, axis=0) for v in (a, b, x))
+    x = np.column_stack([np.ones(len(a)), x - x.mean(0)])
+    held = int(np.linalg.matrix_rank(x)) - 1
+    if len(a) < held + 10:
+        raise PipelineError(
+            f"{len(a)} rows are too few to hold {', '.join(factors)} equal. It takes at least {held + 10}."
+        )
+    left = []
+    for v in (a, b):
+        rest = v - x @ np.linalg.lstsq(x, v, rcond=None)[0]
+        if rest.std() < 1e-9 * v.std():
+            raise PipelineError(
+                "The columns held equal explain one of the two numbers completely, so nothing is left to compare. "
+                "Remove one of them.",
+                "collinear",
+            )
+        left.append(rest)
+    return left[0], left[1], held
+
+
+def _partial_code(first: str, second: str, factors: list[str], method: str, held: int) -> str:
+    ranked = ".rank()" if method == "spearman" else ""
+    return (
+        f"\nimport numpy as np\n\nx = df.select({factors!r}).to_dummies("
+        f"[c for c in {factors!r} if not df[c].dtype.is_numeric()], drop_first=True)\n"
+        f"x = np.column_stack([np.ones(df.height), *(c.cast(pl.Float64){ranked}.to_numpy() for c in x)])\n"
+        f"y = df.select(pl.col({[first, second]!r}).cast(pl.Float64){ranked}).to_numpy()\n"
+        "left = y - x @ np.linalg.lstsq(x, y, rcond=None)[0]\n"
+        "r = np.corrcoef(left.T)[0, 1]\n"
+        f"df_left = len(y) - 2 - {held}\n"
+        "print(r, 'p', 2 * stats.t.sf(abs(r) * (df_left / (1 - r**2)) ** 0.5, df_left))\n"
+    )
 
 
 def factor_matrix(

@@ -833,6 +833,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("second")
     text = "for two numbers: a straight line (pearson, the default) or any steady rise or fall"
     p.add_argument("--method", choices=["pearson", "spearman", "kendall"], help=text)
+    text = "for two numbers: hold these columns equal (a partial correlation)"
+    p.add_argument("--equal", type=_names, metavar="a,b", help=text)
+    text = "for labels: Fisher's exact test, which also holds with few rows"
+    p.add_argument("--exact", action="store_true", help=text)
+    belongs(p)
+
+    p = command("shares", "How large is a share, and is it different?", kinds)
+    p.add_argument("table")
+    p.add_argument("outcome", help="column with the answers, such as yes and no")
+    p.add_argument("--label", help="the answer whose share is meant (default: yes)")
+    p.add_argument("--expected", type=float, metavar="SHARE", help="compare with this share, such as 0.3")
+    p.add_argument("--person", type=_names, metavar="a,b", help="with --moment: who answered")
+    text = "column with two or more moments at which the same people answered"
+    p.add_argument("--moment", metavar="COLUMN", help=text)
+    p.add_argument("--only", type=_names, metavar="a,b", help="only these moments, in this order")
     belongs(p)
 
     p = command("regression", "What goes with an outcome, all else equal?", kinds)
@@ -3860,9 +3875,12 @@ def _test(project: Project, args: argparse.Namespace) -> Any:
             args.table, args.value, args.group, smallest_effect=args.smallest, **shared
         )
     if args.test == "columns":
-        if args.method:
-            shared["method"] = args.method
+        given = {"method": args.method, "factors": args.equal, "exact": args.exact or None}
+        shared |= {k: v for k, v in given.items() if v}
         return project.relate(args.table, args.first, args.second, **shared)
+    if args.test == "shares":
+        shared |= {k: getattr(args, k) for k in ("label", "expected", "person", "moment")}
+        return project.compare_shares(args.table, args.outcome, moments=args.only, **shared)
     pairs = [r.partition("=") for r in args.reference]
     if wrong := next((r for r, (_, sign, _) in zip(args.reference, pairs, strict=True) if not sign), None):
         raise PipelineError(f"'{wrong}' is not a reference. Write arm=placebo.", "usage")

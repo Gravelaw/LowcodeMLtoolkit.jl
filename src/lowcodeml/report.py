@@ -722,6 +722,7 @@ REPORTED = {
     "describe_groups": "describe_groups",
     "compare_groups": "compare_groups",
     "compare_visits": "compare_visits",
+    "compare_shares": "compare_shares",
     "relate_columns": "relate_columns",
     "regression": "regression",
     "survival_curves": "survival_curves",
@@ -747,8 +748,10 @@ def relate(store: Store, table: str, first: str, second: str, **options: Any) ->
     options = {k: v for k, v in options.items() if v is not None}
     types = data.table_types(store, table)
     numbers = all(types.get(c) in ("integer", "number", "amount", "amount_comma") for c in (first, second))
-    if not numbers:
-        options.pop("method", None)
+    for option in ("exact",) if numbers else ("method", "factors"):
+        if options.pop(option, None) and option != "method":
+            kind = "two numbers" if option == "factors" else "labels"
+            raise PipelineError(f"{option} is for {kind}, and these columns are something else.", "usage")
     action = "relate_numbers" if numbers else "relate_categories"
     return run_action(store, action, {"table": table, "first": first, "second": second, **options})
 
@@ -853,6 +856,8 @@ def title_of(tool: str, asked: dict, found: dict) -> str:
         return f"Overview of {asked['table']}" + (f" by {asked['group']}" if asked.get("group") else "")
     if tool == "compare_groups":
         return f"{asked['value']} by {asked['group']}{of}"
+    if tool == "compare_shares":
+        return f"Share of {asked['outcome']}" + (f" by {asked['moment']}" if asked.get("moment") else "") + of
     if tool == "relate_columns":
         return f"{asked['first']} and {asked['second']}{of}"
     if tool == "regression":

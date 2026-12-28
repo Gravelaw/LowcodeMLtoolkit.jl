@@ -631,13 +631,26 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Skewed values, or a few very large ones? | add `method="rank"`, for 2 to 20 groups | Brunner-Munzel for two groups; Kruskal-Wallis and Brunner-Munzel pairs (Bonferroni) for more |
 | Fewer than 10 rows in a group? | add `method="rank", permutation=True` | the same, with up to 9,999 shuffles instead of the t distribution |
 | Do two arms differ over several visits? | `p.compare_visits("trial", "pressure", "patient", "arm", "week", baseline="before")` | mixed model for repeated measures: own spread per visit, own correlation per pair of visits, REML, Satterthwaite |
-| Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared, or Fisher for small 2 by 2 tables |
-| Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
+| How large is a share? | `p.compare_shares("passengers", "Survived")` | Wilson's range. Add `expected=0.4` for the exact binomial test against 40% |
+| Did the same people change their answer? | `p.compare_shares("visits", "pain_free", person="patient", moment="week")` | McNemar for two moments, exact when fewer than 25 people changed; Cochran's Q for three to ten, with McNemar pairs (Bonferroni) |
+| Do two labels go together? Do different people differ in a share? | `p.relate("passengers", "Sex", "Survived")` | chi-squared. Add `exact=True` for Fisher's exact test, which also holds with few rows |
+| Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall (tau-b), always with the picture of the points |
+| The same, with others held equal? | add `factors=["Pclass", "Sex"]`, up to 10 columns | partial correlation: what these columns leave unexplained of both numbers |
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
 | How long until something happens? | `p.survival_curves("patients", "days", "died", group="arm")` | Kaplan-Meier curves, log-rank test, hazard ratio for two groups |
 | The same as a table for a paper | `p.survival_table("patients", "days", "died", "arm")` | one row per group, with hazard ratios from Cox models |
 | What makes it happen sooner, others held equal? | `p.survival_factors("patients", "days", "died", ["age", "arm"])` | Cox regression with Efron's ties. Add `within="hospital"` to compare only inside each hospital |
 | Rows come in clusters? | add `cluster="ward"`, or several columns, to `regression` | cluster-robust errors |
+
+**Shares.** On Explore, "Is a share different?" asks what to compare with: nothing, a share you expected, other people, or the same people at another time. For the same people the table needs one row for each person and moment. Whoever missed a moment is left out and counted.
+
+- If somebody answered twice, use the way for the same people. Comparing them as if they were different people gives a wrong p-value.
+- The range always fits the p-value: it leaves out "no difference" exactly when p is below 0.05. With an exact test and few rows the range is made a little wider for that, or in rare cases a little narrower.
+- McNemar's exact test is careful: with fewer than about 50 people who changed, it gives a false alarm less often than 5% of the time.
+- These sizes of an effect come with a 95% range: Hedges' g, Cohen's dz for pairs, omega squared, Cramér's V and the odds ratio. When a combination has no rows, half a row is added to each of the four for the odds ratio, and the result says so. The range of omega squared is a little too narrow for strongly skewed values.
+- A partial correlation shows no direct cause. Columns that you did not hold equal can still be behind it.
+
+On the command line: `ithax-ml test shares visits pain_free --person patient --moment week`, `ithax-ml test shares visits pain_free --expected 0.4`, `ithax-ml test columns passengers Age Fare --equal Pclass,Sex` and `ithax-ml test columns passengers Sex Survived --exact`.
 
 **The first table of a study.** On Explore, "How do the groups compare at a glance?" puts one row per column beside one figure per group: median and quartiles, mean and SD, or both, and for labels the number and share of the rows.
 
@@ -662,7 +675,7 @@ On the command line: `ithax-ml describe patients age sex --by arm`, with `--one-
 
 On the command line: `ithax-ml test visits trial pressure --patient patient --arm arm --visit week --baseline before`.
 
-- **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
+- **The method never changes silently.** A failed check is reported. You choose what to do. With few rows, for example, chi-squared stays and the result tells you to choose the exact test.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.
 - **Repeated ids are refused**, because the rows are not independent. When a column such as `video_id` has several rows per value, the checks say so, because the p-value can then be far too small. Test a table with one row per value, or use `cluster` in a regression.
 - **A group in which nobody, or everybody, has the outcome** has no odds ratio. The regression then stops, names the group and its number of rows, and asks you to join it with another label or to leave its rows out.
@@ -1828,7 +1841,7 @@ This matters, because "Results only", the questions below and the list of what a
 | --- | --- |
 | Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `storage`, `change_storage`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
 | Data | `list_files`, `look_at_file`, `import_file`* (asks), `import_together`* (asks), `refresh_table`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `suggest_names`, `save_unmatched`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
-| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
+| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `compare_shares`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
 | Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
 | Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `model_card`, `check_model`, `compare_versions`* (asks), `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `train_again`*, `origin_of_predictions`, `draft_contract` |
 | Report | `add_to_report`*, `read_report`, `write_report`*, `update_report`*, `save_report`* (asks) |

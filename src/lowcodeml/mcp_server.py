@@ -420,6 +420,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
     "compare_visits": lambda r: prune(r, "visit_covariance", "log_likelihood"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
+    "relate_numbers": lambda r: prune(r, "points"),
     "test_log": lambda r: prune(r, "*.asked", "*.versions", "*.fingerprint"),
     "test_again": lambda r: prune(r, *_TEST_CUT),
     "survival_curves": lambda r: prune(
@@ -2734,6 +2735,39 @@ def _questions(app: Server) -> None:
             project, "compare_visits", table=table, **columns, **options, where=where, family=family
         )
 
+    @app.tool("Test a share")
+    def compare_shares(
+        project: Project,
+        table: Table,
+        outcome: Annotated[str, Field(description="Column with the answers, such as yes and no")],
+        label: Annotated[str | None, Field(description="The answer whose share is meant")] = None,
+        expected: Annotated[
+            float | None, Field(description="Compare with this share, from 0 to 1. Ask the user for it")
+        ] = None,
+        person: Annotated[
+            str | list[str] | None, Field(description="With moment: the column that says who answered")
+        ] = None,
+        moment: Annotated[
+            str | None, Field(description="Column with the moments, such as before and after")
+        ] = None,
+        moments: Annotated[list[str] | None, Field(description="Only these moments, in this order")] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """How large a share is, with its range; whether it differs from an expected share; or whether it changed in
+        the same people (McNemar, Cochran), with one row per person and moment. It is logged. For shares of
+        different people use relate_columns."""
+        options = {
+            "label": label,
+            "expected": expected,
+            "person": person,
+            "moment": moment,
+            "moments": moments,
+        }
+        return app.act(
+            project, "compare_shares", table=table, outcome=outcome, **options, where=where, family=family
+        )
+
     @app.tool("Test two columns together")
     def relate_columns(
         project: Project,
@@ -2746,12 +2780,25 @@ def _questions(app: Server) -> None:
                 description="For two numbers: pearson for a straight line (standard), others for any trend"
             ),
         ] = None,
+        factors: Annotated[
+            list[str] | None, Field(description="For two numbers: up to 10 columns to hold equal")
+        ] = None,
+        exact: Annotated[
+            bool, Field(description="For labels: Fisher's exact test, if asked for or when rows are few")
+        ] = False,
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """Do two columns go together? A correlation for two numbers, a chi-squared test for labels. It is
-        logged. For a number and a label use compare_groups."""
-        options = {"method": method, "where": where, "family": family}
+        logged. For a number and a label use compare_groups. For answers of the same people twice use
+        compare_shares."""
+        options = {
+            "method": method,
+            "factors": factors,
+            "exact": exact or None,
+            "where": where,
+            "family": family,
+        }
         return report.relate(app.store(project), table, first, second, **options)
 
     @app.tool("Fit a regression")

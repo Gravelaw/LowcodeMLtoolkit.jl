@@ -4,6 +4,14 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## Not released yet
+
+- "Is a share different?" on Explore: how large a share is, whether it differs from the one you expected, and whether the same people changed their answers.
+- "Do two things go together?" can hold up to 10 other columns equal, and always shows the points of two numbers. For labels you can choose the exact test.
+- Omega squared, Cramér's V and Cohen's dz for pairs now come with a 95% range.
+
+**Do again:** tests of two labels with two values each and few rows. Until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you, so choose the exact test if you want it.
+
 ## 0.2.0b1
 
 The first beta.

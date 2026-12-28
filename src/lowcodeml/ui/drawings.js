@@ -62,6 +62,35 @@ function labels(r, p) {
   return { figures: [], data, more };
 }
 
+const points = (v) => num(100 * v, 1);
+/** A share at each moment, or one share, and which moments differ. */
+function sharesOf(r, p) {
+  const over = p.moment, title = over ? `Share of ${r.label} by ${over}` : `Share of ${r.label} in ${p.outcome}`;
+  const data = { columns: [{ key: "group", label: over || "Rows", head: true }, { key: "n", label: over ? "people" : "rows", num: true }, { key: "count", label: `said ${r.label}`, num: true }, ...[["share", "share"], ["low", "95% low"], ["high", "95% high"]].map(([key, label]) => ({ key, label, num: true, render: (g) => pct(g[key]) }))], rows: r.groups };
+  const drawn = r.groups.map((g) => ({ label: over ? `${over} = ${g.group}` : `${num(g.n)} rows`, estimate: 100 * g.share, interval: [100 * g.low, 100 * g.high], tip: `${pct(g.share)} (${pct(g.low)} to ${pct(g.high)})\n${num(g.count)} of ${num(g.n)}` }));
+  const expected = over || p.expected == null ? null : 100 * p.expected;
+  const figures = [{ title, data, svg: intervals(title, drawn, { zero: expected, label: `Share in %${expected == null ? "" : `. The dashed line is the expected ${num(expected)}%.`}` }), note: over ? "The lines are the 95% ranges of each share. They may overlap although the same people changed clearly: the test looks at who changed." : "The line is the 95% range." }];
+  if (r.changes) {
+    const [before, after] = r.groups.map((g) => g.group), rows = [[`To ${r.label}`, r.changes.gained], [`Away from ${r.label}`, r.changes.lost], ["The same", r.changes.same]].map(([label, value]) => ({ label, value })), changed = `Who changed from ${before} to ${after}`;
+    figures.push({ title: changed, svg: bars(changed, rows), data: { columns: [{ key: "label", label: "change", head: true }, { key: "value", label: "people", num: true }], rows } });
+  }
+  if (r.pairs) {
+    const rows = r.pairs.map((t) => ({ label: `${t.first} − ${t.second}`, estimate: 100 * t.estimate, interval: t.interval.map((v) => 100 * v), low: 100 * t.interval[0], high: 100 * t.interval[1], p: t.p, tip: `${points(t.estimate)} points\n${points(t.interval[0])} to ${points(t.interval[1])}` }));
+    const which = "Which moments differ";
+    figures.push({ title: which, data: { columns: [{ key: "label", label: "pair", head: true }, { key: "estimate", label: "difference", num: true }, { key: "low", num: true }, { key: "high", num: true }, { key: "p", label: "p (adjusted)", num: true, render: (t) => pText(t.p) }], rows }, svg: intervals(which, rows, { label: "Difference in percentage points. A range across the dashed line may be chance." }) });
+  }
+  return { figures };
+}
+
+/** The points behind a correlation, always shown: a curve or one far point changes what the number means. */
+function together(r, p) {
+  const title = `${p.first} and ${p.second}`, left = p.factors?.length ? `, what ${p.factors.join(", ")} leave${p.factors.length > 1 ? "" : "s"} unexplained` : "", ranked = left && p.method === "spearman" ? " (ranks)" : "";
+  const data = { columns: [{ key: "what", label: "figure", head: true }, { key: "estimate", label: "correlation", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }], rows: [{ what: r.method, estimate: r.estimate, low: r.interval?.[0] ?? null, high: r.interval?.[1] ?? null, p: r.p }] };
+  if (!r.points) return { figures: [], data };
+  const { x, y, of } = r.points;
+  return { figures: [{ title, data, svg: scatterPlot(title, x.map((v, i) => ({ x: v, y: y[i] })), { x: `${p.first}${left}${ranked}`, y: `${p.second}${left && ", the same"}${ranked}` }), note: `${x.length < of ? `${num(x.length)} of ${num(of)} rows are drawn. ` : ""}A curve, or one point far from the rest, can make the number misleading.` }] };
+}
+
 function change(r) {
   const total = r.how === "sum", word = total ? "total" : "average";
   const [a, b] = total ? ["from_rows", "from_average"] : ["mix", "rate"], [aWords, bWords] = total ? ["from more or fewer rows", "from a different average"] : ["from its share of rows", "from its own average"];
@@ -134,7 +163,7 @@ export function queryChart(rows, label, name) {
   return { title, svg: inTime ? line(title, ordered, { x: label, y: name }) : bars(title, points), data: { columns: [{ key: "label", label }, { key: "value", label: name, num: true }], rows: points } };
 }
 
-const DRAW = { compare_groups: groups, compare_visits: visits, relate_categories: labels, explain_change: change, regression: factors, survival_curves: curves, survival_table: paper, survival_factors: hazards };
+const DRAW = { compare_groups: groups, compare_visits: visits, relate_categories: labels, relate_numbers: together, compare_shares: sharesOf, explain_change: change, regression: factors, survival_curves: curves, survival_table: paper, survival_factors: hazards };
 /** What is shown for an answer: `figures`, each with its numbers, and the table of the whole answer (`data`). `asked` are the inputs of the question. */
 export function drawAnswer(action, r, asked = {}) {
   const drawn = DRAW[action]?.(r, asked) ?? { figures: [] };
