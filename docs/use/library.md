@@ -8,6 +8,7 @@ What you set up once can be used in every project on this computer. Press **Save
 | A preparation | under **Preparation** |
 | Values to try in a search | under **Where to look** |
 | Blocks of a network | in the network builder |
+| A report | on Report, under **More**, **Patterns for all projects…** ([how](../explore/report.md#the-same-report-in-another-project)) |
 
 Rows and learned numbers are never saved. Values that you typed into a fix are, so you see them first.
 

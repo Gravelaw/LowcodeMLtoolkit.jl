@@ -1,5 +1,6 @@
 // Columns by name: many of them in a few words, and choosing among a few up to many hundreds.
 import { button, checkbox, describedBy, h, input, pct, plural, tick } from "./core.js";
+import { oneStop } from "./keys.js";
 
 /** What numbered columns share: "SAE" for SAE_1 to SAE_40, or "". `_family` in clean.py says the same. */
 export const familyOf = (column) => column.match(/^(.*[^\d_ .-])[_ .-]*\d+$/)?.[1] ?? "";
@@ -66,7 +67,7 @@ export function columnPicker(legend, options, start = [], { hint, notes = {}, on
       const mark = box(chosen.has(c), (on) => choose([c], on)), words = h("small");
       mark.value = c;
       describedBy(mark, words);
-      return { c, mark, words, node: h("div", { class: "option" }, tick(c, mark), words) };
+      return { c, mark, words, node: h("div", { class: "option", role: "row" }, h("div", { class: "cell", role: "gridcell" }, tick(c, mark), words)) };
     });
     if (!family) return { parts, node: parts[0].node };
     const line = { family, parts, open: false, all: one ? null : box(false, (on) => choose(members.filter(listed), on)), count: h("span"), words: h("small"), inner: h("div", { class: "members" }, parts.map((p) => p.node)) };
@@ -74,7 +75,7 @@ export function columnPicker(legend, options, start = [], { hint, notes = {}, on
       line.open = !line.open;
       draw();
     }, "text", { "aria-label": `Show the columns of ${family}` });
-    line.node = h("div", { class: "family" }, h("div", { class: "option" }, one ? line.count : h("label", { class: "check" }, line.all, line.count), line.words, line.more), line.inner);
+    line.node = h("div", { class: "family" }, h("div", { class: "option", role: "row" }, h("div", { class: "cell", role: "gridcell" }, one ? line.count : h("label", { class: "check" }, line.all, line.count), line.words, line.more)), line.inner);
     return line;
   });
 
@@ -114,9 +115,12 @@ export function columnPicker(legend, options, start = [], { hint, notes = {}, on
   });
   search.addEventListener("change", (e) => e.stopPropagation());
   search.addEventListener("keydown", (e) => e.key === "Enter" && e.preventDefault()); // it must not send the form around it
+  const list = h("div", { class: "lines" }, lines.map((l) => l.node));
+  const keys = oneStop(list, { lines: () => [...list.querySelectorAll(".option")], grid: list, label: legend, each: "columns", name: (line) => line.querySelector("label, span").textContent });
+  oneStop(chips, { lines: () => [chips], label: `${legend}, chosen`, name: () => "" });
   const node = h("fieldset", { class: "columns" }, h("legend", null, legend), hint && h("small", null, hint),
     h("div", { class: "row" }, said, !one && button("All", () => choose(options.filter(listed), true), "text"), !one && button("None", () => choose(wanted() ? options.filter(listed) : options, false), "text")),
-    chips, long && search, onlyLine, h("div", { class: "choices" }, lines.map((l) => l.node), none));
+    chips, long && search, onlyLine, h("div", { class: "choices" }, list, none), keys);
   draw();
   Object.defineProperty(node, "chosen", { get: () => options.filter((c) => chosen.has(c)) });
   return Object.assign(node, {
