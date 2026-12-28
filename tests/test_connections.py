@@ -55,7 +55,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(passwords, "_from_environment", {})
     monkeypatch.setattr(passwords, "SECRETS", tmp_path / "secrets")
     monkeypatch.setattr(
-        passwords, "_store", lambda: (None, "this computer has no password store that is open")
+        passwords, "_store", lambda: (None, "This computer has no password store that is open.")
     )
     yield tmp_path / "home"
     remote.close_all()
@@ -236,6 +236,18 @@ def test_only_the_stores_of_the_systems_are_used(monkeypatch):
     keyring.set_keyring(null.Keyring())
     found, called = passwords._store()
     assert not isinstance(found, null.Keyring), called
+
+
+def test_a_missing_package_keeps_the_parts_that_are_there(monkeypatch, tmp_path):
+    monkeypatch.undo()
+    (tmp_path / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "ithax-ml", extras = ["mcp"] }]\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "keyring", None)
+    assert 'uv tool install "ithax-ml[databases,mcp]"' in passwords._store()[1]
+    assert 'uv tool install "ithax-ml[mcp,postgres]"' in str(connections.problem("shop", "missing_extra"))
+    assert 'uv tool install --reinstall "ithax-ml[mcp]"' in str(connections.problem("shop", "extra_version"))
 
 
 # ---- what goes wrong
