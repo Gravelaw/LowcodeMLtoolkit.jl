@@ -1861,12 +1861,13 @@ This matters, because "Results only", the questions below and the list of what a
 | Change the use or the name of a column that looks like it names people | The same. The form also says how you can tell it that the column stands for things |
 | Turn free text into labels | Values that several rows share would be sent |
 | Take the names of columns from a row you name | A row of data would be sent as names |
+| Import a file in which every column holds text, if no column of the project has such a name | The app cannot tell whether the first row holds names or data. If it is data, say no, and the assistant can import the file without names |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself. Without the connection there is no form and no refusal: see "Check that the chat is connected".
 
-**This setting is still being tested. Don't connect an assistant to a project with personal data.** Ordinary answers can still hold an exact value of one person, for example in a report or a chart with panels. This note goes once that is repaired.
-
 **What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it. It holds only for a chat that is connected to Ithax-ML.
+
+**What "Results only" can do.** If you ticked every column that names people, an assistant gets totals, averages and middle values, but no names and no rows. Two answers together, such as everybody and then everybody without one ward, can still show the number of one person. A table with a column for each person is not protected.
 
 | | Results only | Results and rows |
 | --- | --- | --- |
@@ -1880,11 +1881,16 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 
 - **You say once for each imported table which columns name people.** Until then an assistant gets its columns and its number of rows, and no other number. Under **Project settings and log**, look at the ticks, change what is wrong, and save: one button answers for all tables. Listed are the columns whose values come back in several rows and are no measured numbers. The ticks from the start are only a guess, by the use Group, by words for people in some twenty languages, and by what the values look like. In the terminal: `ithax-ml assistants --people staff.emp_no shops`. A table without a column behind it has none that names people. If a column of people has no tick, an assistant can get numbers of a single person. No assistant can answer for you, but its question tells you the command.
 - An answer holds for the tables made from that one, for a newer file, and after "Do everything again with a new file". Only a new column is asked about. If the column of people is gone, the question comes back. The practice project is answered already.
+- At the end every answer is looked up once more in the columns that name people. A name, a code with a letter or a number of four or more digits that is found there is replaced by "(not sent)", and the record says so.
+- Every number and every date about an imported table, and about a table made from it that you did not allow, passes one more look, for the lowest and highest values of each column. These are the values that fewer than 5 people reach. If one has four or more digits, or is a day, it is taken out of the answer, whichever tool gave it. Now and then an average that is equal to such a value goes along with it.
+- The first row of a file that is not imported yet can be a row of data. If it does not look like the names of columns, it is not sent, and you are asked before such a file is imported. A table whose file came back without the names of its columns is not updated by an assistant; do it yourself on the table, under File.
+- A file that is not in the project yet is counted by people too. If it has a column that nobody answered for, import it first.
 - People are then counted, not rows: a patient with 20 visits is one.
 - If a column names things, such as shops or machines, leave it without a tick, or take the tick away later. In the terminal: `ithax-ml assistants --things sales.shop`, which adds to your earlier answers. Its values are then sent like any label, an assistant may forecast each shop, and a report counts rows instead of shops. The answer belongs to that column of that table. It stays when the column is renamed or copied, and another table with a column of the same name needs its own.
 - If a table has a column for each person, such as the marks of a class with a column for each pupil, every average of a column is one of a single person. Three or more number columns that are called like full names have a tick, and with it they are closed: an assistant learns not even their names. First names alone, or codes, are not recognised as names of columns. Close such columns yourself under "More choices".
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - Small groups are left out before anything is worked out, drawn or written. So a sentence, a panel or a dashboard never rests on them. If a total would tell about the one that is gone, a second group is left out with it. To compare two larger groups, the assistant can name them.
+- If fewer than 5 people have a blank in a column, their number of blanks is not said. With one file for each patient it would be the number of rows of the one whose file lacks the column. If the assistant removes such rows in a new table, its number of rows still tells how many they were. If more people have a blank in the column, the blanks of each group are said, also where a group has only a few.
 - Only people with a value count. If a column is filled in for one patient, nothing about its values is sent, however many rows the table has.
 - A group in which one person has more than half of the rows counts as that one person, because its numbers say what that one is like.
 - The middle value, and every other point such as the 95% point, is the value of somebody. It is sent only if at least 5 people have that value or less, and at least 5 that value or more.
@@ -1905,7 +1911,7 @@ ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns; --never alone opens them again
 ithax-ml assistants --people visits.patient shops  # patient names people in visits, and no column of shops does
 ithax-ml assistants --things sales.shop  # each shop in the table sales is a thing, not a person
-ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people
+ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people; they can show values of one person
 ```
 
 In Python: `p.assistants(send="results", never=["salary"], allow=["visits_2025"])`.

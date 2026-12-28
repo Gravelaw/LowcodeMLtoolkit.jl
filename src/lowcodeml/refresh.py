@@ -72,6 +72,21 @@ def paths_of(place: dict) -> list[Path]:
     return _in_folder(place) if place["kind"] == "folder" else []
 
 
+def parts_now(store: Store, table: str) -> list[parts.Part]:
+    """The files that would be read today, and the sheets or files inside each. None for a table from a database."""
+    place = place_of(store, table)
+    if place["kind"] == "file":
+        path = Path(place["path"])
+        sheet = (data.table_meta(store, table).get("options") or {}).get("sheet")
+        return [parts.Part(path, sheet, path.name)] if path.is_file() else []
+    if place["kind"] == "files":
+        there = [s for s in place["sources"] if Path(s["path"]).is_file()]
+        return parts.from_sources(there) if there else []
+    if place["kind"] == "folder" and (files := _in_folder(place)):
+        return parts.parts_of(files, place.get("parts"))
+    return []
+
+
 def _there(paths: list[Path]) -> None:
     for path in paths:
         if not path.is_file():

@@ -60,6 +60,7 @@ from . import (
     made_up,
     notes,
     origin,
+    refresh,
     registry,
     renames,
     renewal,
@@ -75,6 +76,7 @@ from . import (
     writer,
 )
 from . import methods as how_made
+from . import parts as inside_files
 from .actions import run_action, set_task
 from .api import Workspace, _import_source, _import_sources, _table
 from .gate import Gate, told
@@ -877,7 +879,14 @@ class Door(MCPServer):
     def _close(self, store: Store, key: str, call: Call) -> None:
         made = assistants.names_in(store, call.asked)  # with tables that did not exist before
         made["runs"] += [r for r in call.made if r not in made["runs"]]
-        assistants.end(store, key, call.outcome, rows=call.rows, made={k: v for k, v in made.items() if v})
+        assistants.end(
+            store,
+            key,
+            call.outcome,
+            rows=call.rows,
+            masked=call.gate.masked if call.gate else 0,
+            made={k: v for k, v in made.items() if v},
+        )
 
 
 def _error(text: str) -> CallToolResult:
@@ -999,7 +1008,10 @@ class Server:
         else:
             if isinstance(cause, PipelineError) and call.gate:
                 cause = call.gate.plainly(advice.helped(call.gate.judge.store, cause, call.asked))
-            text = _words(cause) if isinstance(cause, PipelineError) else str(error)
+            if isinstance(cause, PipelineError):
+                text = _words(cause, call.gate.details(cause) if call.gate else None)
+            else:
+                text = str(error)
             text = text.removeprefix(f"Error executing tool {call.tool}: ")
         if call.gate and getattr(cause, "code", "") not in ("not_sent", "closed"):
             text = call.gate.words(text)
@@ -1110,6 +1122,70 @@ class Server:
         split = training.get_split(store) if store.manifest().get("active_split") else None
         return split if split and split["rows"]["test"] else None
 
+    def unclear(
+        self, project: str, path: Path, *how: Any, new: bool = True, known: set[str] | None = None
+    ) -> bool:
+        """Whether the first row of a file can be one of data: it is all text, and no column here has such a name. If
+        the file is no `new` one, but must look like a table here, also a row with numbers above numbers, of which most
+        are no names here."""
+        found = data.first_row(path, *how)
+        if found is None or not found[2] or (new and not found[1]):
+            return False
+        names = [n.strip() for n in found[0]]
+        known = self.columns_of(project) if known is None else known
+        strange = [n for n in names if n not in known]
+        return len(strange) == len(names) or (not found[1] and len(strange) * 2 > len(names))
+
+    def columns_of(self, project: str) -> set[str]:
+        """What the columns of all tables are called, now and in their files."""
+        store = self.store(project)
+        return {
+            c
+            for t in store.manifest()["tables"]
+            for c in (*data.table_types(store, t), *data.table_meta(store, t)["types"])
+        }
+
+    def unclear_parts(self, project: str, sources: dict, chosen: list[str] | None) -> bool:
+        """The same for any of several files, or of the sheets and files inside one."""
+        several = sources["sources"]
+        if chosen and len(several) == 1:
+            several = [{**several[0], "sheet": name} for name in chosen]
+        known = self.columns_of(project)
+        return any(
+            self.unclear(project, p.path, p.name, known=known) for p in inside_files.from_sources(several)
+        )
+
+    def same_heading(self, project: str, table: str) -> None:
+        """Before a table is read from its files again: the new ones may have come without names of columns."""
+        store = self.store(project)
+        if assistants.settings(store)["send"] == "rows":
+            return
+        known, options = self.columns_of(project), data.table_meta(store, table).get("options") or {}
+        for one in refresh.parts_now(store, table):
+            how = {**options, **(one.settings or {})}
+            asked = [how.get(k) for k in ("separator", "encoding", "header_row")]
+            if self.unclear(project, one.path, one.name, *asked, new=False, known=known):
+                raise self.not_a_heading(one.path)
+
+    @staticmethod
+    def not_a_heading(path: Path) -> PipelineError:
+        return PipelineError(
+            f"No column of this project is called like the first row of {path.name}, so that row can be one of data, "
+            "and it is not sent. A person can look at the file in the workbench.",
+            "not_sent",
+        )
+
+    def next_file(self, project: str, folder: str, file: str, table: str | None = None) -> Path:
+        """A file that must look like a table of the project. What it calls its columns is said when they differ."""
+        path, store = self.file(project, folder, file), self.store(project)
+        known = (
+            data.table_meta(store, table).get("options") or {} if table in store.manifest()["tables"] else {}
+        )
+        how = [known.get(k) for k in ("sheet", "separator", "encoding", "header_row")]
+        if assistants.settings(store)["send"] != "rows" and self.unclear(project, path, *how, new=False):
+            raise self.not_a_heading(path)
+        return path
+
     def sources(self, project: str, folder: str, path: str, files: str | None) -> dict:
         """The files that become one table: those in a subfolder, or the one that holds several tables."""
         if self.workspace.resolve(folder, path).is_dir():
@@ -1217,10 +1293,13 @@ def _new_names(store: Store, table: str, names: dict[str, str]) -> tuple[str, st
     )
 
 
-def _words(error: PipelineError) -> str:
+ALL_TEXT = "Every column holds text, so the app cannot tell. If the file has no names, use header_row 0."
+
+
+def _words(error: PipelineError, details: list | None = None) -> str:
     details = [
         ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items())
-        for d in error.details[:10]
+        for d in (error.details if details is None else details)[:10]
     ]
     return "\n".join([str(error), *(f"- {one_line(d)}" for d in details)])
 
@@ -1390,6 +1469,9 @@ def _projects_and_data(app: Server) -> None:
         replace: bool,
         ctx: Context,
         header_row: int | None = None,
+        sheet: str | None = None,
+        separator: str | None = None,
+        encoding: str | None = None,
         name_rows: int | None = None,
         types: dict[str, str] | None = None,
     ) -> Approval | Elicit[Approval]:
@@ -1399,7 +1481,16 @@ def _projects_and_data(app: Server) -> None:
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         asked = app.replacing(project, table, replace, ctx)
-        more = [heading(path.name, header_row, name_rows) if careful else None, two_ways(path.name, types)]
+        # A row of data as heading would send that row as names of columns.
+        named = heading(path.name, header_row, name_rows)
+        if (
+            not named
+            and header_row is None
+            and careful
+            and app.unclear(project, path, sheet, separator, encoding)
+        ):
+            named = f"{heading(path.name, 1, None)} {ALL_TEXT}"
+        more = [named if careful else None, two_ways(path.name, types)]
         if said := " ".join(m for m in more if m):
             question = said if asked is ALREADY else f"{asked.message} {said}"
             return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
@@ -1477,11 +1568,13 @@ def _projects_and_data(app: Server) -> None:
         ctx: Context,
         header_row: int | None = None,
         name_rows: int | None = None,
+        files: str | None = None,
+        parts: list[str] | None = None,
         types: dict[str, str] | None = None,
     ) -> Approval | Elicit[Approval]:
         """As for one file: a source of locked test rows is only read again when the user agrees."""
         try:
-            sources, split = app.sources(project, folder, path, None), app.locked(project)
+            sources, split = app.sources(project, folder, path, files), app.locked(project)
             careful = assistants.settings(app.store(project))["send"] != "rows"
         except PipelineError as error:
             raise ToolError(_words(error)) from error
@@ -1496,7 +1589,10 @@ def _projects_and_data(app: Server) -> None:
                 return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
         asked = app.replacing(project, table, replace, ctx)
         name = sources["source"]
-        more = [heading(name, header_row, name_rows) if careful else None, two_ways(name, types)]
+        named = heading(name, header_row, name_rows)
+        if not named and header_row is None and careful and app.unclear_parts(project, sources, parts):
+            named = f"{heading(name, 1, None)} {ALL_TEXT}"
+        more = [named if careful else None, two_ways(name, types)]
         if said := " ".join(m for m in more if m):
             question = said if asked is ALREADY else f"{asked.message} {said}"
             return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
@@ -1573,6 +1669,7 @@ def _projects_and_data(app: Server) -> None:
         and nothing changed. Otherwise tell the user what `said` and `compared.says` say, and which tables are
         `now_outdated`."""
         approved(answer)
+        app.same_heading(project, table)
         fits = {"accept_blanks": accept_blanks or False, "own_types": own_types or False}
         return await app.job(ctx, project, "refresh", table=table, **fits)
 
@@ -4144,7 +4241,7 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """What differs in the new file for a table, such as next month's, and which tables, charts, results and runs
         were made from the table. Changes nothing. Tell the user both before do_again."""
-        path = str(app.file(project, folder or "", file)) if file else None
+        path = str(app.next_file(project, folder or "", file, table)) if file else None
         return await app.job(ctx, project, "look_again", table=table, path=path)
 
     @app.tool("Do everything again with a new file", risky=True)
@@ -4182,7 +4279,7 @@ def _operations(app: Server) -> None:
         charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `says` of each table and
         of those `beside`, `fixed` and `left`."""
         approved(answer)
-        path = str(app.file(project, folder or "", file)) if file else None
+        path = str(app.next_file(project, folder or "", file, table)) if file else None
         fits = {"accept_blanks": accept_blanks, "own_types": own_types}
         asked = {
             "runs": runs,
@@ -4484,11 +4581,15 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """Whether a new file still looks as the contract says: columns, types, blanks, labels, limits and rules. The
         file is not imported and not changed."""
-        path = app.file(project, folder, file)
+        path = app.next_file(project, folder, file)
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
             written = Path(work) / "contract.toml"
             written.write_text(contract, encoding="utf-8")
-            return check.check_file(path, written)
+            store = app.store(project)
+            careful = assistants.settings(store)["send"] != "rows"
+            return check.check_file(
+                path, written, people=functools.partial(counted.in_file, store) if careful else None
+            )
 
     @app.tool("Draft a data contract", reads=True)
     def draft_contract(project: Project, table: Table) -> dict:
