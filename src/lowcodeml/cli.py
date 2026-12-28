@@ -2,13 +2,15 @@
 
 Exit codes: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data does not fit, 4 a gate failed,
 5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy (try again) or test rows in the way,
-9 a file could not be reached.
+9 a file or a database could not be reached, or it refused.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
+import getpass
 import json
 import os
 import re
@@ -31,6 +33,7 @@ from . import (
     notes,
     outcomes,
     overview_again,
+    passwords,
     report,
     report_words,
     storage,
@@ -39,6 +42,7 @@ from . import (
     weak,
 )
 from . import portable as core
+from .connections import ENCRYPTION
 from .data import table_name
 from .jobs import limited
 from .portable import (
@@ -55,8 +59,11 @@ from .portable import (
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
+from .sources import KINDS
 from .watched import UNITS
 from .words import listed, plural
+
+SYSTEMS = ("systemd", "task", "winsw")
 
 EXIT = {
     "usage": 2,
@@ -67,6 +74,10 @@ EXIT = {
     "locked": 8,
     "stale": 8,
     "file_open": 8,
+    "source": 9,
+    "password_refused": 9,
+    "password_needed": 9,
+    "password_file": 9,
     "not_reached": 9,
     "being_written": 9,
 }
@@ -129,6 +140,33 @@ def _prep(args: argparse.Namespace) -> dict | None:
         else:
             prep[name] = _value(text)
     return prep or None
+
+
+def _condition(text: str) -> dict:
+    """A condition on the rows of a database, such as "amount > 0", "state in open,paid" or "day is not blank"."""
+    if found := re.fullmatch(r"\s*(.+?)\s+is\s+(not\s+)?blank\s*", text, re.I):
+        return {"column": found[1], "op": "not_blank" if found[2] else "blank"}
+    found = re.fullmatch(r"\s*(.+?)\s*(<=|>=|!=|=|<|>)\s*(.*?)\s*", text) or re.fullmatch(
+        r"\s*(.+?)\s+(in)\s+(.+?)\s*", text, re.I
+    )
+    if not found:
+        raise argparse.ArgumentTypeError(
+            f'write it as "amount > 0", "state in open,paid" or "day is not blank", not \'{text}\''
+        )
+    return {"column": found[1], "op": found[2].lower(), "value": found[3]}
+
+
+def _period(text: str) -> dict:
+    """A period: `day=24 months`, or `day=2024-01-01..2024-12-31` with one end that can be left out."""
+    column, equals, when = text.partition("=")
+    if found := re.fullmatch(r"\s*(\d+)\s*(day|week|month|year)s?\s*", when):
+        return {"column": column.strip(), "last": int(found[1]), "unit": f"{found[2]}s"}
+    first, dots, last = when.partition("..")
+    if not equals or not dots:
+        raise argparse.ArgumentTypeError(
+            f"write it as \"day=24 months\" or day=2024-01-01..2024-12-31, not '{text}'"
+        )
+    return {"column": column.strip(), "from": first.strip() or None, "to": last.strip() or None}
 
 
 ENDED_BY = "survival: values of the event column that end it for good, such as death before a relapse; remembered for the table"
@@ -207,6 +245,14 @@ def build_parser() -> argparse.ArgumentParser:
     def watch_option(p: argparse.ArgumentParser) -> None:
         text = "keep a record of live use for `ithax-ml live`: in the project, or in FOLDER"
         p.add_argument("--watch", nargs="?", const=True, default=False, metavar="FOLDER", help=text)
+
+    def tell_option(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--on-alert",
+            metavar="COMMAND",
+            help="start this at the first failure, and once when all is well again, with what happened as JSON on its "
+            'standard input, such as "python tell.py"',
+        )
 
     def under_way_options(p: argparse.ArgumentParser) -> None:
         text = "time until something happens: column with how long each row has been there already"
@@ -359,8 +405,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("practice", "Start or open a project with made-up customers and orders", project=False)
     p.add_argument("path", nargs="?", default="practice")
 
-    p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
-    p.add_argument("files", nargs="+", metavar="file")
+    p = command("add", "Import files, or tables of a database such as shop:public.orders, each as a table")
+    p.add_argument(
+        "files",
+        nargs="+",
+        metavar="file",
+        help="a file, or CONNECTION:TABLE of a database (see `ithax-ml connect`)",
+    )
     p.add_argument("--look", action="store_true", help="only show what would be read, and what is in doubt")
     p.add_argument(
         "--type",
@@ -399,9 +450,177 @@ def build_parser() -> argparse.ArgumentParser:
         help="a column that some parts call otherwise (may be given again)",
     )
 
-    p = command("refresh", "Read the files of tables once more, and replace those that changed")
-    p.add_argument("tables", nargs="+", metavar="table", help="a table that was added from a file or folder")
-    fit_options(p)
+    group = p.add_argument_group("which part of a table of a database")
+    group.add_argument(
+        "--columns",
+        metavar="A,B",
+        help="only these; 'all' for every one (default: all but those that look personal by name)",
+    )
+    group.add_argument(
+        "--where",
+        action="append",
+        default=[],
+        type=_condition,
+        metavar="CONDITION",
+        help='only rows like "amount > 0", "state in open,paid" or "day is not blank" (may be given again)',
+    )
+    group.add_argument(
+        "--since",
+        type=_period,
+        metavar="COLUMN=PERIOD",
+        help='only rows of a period: "day=24 months" or day=2024-01-01..2024-12-31',
+    )
+    group.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
+
+    p = command(
+        "refresh",
+        "Update pipelines, or single tables of a file, a folder or a database, with the rows of now",
+    )
+    p.add_argument(
+        "names",
+        nargs="+",
+        metavar="name",
+        help="a pipeline, the table that it ends in, or a table that was added from a file, a folder or a database",
+    )
+    p.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
+    p.add_argument("--allow", action="store_true", help="let this project read these tables on this computer")
+    p.add_argument(
+        "--anyway", metavar="REASON", help="use the rows that broke a rule in the last run, and say why"
+    )
+    p.add_argument("--scheduled", action="store_true", help="for a schedule: try again when a server is away")
+    p.add_argument(
+        "--with",
+        dest="given",
+        action="append",
+        type=passwords.place,
+        metavar="NAME=PATH",
+        help="for a schedule: ITHAX_ML_HOME or a variable that names a password file, only for this run",
+    )
+    p.add_argument(
+        "--everything",
+        action="store_true",
+        help="copy all rows, also where only what changed is copied otherwise",
+    )
+    tell_option(p)
+    fit_options(p, "a single table: ")
+
+    p = sub.add_parser("pipeline", help="All that leads to a finished table, updated as a whole")
+    actions = p.add_subparsers(dest="action", required=True, metavar="action")
+    p = command("make", "Keep a finished table up to date", actions)
+    p.add_argument("table", help="the finished table")
+    p.add_argument("--name", help="name of the pipeline (default: the name of the table)")
+    p.add_argument(
+        "--once", action="store_true", help="add the rule that ids are not repeated, where none is today"
+    )
+    change = command("change", "Change the settings of a pipeline", actions)
+    change.add_argument("name")
+    for p in (p, change):  # noqa: B020
+        p.add_argument("--keep", type=int, metavar="N", help="versions to keep (default: 3)")
+        p.add_argument(
+            "--least", type=int, metavar="PERCENT", help="stop when fewer of the last rows come (default: 50)"
+        )
+        p.add_argument(
+            "--expected",
+            metavar="AGE",
+            help='late when no good run is younger, such as "1 day"; "" for never',
+        )
+        p.add_argument(
+            "--settle",
+            type=int,
+            metavar="SECONDS",
+            help="how long a file has to rest before a run reads it (default: 10); more for a program that writes with pauses",
+        )
+        p.add_argument(
+            "--answers",
+            metavar="MODEL",
+            help='let a registered model answer for the finished table after each run, such as "churn"; "" for none',
+        )
+        p.add_argument(
+            "--changed-only",
+            action="append",
+            default=[],
+            metavar="TABLE=COLUMN",
+            help="copy only what changed in this table; the column says when a row last changed",
+        )
+        p.add_argument(
+            "--id",
+            action="append",
+            default=[],
+            metavar="TABLE=COLUMN[,COLUMN]",
+            help="needed with --changed-only: what names a row, so that late, changed and deleted rows are found",
+        )
+        p.add_argument("--back", type=int, metavar="DAYS", help="with --changed-only: how far to look back")
+        p.add_argument(
+            "--full", type=int, metavar="DAYS", help="with --changed-only: copy everything after so many days"
+        )
+        p.add_argument(
+            "--all-rows",
+            action="append",
+            default=[],
+            metavar="TABLE",
+            help="copy everything of this table each time",
+        )
+    command("list", "The pipelines of the project", actions)
+    for action, help in (
+        ("show", "What a run does, step by step"),
+        ("status", "The last run and the versions; ends with 5 when the table is older than expected"),
+        ("history", "The runs, the last one first"),
+        ("back", "Use an earlier version again; a schedule waits then"),
+        ("remove", "Forget the pipeline and its earlier versions; its tables stay"),
+    ):
+        p = command(action, help, actions)
+        p.add_argument("name")
+        if action == "back":
+            p.add_argument("--version", type=int, metavar="N", help="default: the one before")
+        if action == "status":
+            tell_option(p)
+    p = command(
+        "schedule", "The text that runs a pipeline every day, for the scheduler of this computer", actions
+    )
+    p.add_argument("name")
+    p.add_argument(
+        "--at", default="09:00", metavar="HH:MM", help="when, in the time of this computer (default: 09:00)"
+    )
+    p.add_argument("--system", choices=("windows", "systemd", "cron"), help="default: that of this computer")
+    p.add_argument(
+        "--create", action="store_true", help="show it, ask, and hand it to the system for your account"
+    )
+    p.add_argument("--remove", action="store_true", help="take the schedule out of the system again")
+    tell_option(p)
+
+    p = sub.add_parser("connect", help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse)")
+    actions = p.add_subparsers(dest="action", required=True, metavar="action")
+    p = command("add", "Keep a connection for all projects; asks for what is missing", actions, project=False)
+    p.add_argument("name", help="what you want to call it, such as shop")
+    p.add_argument("--kind", choices=KINDS, help="which database it is")
+    p.add_argument("--address", help="name of the server, such as db.example.org")
+    p.add_argument("--port", type=int, help="its port (default: the usual one of the database)")
+    p.add_argument("--database", help="name of the database on the server")
+    p.add_argument("--user", help="account to read with, best one that may only read")
+    p.add_argument(
+        "--encryption",
+        choices=ENCRYPTION,
+        default="checked",
+        help="checked: the server proves who it is; unchecked; off: only on this computer (default: checked)",
+    )
+    p.add_argument("--certificate", metavar="FILE", help="the certificate file of the server's owner")
+    p.add_argument("--certificate-name", metavar="NAME", help="the name on it, when you reach it by another")
+    p.add_argument("--proxy", metavar="URL", help="web proxy, for ClickHouse: http://proxy.example.org:8080")
+    p.add_argument("--ask", action="store_true", help="ask for the password each time instead of keeping it")
+    p = command("list", "The connections of this computer", actions, project=False)
+    p = command("message", "A text that asks the owner of a database for access", actions, project=False)
+    p.add_argument("kind", nargs="?", choices=KINDS, default="postgresql")
+    for action, help in (
+        ("test", "Connect, and say what the account may do"),
+        ("password", "Type a new password for a connection"),
+        ("remove", "Forget a connection and its password; copied tables stay"),
+    ):
+        command(action, help, actions, project=False).add_argument("name")
+    p = command("tables", "The tables of a database", actions, project=False)
+    p.add_argument("name")
+    p.add_argument("--find", metavar="TEXT", help="only tables whose name or explanation has this text")
+    p = command("columns", "The columns of a table", actions, project=False)
+    p.add_argument("table", metavar="CONNECTION:TABLE", help="such as shop:public.orders")
 
     p = command("query", "Run SQL over the tables of the project")
     p.add_argument("sql", help="a SELECT, or - to read it from standard input")
@@ -940,6 +1159,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--after", type=float, help="begin the curves at this moment, for rows that got that far")
     p.add_argument("--where", help="only rows where this formula holds")
+
+    p = command(
+        "accept-rows", "Use a table although some of its old test rows were not found again, and say why"
+    )
+    p.add_argument("table")
+    p.add_argument("reason", help="why its rows can be used; it is kept in the log of the project")
 
     p = command("split", "Set test rows aside and make validation folds")
     p.add_argument("table")
@@ -1634,7 +1859,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("stream", "Score JSON lines from a growing file or standard input")
     p.add_argument("--model", required=True, help="name@version or name@production")
-    p.add_argument("--in", dest="source", default="-", help="JSONL file, or - for standard input")
+    p.add_argument(
+        "--in",
+        dest="source",
+        default="-",
+        help='JSONL file, a pattern such as "events-*.jsonl" for a new file per day, or - for standard input',
+    )
     p.add_argument("--out", required=True, help="file for the answers, one JSON line each")
     p.add_argument("--rejects", help="file for records that cannot be scored (default: OUT.rejects.jsonl)")
     p.add_argument("--checkpoint", help="where the position is kept (default: OUT.checkpoint.json)")
@@ -1730,6 +1960,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--quiet-days", type=int, metavar="DAYS", help="also an alert when nobody asked the model for so long"
     )
+    text = "delete what was recorded more than so many days ago, for all versions; it cannot be brought back"
+    p.add_argument("--forget", type=int, metavar="DAYS", help=text)
     p.add_argument("--collect", metavar="FOLDER", help="first bring in a record kept on another computer")
     file_options(p)
     p = command("summary", "The whole result of a run in words, for you or for the report")
@@ -1878,9 +2110,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--by", required=True, help="your name, for the record")
     p.add_argument("--reason", required=True, help="why, for the record")
+    p = command("add", "Take in a model file (.lcml) from another project or computer", actions)
+    p.add_argument("file", help="the .lcml file")
+    p.add_argument("--name", help="another name for it here (default: the name in the file)")
+    text = "for a model with its author's Python code (steps.py), once you have read that file"
+    p.add_argument("--allow-code", action="store_true", help=text)
+    text = "Take a version out of use: services and streams of this project stop answering with it"
+    p = command("withdraw", text, actions)
+    p.add_argument("model", help="name@version, or name for the version in production")
+    p.add_argument("--by", required=True, help="your name, for the record")
+    p.add_argument("--reason", required=True, help="why, for the record")
+    p = command("putback", "Put a version back into use that was taken out", actions)
+    p.add_argument("model", help="name@version")
+    p.add_argument("--by", required=True, help="your name, for the record")
+    p.add_argument("--reason", required=True, help="why, for the record")
     p = command("package", "Write a version as one .lcml file", actions)
-    p.add_argument("model")
+    p.add_argument("model", help="name@version or name@production")
     p.add_argument("--out", required=True, help="file to write to, such as shop.lcml")
+    text = "Print what keeps a service or stream running on this computer, also after a restart"
+    p = command("autostart", text, actions)
+    p.add_argument("model", help="name (goes along with production) or name@version")
+    p.add_argument("--stream", action="store_true", help="a stream instead of a service")
+    text = (
+        "systemd (Linux), task (Windows Task Scheduler) or winsw (Windows service); default: this computer's"
+    )
+    p.add_argument("--system", choices=SYSTEMS, help=text)
+    p.add_argument("--user", help="the user it runs as (default: you)")
+    p.add_argument("--by-hand", action="store_true", help="do not start it with the computer")
+    p.add_argument("--port", type=int, default=8080, help="port of the service")
+    p.add_argument(
+        "--in", dest="source", help='with --stream: the file, or a pattern such as "events-*.jsonl"'
+    )
+    p.add_argument("--out", help="with --stream: the file for the answers")
     p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions)
     p.add_argument("--model", help="the bundle or version, to install what this model needs")
 
@@ -1920,13 +2181,13 @@ def _fits(args: argparse.Namespace) -> dict:
     return {k: True if v == ["all"] else v for k, v in given.items() if v}
 
 
-def _model_path(project: str, reference: str) -> Path:
+def _model_path(project: str, reference: str, to_serve: bool = False) -> Path:
     path = Path(reference)
     if path.exists() and (path.is_file() or (path / "manifest.json").is_file()):
         return path
-    from .registry import resolve
+    from . import registry
 
-    return resolve(Store(project), reference)
+    return (registry.to_serve if to_serve else registry.resolve)(Store(project), reference)
 
 
 def _follows(path: Path, reference: str) -> bool:
@@ -1997,6 +2258,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         result = check_file(args.file, args.contract, _file_options(args))
         return result, 3 if result["status"] == "fail" else 0
+    if name == "connect":
+        return _run_connect(args), 0
     if name == "gpu":
         from .portable import probe_cuda
         from .portable_network import probe_card
@@ -2008,7 +2271,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "serve":
         from .serve import serve
 
-        path, key = _model_path(args.project, args.model), os.environ.get("ITHAX_ML_API_KEY")
+        path, key = _model_path(args.project, args.model, to_serve=True), os.environ.get("ITHAX_ML_API_KEY")
         key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
         print(f"Serving on http://{args.host}:{args.port}: {_served(path, args.model)}", file=sys.stderr)
         options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
@@ -2037,18 +2300,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "add":
         return _add_files(project, args), 0
     if name == "refresh":
-        from .refresh import refresh
-
-        done = []
-        for table in dict.fromkeys(args.tables):
-            try:
-                done.append(refresh(store, table, **_fits(args)))
-            except PipelineError as error:
-                if not done:
-                    raise
-                before = " ".join(d["said"] for d in done)
-                raise PipelineError(f"{error} Before it: {before}", error.code, error.details) from error
-        return done[0] if len(done) == 1 else done, 0
+        return _run_refresh_all(project, args), 0
+    if name == "pipeline":
+        return _run_pipeline(store, args)
     if name == "again":
         from . import again
 
@@ -2295,6 +2549,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.suggest_fills(args.table), 0
     if name == "profile":
         return project.profile(args.table, scoring_table=args.scoring_table), 0
+    if name == "accept-rows":
+        done = project.accept_rows(args.table, args.reason)
+        return f"Models can learn from {done['accepted']} again. The reason is kept in the log.", 0
     if name == "split":
         names = (
             "folds",
@@ -2546,6 +2803,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         result = project.drift(args.model, dict(args.tables) or args.source, **_drift_limits(args), **more)
         return result, 5 if result["status"] == "alert" else 0
     if name == "live":
+        if args.forget is not None:
+            from .watch import forget
+
+            gone = forget(store, args.model, args.forget)
+            words = f"{gone['deleted_days']:,} older days were deleted ({size_words(gone['bytes'])})."
+            print(words if gone["bytes"] else "Nothing is that old.", file=sys.stderr)
         if args.collect:
             project.collect_live_use(args.model, args.collect)
         if args.outcomes:
@@ -2959,7 +3222,7 @@ def _metric_lines(store: Store) -> dict:
 
 
 def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
-    from . import registry
+    from . import keep_running, registry
 
     action = args.action
     if action == "dockerfile":
@@ -3017,13 +3280,25 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         options = {"to": args.to, "expected": args.expected}
         done = registry.rollback(store, args.model, by=args.by, reason=args.reason, **options)
         return done, 0
-    return {"file": str(registry.package(registry.resolve(store, args.model), args.out, store))}, 0
+    if action == "autostart":
+        options = {"system": args.system, "user": args.user, "with_computer": not args.by_hand}
+        options |= {"port": args.port, "source": args.source, "out": args.out}
+        job = "stream" if args.stream else "service"
+        return keep_running.text_for(store, args.model, job, **options), 0
+    if action == "add":
+        return registry.add_model(store, args.file, args.name, allow_code=args.allow_code), 0
+    if action == "withdraw":
+        return registry.withdraw(store, args.model, by=args.by, reason=args.reason), 0
+    if action == "putback":
+        return registry.put_back(store, args.model, by=args.by, reason=args.reason), 0
+    return {"file": str(registry.package(store, args.model, args.out))}, 0
 
 
 def _scorer(args: argparse.Namespace):
     from .registry import OpenBundle
     from .scoring import Scorer
     from .training import get_run, learned
+    from .versions import refuse_withdrawn
 
     if getattr(args, "run", None):
         store = Store(args.project)
@@ -3031,8 +3306,10 @@ def _scorer(args: argparse.Namespace):
         scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
         scorer.learned = learned(store, run, scorer)
         return scorer, None
-    bundle = OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
-    bundle.scorer.name = args.model if "@" in args.model else bundle.manifest["name"]
+    path = _model_path(args.project, args.model)
+    refuse_withdrawn(path)
+    bundle = OpenBundle(path, allow_code=args.allow_code)
+    bundle.scorer.name = args.model if "@" in args.model else bundle.scorer.name
     return bundle.scorer, bundle
 
 
@@ -3249,26 +3526,34 @@ def _rows_known(project: str, scorer: Any, sha256: str) -> list[str]:
     from .training import rows_known_to
 
     with contextlib.suppress(PipelineError):  # a bundle needs no project
-        return rows_known_to(Store(project), scorer.run, sha256)
+        return rows_known_to(Store(project), scorer.run, sha256, model=scorer.sha256)
     return []
 
 
 def _run_stream(args: argparse.Namespace) -> dict:
     from .follow import Follower
     from .scoring import refuse_same_file
-    from .stream import FileSource, JsonlSink, StdinSource, run_stream
+    from .stream import FileSource, FolderSource, JsonlSink, StdinSource, is_pattern, run_stream
 
     checkpoint = args.checkpoint or f"{args.out}.checkpoint.json"
     refused = args.rejects or f"{args.out}.rejects.jsonl"
-    for written in (args.out, refused, checkpoint):
+    pattern = is_pattern(args.source)
+    for written in map(Path, (args.out, refused, checkpoint)):
         refuse_same_file(written, args.source)
-    path = _model_path(args.project, args.model)
+        same_place = written.resolve().parent == Path(args.source).resolve().parent
+        if pattern and same_place and fnmatch.fnmatch(written.name, Path(args.source).name):
+            text = f"{written} fits the pattern {args.source}, so the stream would read what it writes."
+            raise PipelineError(f"{text} Choose another folder or name.", "usage")
+    path = _model_path(args.project, args.model, to_serve=True)
     options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
     options |= {"since": args.since, "ahead": args.ahead}
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     busy = f"Another stream writes to {args.out} at the moment. Stop it first, or choose another --out."
     with held(Path(f"{args.out}.lock"), busy), _stop_signals() as stop:
-        source = StdinSource(stop) if args.source == "-" else FileSource(args.source, checkpoint)
+        if args.source == "-":
+            source = StdinSource(stop)
+        else:
+            source = (FolderSource if pattern else FileSource)(args.source, checkpoint)
         with contextlib.closing(Follower(path, **options)) as follower:
             sinks = JsonlSink(args.out), JsonlSink(refused)
             settings = {"follow": not args.once, "from_rows": args.fill_from_batch, "stop": stop}
@@ -3308,13 +3593,34 @@ def _stop_signals() -> Iterator[threading.Event]:
 
 def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     """One table per file. A file that cannot be read stops the rest, and the message says how far it came."""
-    options = {**_file_options(args)}
+    of_file = {k: v for k, v in _file_options(args).items() if v is not None}
     if args.type:
-        options["types"] = dict(args.type)
+        of_file["types"] = dict(args.type)
     if args.look:
-        seen = [project.look(file, **options) for file in args.files]
+        seen = [project.look(file, **of_file) for file in args.files]
         return seen[0] if len(seen) == 1 else seen
-    options |= {"like": args.like, **_fits(args)}
+    fits = {"like": args.like, **_fits(args)}
+    of_table = {"where": args.where or None, "since": args.since, "large": args.large or None}
+    of_table["columns"] = "all" if args.columns == "all" else _names(args.columns or "") or None
+    of_table = {k: v for k, v in of_table.items() if v}
+
+    def add(source: str, name: str | None = None) -> dict:
+        from . import remote
+
+        if not (found := remote.named(source)):
+            if of_table:
+                raise PipelineError(
+                    f"--{', --'.join(of_table)} is for tables of a database, and {source} names no connection "
+                    "of this computer. List them with: ithax-ml connect list",
+                    "usage",
+                )
+            return project.add(source, name, **fits, **of_file)
+        if of_file:
+            raise PipelineError("How to read a file says nothing about a table of a database.", "usage")
+        _password(found[0])
+        return project.add(source, name, **fits, **of_table)
+
+    options = {**of_file, **fits}
     if args.as_one:
         more = {"source_column": args.source_column, "differ": args.differ, "same": dict(args.same)}
         files = args.files if len(args.files) > 1 else args.files[0]
@@ -3330,7 +3636,7 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
             )
         return project.add(args.files[0], args.name, parts=args.part or True, **options)
     if len(args.files) == 1:
-        return project.add(args.files[0], args.name, **options)
+        return add(args.files[0], args.name)
     if args.name:
         raise PipelineError("--name is for one file. Several files are named after their files.")
     stems = [table_name(f).strip().lower() for f in args.files]
@@ -3339,13 +3645,265 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     added = []
     for file in args.files:
         try:
-            added.append(project.add(file, **options))
+            added.append(add(file))
         except PipelineError as error:
             tables = ", ".join(a["table"] for a in added) or "none"
             raise PipelineError(
                 f"{file}: {error} Added before it: {tables}.", error.code, error.details
             ) from error
     return added
+
+
+def _password(connection: str) -> None:
+    """Ask for the password of a connection when it is not known, without showing it."""
+    from . import connections, passwords
+
+    known = connections.get(connection)
+    try:
+        for warning in passwords.find(known)[2]:
+            print(f"warning: {warning}", file=sys.stderr)
+    except PipelineError as error:
+        if error.code != "password_needed" or not sys.stdin.isatty():
+            raise
+        print(error, file=sys.stderr)
+        connections.give_password(connection, getpass.getpass("Password: "))
+
+
+def _run_refresh_all(project: Project, args: argparse.Namespace) -> dict | list[dict]:
+    """One after another. The first that fails stops the rest, and the message says what was done before it."""
+    done: list[dict] = []
+    names = list(dict.fromkeys(args.names))
+    for number, name in enumerate(names):
+        try:
+            done.append(_run_refresh(project, name, args))
+        except PipelineError as error:
+            if not done:
+                raise
+            before = " ".join(d.get("said") or d.get("says") or f"Updated {d['table']}." for d in done)
+            left = f" Not started: {', '.join(names[number + 1 :])}." if names[number + 1 :] else ""
+            raise PipelineError(
+                f"{name}: {error} Already done, and it stays: {before}{left}", error.code, error.details
+            ) from error
+    return done[0] if len(done) == 1 else done
+
+
+def _run_refresh(project: Project, asked: str, args: argparse.Namespace) -> dict:
+    from . import connections, pipelines, remote
+    from .data import table_meta
+    from .refresh import refresh
+
+    store, who = project.store, "schedule" if args.scheduled else "user"
+    try:
+        kind, name = "refresh_pipeline", pipelines.find(store, asked)
+    except PipelineError:
+        # A single table that came from a database needs no pipeline.
+        if asked not in store.manifest()["tables"] or args.anyway:
+            raise
+        kind, name = "update_copy", asked
+        if "remote" not in table_meta(store, asked)["options"]:
+            return refresh(store, asked, progress=_Noted(), **_fits(args))
+    if not args.scheduled:  # nobody is there to answer, and the run itself says so in its history
+        for connection in connections.needed(store, kind, {"name": name, "table": name}):
+            _password(connection)
+    noted = _Noted()
+
+    def run() -> dict:
+        if kind == "update_copy":
+            return remote.update(store, name, large=args.large, progress=noted, **_fits(args))
+        try:
+            return pipelines.refresh(
+                store,
+                name,
+                who=who,
+                anyway=args.anyway,
+                large=args.large,
+                everything=args.everything,
+                progress=noted,
+            )
+        finally:
+            _tell_command(store, name, args)
+
+    try:
+        return run()
+    except PipelineError as error:
+        if error.code != "connection_consent" or not args.allow:
+            raise
+        connections.consent(store, error.details)
+        return run()
+
+
+class _Noted:
+    """Says each new stage of a run once, for the log of a schedule."""
+
+    last = ""
+
+    def __call__(self, stage: str, share: float | None = None) -> None:
+        words = stage.split(":")[0]
+        if words != self.last:
+            self.last = words
+            print(stage, file=sys.stderr, flush=True)
+
+
+def _run_pipeline(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
+    from . import pipelines
+
+    settings = {k: getattr(args, k, None) for k in ("keep", "least", "expected", "answers", "settle")}
+    if args.action in ("make", "change"):
+        settings["changed_only"] = _changed_only(args)
+    if args.action == "schedule":
+        return _run_schedule(store, args), 0
+    if args.action == "make":
+        once = pipelines.proposal(store, args.table)["once"] if args.once else None
+        return pipelines.save(store, args.name or args.table, args.table, **settings, once=once), 0
+    if args.action == "list":
+        return pipelines.overview(store), 0
+    if args.action == "change":
+        return pipelines.save(store, pipelines.find(store, args.name), **settings), 0
+    if args.action == "history":
+        return {"runs": pipelines.history(store, args.name, pipelines.RUNS)}, 0
+    if args.action == "back":
+        return pipelines.back(store, args.name, args.version), 0
+    if args.action == "remove":
+        return f"Forgot the pipeline {pipelines.remove(store, args.name)['removed']}. Its tables stay.", 0
+    found = pipelines.status(store, args.name)
+    if args.action == "show":
+        return "\n".join(f"{i}  {s}" for i, s in enumerate(found["steps"], 1)) if not args.json else found, 0
+    _tell_command(store, args.name, args)
+    from . import schedule
+
+    found["schedule"] = schedule.standing(store, args.name)
+    return found, 5 if found["late"] else 0
+
+
+def _changed_only(args: argparse.Namespace) -> dict[str, dict | None]:
+    def parts(given: list[str], option: str) -> dict[str, str]:
+        if wrong := [g for g in given if not all(g.partition("=")[::2])]:
+            raise PipelineError(f"{option} needs TABLE=COLUMN, not '{wrong[0]}'.", "usage")
+        return dict(g.split("=", 1) for g in given)
+
+    changed, ids = parts(args.changed_only, "--changed-only"), parts(args.id, "--id")
+    if (loose := ids.keys() - changed.keys()) or (
+        not changed and (args.back is not None or args.full is not None)
+    ):
+        raise PipelineError(f"Add --changed-only {next(iter(loose), 'TABLE')}=COLUMN, too.", "usage")
+    ways: dict[str, dict | None] = dict.fromkeys(args.all_rows)
+    for table, column in changed.items():
+        names = [c.strip() for c in ids.get(table, "").split(",") if c.strip()]
+        ways[table] = {"changed": column, "id": names, "back": args.back, "full": args.full}
+    return ways
+
+
+def _run_schedule(store: Store, args: argparse.Namespace) -> Any:
+    from . import schedule
+
+    found = schedule.plan(store, args.name, args.at, args.system, args.on_alert)
+    found["standing"] = schedule.in_words(schedule.standing(store, args.name))
+    if args.remove:
+        schedule.remove(found)
+        return f"Removed the schedule of {found['name']}. The pipeline stays."
+    if not args.create:
+        return found
+    print(show_schedule(found), file=sys.stderr)
+    if not sys.stdin.isatty():
+        raise PipelineError("Creating a schedule needs your yes in a terminal. Nothing was created.", "usage")
+    print("\nHand this to the system, for your own account? [y/N] ", end="", file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+        return "Nothing was created."
+    schedule.create(found)
+    return f"{found['name']} is updated every day at {found['at']}. Take it away with: ithax-ml pipeline schedule --remove"
+
+
+def _tell_command(store: Store, name: str, args: argparse.Namespace) -> None:
+    """What `--on-alert` asks for. The result of the command stays what it was."""
+    from . import pipelines
+
+    if args.on_alert is None:
+        return
+    if problem := pipelines.tell(store, name, args.on_alert)["problem"]:
+        text = f"The command of --on-alert did not work: {problem}. It is started again after the next run."
+        print(text, file=sys.stderr)
+
+
+def _run_connect(args: argparse.Namespace) -> Any:
+    from . import connections, remote
+
+    if args.action == "list":
+        return connections.listed()
+    if args.action == "message":
+        return connections.message(args.kind)
+    if args.action == "add":
+        return _add_connection(args)
+    if args.action == "remove":
+        return remote.forget(args.name)
+    if args.action == "password":
+        connection = connections.get(args.name)
+        connections.give_password(args.name, getpass.getpass(f"Password of {connection.get('user')}: "))
+        return remote.test(args.name)
+    if args.action == "columns":
+        if not (found := remote.named(args.table)):
+            raise PipelineError(f"Write it as shop:public.orders, not '{args.table}'.", "usage")
+        _password(found[0])
+        return remote.list_columns(*found)
+    _password(args.name)
+    if args.action == "test":
+        return remote.test(args.name)
+    found, wanted = remote.list_tables(args.name), (args.find or "").lower()
+    found["tables"] = [
+        t for t in found["tables"] if wanted in f"{t['schema']}.{t['name']} {t.get('about') or ''}".lower()
+    ]
+    return found
+
+
+def _add_connection(args: argparse.Namespace) -> dict:
+    """What is not on the command line is asked, the password always, because a command line can be read by others."""
+    from . import connections, passwords, remote
+
+    fields = ("kind", "address", "port", "database", "user", "encryption", "certificate", "certificate_name")
+    wanted: dict = {k: getattr(args, k) for k in (*fields, "proxy")} | {"name": args.name}
+    wanted["keep"] = "ask" if args.ask else "store"
+    if args.certificate:
+        wanted["certificate"] = str(Path(args.certificate).absolute())
+    person = sys.stdin.isatty()
+
+    def ask(field: str, question: str, usual: str = "") -> None:
+        if not wanted[field] and person:
+            print(f"{question}{f' [{usual}]' if usual else ''}: ", end="", file=sys.stderr, flush=True)
+            wanted[field] = sys.stdin.readline().strip() or usual
+
+    ask("kind", f"Kind of database ({', '.join(KINDS)})", "postgresql")
+    ask("address", "Address of the server")
+    if "://" in (wanted["address"] or ""):
+        found = connections.parse_address(wanted["address"])
+        if found.pop("password", None):
+            print("The password in this address was left out. Type it below.", file=sys.stderr)
+        wanted |= {k: v for k, v in found.items() if not (k == "port" and args.port)}
+    port = KINDS.get(wanted["kind"], {}).get("port", "")
+    ask("port", "Port", str(port))
+    ask("database", "Name of the database")
+    ask("user", "User")
+    connection = connections.checked(wanted)
+    try:
+        password = passwords.find(connection, note=False)[0]  # from a file or a variable
+        given = None
+    except PipelineError as error:
+        if error.code != "password_needed":
+            raise
+        if not person:
+            raise PipelineError(
+                f"Nobody is here to type the password. Put it into a file, and name the file in the variable "
+                f"{passwords.FILE}{passwords.variable(args.name)}.",
+                "password_needed",
+            ) from None
+        given = password = getpass.getpass("Password: ")
+    tested = remote.test(connection, password)
+    if tested["admin"]:
+        print(f"warning: {tested['warns'][0]}", file=sys.stderr)
+        if person:
+            print("Use it all the same? [y/N] ", end="", file=sys.stderr, flush=True)
+            if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+                raise PipelineError("Nothing was kept.", "stopped")
+    connections.save(connection, given)
+    return tested
 
 
 def _range(args: argparse.Namespace) -> dict | str | None:
@@ -3451,6 +4009,66 @@ def show_chart(drawn: dict) -> str:
     return "\n".join(lines)
 
 
+def show_refreshed(result: dict) -> str:
+    lines = [result["says"]]
+    lines += [f"  {t}: {b:,} rows, {a:,} before" for t, (a, b) in result.get("rows", {}).items()]
+    lines += [f"warning: {w['table']}: {w['rule']} ({w['says']})" for w in result.get("warnings", [])]
+    lines += [f"note: {n}" for n in result.get("news", [])]
+    lines += [f"question: {q}" for q in result.get("question", [])]
+    if late := result.get("now_outdated"):
+        lines.append(f"Now out of date: {', '.join(late)}.")
+    return "\n".join(lines)
+
+
+def _local(time: str | None) -> str:
+    from datetime import datetime
+
+    return f"{datetime.fromisoformat(time).astimezone():%Y-%m-%d %H:%M}" if time else "never"
+
+
+def show_past_run(run: dict) -> str:
+    said = run.get("says") or run.get("error") or ""
+    asks = ", with a question" if run.get("question") else ""
+    return f"{_local(run['started'])}  {run['result']}{asks}  by {run['who']}" + (f"  {said}" if said else "")
+
+
+def show_schedule(found: dict) -> str:
+    needs = "\n".join(f"- {n}" for n in found["needs"])
+    return f"{found['standing']}\n{found['how']}\n\n{found['text']}\nWhat this needs:\n{needs}\n\nTo take it away again:\n{found['off']}"
+
+
+def show_pipeline(found: dict) -> str:
+    late = ", LATE" if found["late"] else ""
+    lines = [
+        f"{found['name']}: {found['table']}, last good run {_local(found['last_good'])}{late}"
+        + (", with a question about its test rows" if found["question"] else "")
+    ]
+    if found["last"]:
+        lines.append(f"Last run: {show_past_run(found['last'])}")
+    if found["waits"]:
+        lines.append("An earlier version is in use. A schedule waits until you run it by hand.")
+    lines += [
+        f"Question: {q['says']} Nothing learns from {q['table']} until you set test rows aside again, or run: "
+        f'ithax-ml accept-rows {q["table"]} "REASON"'
+        for q in found["question"]
+    ]
+    if found.get("broken"):
+        lines.append(found["broken"])
+    if "schedule" in found:
+        from .schedule import in_words
+
+        last = found["schedule"]["last"]
+        lines.append(
+            in_words(found["schedule"]) + (f" It last ran {_local(last['started'])}." if last else "")
+        )
+    lines += [
+        f"Version {v['version']}: {_local(v['time'])}" + (f", {v['rows']:,} rows" if v["rows"] is not None else "")
+        + (", in use" if v["in_use"] else "")
+        for v in found["versions"]
+    ]  # fmt: skip
+    return "\n".join(lines)
+
+
 def show_storage(result: dict) -> str:
     """How the project keeps its tables, and what came of moving them."""
     name, other = storage.NAMES[result["form"]], result["other_form"]
@@ -3507,6 +4125,20 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "systems" in result:
+        return show_schedule(result)
+    if "removed" in result and len(result) == 1:
+        return f"Forgot {result['removed']} and its password."
+    if "connection" in result:
+        return show_remote(result)
+    if "pipelines" in result:
+        return "\n".join(show_pipeline(p).split("\n")[0] for p in result["pipelines"]) or "No pipelines yet."
+    if "pipeline" in result and "says" in result:
+        return show_refreshed(result)
+    if "versions" in result and "least" in result:
+        return show_pipeline(result)
+    if result.keys() == {"runs"} and all("who" in r for r in result["runs"]):
+        return "\n".join(map(show_past_run, result["runs"])) or "It did not run yet."
     if "rows_in_file" in result:
         return show_found(result)
     if "fresh" in result or ("imported" in result and "types" in result):
@@ -3544,6 +4176,8 @@ def show(result: Any) -> str:
         return show_outcomes(result)
     if "scales" in result and "suggested" in result:
         return show_target(result)
+    if "commands" in result and "remove" in result:
+        return show_autostart(result)
     if "about" in result and "summary" not in result:
         return show_note(result)
     if "saved" in result and "cautions" in result:
@@ -4261,6 +4895,26 @@ def show_combined(result: dict) -> str:
     return "\n".join(lines)
 
 
+def show_remote(result: dict) -> str:
+    """What a database answered: its test, its tables, or the columns of one."""
+    name = result["connection"]
+    if "says" in result:
+        return "\n".join([f"{name}: {result['says']}", *(f"warning: {w}" for w in result["warns"])])
+    lines = []
+    if "columns" in result:
+        for c in result["columns"]:
+            words = [c["type"], c.get("about"), c.get("note"), "looks personal" if c["personal"] else None]
+            words += [] if c["usable"] else ["can't be copied"]
+            lines.append(f"  {c['name']}: {', '.join(filter(None, words))}")
+        return "\n".join([f"{name}:{result['table']['schema']}.{result['table']['name']}", *lines])
+    for t in result["tables"]:
+        rows = "rows not known" if t.get("rows") is None else f"about {t['rows']:,} rows"
+        lines.append(
+            f"  {name}:{t['schema']}.{t['name']}  {rows}" + (f"  {t['about']}" if t.get("about") else "")
+        )
+    return "\n".join(lines) or "No table like this."
+
+
 def _stacking(args: argparse.Namespace) -> dict:
     """The names and the way of reading for tables under each other."""
     names: dict[str, dict[str, str]] = {}
@@ -4562,6 +5216,15 @@ def _said(result: dict) -> str:
     return f"chance of {result['outcome']}" if result["outcome"] else "prediction"
 
 
+def show_autostart(result: dict) -> str:
+    parts = [("Save this as", result["text"]), ("Then, in its folder", result["commands"])]
+    parts += [("To see how it does", result["look"]), ("To take it away again", result["remove"])]
+    said = [
+        f"# {head}{' ' + result['file'] if i == 0 else ''}\n{text}" for i, (head, text) in enumerate(parts)
+    ]
+    return "\n\n".join([*said, *([f"# {result['note']}"] if result["note"] else [])])
+
+
 def show_metrics(result: dict) -> str:
     lines = [f"Scores for {result['task']}: {', '.join(result['metrics']) or 'none'}"]
     for name, own in result["own"].items():
@@ -4653,6 +5316,9 @@ def show_line(item: Any) -> str:
         if item.get("replaced") is not None:
             head += f" (replaces the {item['replaced']:,} rows that were there)"
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
+    if "encryption" in item and "label" in item:  # a connection
+        kept_ = "" if item["password"] else ", asks for the password"
+        return f"{item['name']}: {item['label']}, {item.get('database') or 'any database'} on {item['address']}{kept_}"
     if "why" in item and "kind" in item:
         return f"{item['title']} ({item['kind']}): {item['why']}"
     if "settings" in item and "saved" in item:
@@ -4662,7 +5328,8 @@ def show_line(item: Any) -> str:
         head = f"{item['row']:>8}  really {short(item['actual'])}, predicted {short(item['predicted'])}"
         return f"{head}  {', '.join(f'{k}={short(v)}' for k, v in item['values'].items())}"
     if "gate" in item:
-        return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
+        said = "pass" if item["passed"] else "FAIL" if item.get("known", True) else "open"
+        return f"{said}  {item['gate']}: {item['detail']}"
     if "said" in item and "tool" in item:
         return f"{item['time'][:16].replace('T', ' ')}  {item['app']}: {item['said']}"
     if "event" in item and "time" in item:
@@ -4674,7 +5341,8 @@ def show_line(item: Any) -> str:
         )
     if "versions" in item:
         versions = [
-            f"  {item['name']}@{v['version']}  run {v['run']}  {v['label']}{'  <- production' if v['production'] else ''}"
+            f"  {item['name']}@{v['version']}  {'run ' + v['run'] if v['run'] else 'from a file'}  {v['label']}"
+            f"{'  <- production' if v['production'] else ''}{'  (taken out of use)' if v['withdrawn'] else ''}"
             for v in item["versions"]
         ]
         return "\n".join([item["name"], *versions])
@@ -4752,6 +5420,8 @@ def _tell_memory(args: argparse.Namespace, why: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    os.environ.update(getattr(args, "given", None) or [])
+    passwords.take_environment()  # before anything else is started
     as_json = getattr(args, "json", False)
     for stream in (sys.stdout, sys.stderr):  # Windows consoles may default to an older encoding
         if hasattr(stream, "reconfigure"):
@@ -4777,7 +5447,7 @@ def main(argv: list[str] | None = None) -> int:
                 words = words.replace("accept_repeats", "--accept-repeats")
                 words = words.replace("with new_columns: fold or leave", "with --new-columns fold or leave")
             print(f"error: {words}", file=sys.stderr)
-            for detail in error.details[:10]:
+            for detail in error.details[:10] if code != 9 else ():  # the sentence says it all
                 said = {k: " | ".join(v) if k == "cells" else v for k, v in detail.items()}
                 print("  " + ", ".join(f"{k} {v}" for k, v in said.items()), file=sys.stderr)
         return code

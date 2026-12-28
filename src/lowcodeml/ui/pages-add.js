@@ -1,6 +1,7 @@
 // Adding data: choose one or several files, look into them, name the tables, and add them one after another or as one.
 import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
+import { databases } from "./pages-connect.js";
 import { canAsk, partsOf, preview } from "./pages-look.js";
 import { againDialog } from "./pages-again.js";
 
@@ -14,8 +15,8 @@ const columnsOf = (result) => result.columns.map((c) => c.toLowerCase()).sort().
 const TOGETHER = "from_file"; // the usual name of the column that says where a row came from
 const PASTED = 5 * 1024 * 1024;
 
-/** `as` is the table that the first file replaces, and `file` one of an approved folder to begin with: { root, file }. */
-export function addData(app, { as = null, file: first = null } = {}) {
+/** `as` is the table that the first file replaces, and `file` one of an approved folder to begin with: { root, file }. `from` is "database" to begin there. */
+export function addData(app, { as = null, file: first = null, from = "file" } = {}) {
   const project = app.id, here = location.hash, names = Object.keys(app.view.tables);
   const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "", () => files.forEach((f) => f.view.read()));
   let files = [], running = false, leaving = false, open = null, mode = "many";
@@ -444,6 +445,23 @@ export function addData(app, { as = null, file: first = null } = {}) {
   let box = null;
   box = dialog("Add data", form("Add table", addAll, what), [closer()]).box;
   box.classList.add("large");
+  // Two ways in: files, or a database. What was chosen in one stays while somebody looks at the other.
+  const files_ = box.querySelector("form"), remote = databases(app, { gone: () => !box.open, done: (result) => {
+    const told = result.replaced != null ? `Replaced ${result.table}, ${plural(result.rows, "row")}.` : `Added ${result.table}, ${plural(result.rows, "row")}.`;
+    if (!box.open) return away([result], false, null, "", result.replaced != null ? 1 : 0);
+    toast([told, old([result])].filter(Boolean).join(" "));
+    return leave("data", { table: result.table });
+  } });
+  const sides = [["file", "A file"], ["database", "A database"]].map(([key, words]) => button(words, () => way(key), "", { value: key }));
+  const way = (key) => {
+    for (const b of sides) b.setAttribute("aria-pressed", String(b.value === key));
+    files_.hidden = key !== "file";
+    remote.node.hidden = key === "file";
+    if (key !== "file") remote.open();
+  };
+  files_.before(h("div", { class: "switch", role: "group", "aria-label": "Where the data is" }, sides), remote.node);
+  app.closeAdd = () => box.close();
+  way(from);
   if (last && last.root in app.info.roots) folder.open(last.root, last.path);
   // Anywhere in the dialog, because a browser opens a file that is dropped beside the marked area.
   box.addEventListener("dragover", (e) => {

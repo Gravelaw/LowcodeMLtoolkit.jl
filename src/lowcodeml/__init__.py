@@ -25,7 +25,38 @@ if TYPE_CHECKING:
     from .writer import Report
 
 __version__ = version("ithax-ml")
-__all__ = ["PipelineError", "Project", "create", "open", "practice"]
+__all__ = ["PipelineError", "Project", "create", "databases", "open", "practice"]
+
+
+class Pipeline:
+    """All that leads to a finished table, run again as a whole. See `Project.pipeline`."""
+
+    def __init__(self, store: Any, name: str):
+        self.store, self.name = store, name
+
+    def refresh(self, *, large: bool = False, everything: bool = False, anyway: str | None = None) -> dict:
+        """Copy the sources again and make the tables behind them again. All are replaced at once, or none. `anyway` is
+        your reason for using rows that broke a rule in the last run. `everything` copies all rows, also where only what
+        changed is copied otherwise."""
+        from . import pipelines
+
+        return pipelines.refresh(self.store, self.name, large=large, everything=everything, anyway=anyway)
+
+    def status(self) -> dict:
+        from . import pipelines
+
+        return pipelines.status(self.store, self.name)
+
+    def history(self, limit: int = 50) -> list[dict]:
+        from . import pipelines
+
+        return pipelines.history(self.store, self.name, limit)
+
+    def back(self, version: int | None = None) -> dict:
+        """Use an earlier version again, without a number the one before."""
+        from . import pipelines
+
+        return pipelines.back(self.store, self.name, version)
 
 
 class Project:
@@ -76,11 +107,20 @@ class Project:
         With like="sales", or under the name of a table there is, the file is compared with that table. Values that
         do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
         the type of the new file. True stands for all columns.
+
+        A table of a database is named by its connection: p.add("shop:public.orders", since={"column": "day",
+        "last": 24, "unit": "months"}). Options then: columns (names, or "all"), where, since, large, see
+        `remote.copy_table`. `lowcodeml.databases()` lists the connections of this computer.
         """
         from . import parts as several
         from . import places
         from .data import add_rows, import_table, table_name
 
+        if isinstance(path, str) and ":" in path:
+            from . import remote
+
+            if found := remote.named(path):
+                return remote.copy_table(self.store, *found, name, **options)
         paths_ = isinstance(path, (str, Path)) or (
             isinstance(path, list) and all(isinstance(p, (str, Path)) for p in path)
         )
@@ -122,6 +162,27 @@ class Project:
         from .refresh import refresh
 
         return refresh(self.store, table, **options)
+
+    def update(self, table: str, **options: Any) -> dict:
+        """Copy a table of a database once more, with the rows it has now. Options: large, accept_blanks, own_types."""
+        from .remote import update
+
+        return update(self.store, table, **options)
+
+    def keep_updated(self, table: str, name: str | None = None, **settings: Any) -> Pipeline:
+        """Make a pipeline that ends in this table. Settings: keep (versions), least (percent of the last rows that have
+        to come), expected ("1 day"), once ({table: columns that name a row}), answers (a registered model), and
+        changed_only ({table: {"changed": "updated_at", "id": "id"}}) to copy only what changed."""
+        from . import pipelines
+
+        pipelines.save(self.store, name or table, table, **settings)
+        return Pipeline(self.store, name or table)
+
+    def pipeline(self, name: str) -> Pipeline:
+        """A pipeline by its name, or by the table that it ends in."""
+        from . import pipelines
+
+        return Pipeline(self.store, pipelines.find(self.store, name))
 
     def query(self, sql: str) -> pl.DataFrame:
         """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""
@@ -876,6 +937,13 @@ class Project:
 
         return make_split(self.store, table, strategy, **options)
 
+    def accept_rows(self, table: str, reason: str) -> dict:
+        """Let models learn from a table although a pipeline did not find all of its old test rows again. `reason` says why
+        that is all right, and is kept in the log of the project."""
+        from .locked import accept
+
+        return accept(self.store, table, reason)
+
     def preview_prep(self, model: str, prep: dict | str | None = "auto", **options: Any) -> dict:
         """What preparation settings would do to each column. Nothing is trained or stored."""
         from .features import preview
@@ -1476,6 +1544,30 @@ class Project:
 
         return rollback(self.store, name, by=by, reason=reason, **options)
 
+    def package(self, model: str, out: str | Path) -> Path:
+        """Write a version, such as "churn@3", as one .lcml file for another project or computer."""
+        from .registry import package
+
+        return package(self.store, model, out)
+
+    def add_model(self, file: str | Path, name: str | None = None, *, allow_code: bool = False) -> dict:
+        """Take in a .lcml file as the next version of its name, or of `name`. It does not go live."""
+        from .registry import add_model
+
+        return add_model(self.store, file, name, allow_code=allow_code)
+
+    def withdraw(self, model: str, *, by: str, reason: str) -> dict:
+        """Take a version out of use. Services and streams that use this project folder stop answering with it."""
+        from .registry import withdraw
+
+        return withdraw(self.store, model, by=by, reason=reason)
+
+    def put_back(self, model: str, *, by: str, reason: str) -> dict:
+        """Put a version back into use. It is live again if it was, and nothing took its place."""
+        from .registry import put_back
+
+        return put_back(self.store, model, by=by, reason=reason)
+
     def drift(self, model: str, source: str | Path | dict[str, str | Path], **options: Any) -> dict:
         """Compare new rows with the rows a registered model was trained on. `source` as in `predict`."""
         from .actions import drift_check
@@ -1506,6 +1598,13 @@ class Project:
 
         return set_arrival(self.store, model, **options)
 
+    def keep_live_use(self, model: str, days: int | None) -> dict:
+        """How many days the record of a model is kept, for all its versions; None is always. Older days are deleted
+        now and with every new day, and cannot be brought back."""
+        from .watch import set_keep
+
+        return set_keep(self.store, model, days)
+
     def collect_live_use(self, model: str, folder: str | Path) -> dict:
         """Bring the record of a model that was used on another computer into the project."""
         from .watch import collect
@@ -1526,6 +1625,13 @@ def create(path: str | Path, task: str = "analysis", name: str | None = None) ->
     forecasting."""
     Store.create(path, task, name)
     return Project(path)
+
+
+def databases() -> list[dict]:
+    """The connections to databases that this computer knows, by name and kind. Add one with `ithax-ml connect add`."""
+    from .connections import names
+
+    return names()
 
 
 def practice(path: str | Path = "practice") -> Project:

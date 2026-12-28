@@ -31,6 +31,32 @@ ithax-ml model rollback titanic --by you --reason "wrong prices"
 
 A service started with `--model titanic` changes to the new version within seconds, and no request is lost. Started with `titanic@3`, it never changes.
 
+## Take a version out of use
+
+When a version must not answer any more, choose **More**, **Take out of use…** on **Deploy**, or:
+
+```
+ithax-ml model withdraw titanic@3 --by you --reason "wrong prices in the training file"
+ithax-ml model putback titanic@3 --by you --reason "the prices were right"
+```
+
+Services and streams that use this project stop answering with it within seconds. Nothing takes its place by itself: promote another version or go back. A service then answers with error 503 and the code `withdrawn`, but still takes outcomes. A stream stops and keeps its place.
+
+- Packaged files on other computers are not reached.
+- **Free up disk space** can delete the files of a version that isn't live. Its number is never used again.
+
+## Bring in a model from another project
+
+Package it there with `ithax-ml model package titanic@production --out titanic.lcml`. Then press **Add a model file…** on **Deploy**, **Versions**, or run:
+
+```
+ithax-ml model add titanic.lcml
+```
+
+It becomes the next version and does not go live by itself. Its test rows and training rows stay behind, so `check` says "not known" for what needs them, and you decide with `--waive`. It also can't be compared with your other versions, because nobody can tell which rows it learned from.
+
+A model with its own Python code comes in on the command line only, with `--allow-code`. Read its `steps.py` first.
+
 ## Is a new version better?
 
 Both versions answer the same rows:

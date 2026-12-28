@@ -29,7 +29,7 @@ ZENSICAL = "zensical==0.1.8"
 # What a command is for, in the order of the work. A command that is missing here stops the build.
 COMMANDS = {
     "Projects": "ui create practice storage save-all space log runs saved again code",
-    "Data": "add refresh query combine reshape types roles names measures steps origin formula rules save clean blanks "
+    "Data": "add connect refresh pipeline accept-rows query combine reshape types roles names measures steps origin formula rules save clean blanks "
     "fills compare-tables profile check contract",
     "Explore": "overview about stands-out chart dashboard describe test clustermap groups unusual "
     "unusual-side-by-side make-list lists read-list name-groups pattern watched survival",
@@ -42,7 +42,7 @@ COMMANDS = {
 
 # The same for Python: the methods of a project.
 METHODS = {
-    "Data": "look add refresh query save_query combine suggest_names unmatched stack match_fixes reshape frame types roles independent names rename "
+    "Data": "look add refresh update keep_updated pipeline accept_rows query save_query combine suggest_names unmatched stack match_fixes reshape frame types roles independent names rename "
     "measures steps preview_step origin check_formula rules check save_copy save_file save_tables storage",
     "Clean": "suggest_cleaning similar_spellings blanks suggest_fills usual_space compare_tables keep_differences "
     "related_rows",
@@ -63,8 +63,8 @@ METHODS = {
     "Forecasts": "forecast backtest last_periods keep_forecast kept_forecast kept_forecasts correct_forecast "
     "write_forecast compare_forecast delete_forecast",
     "Time until something happens": "watched survival_curves survival_factors survival_table",
-    "Use a model": "predict register models model_card compare_versions promote rollback renew renewals export "
-    "drift live_use collect_live_use add_outcomes outcomes_arrive lineage beside",
+    "Use a model": "predict register models model_card compare_versions promote rollback package add_model withdraw put_back renew renewals export "
+    "drift live_use keep_live_use collect_live_use add_outcomes outcomes_arrive lineage beside",
     "Report and keep": "report add_to_report summary save_result save_for_all saved use_fixes again assistants "
     "disk_space free_space",
 }

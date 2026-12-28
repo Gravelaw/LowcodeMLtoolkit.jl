@@ -8,15 +8,18 @@ cannot be replayed, so it is best effort.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
 from collections import Counter
+from fnmatch import fnmatch
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, Protocol
 
 from . import portable as core
 from .portable import PipelineError
@@ -26,6 +29,9 @@ from .scoring import Scorer
 if TYPE_CHECKING:
     from .follow import Follower
     from .watch import Recorder
+
+
+LOOK_SECONDS = 10  # between two looks for rows that came too late
 
 
 class Record(NamedTuple):
@@ -46,20 +52,28 @@ class Source(Protocol):
 class FileSource:
     """Complete lines of a JSONL file that another program appends to."""
 
-    def __init__(self, path: str | Path, checkpoint: str | Path):
+    def __init__(
+        self, path: str | Path, checkpoint: str | Path, resume: bool = True, advice: str | None = None
+    ):
         self.path, self.checkpoint = Path(path), Path(checkpoint)
         self.name = self.path.name
         self.position = 0
+        self.whole = (
+            False  # nothing more is written to it, so a last line without its line end is a row as well
+        )
         self.unfinished = 0  # bytes of a last line without its line end
+        self.advice = "Delete the checkpoint to restart." if advice is None else advice
         self._first, self._file = self._fingerprint()
-        if self.checkpoint.is_file():
+        if resume and self.checkpoint.is_file():
             saved = read_json(self.checkpoint)
+            if saved.get("file", self.name) != self.name:
+                raise PipelineError(f"{self.checkpoint} holds the position in another file, {saved['file']}.")
             if saved["first_line"] and saved["first_line"] != self._first:
                 raise self._replaced("since the last run")
             self.position = saved["position"]
 
     def _replaced(self, when: str) -> PipelineError:
-        return PipelineError(f"{self.name} was replaced {when}. Delete the checkpoint to restart.")
+        return PipelineError(f"{self.name} was replaced {when}. {self.advice}")
 
     def _fingerprint(self) -> tuple[str, tuple[int, int]]:
         if not self.path.is_file():
@@ -87,11 +101,12 @@ class FileSource:
             while len(records) < max_rows:
                 start = handle.tell()
                 line = handle.readline()
-                self.unfinished = 0 if line.endswith(b"\n") else len(line)
-                if line.endswith(b"\n"):
+                complete = line.endswith(b"\n") or (self.whole and line)
+                self.unfinished = 0 if complete else len(line)
+                if complete:
                     records.append(Record(start, handle.tell(), line.rstrip(b"\r\n")))
                     continue
-                if time.monotonic() >= deadline:
+                if self.whole or time.monotonic() >= deadline:
                     break
                 time.sleep(min(0.05, max_wait))
                 if not self._still(handle, records, sure):
@@ -124,9 +139,151 @@ class FileSource:
             return False
         return True
 
-    def commit(self, position: int) -> None:
+    def commit(self, position: int, **about: Any) -> None:
         self._first = self._first or self._fingerprint()[0]
-        write_json(self.checkpoint, {"position": position, "first_line": self._first})
+        write_json(self.checkpoint, {"position": position, "first_line": self._first, **about})
+
+
+def _in_order(name: str) -> tuple:
+    """Files in order of name, with numbers by their size: events-9 comes before events-10."""
+    return [(int(p), "") if p.isdigit() else (-1, p) for p in re.split(r"([0-9]+)", name)], name
+
+
+def _rows_after(path: Path, position: int) -> int:
+    rows, last = 0, b"\n"
+    with open(path, "rb") as handle:
+        handle.seek(position)
+        while part := handle.read(1 << 20):
+            rows, last = rows + part.count(b"\n"), part[-1:]
+    return rows + (last != b"\n")
+
+
+def is_pattern(path: str) -> bool:
+    return any(c in path for c in "*?[") and not Path(path).is_file()
+
+
+class FolderSource:
+    """The files of a folder that fit a pattern such as `events-*.jsonl`, one after the other in order of name.
+
+    A file counts as finished when a later one exists. Then it is read to its end, and the next one is begun. Rows that
+    come too late, in a finished file or in a new one with an earlier name, are not read. The checkpoint remembers how
+    far each finished file was read, so that this is said, also after a restart."""
+
+    def __init__(self, pattern: str | Path, checkpoint: str | Path):
+        self.pattern, self.checkpoint = Path(pattern), Path(checkpoint)
+        if any(c in str(self.pattern.parent) for c in "*?["):
+            raise PipelineError("Only the name of the files can be a pattern, not their folder.", "usage")
+        self._told: set[str] = set()
+        self._late: dict[str, int] = {}  # rows that came too late, as they were told, per file
+        self._looked, self._idle = 0.0, False
+        names = self._names()
+        if not names:
+            raise PipelineError(f"No file fits {self.pattern}.", "not_found")
+        at = read_json(self.checkpoint) if self.checkpoint.is_file() else None
+        self._done: dict[str, int] = dict((at or {}).get("done", {}))  # how far each finished file was read
+        if at is None:
+            self._file = self._begin(names[0])
+        elif "file" not in at:
+            raise PipelineError(f"{self.checkpoint} holds the position in a single file. Choose another one.")
+        elif at["file"] in names:
+            self._file = self._open(at["file"], resume=True)
+        else:
+            self._file = self._begin(self._after_gone(at["file"], at["position"]))
+        self._look_for_late()
+
+    @property
+    def name(self) -> str:
+        """The file that the last rows came from."""
+        return self._file.name
+
+    @property
+    def unfinished(self) -> int:
+        return self._file.unfinished
+
+    def _names(self) -> list[str]:
+        found = (p.name for p in self.pattern.parent.glob(self.pattern.name) if p.is_file())
+        return sorted(found, key=_in_order)
+
+    def _begin(self, name: str) -> FileSource:
+        """A file from its start. What was saved is about the one before it, until rows of this one are written."""
+        return self._open(name, resume=False)
+
+    def _open(self, name: str, resume: bool) -> FileSource:
+        advice = (
+            f"To score the new file, give it {self._name_after(name)}. The stream then goes on with it from its first "
+            "row. Do not delete the checkpoint: every file would be scored again."
+        )
+        return FileSource(self.pattern.parent / name, self.checkpoint, resume, advice)
+
+    def _name_after(self, name: str) -> str:
+        """A name for a file that is read right after this one, in words."""
+        stem, dot, end = name.partition(".")
+        new = f"{stem}_b{dot}{end}"
+        fits = fnmatch(new, self.pattern.name) and _in_order(new) > _in_order(name)
+        return f"a later name, such as {new}" if fits else "a name that comes later in the order of names"
+
+    def _later(self) -> list[str]:
+        names, now_ = self._names(), _in_order(self.name)
+        return [n for n in names if _in_order(n) > now_]
+
+    def _after_gone(self, name: str, position: int) -> str:
+        """The next file, when the present one was taken away. Nobody knows whether all its rows were read."""
+        later = [n for n in self._names() if _in_order(n) > _in_order(name)]
+        if not later:
+            raise PipelineError(f"{name} was moved or deleted, and no later file exists.", "not_found")
+        self._done[name] = position
+        self._say(f"{name} is gone. It was read up to byte {position:,}. Goes on with {later[0]}.")
+        return later[0]
+
+    def _say(self, words: str) -> None:
+        if words not in self._told:
+            self._told.add(words)
+            print(f"warning: {words}", file=sys.stderr, flush=True)
+
+    def _look_for_late(self) -> None:
+        """Rows that come too late are not read. That must not go unnoticed."""
+        self._looked = time.monotonic()
+        now_ = _in_order(self.name)
+        for name in self._names():
+            if _in_order(name) >= now_:
+                break
+            path, position = self.pattern.parent / name, self._done.get(name, 0)
+            with contextlib.suppress(FileNotFoundError):  # it was taken away meanwhile
+                if path.stat().st_size <= position:
+                    continue
+                rows = _rows_after(path, position)
+                if self._late.get(name) != rows:
+                    self._late[name] = rows
+                    how = "got more rows" if name in self._done else "came"
+                    self._say(
+                        f"{name} {how} after a later file had begun. {rows:,} row{'s are' if rows > 1 else ' is'} not "
+                        f"scored. To score them, put them in a file whose name comes after {self.name}."
+                    )
+
+    def poll(self, max_rows: int, max_wait: float) -> list[Record]:
+        """Rows of one file at a time, so that each keeps its place in its own file."""
+        while True:
+            # First whether there is a later file, then the rest of this one: so no last row is missed.
+            later = self._later()
+            if later and not self._file.path.is_file():
+                self._file = self._begin(self._after_gone(self.name, self._file.position))
+                continue
+            self._file.whole = bool(later)
+            if records := self._file.poll(max_rows, max_wait):
+                self._idle = False
+                if time.monotonic() - self._looked > LOOK_SECONDS:
+                    self._look_for_late()
+                return records
+            if not later:
+                if not self._idle or time.monotonic() - self._looked > LOOK_SECONDS:
+                    self._look_for_late()
+                self._idle = True
+                return []
+            self._done[self.name] = self._file.position
+            self._file = self._begin(later[0])
+
+    def commit(self, position: int) -> None:
+        self._file.commit(position, file=self.name, done=self._done)
 
 
 class StdinSource:
@@ -284,12 +441,18 @@ def run_stream(
     totals, unseen = {"scored": 0, "rejected": 0, "batches": 0}, Counter()
     while not stop.is_set():
         batch = source.poll(max_rows, max_wait if follow else 0)
+        if follower:
+            follower.look()
+            if follower.withdrawn:  # the position was saved after the last batch, and this one is not scored
+                raise PipelineError(
+                    f"{follower.withdrawn} The stream stopped and keeps its position. Start it again later.",
+                    "withdrawn",
+                )
         if not batch:
             if not follow or getattr(source, "ended", False):
                 break
             continue
         if follower:
-            follower.look()
             scorer, recorder = follower.now.scorer, follower.now.recorder
         good, bad = score_batch(scorer, source.name, batch, unseen, recorder, from_rows)
         out.write(good)
