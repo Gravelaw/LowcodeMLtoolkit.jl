@@ -63,6 +63,10 @@ CASES = [
 def test_a_number_never_moves_the_wrong_way(shop, model, params):
     p = shop["regression"]
     quick = {"n_estimators": 60, **params}
+    if model == "xgboost" and params["objective"] in core.LEVEL_GOALS and not core.xgboost_keeps_levels():
+        with pytest.raises(PipelineError, match="cannot keep a direction per column"):
+            p.train(model, params=quick, directions={"price": "down"})
+        return
     run = p.train(model, params=quick, directions={"price": "down"})
     against, moves = wrong_way(p, run)
     assert against <= 1e-9 < moves
@@ -94,8 +98,8 @@ def test_a_logarithm_and_a_bent_column_keep_the_direction(shop):
         ("neural_network", {}, "Use LightGBM, XGBoost or a random forest"),
         ("stack", {}, "Use LightGBM, XGBoost or a random forest"),
         ("auto", {}, "Use LightGBM, XGBoost or a random forest"),
-        ("lightgbm", {"params": {"objective": "absolute"}}, "XGBoost can"),
-        ("lightgbm", {"params": {"objective": "quantile"}}, "XGBoost can"),
+        ("lightgbm", {"params": {"objective": "absolute"}}, "XGBoost 3.4 can"),
+        ("lightgbm", {"params": {"objective": "quantile"}}, "XGBoost 3.4 can"),
         ("lightgbm", {"directions": {"shop": "up"}}, "holds labels"),
         ("lightgbm", {"directions": {"nothing": "up"}}, "learns from"),
         ("lightgbm", {"directions": {"price": "sideways"}}, "up"),
