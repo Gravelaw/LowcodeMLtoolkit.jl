@@ -55,7 +55,7 @@ p.steps(
 
 ## One number from many columns
 
-**Calculate across several columns…** gives a total, average, smallest, largest or count for each row. In a formula: `total(pain_1, pain_2)`, `average(...)`, `min(...)`, `max(...)`, `filled(...)`. Blanks don't count.
+**Calculate across several columns…** gives a total, average, smallest, largest or count for each row. In a formula: `total(pain_1, pain_2)`, `average(...)`, `min(...)`, `max(...)`, `filled(...)`. Blanks don't count. `min` and `max` need several values; for the smallest value of a whole person or shop, use [Combine tables](combine.md).
 
 ## Keep a cleaned copy
 

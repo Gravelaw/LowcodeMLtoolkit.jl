@@ -46,3 +46,18 @@ ithax-ml compare-tables orders_may orders_april --by order_id --keep changed cor
 p.compare_tables("orders_may", "orders_april", by=["order_id"])
 p.keep_differences("orders_may", "orders_april", "changed", "corrected_orders")
 ```
+
+## The same file, with more rows
+
+Press **Update** on the table's step **File**, or:
+
+```
+ithax-ml refresh orders
+```
+
+The app reads the file again from the same place. If nothing is new, nothing changes. What was made from the table is marked as out of date.
+
+- **Update from a newer file…** appears if you sent the file through the browser, because the app then doesn't know its place.
+- If a locked test row can't be found in the new file, the update stops. Add the file by hand and set test rows aside again.
+
+In a nightly job, exit code 3 means that the file doesn't fit, 8 that test rows are in the way, and 9 that the file can't be reached yet.

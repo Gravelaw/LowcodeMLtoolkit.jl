@@ -53,10 +53,16 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `networks.py` | saved networks and their versions, ready-made ones, blocks of one's own, checks against a table, PyTorch code |
 | `library.py` | what a person keeps for all projects: kinds, versions, checksums, files for another computer |
 | `reuse.py` | saved fixes, preparations and values to try in a project: what fits, other column names, newer versions |
+| `as_shown.py` | a table of the project for a model: its own fixes, without making those of the model twice. Read a table for a model only through it |
 | `prepared.py` | the table a model gets: the learning rows after the preparation, to look at and to save |
 | `project.py` | the project folder, its manifest and the audit log |
 | `store_files.py` | the stored rows of a project, in Parquet or DuckDB files: reading, writing, what makes two tables the same |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
+| `reading.py`, `look.py` | how a file is written and the questions where that is in doubt; a file as it would arrive, before it is added |
+| `statfiles.py` | files from SAS, SPSS and Stata: rows, texts of columns, names for codes, marked blanks |
+| `alone.py` | rows that find no match when tables are combined, and partners under nearly the same name |
+| `parts.py` | sheets, tables of a database, packed files and folders: each part a table, or all of them one |
+| `refresh.py`, `places.py` | reading the file or folder of a table again, and where it lay |
 | `storage.py` | the choice between Parquet and DuckDB files, moving a project from one to the other, saving all tables as files |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
@@ -64,6 +70,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
+| `matches.py` | the columns two tables were last matched on, and whether that still holds |
 | `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `overview.py` | what stands out in a table: findings, their next steps, one open question, and the quick first look |
@@ -118,6 +125,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
 | `ui/tokens.css` | the design tokens: every colour, text size, distance, corner and shadow, with what it is for |
+| `ui/pages-add.js`, `ui/pages-look.js` | adding data: choosing files and folders, and the preview of a file with its questions, types and settings |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
@@ -157,4 +165,4 @@ One short page for each task in `docs/`: what to do, one example, the traps. Nam
 
 `CHANGELOG.md` gets a line with every change that people notice, under the version that comes next. "Do again" says what to repeat if an older version answered wrongly.
 
-The version is in `pyproject.toml`. After `uv run scripts/pictures.py` and a merge with the new version, the owner tags that commit on `main`, such as `v0.2.0b1`. `.github/workflows/release.yml` then checks the tag and the tests, tries the package on Linux, Windows and a Mac, and waits for the owner before it publishes. Started by hand, it sends a trial to TestPyPI. A version can be uploaded only once, so the first pull request after a release gives `main` a higher number, such as `0.2.0b2`.
+The version is in `pyproject.toml`. After `uv run scripts/pictures.py` and a merge with the new version, the owner tags that commit on `main`, such as `v0.2.0b1`. `.github/workflows/release.yml` then checks the tag and the tests, tries the package on Linux, Windows and a Mac, and publishes it. It waits for an approval only if the environment `pypi` names a reviewer, so try TestPyPI before you tag. Started by hand, it sends a trial to TestPyPI. A version can be uploaded only once, so the first pull request after a release gives `main` a higher number, such as `0.2.0b2`.

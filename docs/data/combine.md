@@ -27,6 +27,28 @@ They stay, with blanks. You can leave them out instead. Rows that exist only in 
 
 If one column holds numbers and the other text, 7 and 007 count as the same. If both hold text, they don't. For names, tick **Ignore capitals and spaces**.
 
+Below the picture of what matches, you can open the rows without a match and keep them as a table.
+
+**Look for nearly the same names…** finds pairs such as `Acme Ltd.` and `Acme Ltd`. Nothing is ticked for you, because two names that are one letter apart can be two companies. Ids and codes are refused.
+
+```
+ithax-ml combine sales customers --suggest-names
+ithax-ml combine sales customers --same "Acme Ltd.=Acme Ltd" --save sales_by_city
+ithax-ml combine sales customers --unmatched first --save left_over
+```
+
+## The same match next time
+
+The app remembers how you matched two tables, and starts with that next time. If a table had one row per value and its new file has several, the app says so. Look at those rows first.
+
+## Tables under each other, with other names
+
+If one file says `Qty` and the next `Quantity`, the page asks whether they are the same. If a column holds numbers in one table and text in the other, choose **Read as numbers** or **Keep as text**. A text that is no number becomes blank, and the page counts them.
+
+```
+ithax-ml combine jan feb --stack --rename feb.Quantity=Qty --read amount=number --save year
+```
+
 ## Don't let a model see the future
 
 If a model has to answer on a certain date, only earlier rows of the other table may count. The page says when later ones do. Choose **A summary of the time before**: see [Match by time](match-by-time.md).

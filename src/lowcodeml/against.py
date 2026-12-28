@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import counted, data, store_files, training
+from . import as_shown, counted, data, store_files, training
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
@@ -68,7 +68,7 @@ def compare_versions(
         rows = _test_rows(store, new)
     else:
         progress(f"Reading {source}", None)
-        with registry.open_rows(store, source, options, _wanted(new, key, actual)) as lf:
+        with registry.open_rows(store, source, options, _wanted(new, key, actual), new) as lf:
             rows = _given_rows(store, new, lf, source, key, actual)
     total = rows["row"].len()
     keep, counts, unknown = np.ones(total, dtype=bool), {}, None
@@ -97,6 +97,7 @@ def compare_versions(
         out |= difference(
             new.spec, metric, old.spec["threshold"], rows, keep, *said, _blocks_by(store, new, rows)
         )
+    out |= as_shown.said_of(store, source) if source else {}
     out["words"] = words(out, new.spec)
     _keep(store, new, old, out)
     store.audit(
@@ -449,6 +450,7 @@ def words(found: dict, spec: dict) -> str:
         else ""
     )
     note = f" {found['note']}" if found.get("note") else ""
+    left += f" {found['read']}" if found.get("read") else ""
     if verdict == "unknown":
         return f"Not known whether {a} is better than {b}.{note}{left}"
     metric, s = found["metric"], training.short_number

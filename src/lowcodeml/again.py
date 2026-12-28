@@ -206,6 +206,7 @@ def _runs_on(store: Store, names: set[str]) -> tuple[list[dict], int]:
 
 def hanging(store: Store, table: str) -> dict:
     """Everything that was made from a table: tables, charts, results of the report and runs."""
+    store.table_entry(table)  # says which tables there are
     tables = in_order(store, table)
     names = {table, *tables}
     runs, others = _runs_on(store, names)
@@ -590,20 +591,41 @@ def look(
     was = data.table_meta(store, table)
     with _beside(store) as draft:
         new = _read(draft, table, file, options or {}, fits, progress)
-        units = _other_units(store, draft, table)
+        units, says = _other_units(store, draft, table), new["compared"]["says"]
+        if counted.least(store) is not None:
+            units, says = _of_enough_people(store, draft, table, units, says)
     return {
         "table": table,
         "file": Path(file).name,
         "same_file": new["source"]["sha256"] == was["source"]["sha256"],
         "before": {"file": was["source"]["name"], "rows": was["rows"]},
         "rows": new["rows"],
-        "says": new["compared"]["says"],
+        "says": says,
         "units": units,
         "missing": new["compared"]["missing"],
         "new": new["compared"]["new"],
         "fits": {k: v for k, v in fits.items() if v},
         "hangs": hanging(store, table),
     }
+
+
+def _of_enough_people(
+    old: Store, new: Store, table: str, units: list[str], says: list[str]
+) -> tuple[list[str], list[str]]:
+    """What may be said to an assistant about a file that is not in the project yet: nothing if a few people are in it,
+    or nobody can tell, and no label that only a few of them share."""
+    lf, _ = data.scoped_scan(new, table)
+    lost = counted.who(old, table) - {*lf.collect_schema()}
+    if lost or not counted.is_enough(new, table, lf):
+        return [], []
+    texts = [c for c, kind in lf.collect_schema().items() if kind in (pl.String, pl.Categorical, pl.Boolean)]
+    few = {str(v) for found in counted.rare(new, table, lf, texts).values() for v in found}
+    few |= {
+        str(v) for c in counted.who(new, table) & {*texts} for v in lf.select(pl.col(c).unique()).collect()[c]
+    }
+    return units, [
+        s for s in says if not any(re.search(rf"(?<!\w){re.escape(v)}(?!\w)", s) for v in few if v)
+    ]
 
 
 def _other_units(old: Store, new: Store, table: str) -> list[str]:
@@ -1004,8 +1026,9 @@ def _again(
                 draft.splits.add(data.locks(draft.now)[name])
 
         if file is not None:
-            _read(draft, table, file, options, fits, progress)
-            finish(table, _other_units(store, draft, table))
+            notes = _read(draft, table, file, options, fits, progress)["notes"]
+            hidden = [n for n in notes if n.startswith((data.CHANGED, data.locked.NOT_FOUND))]
+            finish(table, [*hidden, *_other_units(store, draft, table)])
         elif table in behind and table not in order:
             finish(table)
         # Which columns the person accepts was said for the file. A table made from it has names of its own.

@@ -145,8 +145,8 @@ def test_the_lines_of_the_guide_for_every_month_run(shop, tmp_path, monkeypatch,
     rows = people(300, 1000, 5)
     rows.drop("y").write_csv(tmp_path / "new.csv")
     rows.select("id", "y").write_csv(tmp_path / "outcomes.csv")
-    shop.register(1, "survival")
-    shop.promote("survival", 1, by="Ada", reason="first", waive=True)
+    shop.register(1, "titanic")
+    shop.promote("titanic", 1, by="Ada", reason="first", waive=True)
     guide = (Path(__file__).parents[1] / "docs" / "use" / "watch.md").read_text(encoding="utf-8")
     block = guide.partition("## Every month, by itself")[2].split("```")[1]
     monkeypatch.chdir(tmp_path)
@@ -155,5 +155,5 @@ def test_the_lines_of_the_guide_for_every_month_run(shop, tmp_path, monkeypatch,
     codes = [main(line[1:]) for line in lines]
     assert codes[:3] == [0, 0, 0] and codes[3] in (0, 4)
     said = capsys.readouterr().out
-    assert "survival@2 learned from 300 new rows" in said and "survival@1" in said.splitlines()[-1]
+    assert "titanic@2 learned from 300 new rows" in said and "titanic@1" in said.splitlines()[-1]
     assert shop.models()[-1]["production"] == 1

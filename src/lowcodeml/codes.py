@@ -11,6 +11,7 @@ from typing import Any
 
 import polars as pl
 
+from . import by_place
 from . import data as tables
 from .portable import ROW, PipelineError
 from .project import Store
@@ -289,7 +290,21 @@ def from_file(
     """Names from a table with a column, a code and a name in each row, or from a data dictionary of REDCap.
 
     What does not fit comes first in the answer, under `left_out`. Without `save` nothing is kept."""
-    found = read_names(path)
+    return take(store, table, read_names(path), save=save, revision=revision, by=by)
+
+
+def take(
+    store: Store,
+    table: str,
+    found: dict[str, dict],
+    *,
+    save: bool = True,
+    only_new: bool = False,
+    revision: int | None = None,
+    by: str | None = None,
+) -> dict:
+    """Keep the names that fit, `{column: {"names": …, "title": …}}`, and say of the others why they do not. With
+    `only_new`, columns that have names already keep them."""
     lf, _ = tables.scoped_scan(store, table)
     schema, known = lf.collect_schema(), codes_of(store, table)
     ready: dict[str, dict | None] = {}
@@ -297,6 +312,8 @@ def from_file(
     lower = {c.lower(): c for c in schema if c != ROW}
     for column, given in found.items():
         mine = column if column in schema else lower.get(column.lower())
+        if only_new and mine in known:
+            continue
         if mine is None:
             left_out.append({"column": column, "why": f"{table} has no column {column}."})
         elif why := _refused(store, table, lf, mine):
@@ -342,6 +359,7 @@ def read_names(path: str | Path) -> dict[str, dict]:
             df = pl.read_csv(path, infer_schema=False, separator="\t" if tab else ",", encoding="utf8-lossy")
     except pl.exceptions.PolarsError as error:
         raise PipelineError(f"{path.name} cannot be read as a table with names.") from error
+    by_place.note(df.columns)
     heads = {c.strip().strip("\ufeff").lower(): c for c in df.columns}
 
     def head(wanted: tuple[str, ...]) -> str | None:

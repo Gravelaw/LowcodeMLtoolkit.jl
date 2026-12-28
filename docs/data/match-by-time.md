@@ -33,7 +33,7 @@ An average hides the order. **The last ones** puts the most recent values side b
 - **Combine new rows the same way**: `--like log_with_lab`.
 - **For statistics**, use the laboratory table. Ten thousand rows with one result are still one result.
 
-If a column could give the target away, the app leaves out values of the same moment or asks you.
+If a column could give the target away, the app leaves out values of the same moment or asks you. If one ID has two different rows at the same moment, the lower one in the file counts, and the page says so.
 
 ## In code
 

@@ -7,6 +7,7 @@ import inspect
 import io
 import re
 import shlex
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -91,6 +92,11 @@ def test_python_names_methods_and_arguments_that_exist(page):
             takes = inspect.signature(function).parameters
             if not any(t.kind is t.VAR_KEYWORD for t in takes.values()):
                 assert {k.arg for k in call.keywords} <= set(takes), ast.unparse(call)
+
+
+def test_the_front_page_leads_to_the_site():
+    site = tomllib.loads((DOCS / "site" / "zensical.toml").read_text(encoding="utf-8"))["project"]["site_url"]
+    assert re.findall(r"https://\w+\.github\.io/[^\s)]*", PAGES[0].read_text(encoding="utf-8")) == [site]
 
 
 def test_every_command_and_method_has_its_place_in_the_reference():

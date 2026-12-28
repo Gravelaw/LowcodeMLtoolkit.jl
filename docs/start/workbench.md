@@ -22,6 +22,8 @@ It lists your tables. Below a name stands what uses it: "Explore" opens the tabl
 
 Drag any edge to make a pane wider or a chart higher. A double click brings back the usual size. **Full screen** gives the whole screen to one table or chart, and Escape leads back.
 
+In a narrow window the menu is a line of icons. Ctrl+B opens it over the page.
+
 ## What is saved
 
 Cleaning steps, runs and results are saved at once. Changes in the list of columns wait for **Save** or Ctrl+S. A half-filled form stays until you reload the page, and the browser warns you before it is lost.

@@ -1,9 +1,9 @@
 // The first view of Explore: what stands out in a table, every column at a glance, and all questions in sight.
 // The server finds and words everything (overview.py). Here it is only shown, and each finding leads on.
-import { button, empty, fold, h, input, more, notice, num, plural, problem, progress, s, section, select, table, tell, toast } from "./core.js";
+import { button, empty, fold, h, input, more, notice, num, plural, room, problem, progress, s, section, select, table, tell, toast } from "./core.js";
 import { blankBar, valuesOf } from "./column-list.js";
 import { short } from "./chart-plot.js";
-import { mayName, namesOf, openNames } from "./pages-codes.js";
+import { mayName, namesOf, openNames, saidOf, titleOf } from "./pages-codes.js";
 import { kindOf } from "./pages-data.js";
 import { openClean } from "./pages-quality.js";
 import { targetDialog } from "./pages-target.js";
@@ -36,9 +36,9 @@ function questionList(app, name, dates) {
     key === "overview" ? h("a", { href: app.address("explore", { table: name }), "aria-current": "page" }, words) : key === "blanks" ? h("a", { href: app.address("data", { table: name, view: "clean", show: "blanks" }) }, words) : h("a", { href: app.address("explore", { table: name, q: key, ...settings }) }, words),
     tested && h("small", { title: "Its p-value is written to the test log" }, "test"), DATED.has(key) && !dates.length && h("small", null, "needs a date column"));
   // On a small screen the list would push the findings out of sight, so there it opens on a tap.
-  const wide = matchMedia("(width >= 1000px)"), count = STATIONS.reduce((n, [, all]) => n + all.length, 0);
-  const folded = h("details", { open: wide.matches }, h("summary", null, "Ask a question ", h("small", null, `${count} to choose from`)), STATIONS.map(([station, all]) => [h("h2", null, station), h("ul", null, all.map(one))]));
-  wide.addEventListener("change", () => (folded.open = wide.matches));
+  const count = STATIONS.reduce((n, [, all]) => n + all.length, 0);
+  const folded = h("details", { open: room(800).matches }, h("summary", null, "Ask a question ", h("small", null, `${count} to choose from`)), STATIONS.map(([station, all]) => [h("h2", null, station), h("ul", null, all.map(one))]));
+  room(800, folded, (wide) => (folded.open = wide));
   return h("nav", { class: "stations", "aria-label": "Ask a question" }, folded);
 }
 
@@ -143,10 +143,10 @@ function columnsPart(app, name, find) {
   const { types, roles, derived } = app.view.tables[name], holder = h("div", { class: "wide quality" }), said = h("small", { role: "status" }), narrow = innerWidth < 640;
   const known = (render) => (f) => (r ? render(f) : h("i", null, "…")), goes = (f) => (link.has(f.name) ? `${link.get(f.name).word}, ${Math.abs(link.get(f.name).strength).toFixed(2)}` : "–");
   const draw = () => {
-    const wanted = find.value.trim().toLowerCase(), left = all.filter((f) => f.name.toLowerCase().includes(wanted));
+    const wanted = find.value.trim().toLowerCase(), left = all.filter((f) => f.name.toLowerCase().includes(wanted) || titleOf(app, name, f.name)?.toLowerCase().includes(wanted));
     said.textContent = wanted ? `${plural(left.length, "column")} left` : "";
     holder.replaceChildren(table([
-      { key: "name", label: "Column", sort: true, head: true, render: (f) => h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(types[f.name])), h("a", { href: app.address("explore", { table: name, q: "chart", across: f.name }) }, f.name), roles[f.name] === "target" && h("span", { class: "tag gold" }, "target")) },
+      { key: "name", label: "Column", sort: true, head: true, render: (f) => h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(types[f.name])), h("a", { href: app.address("explore", { table: name, q: "chart", across: f.name }) }, f.name), roles[f.name] === "target" && h("span", { class: "tag gold" }, "target"), saidOf(app, name, f.name)) },
       // On a phone the other columns would push the table out of the screen, so blanks and a link stand below the values.
       { key: "values", label: "Values", render: known((f) => [roles[f.name] === "id" ? h("i", null, "names the row") : [namesOf(app, name, f.name) ? h("span", null, Object.values(namesOf(app, name, f.name)).slice(0, 4).join(", ")) : valuesOf(f), codes.has(f.name) && mayName(app, name, f) && !namesOf(app, name, f.name) && button("Name the codes", () => openNames(app, name, f.name), "text", { "aria-label": `Name the codes of ${f.name}` })], narrow && f.missing > 0 && h("small", null, `${f.missing_pct.toFixed(1)}% blank`), narrow && link.has(f.name) && h("small", null, `Goes with ${r.understand}: ${goes(f)}`)].filter(Boolean)) },
       !narrow && { key: "missing_pct", label: "Blank", num: true, sort: true, render: known((f) => blankBar(f.missing_pct, f.missing ? `${f.missing_pct.toFixed(1)}%` : "0")) },

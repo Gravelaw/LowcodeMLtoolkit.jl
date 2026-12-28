@@ -102,6 +102,7 @@ def make_split(
     after_events: int = 0,
     levels: str | list[str] | None = None,
     move_fills: bool = False,
+    balanced: int | None = None,
 ) -> dict:
     """Set test rows aside and assign the others to folds. The two parts are written to separate files.
 
@@ -116,6 +117,7 @@ def make_split(
     more. They are remembered for the table.
     A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
     steps and gives the same way of filling to the preparation, which learns from training rows only.
+    `balanced` is only for repeating an older split: the way in which its groups were placed.
     """
     manifest = store.manifest()
     task = manifest["task"]
@@ -206,10 +208,17 @@ def make_split(
     settings |= {"test_size": test_size, "seed": seed}
     if strategy in ("group", "time"):
         settings[strategy] = by_role[strategy]
-    if strategy == "group" and default == "stratified":
-        settings["balanced"] = True  # by the outcome, or in survival by whether it happened
+    if strategy == "group" and default == "stratified" and balanced is not False:
+        # By the outcome, or in survival by whether it happened.
+        settings["balanced"] = core.PLACING if balanced is None else balanced
     if once and strategy == "group":
         settings["once"] = True
+    if settings.get("balanced") == 1 and test_size:
+        warnings.append(
+            f"The test rows were chosen in the way of an older split, so that scores can be compared. That way takes "
+            f"the largest groups of '{by_role['group']}' too often. Set test rows aside anew, and train again, for "
+            "scores that hold for groups of every size."
+        )
     view = tables.view_path(store, table)
     # Only the columns that decide membership are read here; the rows are written out as a stream below.
     deciding = {
@@ -286,8 +295,26 @@ def make_split(
             warnings.append(f"{int(late.sum()):,} rows after the last known value are not used.")
             used = used.scatter(used.arg_true().filter(pl.Series(late)), False)
             df, folds_of_rows = df.filter(pl.Series(~late)), folds_of_rows[~late]
+        numbers = forecasting.pf.period_numbers(df[by_role["time"]], settings)
+        periods = pl.DataFrame({"__period": numbers, "__test": folds_of_rows == TEST})
+        if "group" in by_role:
+            periods = periods.with_columns(df[by_role["group"]])
+        periods = periods.unique()
+        if combine and periods.height < df.height:
+            tested = int(periods["__test"].sum())
+            warnings.append(
+                f"Several rows are joined into one period: {df.height:,} rows make {periods.height:,} periods, and "
+                f"{tested:,} of them are test periods."
+            )
     else:
         folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target)
+        test = folds_of_rows == TEST
+        if rows_apart["copies"] and test.any():
+            copied = related.copied_tests(store, table, used, test)
+            if copied >= related.COPIED * test.sum() and not related.alike_by_chance(
+                store, table, rows_apart["copies"]
+            ):
+                warnings.append(related.copied_words(copied, int(test.sum())))
     outcome_rows = per_class = None
     if classes:
         warnings += _missing_classes(df[target], classes, folds_of_rows, settings, labels)
@@ -312,6 +339,13 @@ def make_split(
     )
     known = tables.known_before(store, table, target)
     warnings += [text for column, text in given_away.items() if column not in known]
+    if within := [c for c in _made_from(entry["steps"], target, inputs) if c not in known]:
+        one = len(within) == 1
+        warnings.append(
+            f"'{target}' is worked out from {_few(within)}, so {'this column gives' if one else 'these columns give'} the "
+            f"answer away. Give {'it' if one else 'them'} the use Not used, unless you know {'it' if one else 'them'} before "
+            f"{target}."
+        )
     if chosen := {c: said for c, said in chosen.items() if c not in known}:
         warnings.append(origin.chosen_by_target(chosen))
     split_id = digest(
@@ -388,20 +422,22 @@ def make_split(
     ):  # somebody has answered a question since, or the app has learned to ask it
         write_json(kept_as, {**old, "warnings": warnings})
 
-    held = locked.for_others(store, table, split_id)
+    held, ends = locked.for_others(store, table, split_id)
 
     def lock(manifest: dict) -> None:
-        for name, found in held.items():
-            if name in manifest["tables"]:
-                manifest["tables"][name].pop("locked", None)
-                if found:
-                    manifest["tables"][name]["locked"] = found
+        locked.lock(manifest, held)
+        manifest["tables"][table].pop("changed_prepared", None)
         manifest["locks"] = {**tables.locks(manifest), table: split_id}  # other tables keep theirs
         manifest["active_split"] = {"id": split_id, "table": table}
 
     store.update(lock)
     store.audit(
-        "split created", split=split_id, table=table, checksum=checksum, test_rows=record["rows"]["test"]
+        "split created",
+        split=split_id,
+        table=table,
+        checksum=checksum,
+        test_rows=record["rows"]["test"],
+        ends=ends,
     )
     return get_split(store, split_id)
 
@@ -424,6 +460,19 @@ def _how_watched(store: Store, table: str, view: Path, dev: pl.DataFrame, target
     if older := older_note(store, table, target):
         found |= {"notes": [older, *found["notes"]], "older": older}
     return found
+
+
+def _made_from(steps: list[dict], target: str, inputs: list[str]) -> list[str]:
+    """The inputs that a formula of the table makes the target from, also over other formulas."""
+    then = {c: c for c in [*inputs, target]}  # what each was called before the steps from here on
+    read = {target}
+    for step in reversed(steps):
+        if step["op"] == "rename":
+            back = {new: old for old, new in step["names"].items()}
+            then, read = {c: back.get(n, n) for c, n in then.items()}, {back.get(n, n) for n in read}
+        elif step["op"] == "derive" and step["name"] in read and not step.get("watched"):
+            read |= core.formula_columns(step["formula"])
+    return [c for c in inputs if then[c] in read]
 
 
 def _few(columns: list[str]) -> str:
@@ -627,7 +676,10 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
     if split_id is None:
         active = store.manifest().get("active_split")
         if not active:
-            raise PipelineError("Split the data first.", "no_split")
+            raise PipelineError(
+                "Split the data first. Models and what is said about them come from the rows that are left to learn from.",
+                "no_split",
+            )
         split_id = active["id"]
     path = store.path / "splits" / split_id
     if not (path / "split.json").is_file():
@@ -648,6 +700,7 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
         and _code_sha(store, split["steps"]) == split["code_sha256"]
         and tables.file_types(store, split["table"]) == split["types"]
     )
+    split["open"] = locked.why_open(store, split) if split["evaluations"] else None
     return split
 
 
@@ -722,18 +775,25 @@ def feature_choice(
         role = roles.get(column)
         if column == split.get("weight"):
             continue
-        parts = role == "time" and how.get("columns", {}).get(column, {}).get("dates") == "parts"
+        own = how.get("columns", {}).get(column, {}).get("dates")
+        parts = role == "time" and own == "parts"
         if (
             parts and column not in answers
         ):  # it orders the rows, and its hours and weekdays are an input all the same
             chosen.append(column)
             continue
+        if role == "time" and own is None and how.get("dates") == "parts" and prep != "auto":
+            notes.append(
+                f"'{column}' puts the rows in order, so its hours and weekdays were left out. To use them, set dates to "
+                f"parts for this column itself."
+            )
         if column in answers or role in ("id", "ignore", "group", "time", "target", "event", "weight"):
             continue
         if why := unusual.get(column):
             words = {
                 "names rows": "it only names the rows, and new rows have other names",
                 "empty": "it has no value in any row",
+                "table name": "it says which table a row came from, and a file with new rows does not",
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]
@@ -797,6 +857,10 @@ def split_options(split: dict) -> dict[str, Any]:
     """What `make_split` has to be told to set rows aside in the same way again, in another table or project. Every
     setting is used here, or named in `_FROM_THE_TABLE`, so that a new one cannot be lost without a word."""
     how = {k: v for k, v in split["settings"].items() if k not in _FROM_THE_TABLE and v is not None}
+    if (
+        "group" in split["settings"]
+    ):  # a split from before groups were balanced does not say how it placed them
+        how["balanced"] = split["settings"].get("balanced", False)
     if longer := how.pop("second_season", None):
         how["season"] = [how["season"], longer]
     if events := how.pop("events", None):
@@ -812,7 +876,7 @@ def split_options(split: dict) -> dict[str, Any]:
 
 # Settings of a split that follow from the table: the uses of its columns, its dates and what is remembered about it.
 _FROM_THE_TABLE = {
-    *("group", "time", "balanced", "once", "known"),
+    *("group", "time", "once", "known"),
     *("anchor", "period_end", "moment", "last", "rare"),
 }
 
@@ -910,10 +974,7 @@ def learned(store: Store, run: dict, scorer: Any) -> dict | None:
 
 def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
     """Typed input columns of the chosen rows as they were imported, before table steps."""
-    meta = read_json(store.path / "data" / split["snapshot"] / "meta.json")
-    lf = core.cast_table(
-        store_files.scan_source(tables.source_file(store, split["snapshot"]), meta["dialect"]), inputs
-    )
+    lf = core.cast_table(tables.source_rows(store, split["snapshot"]), inputs)
     return lf.join(rows.to_frame().lazy(), on=ROW, how="semi").sort(ROW).collect(engine="streaming")
 
 
@@ -1015,6 +1076,7 @@ def train(
     from_trial: Any = None,
     continue_from: str | int | None = None,
     link: further.Picked | further.Earlier | None = None,
+    settings_from: dict | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Cross-validate one setting, every combination in `grid`, or the trials of a `search`, then refit the best on
@@ -1072,7 +1134,8 @@ def train(
 
     `from_trial` trains one trial of an earlier run as a model of its own, such as (12, 7) or "12:7". `continue_from`
     goes on with the search of a run, or with one that was cut off. Both keep everything else as it was. For a search,
-    `search` may say how many more `trials` and `minutes`, and other values to try as `space`. `link` is set by these two.
+    `search` may say how many more `trials` and `minutes`, and other values to try as `space`. `link` is set by these two, and
+    `settings_from` where a run is trained again whose settings came out of a search.
     """
     request = further.settings(train, dict(locals()))
     if from_trial is not None or continue_from is not None:
@@ -1208,7 +1271,11 @@ def train(
             )
         options = {"metric": metric, "log_target": log_target, "seed": seed, "threads": threads}
         options |= {"plan": plan, "label": label, "graphs": graphs}
-        options |= {"link": link, "asked": {**request, "metric": metric, "split_id": split["id"]}}
+        options |= {
+            "link": link,
+            "settings_from": settings_from,
+            "asked": {**request, "metric": metric, "split_id": split["id"]},
+        }
         options["progress"] = _Rounds(progress)
         for one in _with_ends(plan, trials_params) if graphs else ():
             networks.check_trial({k: v for k, v in one.items() if k != "lags"}, graphs, "regression")
@@ -1582,10 +1649,13 @@ def train(
         luck = _luck(df, split, best, trials, keep, own, hunt.search if plan else None, summary)
         up = "higher" if core.higher_is_better(metric, spec) else "lower"
         notes.append(honest.said_of_best(luck, total, summary[metric]["mean"], score_words(metric, spec), up))
+    if settings_from:
+        notes = [further.chosen_words(settings_from), *notes]
     if isinstance(link, further.Picked):
         notes = link.note(metric, best["scores"]) + notes
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
-    if model != "baseline" and (said := never_answered(spec, best["actual"][used], best["oof"][used])):
+    each = int(df.height * (1 - 1 / len(best["scores"])))  # the rows that a model of one fold learns from
+    if model != "baseline" and (said := never_answered(spec, best["actual"][used], best["oof"][used], each)):
         notes.append(said)
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
         notes.append(_no_better(metric, spec, summary, fitted["model"].get("trees")))
@@ -1636,6 +1706,7 @@ def train(
                 **({"path": hunt.path} if plan else {}),
                 **({"drawings": graphs} if graphs else {}),
                 **further.linked(link, len(trials)),
+                **({"settings_from": settings_from} if settings_from else {}),
                 "beside": linked,
                 "tuning": against(
                     hunt.search, best["number"], hunt.tests, spec, split["settings"]["strategy"], luck
@@ -1663,7 +1734,12 @@ def train(
                     store,
                     split["table"],
                     chosen,
-                    suspects(df, [target, *([event["column"]] if event else [])], chosen),
+                    suspects(
+                        df,
+                        [target, *([event["column"]] if event else [])],
+                        chosen,
+                        next(iter(_group_column(split)), None),
+                    ),
                 ),
                 "left_out": unticked,
                 "curves": _curves(*held, spec, own, much),
@@ -1925,7 +2001,12 @@ def _weight_notes(spec: dict, plain: dict, summary: dict, weight: np.ndarray | N
     return notes
 
 
-def never_answered(spec: dict, actual: np.ndarray, predicted: np.ndarray) -> str | None:
+TREES_NEED = 100  # rows to learn from, or the usual leaves of 20 rows leave no room for splits
+
+
+def never_answered(
+    spec: dict, actual: np.ndarray, predicted: np.ndarray, learned: int | None = None
+) -> str | None:
     """A note that names the outcomes that occur in the validation rows, but that the model never gives as its
     answer. A good score can hide this when an outcome is rare."""
     if spec["task"] != "classification":
@@ -1940,6 +2021,13 @@ def never_answered(spec: dict, actual: np.ndarray, predicted: np.ndarray) -> str
     ]
     if not lost:
         return None
+    if learned is not None and learned < TREES_NEED and "min_child_samples" in spec["params"]:
+        least = spec["params"]["min_child_samples"]
+        return (
+            f"On the validation rows the model never answers {', '.join(lost[:10])}, though it occurs there. There are only "
+            f"{learned:,} rows to learn from, and each leaf of a tree needs {least} of them, so the trees can hardly split. "
+            "Set the rows per leaf (min_child_samples) to about 5, or use logistic regression."
+        )
     said = ", ".join(lost[:10]) + (f" and {len(lost) - 10} more" if len(lost) > 10 else "")
     way = (
         "Look at the chances, or choose another threshold."
@@ -3884,7 +3972,10 @@ def range_words(run: dict, found: dict) -> str:
     if found["verdict"] == "unclear":
         said += "Whether the model is better is unclear."
     elif found["verdict"] == "passed":
-        said += "Clearly better." if clear else "Better."
+        # Without a range nobody can tell it from luck.
+        stretch = "one stretch of time" if run["task"] == "forecasting" else "one set of rows"
+        side = "Higher" if core.higher_is_better(metric, spec) else "Lower"
+        said += "Clearly better." if clear else f"{side} on this {stretch}, which can be luck."
     else:
         said += "Not better."
     if found.get("far"):

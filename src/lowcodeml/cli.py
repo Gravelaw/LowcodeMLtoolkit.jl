@@ -1,7 +1,8 @@
 """Command line. Results go to standard output, messages to standard error.
 
 Exit codes: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data does not fit, 4 a gate failed,
-5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy (try again).
+5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy (try again) or test rows in the way,
+9 a file could not be reached.
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ from .portable import (
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
 from .watched import UNITS
-from .words import plural
+from .words import listed, plural
 
 EXIT = {
     "usage": 2,
@@ -66,6 +67,8 @@ EXIT = {
     "locked": 8,
     "stale": 8,
     "file_open": 8,
+    "not_reached": 9,
+    "being_written": 9,
 }
 
 
@@ -222,7 +225,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def file_options(p: argparse.ArgumentParser) -> None:
         group = p.add_argument_group("how to read the file")
-        group.add_argument("--sheet", help="Excel sheet (default: the first)")
+        group.add_argument(
+            "--sheet", help="Excel sheet (default: the first), table of a database or file in a zip"
+        )
         group.add_argument(
             "--header-row", type=int, help="row with the column names; 0 when the file has none"
         )
@@ -235,9 +240,30 @@ def build_parser() -> argparse.ArgumentParser:
             "--long-lines", choices=["leave_out"], help="lines of a CSV file with too many values"
         )
         group.add_argument(
-            "--separator", help="what stands between the values, such as ; (default: worked out)"
+            "--name-rows",
+            type=int,
+            choices=[1, 2],
+            help="2 when the names stand in two rows, such as 2023 over Q1",
         )
-        group.add_argument("--encoding", help="encoding of the file, such as latin1 (default: worked out)")
+        group.add_argument("--skip-below", type=int, metavar="ROWS", help="rows below the names without data")
+        group.add_argument("--separator", help="the sign between values")
+        group.add_argument("--encoding", help="how letters are written, such as utf-8, cp1252 or cp1251")
+        group.add_argument("--quote", choices=['"', "'", "none"], help="the sign around values")
+        group.add_argument(
+            "--escape",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="a backslash before a quote belongs to the value",
+        )
+        group.add_argument(
+            "--missing-codes",
+            choices=("blank", "keep"),
+            help="codes that an SPSS file marks as missing: make them blank (usual) or keep them",
+        )
+        group.add_argument(
+            "--catalog", metavar="FILE", help="the .sas7bcat file with the names of a SAS file"
+        )
+        group.add_argument("--comment", metavar="SIGN", help="leave out lines that begin with this sign")
         group.add_argument("--sql", help="query to read from a SQLite or DuckDB file")
 
     p = command(
@@ -301,14 +327,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow",
         nargs="*",
         metavar="TABLE",
-        help="tables that do not show how many people are behind them, and whose numbers may be sent. The list replaces the one before",
+        help="tables that do not show how many people are behind them, and whose numbers may be sent. Answers about them can show values of one person. The list replaces the one before",
+    )
+    p.add_argument(
+        "--people",
+        nargs="+",
+        metavar="TABLE.COLUMN",
+        help="columns that name people. Say it once for each imported table: until then no number about it is sent. "
+        "The name of a table alone says that none of its columns does",
     )
     p.add_argument(
         "--things",
-        nargs="*",
+        nargs="+",
         metavar="TABLE.COLUMN",
         help="columns that stand for things, such as shops, not for people. The answer goes along into copies and "
-        "joins of the table. The list replaces the one before",
+        "joins of the table, and adds to earlier ones. --people takes it back",
     )
     p.add_argument(
         "--keep-days", type=int, metavar="DAYS", help="how long to keep what assistants did (default: 90)"
@@ -328,10 +361,47 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
     p.add_argument("files", nargs="+", metavar="file")
+    p.add_argument("--look", action="store_true", help="only show what would be read, and what is in doubt")
+    p.add_argument(
+        "--type",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="COLUMN=TYPE",
+        help="type of a column by its name in the file, or leave_out (may be given again)",
+    )
     p.add_argument("--name", help="name of the table, for one file (default: the name of the file)")
     p.add_argument("--like", help="reuse types, roles and steps of this table, and compare the file with it")
     fit_options(p)
     file_options(p)
+    group = p.add_argument_group("several sheets, tables or files")
+    group.add_argument("--all-sheets", action="store_true", help="take all sheets, tables or files in a zip")
+    group.add_argument(
+        "--part",
+        action="append",
+        metavar="NAME",
+        help="take this sheet, table or file in a zip (may be given again)",
+    )
+    group.add_argument("--as-one", action="store_true", help="one table from all of them, or from a folder")
+    group.add_argument("--match", metavar="PATTERN", help="with a folder: only files such as '*.csv'")
+    group.add_argument(
+        "--source-column", metavar="NAME", help="column that names the part (default: from_file)"
+    )
+    group.add_argument(
+        "--differ", choices=["keep", "refuse"], help="put parts with other columns together all the same"
+    )
+    group.add_argument(
+        "--same",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="THERE=HERE",
+        help="a column that some parts call otherwise (may be given again)",
+    )
+
+    p = command("refresh", "Read the files of tables once more, and replace those that changed")
+    p.add_argument("tables", nargs="+", metavar="table", help="a table that was added from a file or folder")
+    fit_options(p)
 
     p = command("query", "Run SQL over the tables of the project")
     p.add_argument("sql", help="a SELECT, or - to read it from standard input")
@@ -403,7 +473,42 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="column=average,highest",
         help="how to summarize a column when several rows match",
     )
+    p.add_argument(
+        "--rename",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="TABLE.COLUMN=NAME",
+        help="with --stack: this column has the name NAME in the other tables",
+    )
+    p.add_argument(
+        "--read",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="COLUMN=number",
+        help="with --stack: numbers in one table and text in another; read as number, or keep as text",
+    )
     p.add_argument("--ignore-case", action="store_true", help="ignore capitals and spaces when matching")
+    p.add_argument(
+        "--same",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=NAME",
+        help="a name of the first table and the one it stands for in the other",
+    )
+    p.add_argument(
+        "--suggest-names",
+        action="store_true",
+        help="names without a match that are nearly the same as others",
+    )
+    p.add_argument("--accept-time", action="store_true", help="with --suggest-names: also compare very many")
+    p.add_argument(
+        "--unmatched",
+        choices=["first", "other"],
+        help="the rows of this table that find no match; --save keeps them as a table",
+    )
     p.add_argument(
         "--in-time",
         choices=["latest", "nearest", "period", "before"],
@@ -1780,7 +1885,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _file_options(args: argparse.Namespace) -> dict:
     """Only what was set, so that defaults stay in one place."""
-    names = ("sheet", "header_row", "separator", "encoding", "sql", "short_lines", "long_lines")
+    from .reading import SETTINGS as names
+
     return {k: v for k in names if (v := getattr(args, k)) is not None}
 
 
@@ -1824,7 +1930,7 @@ DOCKERFILE = """\
 FROM python:3.13-slim
 ARG BUNDLE
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir "ithax-ml @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip" && useradd --create-home app
+RUN pip install --no-cache-dir "ithax-ml==VERSION" && useradd --create-home app
 COPY ${BUNDLE} /model.lcml
 USER app
 EXPOSE 8080
@@ -1906,6 +2012,19 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return _save_for_all(store, args), 0
     if name == "add":
         return _add_files(project, args), 0
+    if name == "refresh":
+        from .refresh import refresh
+
+        done = []
+        for table in dict.fromkeys(args.tables):
+            try:
+                done.append(refresh(store, table, **_fits(args)))
+            except PipelineError as error:
+                if not done:
+                    raise
+                before = " ".join(d["said"] for d in done)
+                raise PipelineError(f"{error} Before it: {before}", error.code, error.details) from error
+        return done[0] if len(done) == 1 else done, 0
     if name == "again":
         from . import again
 
@@ -1932,9 +2051,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "dashboard":
         return _run_dashboard(store, args), 0
     if name == "combine":
-        from . import combine
+        from . import alone, combine
 
-        recipe = {"how": "rows", "tables": args.tables}
+        recipe = {"how": "rows", "tables": args.tables, **_stacking(args)}
+        if not args.stack and (args.rename or args.read):
+            raise PipelineError("--rename and --read are for --stack.", "usage")
         if not args.stack:
             recipe = {
                 "base": args.tables[0],
@@ -1946,6 +2067,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "loose": args.ignore_case,
                 "alike": args.alike or None,
                 "fill": args.fill,
+                "same": dict(args.same) or None,
             }
             time = {k: _span(getattr(args, k)) for k in ("back", "delay")}
             time |= {k: getattr(args, k) for k in ("known_by", "dated", "until", "rows_back")} | {
@@ -1986,19 +2108,34 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             or args.rows_back is not None
             or args.like
             or args.fill
+            or args.same
+            or args.suggest_names
+            or args.unmatched
         ):
-            raise PipelineError("--stack only takes tables, --save and the rows of the preview.", "usage")
+            raise PipelineError(
+                "--stack only takes tables, --rename, --read, --save and the rows of the preview.", "usage"
+            )
         if args.random and args.where:
             raise PipelineError("Choose either --random or --where.", "usage")
         sample: dict = {"rows": args.rows, "how": "random" if args.random else None}
         if args.where:
             sample |= {"column": args.where[0], "values": args.where[1].split(",")}
         sample = {k: v for k, v in sample.items() if v is not None}
+        if args.suggest_names and (args.save or args.unmatched or sample):
+            raise PipelineError("--suggest-names only proposes. Give the right pairs with --same.", "usage")
+        if args.suggest_names:
+            return alone.suggest_names(store, accept_time=args.accept_time, **recipe), 0
+        if args.unmatched and not args.save:
+            if sample.keys() - {"rows"}:
+                raise PipelineError("With --unmatched, the first rows are shown.", "usage")
+            return alone.rows(store, args.unmatched, **sample, **recipe), 0
         if args.save:
             if sample:
                 raise PipelineError(
                     "A saved table has all rows. Leave out --rows, --random and --where.", "usage"
                 )
+            if args.unmatched:
+                return alone.save(store, args.save, side=args.unmatched, **_fits(args), **recipe), 0
             return combine.save(store, args.save, **_fits(args), **recipe), 0
         return combine.check(store, **recipe, sample=sample), 0
     if name == "reshape":
@@ -2419,7 +2556,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.summary(args.run, add=args.add, parts=args.parts, comment=args.comment), 0
     if name == "assistants":
         chosen = {"send": args.send, "never": args.never, "keep_days": args.keep_days, "allow": args.allow}
-        chosen["things"] = args.things
+        chosen |= {"things": args.things, "people": args.people}
         found = project.assistants(**chosen)
         return (found if args.json else _assistant_words(found)), 0
     if name == "log":
@@ -2795,7 +2932,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
     if action == "dockerfile":
         extra = registry.extra_of(_model_path(args.project, args.model)) if args.model else None
         ours = f"ithax-ml[{extra}]" if extra else "ithax-ml"
-        return DOCKERFILE.replace("ithax-ml @", f"{ours} @"), 0
+        return DOCKERFILE.replace("ithax-ml==VERSION", f"{ours}=={__version__}"), 0
     if action == "describe":
         from .serve import create_app
 
@@ -3138,7 +3275,27 @@ def _stop_signals() -> Iterator[threading.Event]:
 
 def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     """One table per file. A file that cannot be read stops the rest, and the message says how far it came."""
-    options = {"like": args.like, **_fits(args), **_file_options(args)}
+    options = {**_file_options(args)}
+    if args.type:
+        options["types"] = dict(args.type)
+    if args.look:
+        seen = [project.look(file, **options) for file in args.files]
+        return seen[0] if len(seen) == 1 else seen
+    options |= {"like": args.like, **_fits(args)}
+    if args.as_one:
+        more = {"source_column": args.source_column, "differ": args.differ, "same": dict(args.same)}
+        files = args.files if len(args.files) > 1 else args.files[0]
+        return project.add(
+            files, args.name, parts=args.part, as_one=True, files=args.match, **more, **options
+        )
+    if args.match or args.source_column or args.differ or args.same:
+        raise PipelineError("--match, --source-column, --differ and --same go with --as-one.", "usage")
+    if args.all_sheets or args.part:
+        if len(args.files) > 1:
+            raise PipelineError(
+                "--all-sheets and --part are for one file. Or put all together with --as-one.", "usage"
+            )
+        return project.add(args.files[0], args.name, parts=args.part or True, **options)
     if len(args.files) == 1:
         return project.add(args.files[0], args.name, **options)
     if args.name:
@@ -3317,7 +3474,9 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
-    if "imported" in result and "types" in result:
+    if "rows_in_file" in result:
+        return show_found(result)
+    if "fresh" in result or ("imported" in result and "types" in result):
         return show_line(result)
     if "hangs" in result:
         return show_look(result)
@@ -3358,6 +3517,16 @@ def show(result: Any) -> str:
         return show_summary(result)
     if "results" in result and "title" in result:
         return show_report(result)
+    if "pairs" in result and "without" in result:
+        return show_nearly(result)
+    if "side" in result and "preview" in result:
+        shown = {
+            **result["preview"],
+            "more": False,
+            "notes": [],
+            "note": "Add --save NAME to keep them as a table.",
+        }
+        return "\n".join([result["sentence"], show_rows(shown)])
     if "recipe" in result and "sentence" in result:
         return show_combined(result)
     if "periods" in result and "missed" in result:
@@ -3581,6 +3750,11 @@ def show(result: Any) -> str:
         points = [(p["value"], p["prediction"]) for p in result["points"]]
         points += [("(missing)", result["missing"])] if result["missing"] is not None else []
         lines = [f"  {value!s:24} {prediction:.4g}" for value, prediction in points]
+        if beside := result.get("linked"):
+            lines.append(
+                f"note: {listed(beside)} move together with {result['column']} and keep their values here, so the line can "
+                f"look flatter than {result['column']} matters."
+            )
         return "\n".join(
             [f"Average {what} for each {result['column']}, over {result['rows']:,} rows", *lines]
         )
@@ -3640,6 +3814,7 @@ def show(result: Any) -> str:
         return "\n".join(
             [
                 f"{result['status'].upper()}: {result['rows']:,} rows",
+                *([result["read"]] if "read" in result else []),
                 *(
                     f"  {c['status']:8} {c['column']:24} PSI {c['psi'] if c['psi'] is None else round(c['psi'], 3)}  missing {'-' if c['missing_now'] is None else format(c['missing_now'], '.1%')}"
                     + (f"  {c['note']}" if c.get("note") else "")
@@ -4016,8 +4191,9 @@ def show_split(split: dict) -> str:
         lines.append(f'  yes: ithax-ml roles "{split["table"]}" "{yes}", then split again')
         lines.append(f'  no:  ithax-ml roles "{split["table"]}" {no}')
     if copies := found.get("copies"):
+        beside = found.get("beside")
         lines.append(
-            f"note: {copies:,} {'row is an exact copy' if copies == 1 else 'rows are exact copies'} of another row. See: ithax-ml clean"
+            f"note: {copies:,} {'row is an exact copy' if copies == 1 else 'rows are exact copies'} of another row{f', apart from {listed(beside)}' if beside else ''}. See: ithax-ml clean"
         )
     return "\n".join(lines)
 
@@ -4030,7 +4206,8 @@ def show_combined(result: dict) -> str:
         if several and "sentence" in facts:
             lines += ["", facts["sentence"]]
         if link["on"]:
-            lines.append(f"Matched on: {', '.join(a if a == b else f'{a} = {b}' for a, b in link['on'])}")
+            pairs = ", ".join(a if a == b else f"{a} = {b}" for a, b in link["on"])
+            lines.append(f"Matched on: {pairs}{', as last time' if facts.get('before') else ''}")
         for side in filter(None, (facts.get("left"), facts.get("right"))):
             if side["examples"]:
                 lines.append(f"Only in {side['table']}, for example: {', '.join(side['examples'])}")
@@ -4042,6 +4219,38 @@ def show_combined(result: dict) -> str:
             "note": "Add --save NAME to keep the table with all its rows.",
         }
         lines += ["", result["preview"]["about"], show_rows(shown)]
+    return "\n".join(lines)
+
+
+def _stacking(args: argparse.Namespace) -> dict:
+    """The names and the way of reading for tables under each other."""
+    names: dict[str, dict[str, str]] = {}
+    for column, name in args.rename:
+        table = next((t for t in args.tables if column.startswith(f"{t}.")), None)
+        if table is None:
+            raise PipelineError(f"Write --rename as TABLE.COLUMN=NAME, not {column}={name}.", "usage")
+        names.setdefault(table, {})[column[len(table) + 1 :]] = name
+    return {"rename": names or None, "read": dict(args.read) or None}
+
+
+def show_nearly(result: dict) -> str:
+    """Names without a match, and those of the other table that are nearly the same."""
+    mine, other = result["column"][0], result["other"]
+    lines = [f"{result['values']:,} names of {mine} in {result['table']} have no match in {other}."]
+    if "asks" in result:
+        return f"{lines[0]} Comparing them takes about {result['asks']['seconds']} seconds or longer. Add --accept-time."
+    for pair in result["pairs"]:
+        rows = f"{pair['value']} ({pair['rows']:,} row{'s' * (pair['rows'] != 1)})"
+        if pair["to"]:
+            lines.append(f"  {rows} is perhaps {pair['to']}")
+        else:
+            lines.append(f"  {rows} could be {' or '.join(c['value'] for c in pair['candidates'])}")
+    if result["without"]:
+        lines.append(f"Nothing similar: {', '.join(w['value'] for w in result['without'][:10])}")
+    if result["pairs"]:
+        first = result["pairs"][0]
+        there = first["to"] or first["candidates"][0]["value"]
+        lines.append(f'If a pair is right, combine with --same "{first["value"]}={there}".')
     return "\n".join(lines)
 
 
@@ -4338,6 +4547,32 @@ def show_names(result: dict) -> str:
     return "\n".join(lines)
 
 
+def show_found(seen: dict) -> str:
+    rows = "an unknown number of" if seen["rows_in_file"] is None else f"{seen['rows_in_file']:,}"
+    lines = [
+        f"{seen['file']}: {'' if seen['exact'] else 'about '}{rows} rows, {len(seen['columns'])} columns. Not added."
+    ]
+    if seen["parts"]:
+        sizes = [
+            f"{p['name']} ({p['rows']:,} rows)" if p["rows"] is not None else p["name"]
+            for p in seen["parts"][:20]
+        ]
+        lines.append(f"holds {len(seen['parts'])}: {', '.join(sizes)}. Shown is {seen['parts'][0]['name']}.")
+    lines += [f"question: {q['text']}" for q in seen["questions"]]
+    width = max(len(c["name"]) for c in seen["columns"])
+    for column in seen["columns"]:
+        values = [r[column["name"]] for r in seen["rows"][:3]]
+        shown = [str(v["raw"]) if isinstance(v, dict) else "blank" if v is None else str(v) for v in values]
+        about = f"  ({column['title']})" if "title" in column else ""
+        said = " | ".join(v[:30] for v in shown)
+        lines.append(f"  {column['name']:{width}}  {column['type']:12}  {said}{about}")
+    lines += [
+        f"does not fit: {c}, {f['count']:,} of {f['of']:,} values, such as {f['examples'][0]['value']}"
+        for c, f in seen["misfits"].items()
+    ]
+    return "\n".join([*lines, *(f"note: {n}" for n in [*seen["warnings"], *seen["notes"]])])
+
+
 def show_saved(one: dict) -> str:
     """A saved thing in full: `ithax-ml saved show`."""
     lines = [show_line(one), *(f"  {w}" for w in one["words"])]
@@ -4371,6 +4606,9 @@ def show_line(item: Any) -> str:
         )
         line = f"{item['id']}  {item['label']:36} {item['metric']} {score['mean']:.4g} ± {score['sd']:.2g}"
         return "  ".join([line, *marks])
+    if "fresh" in item:
+        later = [f"now out of date: {', '.join(item['now_outdated'])}"] if item["now_outdated"] else []
+        return "\n".join([item["said"], *(f"  note: {n}" for n in [*item.get("notes", []), *later])])
     if "imported" in item and "types" in item:
         head = f"{item['table']}: {item['rows']:,} rows, {len(item['columns'])} columns"
         if item.get("replaced") is not None:

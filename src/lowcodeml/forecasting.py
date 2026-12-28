@@ -22,6 +22,7 @@ import numpy as np
 import polars as pl
 
 from . import (
+    as_shown,
     counted,
     further,
     kept,
@@ -30,7 +31,6 @@ from . import (
     own_code,
     portable_network,
     pretrained,
-    renames,
     scores,
     store_files,
     tuning,
@@ -687,10 +687,12 @@ def train(
     plan: tuning.Plan | None = None,
     graphs: dict[str, dict] | None = None,
     link: further.Picked | further.Earlier | None = None,
+    settings_from: dict | None = None,
     asked: dict | None = None,
 ) -> dict:
     """Test one setting, each in `trials` or those of a search on every window, then learn from all development
     periods."""
+    from . import origin
     from .training import (
         PeakMemory,
         _beats,
@@ -956,6 +958,11 @@ def train(
             _check_history(store, split, spec, panel, code)
         explanation |= _found(fitted, panel)
 
+    known = tables.known_before(store, split["table"], target)
+    read = [c for c in _columns(split) if c != target and c not in known]
+    notes += [
+        f"'{s['column']}': {s['evidence']}" for s in origin.with_chosen(store, split["table"], read, [])
+    ]
     baseline = core.summarize(base["scores"])
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
     windows, count, steps = tested["predicted"].shape
@@ -963,6 +970,8 @@ def train(
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     itself = is_guess({"model": model, "spec": spec, "guess": guess})
+    if settings_from:
+        notes = [further.chosen_words(settings_from), *notes]
     if isinstance(link, further.Picked):
         notes = link.note(metric, tested["scores"]) + notes
     if not itself and not _beats(summary, baseline, metric, spec):
@@ -1043,6 +1052,7 @@ def train(
                 **({"drawings": graphs} if graphs else {}),
                 **({"path": path} if plan else {}),
                 **further.linked(link, len(log)),
+                **({"settings_from": settings_from} if settings_from else {}),
                 "tuning": against(search, best["number"], tests, spec, "horizon") if plan else None,
                 "suggested_threshold": None,
                 "explanation": explanation,
@@ -1691,11 +1701,10 @@ def forecast_view(
     if not scorer.forecasts:
         raise PipelineError("This model does not forecast.", "usage")
     settings = scorer.spec["split"]
-    lf = tables.source_scan(store, source).rename(
-        renames.for_model(store, source, core.read_inputs(scorer.spec))
-    )
-    frame = scorer.frame(lf)
+    shown = as_shown.for_scorer(store, scorer, source)
+    frame = scorer.frame(shown.named)
     out, panel, notes = pf.forecast_rows(scorer.fitted, frame)
+    notes = [*shown.notes, *notes]
     other = pf.forecast_rows(scorer.fitted, frame, plan)[0] if plan else None
     if plan:
         notes.append(

@@ -35,6 +35,10 @@ The app asks when it sees repeated ids or dates. Without the right split, a mode
 
 If you combine tables, do it before you split.
 
+A very large group, such as a school with 15% of all rows when 10% are set aside, is always kept for learning. The test score then says nothing about it.
+
+If the same row is there twice, one copy can land in the test rows. The split says how many: remove them on **Data** and split again.
+
 ## Is a column known before the outcome?
 
 Only you can say. A fee charged when a customer leaves gives the answer away. The app points at such columns and asks whether you know them before.
@@ -44,7 +48,7 @@ ithax-ml roles trial CLOSED_REASON=ignore
 ithax-ml roles trial --known-before VISIT_COUNT
 ```
 
-Columns that name the rows, such as `customer_id`, are left out unless you tick them. `ithax-ml profile passengers` lists columns that look like a leak.
+Columns that name or count the rows, such as `customer_id`, are left out unless you tick them. `ithax-ml profile passengers` lists columns that look like a leak.
 
 Don't calculate averages of the target over several rows in SQL. The test rows would be part of them.
 
@@ -55,6 +59,10 @@ If "Oslo" and "OSLO" are the same outcome, join them before the split:
 ```
 ithax-ml outcomes cities --name OSLO=Oslo --unknown "not sure"
 ```
+
+## How long they stay locked
+
+The same rows stay locked in copies, combined tables and newer files, even after you remove their table. That ends when you set test rows aside again in newer rows of the same table, or delete the old files under [Free up disk space](../data/storage.md#free-up-disk-space).
 
 ## Use the test rows once
 

@@ -17,6 +17,14 @@ ithax-ml score --model titanic@production --in new.csv --out scored.csv
 | `--rename Income=income` | reads a column that has another name in the new file |
 | `--run-key 2026-12-24` | makes sure that a repeated job doesn't run twice |
 
+## Fixes of the new table
+
+A table of the project is predicted with its own cleaning steps, and the answer says so. A file is read as it is.
+
+- A step that the model repeats itself is done only once.
+- Rows that a filter leaves out get no answer, unless the training table had the same filter.
+- If two steps would disturb each other, nothing is predicted, and the message names them.
+
 ## Rows unlike the training rows
 
 The model still answers, and a note counts them: labels it never saw, blanks where there were none, and numbers far outside the training rows. Trees then answer as for their highest value. A line or a network goes on, and can run far away.
@@ -28,6 +36,8 @@ If the model learned from [combined tables](../data/combine.md), give it the ori
 ```
 ithax-ml score --model ill@production --table patients=patients_may.csv --table visits=visits_may.csv --out may.csv
 ```
+
+A table with earlier rows, such as visits before each new row, has to reach up to the newest new row. Otherwise its figures can be too low, and the answer says so.
 
 This is refused if a row depends on others of the first table, such as a rank or a fill from the row before, and the message says why. Then combine the new files in the project the same way, and predict from the result.
 
@@ -43,6 +53,6 @@ goes back to the model, who approved it, its test rows and the training file.
 
 ## Exit codes
 
-For scripts: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data doesn't fit, 4 a check failed, 5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy.
+For scripts: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data doesn't fit, 4 a check failed, 5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy or test rows in the way, 9 a file couldn't be reached.
 
 Work on the command line stops at three quarters of the computer's memory, before it takes everything else down. `ui`, `mcp`, `serve` and `stream` have no such limit.

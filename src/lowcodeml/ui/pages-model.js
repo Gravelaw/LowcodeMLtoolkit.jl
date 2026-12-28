@@ -569,7 +569,7 @@ async function ranking(app, all, now, chosen) {
     ranked.length > 1 && { key: "difference", label: "Difference and 95% range", render: (r) => {
       const c = difference.get(r.id);
       if (r === against) return h("i", null, "compared with this one");
-      return c?.interval ? h("span", { class: "row", title: `${num(c.difference, 3)} (${range(c.interval)}), better in ${c.better_folds} folds` }, rangeMark(c.difference, c.interval, ends), h("span", { class: c.clear ? (verdict(c) === "clearly worse" ? "bad" : "") : "soft" }, verdict(c))) : c?.difference != null ? num(c.difference, 3) : "";
+      return c?.interval ? h("span", { class: "row apart", title: `${num(c.difference, 3)} (${range(c.interval)}), better in ${c.better_folds} folds` }, rangeMark(c.difference, c.interval, ends), h("span", { class: c.clear ? (verdict(c) === "clearly worse" ? "bad" : "") : "soft" }, verdict(c))) : c?.difference != null ? num(c.difference, 3) : "";
     } },
     { key: "gain", label: ahead ? "Against the simple guess" : here[0].task === "survival" ? "Against one curve for all" : `Against ${guessed(ranked[0].simple_guess?.[metric])}`, num: true, render: (r) => (r.baseline === true || base == null ? "" : metric !== "bias" && sign > 0 && base > 0 ? apart(r, `${Math.abs(100 * (score(r) / base - 1)).toFixed(1)}%`) : apart(r, num(Math.abs(cost(r) - simplest), 3))) },
     tested.size > 0 && { key: "test", label: "Test rows", num: true, render: (r) => num(tested.get(r.id)) },
@@ -668,7 +668,7 @@ function detail(app, run) {
     verdict(app, run),
     rowsGone(run),
     notesOf(run, app),
-    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
+    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning), rows.open && notice("info", rows.open),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),
@@ -1101,7 +1101,7 @@ function oneColumn(app, run, keep) {
       : curve(title, points.map((p) => ({ x: p.value, y: p.prediction, tip: p.tip })), labels, { xs: padded(points.map((p) => p.value)), ys });
     result.replaceChildren(chart({ title, svg, keep: keep(title, "The average prediction when every row gets the same value in this column.", `${num(r.rows)} of the rows the model learned from`),
       data: { columns: [{ key: "value", label: name }, named && { key: "label", label: "Name" }, { key: "prediction", label: answer, num: true }].filter(Boolean), rows: [...r.points, ...missing] },
-      note: `The average prediction when all ${num(r.rows)} rows get the same value in this column and keep the others (partial dependence).${r.missing != null && r.kind !== "label" && !named ? ` When it is missing: ${saidBy(run, r.missing)}.` : ""}${r.labels_left_out ? ` ${plural(r.labels_left_out, "rarer label")} left out.` : ""} Columns that move together can make this misleading.` }));
+      note: `The average prediction when all ${num(r.rows)} rows get the same value in this column and keep the others (partial dependence).${r.missing != null && r.kind !== "label" && !named ? ` When it is missing: ${saidBy(run, r.missing)}.` : ""}${r.labels_left_out ? ` ${plural(r.labels_left_out, "rarer label")} left out.` : ""} ${r.linked.length ? `${brief(r.linked)} ${r.linked.length === 1 ? "moves" : "move"} together with ${name} and ${r.linked.length === 1 ? "keeps its" : "keep their"} values here, so the line can look flatter than ${name} matters.` : "Columns that move together can make this misleading."}` }));
     return tell(`Shown: ${title}.`);
   };
   const column = select([["-", "Choose a column"], ...usual], "-", draw), outcome = select(several(run) ? run.spec.classes.map((c) => [c, nameOf(run, run.spec.target, c)]) : [], run.spec.classes?.[0], draw);

@@ -347,11 +347,27 @@ const menu = (id, label, name, kind, ...body) => [
 function foldMenu() {
   const { dataset } = document.documentElement, shut = dataset.menu !== "folded";
   shut ? (dataset.menu = "folded") : delete dataset.menu;
-  localStorage.setItem("menu", shut ? "folded" : "open");
+  if (!tight.matches) localStorage.setItem("menu", shut ? "folded" : "open");
   const held = document.activeElement?.id === "fold-menu";
   bar();
   if (held) document.getElementById("fold-menu").focus();
 }
+/** Between a phone and a wide window the opened menu lies over the page, until something else is wanted. */
+const tight = matchMedia("(width < 1100px)"); // the same as in theme.js and style.css
+const lies = () => tight.matches && innerWidth >= 640 && document.documentElement.dataset.menu !== "folded";
+tight.addEventListener("change", () => {
+  tight.matches || localStorage.getItem("menu") === "folded" ? (document.documentElement.dataset.menu = "folded") : delete document.documentElement.dataset.menu;
+  if (app.info) bar();
+});
+// The keyboard went on to the page: what has the focus must not lie behind the menu.
+addEventListener("focusin", (e) => lies() && !e.target.closest("#top, [popover], dialog") && foldMenu());
+addEventListener("pointerdown", (e) => lies() && !e.target.closest("#top, [popover], dialog") && foldMenu());
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !lies() || document.querySelector("dialog[open], :popover-open:not(#lost)")) return;
+  const inside = document.activeElement?.closest("#top");
+  foldMenu();
+  if (inside) document.getElementById("fold-menu").focus();
+});
 document.getElementById("top").after(edge("Width of the menu", "menu", { pane: () => document.getElementById("top"), least: 200, usual: 240, most: () => Math.min(480, Math.round(innerWidth * 0.4)),
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 function bar() {
@@ -372,7 +388,7 @@ function bar() {
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
     h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(key === "deploy" && app.alerts.length ? app.place(key, { tab: "watch" }) : app.place(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text, key === "deploy" && app.alertCount()), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
       : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
-    id && shut && h("div", { class: "rail" }, menu("tables", icon("table", 19), "Tables", "side", h("b", null, "Tables"),
+    id && shut && h("div", { class: "rail" }, menu("tables", [icon("table", 19), h("span", null, "Tables")], "Tables", "side", h("b", null, "Tables"),
       tableLinks(app), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
     id && h("nav", { class: "tables", "aria-label": "Tables" }, h("h2", null, "Tables"),
       tableList(app, (name) => removeTable(app, name)),
@@ -440,7 +456,7 @@ function recentJobs() {
   return box;
 }
 const JOBS = {
-  import: "Import a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", profile: "Measure columns",
+  import: "Import a file", import_together: "Import several files as one table", refresh: "Update a table from its file", look: "Look into a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", alone: "Show rows without a match", save_alone: "Save rows without a match", suggest_names: "Look for nearly the same names", profile: "Measure columns",
   suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", blank_patterns: "Look at the blanks", compare_tables: "Compare two tables", about: "Look at a column", stands_out: "See what stands out", keep_differences: "Save rows as a table", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
   find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", prepared: "Show the table a model gets", save_prepared: "Write the table a model gets", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
   add_outcomes: "Add outcomes", free_space: "Free up disk space", convert_storage: "Convert the stored tables", save_tables: "Save all tables as files",
@@ -553,7 +569,7 @@ async function projectPage() {
         await app.act("task", { task: purpose.value });
         toast("Saved.");
         app.reload();
-      }, field("What do you want to do?", purpose, app.view.split && "Changing this clears the current split. Its test rows stay locked, except when you choose to answer questions about data. Then they can be seen again, and the project remembers it.")),
+      }, field("What do you want to do?", purpose, app.view.task !== "analysis" && "Changing this ends the split in use, if there is one. Test rows stay locked, except when you choose to answer questions about data. Then they can be seen again, and the project remembers it.")),
       storedTables(app, stored),
       fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
@@ -577,6 +593,7 @@ addEventListener("hashchange", () => {
     return history.go(here.at - (history.state?.at ?? here.at + 1));
   }
   leaving = true;
+  if (lies()) foldMenu();
   for (const box of open) box.close(); // it belongs to the page that is left
   show();
 });
@@ -589,7 +606,7 @@ addEventListener("keydown", (event) => {
     event.preventDefault();
     jump();
   }
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b" && matchMedia("(width >= 1000px)").matches && !document.querySelector("dialog[open]")) {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b" && innerWidth >= 640 && !document.querySelector("dialog[open]")) {
     event.preventDefault();
     foldMenu();
   }

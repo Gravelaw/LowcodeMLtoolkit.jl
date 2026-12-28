@@ -422,6 +422,12 @@ def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:
     for names in (spec["classes"], spec.get("labels") or []):
         for i, name in enumerate(names):
             numbers.setdefault(_as_read(name), float(i))
+    if (
+        spec["target_type"] == "boolean"
+    ):  # a table made from another holds true and false, and new files yes and no
+        for i, words in enumerate((core.NO, core.YES)):
+            for word in words:
+                numbers.setdefault(word, float(i))
     # The names in new files are often the old ones. An old name goes first, as it did in training.
     old = {
         _as_read(k): numbers[_as_read(v)]
@@ -517,7 +523,7 @@ def add_outcomes(
     wanted = [key or scorer.spec.get("id"), actual or scorer.spec["target"], *core.read_inputs(scorer.spec)]
     if core.is_survival(scorer.spec):
         wanted += [actual or scorer.spec["event"]["column"], time or scorer.spec["target"]]
-    with registry.open_rows(store, source, options, filter(None, wanted)) as lf:
+    with registry.open_rows(store, source, options, list(filter(None, wanted)), scorer) as lf:
         lines = outcomes_of(scorer, lf, key, actual, strange := {}, time)
     known = lines.join(answers.select("k").unique(), on="k", how="semi")
     if not known.height:

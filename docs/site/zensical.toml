@@ -1,9 +1,9 @@
 # The docs site. Built with `uv run scripts/docs.py`, which copies this file, the pages and the tokens to build/docs.
-# The address of the site stands only here.
+# The address of the site stands here and in README.md. It follows the name of the repository.
 
 [project]
 site_name = "Ithax-ML"
-site_url = "https://gravelaw.github.io/ithax-ml/"
+site_url = "https://gravelaw.github.io/LowcodeMLtoolkit.jl/"
 site_description = "From a data file to an answer, a tested model or a forecast, on your own computer."
 copyright = "Ithax-ML is free software under the GPL-3.0."
 docs_dir = "pages"

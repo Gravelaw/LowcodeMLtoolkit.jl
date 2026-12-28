@@ -5,7 +5,9 @@ from __future__ import annotations
 import codecs
 import contextlib
 import csv
+import difflib
 import glob
+import gzip
 import hashlib
 import io
 import itertools
@@ -13,6 +15,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import uuid
@@ -21,11 +24,11 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import polars as pl
 
-from . import locked, own_code, renames, store_files
+from . import by_place, locked, matches, own_code, places, reading, renames, statfiles, store_files
 from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
@@ -43,6 +46,7 @@ from .project import (
     read_kept,
     replace,
     silent,
+    size_words,
     write_atomic,
     write_json,
 )
@@ -60,6 +64,8 @@ DATABASE_FILES = {".sqlite", ".sqlite3", ".db", ".duckdb", ".ddb"}  # the conten
 
 # ---- import
 
+HEADING_BYTES = 1 << 20  # what is read of a file to tell whether its first row can be data
+
 
 def import_table(
     store: Store,
@@ -69,61 +75,205 @@ def import_table(
     like: str | None = None,
     sheet: str | None = None,
     header_row: int | None = None,
+    name_rows: int | None = None,
     separator: str | None = None,
     encoding: str | None = None,
+    quote: str | None = None,
+    escape: bool | None = None,
+    comment: str | None = None,
+    skip_below: int | None = None,
     sql: str | None = None,
     short_lines: str | None = None,
     long_lines: str | None = None,
+    missing_codes: str | None = None,
+    catalog: str | Path | None = None,
+    types: dict[str, str] | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
-    ask_header: bool = False,
+    keep_test_rows: bool = False,
     progress: Progress = silent,
 ) -> dict:
     """Copy a file into the project, read every row and record its checksum.
 
-    `header_row` is the row with the column names, and 0 when the file has none. When it is not given and the first row
-    looks like data, this stops and asks. It also asks about lines with too few values (`short_lines`: "keep" or
-    "leave_out") and too many (`long_lines`: "leave_out"). When the names seem to stand below `header_row`, a note says
-    so. With `ask_header` nothing is imported then: the error `title_rows` holds the row that looks right and the rows
-    around it.
+    What is not given is found, and where that is in doubt nothing is imported: the error names the setting that
+    answers the question, and its details hold the likely answer. `look.look` shows the same before an import.
 
-    `like` reuses the types, roles and steps of another table, for next month's file or a scoring file. The file is
-    then compared with that table, as also happens when it replaces one. Values that do not fit its types are
-    refused, unless they may become blanks (`accept_blanks`) or the columns get the type of this file (`own_types`):
-    True for all columns, or a list of names.
+    `header_row` is the row with the column names, and 0 when the file has none. With `name_rows` = 2 the names stand
+    in that row and the one below it, such as 2023 over Q1. `skip_below` rows below the names hold no data, such as
+    units. `quote` is the sign around values, or "none"; with `escape`, a backslash stands before a quote that belongs
+    to the value. Lines that begin with `comment` are left out. Lines with too few values are kept or left out
+    (`short_lines`: "keep" or "leave_out"), those with too many can only be left out (`long_lines`).
+
+    A file from SAS, SPSS or Stata brings texts for its columns and names for its codes. Codes that it marks as missing
+    become blanks, or stay numbers with `missing_codes` = "keep". `catalog` is the .sas7bcat file with the names of a SAS
+    file; one that lies beside it as formats.sas7bcat, or with the same name, is found.
+
+    `types` are types chosen for columns, by their names in the file. "leave_out" keeps the column out of use.
+
+    `like` reuses the types, roles and steps of another table, for next month's file or a scoring file, and how that
+    file was read, where somebody had to say so. The file is then compared with that table, as also happens when it
+    replaces one. Values that do not fit its types are refused, unless they may become blanks (`accept_blanks`) or the
+    columns get the type of this file (`own_types`): True for all columns, or a list of names.
+
+    `keep_test_rows` refuses new rows in which the test rows of the table that is replaced are not found again.
     """
     path = Path(path)
     name = name or table_name(path)
-    if header_row is not None and header_row < 0:
-        raise PipelineError("header_row counts from 1. Use 0 for a file without column names.")
-    for given, allowed in ((short_lines, ("keep", "leave_out")), (long_lines, ("leave_out",))):
-        if given is not None and given not in allowed:
-            raise PipelineError(f"Unknown choice '{given}' for uneven lines. Use: {' or '.join(allowed)}.")
-    options = {
+    given = {
         "sheet": sheet,
-        "header_row": 1 if header_row is None else header_row,
+        "header_row": header_row,
+        "name_rows": name_rows,
         "separator": separator,
         "encoding": encoding,
+        "quote": quote,
+        "escape": escape,
+        "comment": comment or None,
+        "skip_below": skip_below or None,
         "sql": sql,
         "short_lines": short_lines,
         "long_lines": long_lines,
+        "missing_codes": missing_codes,
+        "catalog": str(catalog) if catalog else None,
     }
+    reading.check_settings(given)
+    settings = {**(settings_like(store, like, path) if like else {}), **_said(given)}
     return add_table(
         store,
         name,
-        lambda work: _copy_in(path, work, {**options, "ask_header": ask_header}, progress),
+        lambda work: read_file(path, work, settings, progress),
         like=like,
-        options=options,
+        # The first row holds the names unless somebody says otherwise. Written down since the first version.
+        options={"header_row": 1, **settings},
+        types=types,
         accept_blanks=accept_blanks,
         own_types=own_types,
         progress=progress,
-        ask=header_row is None,
+        place=places.of_file(store, path, Path(catalog) if catalog else None),
+        keep_test_rows=keep_test_rows,
+        ask="header_row" not in settings,
     )
+
+
+def add_rows(
+    store: Store,
+    rows: Any,
+    name: str,
+    *,
+    origin: str | None = None,
+    like: str | None = None,
+    types: dict[str, str] | None = None,
+    accept_blanks: bool | list[str] = False,
+    own_types: bool | list[str] = False,
+    progress: Progress = silent,
+) -> dict:
+    """Keep rows that a Python script made or fetched: a Polars, pandas or Arrow table.
+
+    `origin` says in your words where they come from, and stands wherever the name of a file would. How to connect and
+    with which password stays in the script, so words that look like a sign-in are refused."""
+    words = " ".join((origin or "rows from Python").split())
+    if len(words) > 200:
+        raise PipelineError("Keep origin within 200 letters.", "usage")
+    if _SECRET.search(words):
+        raise PipelineError(
+            "origin looks like it holds a password. It is kept in the project and shown in reports, so say only where "
+            "the rows come from, such as 'orders of June, from the shop database'.",
+            "secret",
+        )
+    frame = _as_polars(rows)
+
+    def fetch(work: Path) -> tuple[Path, dict]:
+        progress("Writing the rows")
+        target = work / "source.parquet"
+        frame.lazy().sink_parquet(target) if isinstance(frame, pl.LazyFrame) else frame.write_parquet(target)
+        sha, size = core.sha256_file(target), target.stat().st_size
+        return target, new_meta(words, sha, size, {}, [])
+
+    return add_table(
+        store,
+        name,
+        fetch,
+        like=like,
+        options={},
+        types=types,
+        accept_blanks=accept_blanks,
+        own_types=own_types,
+        progress=progress,
+    )
+
+
+_SECRET = re.compile(
+    r"[^\s/@]+:[^\s@]+@\S+|\b(password|passwd|pwd|secret|token|api[_-]?key)\s*[=:]\s*\S", re.I
+)
+
+
+def _as_polars(rows: Any) -> pl.DataFrame | pl.LazyFrame:
+    if isinstance(rows, pl.LazyFrame):
+        return rows
+    if isinstance(rows, pl.DataFrame):
+        return rows.rechunk()
+    kind = type(rows).__module__.split(".")[0]
+    try:
+        if kind == "pandas":  # an index with a name is a column that somebody set aside
+            index = getattr(rows, "index", None)
+            named = index is not None and any(n is not None for n in index.names)
+            out = pl.from_pandas(rows, include_index=named)
+        elif hasattr(rows, "__arrow_c_stream__"):
+            out = pl.DataFrame(rows)
+        else:
+            raise PipelineError(
+                f"add takes a path, or a Polars, pandas or Arrow table, not {type(rows).__name__}.", "usage"
+            )
+    except (ImportError, pl.exceptions.PolarsError, TypeError, ValueError) as error:
+        raise PipelineError(f"These rows cannot be read: {_first_line(error)}.", "unreadable") from error
+    return (out if isinstance(out, pl.DataFrame) else out.to_frame()).rechunk()
+
+
+def _said(options: dict) -> dict:
+    return {k: v for k, v in options.items() if v is not None}
+
+
+def settings_like(store: Store, table: str, path: Path) -> dict:
+    """How the file of this table was read, as far as somebody had to say so. Only for a file of the same kind."""
+    meta = table_meta(store, table)
+    if Path(meta["source"]["name"]).suffix.lower() != path.suffix.lower():
+        return {}
+    kept = {k: v for k, v in meta["options"].items() if k in reading.SETTINGS}
+    if "header_row" not in meta.get("chosen", ()) and kept.get("header_row") == 1:
+        del kept["header_row"]  # nobody chose it
+    if "header_row" in kept:  # below it could be rows of data, when the new file has no title
+        from .look import columns_of
+
+        before = set(meta["columns"])
+        if len(before & set(columns_of(path, kept))) < len(before) / 2:
+            kept = {k: v for k, v in kept.items() if k not in ("header_row", "name_rows", "skip_below")}
+    return kept
+
+
+def read_file(path: Path, work: Path, settings: dict, progress: Progress = silent) -> tuple[Path, dict]:
+    """Write the rows of a file into a work folder. What `settings` do not say is found, or asked."""
+    asks = {"header_row", "separator", "encoding"} - settings.keys()
+    options = {**dict.fromkeys(reading.SETTINGS), "header_row": 1, **settings, "ask": asks}
+    before = path.stat() if path.is_file() else None
+    source, meta = _copy_in(path, work, options, progress)
+    if source.suffix == ".parquet":  # a file of text said its names where it was read
+        by_place.note(
+            c for c in store_files.scan_source(source, meta["dialect"]).collect_schema() if c != ROW
+        )
+    if before and not options.get("rows"):
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise PipelineError(
+                f"{path.name} is still being written: it changed while it was copied. Try again when it is ready.",
+                "being_written",
+            )
+    return source, {**meta, "chosen": sorted(settings)}
 
 
 def table_name(path: str | Path) -> str:
     """What a table is called when nobody names it."""
-    return Path(path).stem.replace(".", "_").replace("*", "")[:64] or "table"
+    path = Path(path)
+    path = Path(path.stem) if path.suffix.lower() == ".gz" else path
+    return path.stem.replace(".", "_").replace("*", "")[:64] or "table"
 
 
 def add_table(
@@ -134,15 +284,19 @@ def add_table(
     like: str | None = None,
     options: dict,
     defaults: dict | None = None,
+    types: dict[str, str] | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
     progress: Progress = silent,
     ask: bool = False,
+    place: dict | None = None,
+    keep_test_rows: bool = False,
 ) -> dict:
     """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project.
 
-    `defaults` are types and roles to start with when the name is new and `like` is not used. With `ask`, names that
-    look like the first row of data are a question.
+    `defaults` are types and roles to start with when the name is new and `like` is not used. `types` are chosen for
+    this table and win over all others; values that do not fit them are refused like those of `like`. With `ask`, names that
+    look like the first row of data are a question. `place` is where the file can be found again, see `places.py`.
     """
     from . import counted
 
@@ -155,8 +309,17 @@ def add_table(
         work = Path(folder) / "table"
         work.mkdir()
         source, meta = fetch(work)
-        _known_again(store, meta)
-        meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
+        _known_again(store, name, meta)
+        again = was and was["source"]["sha256"] == meta["source"]["sha256"]
+        if again and "exact" in meta["source"] and "exact" not in was["source"]:
+            meta["notes"].append(
+                "This is the same file as before. An older version of the app cut its numbers after 9 decimals. Now "
+                "they have all their digits, so what was made from the table is out of date."
+            )
+        kept = {
+            k: v for k, v in options.items() if v is not None and k != "catalog"
+        }  # a place on this computer
+        meta |= {"imported": now(), "options": kept}
         try:
             progress("Counting the rows")
             lf = store_files.scan_source(source, meta["dialect"])
@@ -171,31 +334,59 @@ def add_table(
                 )
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
+            types = by_place.meant(types, columns)
+            own_types, accept_blanks = (by_place.meant(one, columns) for one in (own_types, accept_blanks))
+            if source.suffix == ".csv":  # often not the bytes of the given file, such as an Excel file
+                meta["checksum"] = core.sha256_file(source)
+            elif not given(meta):  # written by the app, and again by every conversion
+                meta["checksum"] = store_files.rows_sha256(source)
             if counted.loses_people(store, name, meta):
                 meta["source"]["unsure"] = True
-            comma = meta["dialect"].get("separator") == ";"  # used where the comma is the decimal mark
+            # Used where the comma is the decimal mark. A table of several parts knows it by column.
+            comma = meta.pop("comma", None) or meta["dialect"].get("separator") == ";"
             progress(f"Working out the types from {meta['rows']:,} rows")
             view = work / "typed.parquet"
             fits = source.stat().st_size < free_memory()  # Polars holds rows that the disk is too slow for
             meta["signs"] = {}
+            doubts: list[dict] = []
             meta["types"], notes = infer_types(
-                lf, meta["rows"], prefer_comma=comma, view=view if fits else None, signs=meta["signs"]
+                lf,
+                meta["rows"],
+                prefer_comma=comma,
+                view=view if fits else None,
+                signs=meta["signs"],
+                doubts=doubts,
             )
+            doubts += (of_parts := meta.pop("doubts", []))
+            notes += [d["note"] for d in of_parts]
+            settled = {d["note"] for d in doubts if d["column"] in (types or {})}  # somebody has answered
+            notes = [n for n in notes if n not in settled]
             header = meta.pop("header", None)
             if ask and header and _header_is_data(header, meta["types"]):
                 raise _ask_names(header)
+            if ACTOR.get() and "inputs" not in meta["source"] and not keep_test_rows:
+                _person_says(store, like or name, [d for d in doubts if d["note"] not in settled], columns)
+            notes += _nones(lf, meta["types"])
             meta["row_numbers"] = _row_numbers(lf, meta["types"])
             meta["empty"] = _empty(lf, meta["types"])
             meta["few_values"] = _few_values(lf, meta["types"], meta["rows"])
+            meta["id"] = snapshot = _snapshot_id(meta)
+            _repair(store, meta, source)  # before anything reads the stored file, to compare it with this one
             missing = _layout(store, like or name, set(columns))
+            chosen, unused = _chosen_types(types or {}, meta["types"])
             own: list[str] = []
             view_types = meta["types"]
+            if chosen and not (like or name in store.manifest()["tables"]):
+                own = _listed(own_types, columns)
+                chosen = {c: t for c, t in chosen.items() if c not in own}
+                _check_chosen(lf, chosen, meta, _listed(accept_blanks, columns))
             if like or name in store.manifest()["tables"]:
                 progress(f"Comparing with {like or name}")
-                known = _Before(store, like or name)
+                known = _Before(store, like or name, chosen)
                 own = known.own(own_types, meta["types"])
                 meta["compared"] = known.compare(lf, view, fits, meta, own, accept_blanks) | missing
-                meta["compared"]["says"] = _says(meta["compared"])
+                several = known.several(name) if was else []
+                meta["compared"]["says"] = several + _says(meta["compared"])
                 view_types = known.view_types
             if view.exists():  # keep it under the name that a table with these types looks for
                 kept = work / _view_name(view_types, [], "")
@@ -206,35 +397,33 @@ def add_table(
             message = f"The file could not be read: {_first_line(error)}."
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"], meta["first_rows"]
+        meta.pop("count", None)
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
-        made_from = [
-            meta["source"][k]
-            for k in ("inputs", "origins", "copied", "rows_sha256", "unsure")
-            if k in meta["source"]
-        ]
-        # `named` only says which columns the names meant, so it makes no other table.
-        settings = {
-            k: {a: b for a, b in v.items() if a != "named"} if k in ("combine", "reshape") else v
-            for k, v in meta["options"].items()
-        }
-        snapshot = digest([meta["source"]["sha256"], meta["dialect"], settings, *made_from])
-        meta["id"] = snapshot
         held = _held(store, name, meta, lf, progress)
+        missing_test = _lost(store, name, meta["id"], held)
+        if keep_test_rows and missing_test:
+            raise _all_locked(name, missing_test[0], meta.get("compared", {}))
         meta["notes"] += locked.words(name, held)
+        if not meta["source"].keys() & {
+            "inputs",
+            "copied",
+        }:  # what is made from a table comes without test rows
+            said = {n for n, f in (held or {}).get("from", {}).items() if f.get("unclear") or f["found"]}
+            said |= {name} if store.sets_aside and name in locks(store.manifest()) else set()
+            meta["notes"] += locked.not_found([m for m in missing_test if m["table"] not in said])
+        others = locked.without(store, name) if was and was["id"] != meta["id"] else {}
         stored = store_files.find(store.path / "data" / snapshot / "source")
-        if given(meta):  # stays as it is, like a text file
-            if stored and _damaged(stored, meta):
-                replace(source, stored)  # the file that is imported again repairs it
-        elif (
-            source.suffix in store_files.FORMS.values() and not stored
-        ):  # everything above reads the given file
+        # A given file stays as it is, like a text file. Everything above reads it.
+        if not given(meta) and source.suffix in store_files.FORMS.values() and not stored:
             progress("Storing the rows")
             source = store_files.take(store, source, work / "source")
         meta["file"] = source.name
         write_json(work / "meta.json", meta)
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
         store.update(
-            lambda manifest: _name_table(store, manifest, name, like, meta, work, defaults, own, held)
+            lambda manifest: _name_table(
+                store, manifest, name, like, meta, work, defaults, own, chosen, unused, held, place, others
+            )
         )
     replaced = was["rows"] if was else None
     blank = {c: f["count"] for c, f in meta.get("compared", {}).get("misfits", {}).items()}
@@ -257,10 +446,109 @@ def add_table(
     if ACTOR.get() and "inputs" not in meta["source"] and "copied" not in meta["source"]:
         meta["notes"] = [*meta["notes"], *counted.take_over(store, name)]
     more = {"replaced": replaced, "now_outdated": now_outdated(store, name)}
+    if chosen:
+        more["types"] = meta["types"] | chosen
+    if names := meta["source"].get("codes"):
+        from . import codes
+
+        called, said = names_now(store, name), meta["source"].get("titles", {})
+        ready = {called.get(c, c): {"names": n, "title": said.get(c, "")} for c, n in names.items()}
+        found = codes.take(store, name, ready, only_new=True)
+        meta["notes"] += [
+            f"{c}: names for its codes, {len(e['names'])} in all." for c, e in found["codes"].items()
+        ]
+        meta["notes"] += [f"No names for the codes of {o['column']}: {o['why']}" for o in found["left_out"]]
     return {"table": name, **meta, **more}
 
 
-def _known_again(store: Store, meta: dict) -> None:
+def _snapshot_id(meta: dict) -> str:
+    made_from = [
+        meta["source"][k]
+        for k in ("inputs", "origins", "copied", "rows_sha256", "unsure", "exact")
+        if k in meta["source"]
+    ]
+    # `named` only says which columns the names meant, so it makes no other table.
+    settings = {
+        k: {a: b for a, b in v.items() if a != "named"} if k in ("combine", "reshape") else v
+        for k, v in meta["options"].items()
+    }
+    return digest([meta["source"]["sha256"], meta["dialect"], settings, *made_from])
+
+
+def _repair(store: Store, meta: dict, source: Path) -> None:
+    """Put the file that is imported again in the place of the project's copy, when that is damaged."""
+    folder = store.path / "data" / meta["id"]
+    stored = store_files.find(folder / "source") or folder / source.name
+    if not stored.is_file():
+        return
+    before = snapshot_meta(store, meta["id"])
+    if not is_damaged(stored, {**meta, **before}):
+        return
+    copy = source.with_name(f"again{source.suffix}")
+    shutil.copyfile(source, copy)
+    if source.suffix != ".csv" and not given(meta):
+        copy = store_files.take(store, copy, source.with_name("again"))
+    whole = stored.with_name(f"source{copy.suffix}")
+    replace(copy, whole)
+    if whole != stored:  # it had the other form
+        stored.unlink()
+    if "checksum" in meta:  # another version of the app may write the same rows a little differently
+        write_json(folder / "meta.json", {**before, "checksum": meta["checksum"]})
+
+
+LEAVE_OUT = "leave_out"  # said in place of a type: the column stays in the file and gets no use
+
+
+def _chosen_types(types: dict[str, str], found: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """Types that somebody chose before the import, and the columns that they do not want to use."""
+    _check_columns(types, found)
+    if wrong := next((t for t in types.values() if t != LEAVE_OUT and t not in core.TYPES), None):
+        raise PipelineError(f"Unknown type '{wrong}'. Use one of: {', '.join(core.TYPES)} or {LEAVE_OUT}.")
+    unused = [c for c, t in types.items() if t == LEAVE_OUT]
+    if len(unused) == len(found):
+        raise PipelineError("Every column is left out. Keep at least one.", "empty")
+    return {c: t for c, t in types.items() if t != LEAVE_OUT}, unused
+
+
+def _person_says(store: Store, model: str, doubts: list[dict], columns_of_file: Iterable[str]) -> None:
+    """Refuse a file of an assistant in which a column can be read in two ways, unless the table before knows it. The
+    columns are told by their place, and can be given so: a name can be that of the first row of data."""
+    old = store.manifest()["tables"].get(model)
+    known = snapshot_meta(store, old["snapshot"])["columns"] if old else ()
+    asks, order = [], [c for c in columns_of_file if c != ROW]
+    values = {d["column"] for d in doubts if like_data([d["column"]])[0]}
+    for code, words in (
+        ("day_or_month", "date_dmy if the day comes first, date_mdy if the month does, or text"),
+        ("thousands", "number if the dot is the decimal mark, or amount_comma if it separates thousands"),
+    ):
+        columns = [d["column"] for d in doubts if d["code"] == code and d["column"] not in known]
+        columns = [f"column {order.index(c) + 1}" for c in dict.fromkeys(columns)]
+        if columns:
+            asks.append((columns, f"{', '.join(columns)}: {words}"))
+    if asks:
+        names = " If the file has no names of columns, set header_row to 0 first." if values else ""
+        raise PipelineError(
+            f"These columns can be read in two ways. {'; '.join(a for _, a in asks)}. Nothing was added. Ask the user which "
+            f"is right, then give the types.{names}",
+            "two_ways",
+            [{"column": c} for columns, _ in asks for c in columns],
+        )
+
+
+def _check_chosen(lf: pl.LazyFrame, chosen: dict[str, str], meta: dict, accepted: list[str]) -> None:
+    """Refuse values that do not fit a chosen type, and count those that may become blanks."""
+    found = meta["types"]
+    lost = core.cast_failures(lf, {c: t for c, t in chosen.items() if found[c] != t})
+    lost = {c: {**f, "type": chosen[c], "own": found[c], "of": meta["rows"]} for c, f in lost.items()}
+    if refused := {c: f for c, f in lost.items() if c not in accepted}:
+        raise _refusal(None, refused)
+    meta["notes"] += [
+        f"'{c}': {f['count']:,} of {f['of']:,} values do not fit the type {f['type']} and were accepted as blanks."
+        for c, f in lost.items()
+    ]
+
+
+def _known_again(store: Store, name: str, meta: dict) -> None:
     """Give a table its origin back when its file is one that the app wrote: what a model got in a run."""
     from . import counted
 
@@ -273,8 +561,29 @@ def _known_again(store: Store, meta: dict) -> None:
                 f"This is the table that the model of run {run} got, made from {table}. Test rows of {table} stay "
                 "locked in it too."
             )
+        elif of := prepared_of(store, name):
+            meta["notes"].append(not_known_again(of, "are no longer"))
     elif locked.came_prepared(store, counted.behind(meta)):
         source["after_prepared"] = True
+
+
+CHANGED = "This file isn't recognised as the table that the model of run"
+
+
+def prepared_of(store: Store, table: str) -> dict | None:
+    """The run and the table that a prepared table came from, also when changed files took its place since."""
+    if not (entry := store.manifest()["tables"].get(table)):
+        return None
+    source = snapshot_meta(store, entry["snapshot"])["source"]
+    return source["of_run"] if "prepared" in source else entry.get("changed_prepared")
+
+
+def not_known_again(of: dict, state: str) -> str:
+    """What is lost when another file takes the place of a prepared table. `state` says since when."""
+    return (
+        f"{CHANGED} {of['run']} got, because it was changed. Test rows of {of['table']} in it {state} hidden. To hide "
+        "them, save the table of the run again and add that file."
+    )
 
 
 def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progress) -> dict | None:
@@ -284,13 +593,48 @@ def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progr
     if before and before["snapshot"] == meta["id"]:
         return before.get("locked")
     own = locks(manifest).get(name)
-    if not (splits := locked.candidates(manifest, name, {name: own} if own else None)):
+    past = locked.ended(store, manifest)
+    if not (splits := locked.candidates(manifest, name, meta["id"], past, {name: own} if own else None)):
         return None
     progress("Looking for locked test rows")
     return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits)
 
 
-def _taken_over(store: Store, old: dict, found: dict[str, str]) -> dict[str, str]:
+def _lost(store: Store, name: str, snapshot: str, held: dict | None) -> list[dict]:
+    """Test rows that are not found among the rows that take the place of a table, see `locked.lost`."""
+    manifest = store.manifest()
+    of = {}
+    if own := locks(manifest).get(name):
+        of[own] = read_json(store.path / "splits" / own / "split.json")["rows"]["test"]
+    return locked.lost(manifest, name, snapshot, held, of)
+
+
+def _all_locked(name: str, lost: dict, compared: dict) -> PipelineError:
+    """Rows are not replaced by an update when one of the test rows cannot be found among the new ones."""
+    n = lost["missing"]
+    if gone := compared.get("missing"):
+        new = compared["new"]
+        many, names = len(gone) > 1, ", ".join(gone[:5]) + (" …" if len(gone) > 5 else "")
+        return PipelineError(
+            f"The file no longer has the column{'s' * many} {names}"
+            + (f", but it has {', '.join(new[:5])}, which {name} does not have" if new else "")
+            + f". Without {'them' if many else 'it'}, {n:,} of the {lost['of']:,} test rows of {lost['table']} cannot "
+            "be found in the new rows, and they would be shown and used for training. Nothing was changed. If a column "
+            "only got another name, give it the old one in the file. If not, add the file by hand under the name "
+            f"{name}, then set test rows aside again.",
+            "test_rows",
+            [lost | {"missing_columns": gone, "new_columns": new}],
+        )
+    return PipelineError(
+        f"{n:,} of the {lost['of']:,} test rows of {lost['table']} {'was' if n == 1 else 'were'} not found in the new "
+        "rows. They are gone, or a value in them changed, and then they would be shown and used for training. "
+        f"Nothing was changed. To go on, add the file by hand under the name {name}, then set test rows aside again.",
+        "test_rows",
+        [lost],
+    )
+
+
+def types_like(store: Store, old: dict, found: dict[str, str]) -> dict[str, str]:
     """The types that a file gets from the table whose layout it follows, where they differ from what was `found`."""
     imported = snapshot_meta(store, old["snapshot"])["types"]
     # A column that was renamed can have its new name in the next file already.
@@ -372,8 +716,8 @@ class _Before:
     """The table whose layout a new file follows, or that it replaces, to compare the file with it. Locked test rows
     stay out: a label that only they have counts as new, because naming it as known would show what they hold."""
 
-    def __init__(self, store: Store, table: str):
-        self.store, self.table = store, table
+    def __init__(self, store: Store, table: str, chosen: dict[str, str] | None = None):
+        self.store, self.table, self.chosen = store, table, chosen or {}
         self.entry = store.manifest()["tables"][table]
         self.meta = snapshot_meta(store, self.entry["snapshot"])
 
@@ -425,7 +769,8 @@ class _Before:
         `view` has the typed rows, if all types were clear at once. Otherwise they are written there now when that
         `fits` in memory: they are read several times here, and the first look at the table needs them too."""
         found, accepted = meta["types"], _listed(accept, list(meta["types"]))
-        taken = {c: t for c, t in _taken_over(self.store, self.entry, found).items() if c not in own}
+        taken = types_like(self.store, self.entry, found) | self.chosen
+        taken = {c: t for c, t in taken.items() if c not in own}
         types = {**found, **taken}
         self.view_types = found
         if view.exists():
@@ -435,10 +780,12 @@ class _Before:
             if fits:
                 typed.sink_parquet(view, row_group_size=store_files.together(len(types) + 1))
                 typed, self.view_types = store_files.scan(view), types
+        self.typed = typed
         said: dict = {"with": self.table}
         try:
-            before = self.rows()
-            known = self.known(types, before)
+            before, was = self.rows(), file_types(self.store, self.table)
+            # Values of a column that has another type now cannot be compared with those of before.
+            known = self.known({c: t for c, t in types.items() if c not in own or was.get(c) == t}, before)
         except PipelineError as error:  # its rows were deleted, or its own code may not run
             before, known = None, {}
             said["not_compared"] = str(error)
@@ -455,6 +802,21 @@ class _Before:
         said["own"] = {c: {"type": found[c], "before": t} for c, t in now.items()}
         said["idle"] = [] if before is None else self.idle(typed, before)
         return said
+
+    def several(self, name: str) -> list[str]:
+        """Whether a table that had one row for each match in a combination has more in the new rows."""
+        if not (keys := matches.one_row(matches.kept(self.store), name)):
+            return []
+        rows = self.typed
+        if steps := self.entry["steps"]:
+            code = _steps_file(self.store)
+            try:
+                if any(s.get("op") == "python" for s in steps) and code.is_file():
+                    own_code.require(code)
+                rows = core.apply_steps(rows.collect(), steps, code=code)[0].lazy()
+            except PipelineError:  # it is said when the steps run on the table itself
+                return []
+        return matches.several_now(rows, name, keys)
 
     def idle(self, rows: pl.LazyFrame, before: pl.LazyFrame) -> list[str]:
         """Fixes that changed something in the table before and find nothing in the new rows."""
@@ -487,7 +849,7 @@ def _listed(asked: bool | list[str], columns: list[str]) -> list[str]:
     return list(asked)
 
 
-def _refusal(table: str, lost: dict[str, dict]) -> PipelineError:
+def _refusal(table: str | None, lost: dict[str, dict]) -> PipelineError:
     parts = [
         f"{c}: {f['count']:,} of {f['of']:,} values are not {core.TYPES[f['type']]}" for c, f in lost.items()
     ]
@@ -504,9 +866,12 @@ def _refusal(table: str, lost: dict[str, dict]) -> PipelineError:
         for c, f in lost.items()
         for e in f["examples"]
     ]
+    rows = "the new rows" if table else "the file"
+    table = f"'{table}'" if table else "the types that were chosen"
     return PipelineError(
-        f"This does not fit '{table}'. {'; '.join(parts[:5])}{more}. Nothing was imported. Use the type of the new "
-        "rows for these columns (own_types), or accept these values as blanks (accept_blanks).",
+        f"This does not fit {table}. {'; '.join(parts[:5])}{more}. "
+        f"Nothing was imported. Use the type of {rows} for these columns "
+        "(own_types), or accept these values as blanks (accept_blanks).",
         "misfits",
         details,
     )
@@ -565,16 +930,20 @@ def _name_table(
     work: Path,
     defaults: dict | None,
     own: list[str],
+    chosen: dict[str, str] | None = None,
+    unused: list[str] | None = None,
     held: dict | None = None,
+    place: dict | None = None,
+    others: dict[str, dict | None] | None = None,
 ) -> None:
     """Put the finished files in place and the table in the manifest."""
-    snapshot = meta["id"]
+    snapshot, of = meta["id"], prepared_of(store, name)
     (store.path / "data").mkdir(exist_ok=True)
     fill_folder(work, store.path / "data" / snapshot, "source")
     entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
     old, before = manifest["tables"].get(like or name), manifest["tables"].get(name)
     if old:
-        entry["types"] = {c: t for c, t in _taken_over(store, old, meta["types"]).items() if c not in own}
+        entry["types"] = {c: t for c, t in types_like(store, old, meta["types"]).items() if c not in own}
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
         for kept in ("prep", "known_before", "independent", "rules", "outcomes", "once", "endings"):
             if old.get(kept):
@@ -583,24 +952,47 @@ def _name_table(
         there = renames.there(entry["steps"], meta["types"])
         if names := {c: n for c, n in old.get("codes", {}).items() if c in there}:
             entry["codes"] = names
+        if titles := {c: t for c, t in old.get("titles", {}).items() if c in there}:
+            entry["titles"] = titles
         entry |= _measures_kept(old.get("measures", {}), there)
         # Whether a column names people or things is an answer about these very values, so no other table takes it over.
-        if like in (None, name) and not ACTOR.get() and old.get("stands_for"):
-            entry["stands_for"] = {c: a for c, a in old["stands_for"].items() if c in there}
+        # Newer rows of the same table keep it, unless a column that named people is gone: then it is asked again.
+        if like in (None, name):
+            if old.get("stands_for"):
+                entry["stands_for"] = {c: a for c, a in old["stands_for"].items() if c in there}
+            gone = [c for c, a in old.get("stands_for", {}).items() if a == "person" and c not in there]
+            if "names_seen" in old:
+                entry["names_seen"] = old["names_seen"]
+            if "people_said" in old and not gone:
+                entry["people_said"] = old["people_said"]
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
         if names := {c: n for c, n in defaults.get("codes", {}).items() if c in meta["types"]}:
             entry["codes"] = names
+        if titles := {c: t for c, t in defaults.get("titles", {}).items() if c in meta["types"]}:
+            entry["titles"] = titles
         entry |= _measures_kept(defaults.get("measures", {}), meta["types"])
+    entry["types"] |= {c: t for c, t in (chosen or {}).items() if c not in own}
+    now = core.names_after(entry["steps"], meta["types"])
+    if not old and (column := meta["source"].get("part_column")):
+        entry["roles"][column] = "ignore"  # the name of a file says nothing about rows that come later
+    entry["roles"] = {**entry["roles"], **{now[c]: "ignore" for c in unused or ()}}
+    if titles := meta["source"].get("titles"):
+        entry["titles"] = {**entry.get("titles", {}), **{now[c]: t for c, t in titles.items()}}
     if held:
         entry["locked"] = held
+    if place:
+        entry["place"] = place
     manifest["tables"][name] = entry
     if before:  # the rows before these say which period was the last one then, see again.py
         earlier = before["snapshot"] if before["snapshot"] != snapshot else before.get("earlier")
         entry |= {"earlier": earlier} if earlier else {}
     if before and before["snapshot"] != snapshot:
         unlock(manifest, name)  # a split belongs to the exact data it was made from
+        locked.lock(manifest, others or {})
+        if of and "of_run" not in meta["source"]:
+            entry["changed_prepared"] = of
 
 
 def _title_rows(message: str, meta: dict) -> PipelineError | None:
@@ -614,18 +1006,28 @@ def _title_rows(message: str, meta: dict) -> PipelineError | None:
     )
 
 
-_LOOKS_LIKE_DATA = re.compile(r"[+-]?[\d.,]*\d[\d.,]*%?|\d{1,4}([-/.])\d{1,2}\1\d{1,4}([ T]\d{1,2}:\d{2}.*)?")
+def _ask_two_rows(rows: list, meta: dict, header_row: int, first: int = 1) -> None:
+    """Ask whether two rows hold the names together. `first` is the number of the first of these rows in the file."""
+    likely = meta["likely_header"]
+    for row in dict.fromkeys((header_row, (likely or 1) - 1, likely or header_row)):
+        if row >= max(header_row, first, 1) and reading.two_name_rows(rows, row - first):
+            names = [n for n in reading.joined_names(rows[row - first : row - first + 2]) if n]
+            raise PipelineError(
+                f"Do the names stand in two rows, {row} and {row + 1}: {', '.join(names[:5])}? If so, set 'Row with the "
+                f"column names' (header_row) to {row} and name_rows to 2. If not, set header_row alone.",
+                "two_rows",
+                [{"header_row": row, "name_rows": 2}, *_first_rows(rows, row, first)],
+            )
 
 
 def _header_is_data(header: list, types: dict[str, str]) -> bool:
     """Whether every column of numbers or dates has a number or a date as its name. Years that rise, and numbers that
     count the columns, are names."""
-    measured = [
-        str(raw or "").strip()
-        for raw, kind in zip(header, types.values(), strict=True)
-        if kind not in ("text", "category", "boolean")
-    ]
-    if not measured or not all(_LOOKS_LIKE_DATA.fullmatch(name) for name in measured):
+    names = [str(raw or "").strip() for raw in header]
+    measured = [n for n, kind in zip(names, types.values(), strict=True) if not _all_text({n: kind})]
+    if ACTOR.get():
+        return bool(measured) and can_be_data(names, measured)
+    if not measured or not all(map(reading.looks_like_data, measured)):
         return False
     if all(name.isdecimal() for name in measured):
         numbers = [int(name) for name in measured]
@@ -637,6 +1039,110 @@ def _header_is_data(header: list, types: dict[str, str]) -> bool:
         ):
             return False
     return True
+
+
+def can_be_data(names: list[str], measured: list[str]) -> bool:
+    """Whether the names of a file can be its first row of data, for an assistant, which would receive that row: one of
+    those above numbers or dates (`measured`) looks like a value, or all of them are blank. Three and more years in a
+    row, and numbers that count the columns, are names. It asks a person once too often rather than too seldom."""
+    if names in ([str(i) for i in range(start, start + len(names))] for start in (0, 1)) and len(names) > 2:
+        return False
+    said = [n for n in measured if n.strip().lower() not in core.NULL_TOKENS]
+    if len(said) > 2 and all(re.fullmatch(r"(?:19|20)\d\d", n) for n in said):
+        return any(int(b) - int(a) != 1 for a, b in itertools.pairwise(said))
+    return not said or any(like_data(said))
+
+
+def text_heading(path: Path, *how: Any) -> list[str] | None:
+    """The first row of a file in which every column holds text, by its beginning. Nothing tells then whether that row
+    has the names of the columns or is the first row of data. None for every other file. It may ask once too often: if
+    the beginning cannot be read, the row counts as one that nobody can tell. `how` it is read: see `first_row`."""
+    found = first_row(path, *how)
+    return found[0] if found and found[1] else None
+
+
+def first_row(
+    path: Path,
+    sheet: str | None = None,
+    separator: str | None = None,
+    encoding: str | None = None,
+    header_row: int | None = None,
+) -> tuple[list[str], bool, bool] | None:
+    """What a file would call its columns, by its beginning, whether every column holds text, and whether the row can
+    be one of data, see `can_be_data`. None if the file has names of its own, or none at all."""
+    if header_row == 0 or not may_lack_names(path):
+        return None
+    options = {"sheet": sheet, "separator": separator, "encoding": encoding, "sql": None}
+    options |= {"header_row": header_row or 1, "short_lines": "keep", "long_lines": "leave_out"}
+    with tempfile.TemporaryDirectory(prefix="lowcodeml-", ignore_cleanup_errors=True) as folder:
+        work = Path(folder) / "table"
+        work.mkdir()
+        try:
+            first, inside = _beginning(path, sheet, Path(folder))
+            if first is None:
+                return None
+            source, meta = _copy_in(first, work, {**options, "sheet": inside})
+            lf = store_files.scan_source(source, meta["dialect"])
+            types, _ = infer_types(lf, lf.select(pl.len()).collect().item())
+        except (
+            PipelineError,
+            pl.exceptions.PolarsError,
+            OSError,
+            ValueError,
+            EOFError,
+            RuntimeError,
+            zipfile.BadZipFile,
+        ) as error:
+            return None if getattr(error, "code", "") in ("not_found", "empty") else ([], True, True)
+        names = [str(n or "") for n in meta["header"]]
+        above = [n for n, kind in zip(names, types.values(), strict=False) if not _all_text({n: kind})]
+        return names, _all_text(types), not above or can_be_data(names, above)
+
+
+def may_lack_names(name: str | Path) -> bool:
+    """Whether a file of this kind can begin with a row of data. Others say what their columns are called."""
+    path = Path(name)
+    inner = Path(path.stem) if path.suffix.lower() == ".gz" else path
+    return inner.suffix.lower() in (*TEXT_FILES, *EXCEL_FILES, ".zip")
+
+
+def _beginning(path: Path, sheet: str | None, folder: Path) -> tuple[Path | None, str | None]:
+    """A small file with the first lines of a text file, which may be packed, or the file itself, and the sheet to
+    read. No file if nobody has said yet which one of several inside is meant."""
+    from .parts import members
+
+    name, kind = path.name, path.suffix.lower()
+    with contextlib.ExitStack() as opened:
+        if kind == ".gz":
+            name, stream = path.stem, opened.enter_context(gzip.open(path))
+        elif kind == ".zip":
+            archive = opened.enter_context(zipfile.ZipFile(path))
+            inside = [m for m in members(archive) if sheet in (None, m.filename)]
+            if len(inside) != 1:
+                return (path, sheet) if sheet else (None, None)
+            name, stream, sheet = Path(inside[0].filename).name, archive.open(inside[0]), None
+            opened.enter_context(stream)
+        else:
+            stream = opened.enter_context(open(path, "rb"))
+        if Path(name).suffix.lower() not in TEXT_FILES:
+            packed = kind == ".zip" and may_lack_names(name)
+            return (path, None) if packed else (path, sheet) if may_lack_names(path) else (None, None)
+        head = stream.read(HEADING_BYTES + 1)
+    first = folder / f"first{Path(name).suffix}"
+    first.write_bytes(head if len(head) <= HEADING_BYTES else head.rpartition(b"\n")[0] + b"\n")
+    return first, sheet
+
+
+def like_data(names: list[str]) -> list[bool]:
+    """Which names of columns are a number, an amount or a date, as in the first row of a file without names."""
+    kinds = ("number", "amount", "amount_comma", "date", "date_dmy", "date_mdy", "datetime")
+    all_ = pl.DataFrame({"n": names}, schema={"n": pl.String})
+    fits = all_.select(pl.any_horizontal(core.cast_expr("n", k, pl.String()).is_not_null() for k in kinds))
+    return [bool(fit) or reading.looks_like_data(n) for n, fit in zip(names, fits.to_series(), strict=True)]
+
+
+def _all_text(types: dict[str, str]) -> bool:
+    return {*types.values()} <= {"text", "category", "boolean"}
 
 
 def _ask_names(header: list) -> PipelineError:
@@ -700,8 +1206,14 @@ def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent)
             "usage",
         )
     real = path.resolve()  # follow links once, here; everything after reads our own copy
+    if suffix in (".gz", ".zip"):
+        return _copy_packed(real, work, options, path, progress)
     if suffix == ".parquet":
-        sha, size = _copy(real, work / "source.parquet", progress)
+        if options.get("rows"):
+            _head_of_parquet(real, work / "source.parquet", options["rows"])
+            sha, size = "", real.stat().st_size
+        else:
+            sha, size = _copy(real, work / "source.parquet", progress)
         return work / "source.parquet", new_meta(path.name, sha, size, {}, [])
     if suffix in TEXT_FILES:
         return _copy_text(real, work, options, path, progress)
@@ -709,16 +1221,77 @@ def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent)
         return _copy_json(real, work, options, path, progress)
     if suffix in EXCEL_FILES:
         return _copy_excel(real, work, options, path, progress)
+    if suffix in statfiles.PROGRAMS:
+        return _copy_statistics(real, work, options, path, progress)
+    if suffix == statfiles.CATALOG:
+        raise PipelineError(
+            f"{path.name} holds only names for codes. Add the .sas7bdat file, and give this one as its catalog.",
+            "unsupported",
+        )
     if suffix in DATABASE_FILES:
-        with open(real, "rb") as handle:
-            duck = handle.read(12)[8:] == b"DUCK"
+        from .parts import is_duckdb
+
         progress("Reading the database")
-        return (_copy_duckdb if duck else _copy_sqlite)(real, work, options, path)
+        return (_copy_duckdb if is_duckdb(real) else _copy_sqlite)(real, work, options, path)
     raise PipelineError(
-        f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, JSON, Parquet, SQLite "
-        "or DuckDB.",
+        f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, JSON, Parquet, SQLite, "
+        "DuckDB, SAS, SPSS or Stata, also packed as .gz or .zip.",
         "unsupported",
     )
+
+
+def _copy_statistics(
+    source: Path, work: Path, options: dict, original: Path, progress: Progress
+) -> tuple[Path, dict]:
+    catalog = Path(options["catalog"]) if options.get("catalog") else None
+    if catalog is not None and not catalog.is_file():
+        raise PipelineError(f"File not found: {catalog}", "not_found")
+    if catalog is None and original.suffix.lower() == ".sas7bdat":
+        beside = (original.with_suffix(statfiles.CATALOG), original.with_name(f"formats{statfiles.CATALOG}"))
+        home = original.resolve().parent
+        catalog = next((p for p in beside if p.is_file() and p.resolve().parent == home), None)
+    raw = source
+    sha, size = "", source.stat().st_size
+    if not options.get("rows"):
+        raw = work / "original"
+        sha, size = _copy(source, raw, progress)
+    found = statfiles.read(raw, original.name, work / "source.parquet", options, catalog, progress)
+    notes = found["notes"] + ([f"Names for codes come from {catalog.name}."] if catalog else [])
+    meta = new_meta(original.name, sha, size, {}, notes)
+    meta["source"] |= {k: found[k] for k in ("titles", "codes") if found[k]}
+    meta["count"] = found["count"]
+    return work / "source.parquet", meta
+
+
+def _head_of_parquet(source: Path, target: Path, rows: int) -> None:
+    try:
+        pl.scan_parquet(source, glob=False).head(rows).collect().write_parquet(target)
+    except pl.exceptions.PolarsError as error:
+        raise PipelineError(f"The file could not be read: {_first_line(error)}.", "unreadable") from error
+
+
+def _copy_packed(
+    source: Path, work: Path, options: dict, original: Path, progress: Progress
+) -> tuple[Path, dict]:
+    """Read the file inside. In a zip, the sheet says which file, and for a workbook in it `file.xlsx/sheet`."""
+    from .parts import unpacked
+
+    member = options.get("sheet") if source.suffix.lower() == ".zip" else None
+    with unpacked(source, member, work.parent, progress) as inner:
+        if inner.suffix.lower() in (".gz", ".zip") and source.suffix.lower() != ".zip":
+            raise PipelineError("Packed files inside packed files are not read.", "unsupported")
+        within = dict(options) if member is None else {**options, "sheet": None}
+        target, meta = _copy_in(inner, work, within, progress)
+    meta["source"] |= {
+        "name": original.name,
+        "sha256": core.sha256_file(source),
+        "bytes": source.stat().st_size,
+    }
+    if inner.name != Path(original.name).stem:
+        meta["notes"].insert(0, f"Read {inner.name} from {original.name}.")
+    if member:
+        meta["source"]["part"] = member
+    return target, meta
 
 
 def new_meta(name: str, sha: str, size: int, dialect: dict, notes: list[str]) -> dict:
@@ -765,10 +1338,14 @@ def _copy(source: Path, target: Path, progress: Progress) -> tuple[str, int]:
 def _copy_text(
     source: Path, work: Path, options: dict, original: Path, progress: Progress
 ) -> tuple[Path, dict]:
-    target, notes = work / "source.csv", []
+    target, notes, asks = work / "source.csv", [], options.get("ask", ())
     sha, size = _copy(source, target, progress)
     progress("Checking how the file is written")
     encoding, damaged = (options["encoding"], 0) if options["encoding"] else _detect_encoding(target)
+    if encoding == "cp1252" and "encoding" in asks:
+        raw = target.read_bytes() if size <= CHUNK else _some_letters(target)
+        if (likely := reading.likely_letters(raw)) != encoding:
+            raise reading.ask_letters(raw, likely)
     if encoding != "utf-8" or damaged:
         _transcode(target, encoding, damaged=bool(damaged))
         if damaged:
@@ -779,31 +1356,107 @@ def _copy_text(
         elif not options["encoding"]:
             notes.append(f"Read as {encoding}. Set the encoding if letters look wrong.")
     _fix_line_ends(target)
+    header_row, name_rows = options["header_row"], options.get("name_rows") or 1
+    dropped: set[int] = set()
+    if sign := options.get("comment"):
+        dropped = set(reading.comment_lines(target, sign))
+        if "header_row" in asks:  # comments above the names are the usual place for them
+            header_row = next(n for n in itertools.count(1) if n not in dropped)
+        if dropped:
+            count = f"{len(dropped):,} line{' that begins' if len(dropped) == 1 else 's that begin'}"
+            notes.append(f"{count} with {sign} {'was' if len(dropped) == 1 else 'were'} left out.")
     with open(target, encoding="utf-8", newline="") as handle:
         head = handle.read(256 << 10)
-    header_row = options["header_row"]
+    if not options["separator"] and (apart := _set_apart_by_spaces(head)):
+        _tabs_for_spaces(target, apart)
+        head = "".join(re.sub(apart, "\t", line.strip()) + "\n" for line in head.splitlines())
+        notes.append("The columns are set apart by spaces.")
+    # Lines are read one by one, so that a lone quote in a title cannot swallow the table.
+    lines = [line for n, line in enumerate(head.splitlines()[:60], 1) if n not in dropped][:50]
+    top = [n for n in range(1, 61) if n not in dropped]  # the numbers of these lines in the file
+    body = lines[next((i for i, n in enumerate(top) if n >= header_row), 0) :] if header_row > 1 else lines
+    quote = options.get("quote")
     separator = options["separator"] or _detect_separator(head, max(header_row, 1))
-    lines = head.splitlines()[:50]
-    # Line by line, so that a lone quote in a title cannot swallow the table.
-    by_separator = [
-        [row for line in lines for row in [next(csv.reader([line], delimiter=s), [])]]
-        for s in (",", ";", "\t", "|")
-    ]
+    if quote is None:
+        quote = reading.find_quote(body, separator)
+        if (
+            quote == "'" and not options["separator"]
+        ):  # the separators inside the quotes misled the first look
+            separator = _detect_separator("\n".join(body), 1, quote)
+    escape = options.get("escape")
+    if escape is None:
+        escape = reading.find_escape("\n".join(body), separator, quote)
+    sign = None if quote == "none" else quote
+    found = {"encoding": encoding, "separator": separator, "quote": quote, "escape": escape}
+    by_separator = [[reading.cells(line, s, sign) for line in lines] for s in reading.SEPARATORS]
     filled = [[sum(map(bool, row)) for row in rows] for rows in by_separator]
     best = max(range(len(filled)), key=lambda i: sorted(filled[i])[len(lines) // 2] if lines else 0)
-    likely = _likely_header(filled[best], header_row) if header_row else None
-    dialect, header = _csv_dialect(head, separator, header_row, notes)
-    meta = new_meta(original.name, sha, size, dialect, notes)
-    meta |= {"likely_header": likely, "first_rows": _first_rows(by_separator[best], likely)}
-    _check_header(header, meta, options.get("ask_header", False))
-    uneven = _even_lines(target, dialect, header, options, notes) if likely is None else {}
-    return target, {**meta, "header": header, **uneven}
+    likely = _likely_header(filled[best], header_row) if header_row and not dropped else None
+    if "separator" in asks and likely is None:
+        other = reading.other_separator(body, separator, sign) or _second_opinion(
+            target, body, separator, sign
+        )
+        if other:
+            raise reading.ask_separator(other, separator)
+    if quote != '"' or escape or separator == " ":
+        separator = reading.rewrite(target, separator, quote, escape, max(header_row - 1, 0), dropped)
+        with open(target, encoding="utf-8", newline="") as handle:
+            head = handle.read(256 << 10)
+    shown = {"likely_header": likely, "first_rows": _first_rows(by_separator[best], likely)}
+    if "header_row" in asks and options.get("name_rows") is None and not dropped:
+        _ask_two_rows(by_separator[best], shown, header_row)
+    dialect, header = _csv_dialect(head, separator, header_row, notes, name_rows)
+    meta = new_meta(original.name, sha, size, dialect, notes) | shown
+    _check_header(header, meta, "header_row" in asks)
+    if below := options.get("skip_below") or 0:
+        first = header_row + name_rows if header_row else 1
+        dropped |= set(range(first, first + below))
+        notes.append(_not_data(below))
+    uneven = _even_lines(target, dialect, header, options, notes, dropped) if likely is None else {}
+    return target, {**meta, "header": header, "found": {**found, "header_row": header_row}, **uneven}
 
 
-def _csv_dialect(head: str, separator: str, header_row: int, notes: list[str]) -> tuple[dict, list]:
+def _not_data(rows: int) -> str:
+    return f"{'A row' if rows == 1 else f'{rows} rows'} below the names {'was' if rows == 1 else 'were'} left out."
+
+
+def _some_letters(path: Path) -> bytes:
+    """Lines of a large file that hold more than plain letters, enough to tell how they are written."""
+    found, size = [], 0
+    with open(path, "rb") as handle:
+        for line in handle:
+            if not line.isascii():
+                found.append(line)
+                size += len(line)
+                if size > 256 << 10:
+                    break
+    return b"".join(found)
+
+
+def _second_opinion(path: Path, lines: list[str], separator: str, quote: str | None) -> str | None:
+    """What DuckDB takes for the separator, when the lines are not even with the one that was found."""
+    widths = [len(reading.cells(line, separator, quote)) for line in lines if line.strip()]
+    if len(widths) < 3 or (widths[0] > 1 and reading.steady(widths) >= 0.5):
+        return None
+    import duckdb
+
+    try:
+        with duckdb.connect(":memory:") as connection:
+            asked = "SELECT Delimiter, len(Columns) FROM sniff_csv(?, sample_size = 2000)"
+            other, columns = connection.execute(asked, [str(path)]).fetchone()
+    except (duckdb.Error, TypeError):  # it has no answer either
+        return None
+    known = {s for s in reading.SEPARATORS if s != separator}
+    return other if other in known and columns > max(widths[0], 1) else None
+
+
+def _csv_dialect(
+    head: str, separator: str, header_row: int, notes: list[str], name_rows: int = 1
+) -> tuple[dict, list]:
     # Skip physical lines first: title rows above the header may contain unbalanced quotes.
     body = "".join(head.splitlines(keepends=True)[max(header_row - 1, 0) :])
-    header = next(csv.reader(io.StringIO(body), delimiter=separator), None)
+    rows = list(itertools.islice(csv.reader(io.StringIO(body), delimiter=separator), max(name_rows, 1)))
+    header = reading.joined_names(rows) if any(rows) else None
     if not header:
         raise PipelineError(f"Row {header_row} is empty, so there are no column names.", "empty")
     if header_row == 0:
@@ -812,18 +1465,29 @@ def _csv_dialect(head: str, separator: str, header_row: int, notes: list[str]) -
         )
         columns = column_names([""] * widths.most_common(1)[0][0], [])
         return {"separator": separator, "skip_rows": 0, "columns": columns, "header": False}, []
-    columns = column_names(header, notes)
-    return {"separator": separator, "skip_rows": header_row - 1, "columns": columns}, header
+    columns = _names_in_file(header, notes)
+    return {"separator": separator, "skip_rows": header_row + name_rows - 2, "columns": columns}, header
 
 
-def _even_lines(path: Path, dialect: dict, header: list, options: dict, notes: list[str]) -> dict:
+def _even_lines(
+    path: Path,
+    dialect: dict,
+    header: list,
+    options: dict,
+    notes: list[str],
+    dropped: frozenset[int] | set[int] = frozenset(),
+) -> dict:
     """Lines with fewer or more values than there are names. A missing value in the middle moves the ones behind it
-    into the wrong columns, so many short lines are a question. Lines that are left out go into a file of their own."""
+    into the wrong columns, so many short lines are a question. Lines that are left out go into a file of their own.
+    Those in `dropped` are no rows, whatever they hold."""
     width = len(dialect["columns"])
     named = max(
         (i for i, raw in enumerate(header, 1) if raw), default=width
     )  # a last separator makes an empty name
     lines, short, long, empty = _uneven(path, dialect, named, width)
+    if dropped:
+        short, long = ([(a, b) for a, b in found if a not in dropped] for found in (short, long))
+        empty = [n for n in empty if n not in dropped]
     out: list[tuple[int, int]] = []
     if long:
         many = "1 line has" if len(long) == 1 else f"{len(long):,} of {lines:,} lines have"
@@ -870,8 +1534,10 @@ def _even_lines(path: Path, dialect: dict, header: list, options: dict, notes: l
             f"{len(empty):,} empty line{' was' if len(empty) == 1 else 's were'} passed over, "
             f"{'' if len(empty) == 1 else 'first '}line {empty[0]:,}."
         )
-    if out or empty:
-        _take_out(path, sorted(out), set(empty))
+    if out or empty or dropped:
+        above = sum(n <= dialect["skip_rows"] for n in dropped)
+        dialect["skip_rows"] -= above
+        _take_out(path, sorted(out), {*empty, *dropped})
     return {"left_out_lines": len(out)} if out else {}
 
 
@@ -970,6 +1636,13 @@ def _take_out(path: Path, places: list[tuple[int, int]], drop: set[int]) -> None
             if number not in drop:
                 (rest if number in wanted else rows).write(line)
     replace(kept, path)
+
+
+def _names_in_file(header: list, notes: list[str]) -> list[str]:
+    names = column_names(header, notes)
+    by_place.note(header)
+    by_place.note(names)
+    return names
 
 
 def column_names(header: list, notes: list[str]) -> list[str]:
@@ -1097,7 +1770,7 @@ def _copy_json(
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(names)
         writer.writerows([row.get(n) for n in names] for row in flat)
-    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(list(names), notes)}
+    dialect = {"separator": ",", "skip_rows": 0, "columns": _names_in_file(list(names), notes)}
     return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
 
 
@@ -1155,17 +1828,53 @@ def _flat(record: dict, before: str = "") -> dict:
     return out
 
 
-def _detect_separator(head: str, header_row: int) -> str:
+def _detect_separator(head: str, header_row: int, quote: str = '"') -> str:
     lines = head.splitlines()[header_row - 1 :][:50]
     best, best_score = ",", 0
     for candidate in (",", ";", "\t", "|"):
-        widths = [len(row) for row in csv.reader(lines, delimiter=candidate)]
+        widths = [len(row) for row in csv.reader(lines, delimiter=candidate, quotechar=quote)]
         if not widths or widths[0] < 2:
             continue
         score = widths[0] * sum(w == widths[0] for w in widths) / len(widths)
         if score > best_score:
             best, best_score = candidate, score
     return best
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _set_apart_by_spaces(head: str) -> str | None:
+    """What stands between the columns of a file that is aligned with spaces: two or more, or at least one. Every line
+    needs as many values as the others, and no other separator may split them."""
+    lines = [line.strip() for line in head.splitlines()[:-1][:200] if line.strip()]
+    if len(lines) < 5 or any(re.search(r'[,;\t|"]', line) for line in lines):
+        return None
+    for apart in (r" {2,}", r" +"):
+        widths = {len(re.split(apart, line)) for line in lines}
+        if len(widths) != 1 or max(widths) < 2:
+            continue
+        # A single space also stands within a name, so then most of the columns have to be numbers.
+        last = re.split(apart, lines[-1])
+        if apart == r" {2,}" or 2 * sum(map(_is_number, last)) > len(last):
+            return apart
+    return None
+
+
+def _tabs_for_spaces(path: Path, apart: str) -> None:
+    aside = path.with_name(f"{path.name}.tabs")
+    with (
+        open(path, encoding="utf-8", newline="") as reader,
+        open(aside, "w", encoding="utf-8", newline="") as out,
+    ):
+        for line in reader:
+            out.write(re.sub(apart, "\t", line.strip()) + "\n")
+    replace(aside, path)
 
 
 def _copy_excel(
@@ -1185,6 +1894,7 @@ def _copy_excel(
             raise PipelineError(
                 f"No sheet named '{sheet}'. Sheets: {', '.join(book.sheet_names)}.", "not_found"
             )
+        _check_size(data, sheet)
         # The header is read as data, because the reader would silently rename repeated names.
         cells = book.load_sheet(
             sheet,
@@ -1197,6 +1907,9 @@ def _copy_excel(
             raise PipelineError(
                 f"Row {options['header_row']} is empty, so there are no column names.", "empty"
             )
+        read = cells
+        cells = _all_digits(book, sheet, max(options["header_row"] - 1, 0), cells)
+        exact = not cells.equals(read)
     except fastexcel.FastExcelError as error:
         raise PipelineError(
             f"The Excel file could not be read: {_first_line(error)}", "unreadable"
@@ -1204,18 +1917,25 @@ def _copy_excel(
     notes = [f"Read sheet '{sheet}'. Other sheets: {', '.join(s for s in book.sheet_names if s != sheet)}."]
     if len(book.sheet_names) == 1:
         notes = []
-    named = options["header_row"] > 0
-    header, frame = (list(cells.row(0)), cells[1:]) if named else ([], cells)
+    named, name_rows = options["header_row"] > 0, options.get("name_rows") or 1
+    header, frame = [], cells
+    if named:
+        header, frame = reading.joined_names(cells.head(name_rows).rows()), cells[name_rows:]
+    top = max(options["header_row"] + name_rows - 1, 0) if named else 0  # rows above the data
+    asks = options.get("ask", ())
     filled = [sum(bool(v) for v in row) for row in cells.head(50).iter_rows()]
     likely = None
     if named:
         likely = _likely_header([0] * (options["header_row"] - 1) + filled, options["header_row"])
-        columns = column_names(header, notes)
+        columns = _names_in_file(header, notes)
     else:
         columns = column_names([""] * cells.width, [])
+    if below := options.get("skip_below") or 0:
+        frame, top = frame[below:], top + below
+        notes.append(_not_data(below))
     dialect = {"separator": ",", "skip_rows": 0, "columns": columns}
-    notes += _excel_faults(data, sheet, max(options["header_row"], 0), columns)
-    if lengths := _excel_lengths(book, sheet, max(options["header_row"], 0), frame):
+    notes += _excel_faults(data, sheet, top, columns)
+    if lengths := _excel_lengths(book, sheet, top, frame):
         frame = frame.with_columns(lengths)
         names = [columns[frame.columns.index(c.name)] for c in lengths]
         notes.append(
@@ -1236,9 +1956,31 @@ def _copy_excel(
     frame.write_csv(work / "source.csv")
     meta = new_meta(original.name, sha, size, dialect, notes)
     first = _first_rows(cells.head(50).rows(), likely, max(options["header_row"], 1))
-    meta |= {"header": header, "likely_header": likely, "first_rows": first}
-    _check_header(header, meta, options.get("ask_header", False))
+    found = {"sheet": sheet, "header_row": options["header_row"]}
+    meta |= {"header": header, "likely_header": likely, "first_rows": first, "found": found}
+    meta["source"]["part"] = sheet
+    if exact:  # Versions before 2026-12-27 kept 9 decimals. Rows that they stored are not used for this file.
+        meta["source"]["exact"] = True
+    if "header_row" in asks and options.get("name_rows") is None:
+        _ask_two_rows(cells.head(60).rows(), meta, 1)
+    _check_header(header, meta, "header_row" in asks)
     return work / "source.csv", meta
+
+
+def _all_digits(book: object, sheet: str, skip: int, cells: pl.DataFrame) -> pl.DataFrame:
+    """The reader writes numbers as text with 9 decimals, so 6.37e-08 would become 6.4e-08. Where a cell holds another
+    number than its text says, the text gets all its digits."""
+    numbers = book.load_sheet(
+        sheet, header_row=None, skip_rows=skip, dtypes="float", dtype_coercion="coerce"
+    ).to_polars()[: cells.height]
+    if numbers.shape != cells.shape:
+        raise PipelineError("The numbers of this sheet could not be read.", "unreadable")
+    exact = []
+    for name, number in zip(cells.columns, numbers.get_columns(), strict=True):
+        said = pl.col(name).cast(pl.Float64, strict=False)
+        cut = said.is_finite() & number.is_finite() & (said != number)
+        exact.append(pl.when(cut).then(number.cast(pl.String)).otherwise(pl.col(name)).alias(name))
+    return cells.with_columns(exact)
 
 
 def _excel_lengths(book: object, sheet: str, first: int, frame: pl.DataFrame) -> list[pl.Series]:
@@ -1261,17 +2003,27 @@ def _excel_lengths(book: object, sheet: str, first: int, frame: pl.DataFrame) ->
 _CELL = re.compile(rb"<(?:\w+:)?c\s([^>]*?)(?:/>|>(.*?)</(?:\w+:)?c>)", re.DOTALL)
 
 
-def _excel_faults(data: bytes, sheet: str, header_row: int, columns: list[str]) -> list[str]:
-    """Notes about cells that arrive as blanks: errors such as #DIV/0!, and formulas whose result was never stored.
-    Only .xlsx and .xlsm files can be asked."""
+_OTHER_EXCEL = (
+    zipfile.BadZipFile,
+    KeyError,
+    StopIteration,
+    SyntaxError,
+)  # an older kind, or it has no such part
+_MERGED = re.compile(rb'<mergeCell ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"')
+_ROW = re.compile(rb"<(?:\w+:)?row\s[^>]*?\br=\"(\d+)\"")
+_COLUMN = re.compile(rb"<(?:\w+:)?c\s[^>]*?\br=\"([A-Z]{1,3})\d")
+CELL_BYTES = 64  # that the reader needs for each cell of the area, also for an empty one
+MOST_EMPTY = 20_000_000  # cells of an area with hardly anything in it
+
+
+@contextlib.contextmanager
+def _cells_of(data: bytes, sheet: str) -> Iterator[IO[bytes]]:
+    """The part of an .xlsx or .xlsm file that holds the cells of a sheet."""
     from xml.etree import ElementTree
 
-    try:
-        book = zipfile.ZipFile(io.BytesIO(data))
-        links = {
-            r.get("Id"): r.get("Target", "")
-            for r in ElementTree.fromstring(book.read("xl/_rels/workbook.xml.rels"))
-        }
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        rels = ElementTree.fromstring(book.read("xl/_rels/workbook.xml.rels"))
+        links = {r.get("Id"): r.get("Target", "") for r in rels}
         parts = [
             e for e in ElementTree.fromstring(book.read("xl/workbook.xml")).iter() if e.tag.endswith("}sheet")
         ]
@@ -1282,19 +2034,87 @@ def _excel_faults(data: bytes, sheet: str, header_row: int, columns: list[str]) 
             for k, v in e.attrib.items()
             if k.endswith("}id")
         )
-        place = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
-        errors, unsolved = Counter(), Counter()
-        with book.open(place) as handle:
+        with book.open(target.lstrip("/") if target.startswith("/") else f"xl/{target}") as handle:
+            yield handle
+
+
+def _check_size(data: bytes, sheet: str) -> None:
+    """Refuse a sheet that the reader could not hold. It makes room for all cells from the first to the last one, so a
+    single cell in the last corner of a sheet would need hundreds of gigabytes and end the app."""
+    last, filled, letters, size, rest = 0, 0, set(), 0, b""
+    try:
+        with _cells_of(data, sheet) as handle:
+            while chunk := handle.read(CHUNK):
+                size += len(chunk)
+                if size > free_memory():
+                    raise PipelineError(
+                        f"The sheet '{sheet}' holds more than {size_words(size)} of text, and this computer has no "
+                        "memory left for it. Save it as a CSV file.",
+                        "too_large",
+                    )
+                text = rest + chunk
+                cut = text.rfind(b"<") if b"<" in text else 0  # a tag can go on in the next piece
+                found = _COLUMN.findall(text, 0, cut)
+                letters.update(found)
+                filled += len(found)
+                last = max(last, max(map(int, _ROW.findall(text, 0, cut)), default=0))
+                rest = text[cut:]
+    except _OTHER_EXCEL:
+        return
+    wide = max((_column_number(c) for c in letters), default=0)
+    area, end = last * wide, f"{max(letters, key=_column_number, default=b'A').decode()}{last}"
+    if area > MOST_EMPTY and area > 50 * filled:
+        raise PipelineError(
+            f"The sheet '{sheet}' reaches to cell {end}, but only {filled:,} of its {area:,} cells are in use. Delete the "
+            "cells far from the table in Excel, save the file and add it again.",
+            "too_large",
+        )
+    if area * CELL_BYTES > free_memory():
+        raise PipelineError(
+            f"The sheet '{sheet}' has {area:,} cells, about {size_words(area * CELL_BYTES)} in memory, and that is not "
+            "free. Save it as a CSV file, which is read in pieces.",
+            "too_large",
+        )
+
+
+def _column_number(letters: bytes) -> int:
+    number = 0
+    for letter in letters:
+        number = number * 26 + letter - 64
+    return number
+
+
+def _excel_faults(data: bytes, sheet: str, header_row: int, columns: list[str]) -> list[str]:
+    """Notes about cells that arrive as blanks: errors such as #DIV/0!, formulas whose result was never stored, and
+    those below the first one of merged cells.
+    Only .xlsx and .xlsm files can be asked."""
+    errors, unsolved, merged = Counter(), Counter(), set()
+    try:
+        with _cells_of(data, sheet) as handle:
             rest = b""
             while chunk := handle.read(CHUNK):
                 text = rest + chunk
                 cut = text.rfind(b"</row>") + 6 if b"</row>" in text else 0
-                for head, inside in _CELL.findall(text[:cut]):
-                    _count_fault(head, inside, header_row, errors, unsolved)
+                if b'"e"' in text or b"<f" in text:  # most sheets have neither, and reading each cell is slow
+                    for head, inside in _CELL.findall(text[:cut]):
+                        if b"<f" in inside or b'"e"' in head:
+                            _count_fault(head, inside, header_row, errors, unsolved)
                 rest = text[cut:]
-    except (zipfile.BadZipFile, KeyError, StopIteration, ElementTree.ParseError):
-        return []  # an older kind of Excel file
+                if b"<mergeCell " in rest:  # they stand below the last row
+                    merged |= set(_MERGED.findall(rest))
+    except _OTHER_EXCEL:
+        return []
     said = []
+    tall: Counter = Counter()
+    for first, top, last, end in merged:
+        if int(end) > max(int(top), header_row + 1):
+            tall.update(range(_column_number(first) - 1, _column_number(last)))
+    if here := [columns[c] for c in sorted(tall) if c < len(columns)]:
+        names = ", ".join(here[:5]) + (f" and {len(here) - 5} more" if len(here) > 5 else "")
+        said.append(
+            f"{names}: cells are merged over several rows. Only the first row holds the value, and the others are blank "
+            "here. To repeat it, fill the blanks from the row before."
+        )
     for found, one, many, why in (
         (errors, "cell holds an Excel error", "cells hold an Excel error", ", such as #DIV/0!, and"),
         (unsolved, "cell holds a formula", "cells hold a formula", " without a stored result, and"),
@@ -1329,25 +2149,48 @@ _SQLITE_READS = {
 }
 
 
-def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
-    sha, size = core.sha256_file(source), source.stat().st_size
-    connection = sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)
+def open_sqlite(source: Path) -> sqlite3.Connection:
+    """For reading rows of this file, and nothing else."""
+    connection = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
     # Read-only covers this file alone: VACUUM INTO and ATTACH would still write or open others.
     connection.set_authorizer(
         lambda action, *_: sqlite3.SQLITE_OK if action in _SQLITE_READS else sqlite3.SQLITE_DENY
     )
+    return connection
+
+
+def quoted_name(name: str) -> str:
+    return '"{}"'.format(name.replace('"', '""'))
+
+
+def sqlite_names(connection: sqlite3.Connection) -> list[str]:
+    query = "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'"
+    return [r[0] for r in connection.execute(query)]
+
+
+def _checksum(source: Path, options: dict) -> str:
+    """Of the whole file, unless only a few rows are looked at."""
+    return "" if options.get("rows") else core.sha256_file(source)
+
+
+def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
+    from .parts import database_tables, several
+
+    sha, size = _checksum(source, options), source.stat().st_size
+    connection = open_sqlite(source)
     try:
-        query = options["sql"]
+        query, wanted, limit = options["sql"], options.get("sheet"), options.get("rows")
         if not query:
-            tables = [
-                r[0]
-                for r in connection.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')")
-            ]
-            if len(tables) != 1:
-                raise PipelineError(
-                    f"Choose what to read with an SQL query. Tables: {', '.join(tables) or 'none'}."
-                )
-            query = 'SELECT * FROM "{}"'.format(tables[0].replace('"', '""'))
+            tables = sqlite_names(connection)
+            if wanted is None and len(tables) != 1:
+                if not tables:
+                    raise PipelineError("The database holds no tables.", "empty")
+                raise several(database_tables(source), "tables")
+            if wanted is not None and wanted not in tables:
+                raise PipelineError(f"No table named '{wanted}'. Tables: {', '.join(tables)}.", "not_found")
+            query = (
+                f"SELECT * FROM {quoted_name(wanted or tables[0])}{f' LIMIT {int(limit)}' if limit else ''}"
+            )
         cursor = connection.execute(query)
         if cursor.description is None:
             raise PipelineError("The SQL must be a query that returns rows.")
@@ -1358,14 +2201,18 @@ def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tup
             writer.writerow(header)
             while rows := cursor.fetchmany(10_000):
                 writer.writerows(rows)
+                if limit:  # a query of the user's own has no limit
+                    break
     except sqlite3.Error as error:
         if "not authorized" in str(error) or "prohibited" in str(error):
             raise PipelineError("Only a query that reads rows can run here.", "forbidden") from error
         raise PipelineError(f"SQLite: {error}", "unreadable") from error
     finally:
         connection.close()
-    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(header, notes)}
+    dialect = {"separator": ",", "skip_rows": 0, "columns": _names_in_file(header, notes)}
     meta = new_meta(original.name, sha, size, dialect, notes)
+    if wanted:
+        meta["source"]["part"] = wanted
     newest = source.with_name(source.name + "-wal")
     if (
         newest.is_file() and newest.stat().st_size
@@ -1387,13 +2234,17 @@ def _kept_in_two(source: Path) -> bool:
 def _copy_duckdb(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
     from .sql import copy_duckdb
 
-    sha, size = core.sha256_file(source), source.stat().st_size
+    sha, size = _checksum(source, options), source.stat().st_size
     if not options["sql"] and store_files.ours(source):  # a table that was saved here as a DuckDB file
         target, notes = work / "source.parquet", []
-        store_files.save_as(store_files.scan(source), target)
+        rows = store_files.scan(source)
+        store_files.save_as(rows.head(options["rows"]) if options.get("rows") else rows, target)
     else:
-        target, notes = copy_duckdb(source, work, options["sql"])
-    return target, new_meta(original.name, sha, size, {}, notes)
+        target, notes = copy_duckdb(source, work, options["sql"], options.get("sheet"), options.get("rows"))
+    meta = new_meta(original.name, sha, size, {}, notes)
+    if options.get("sheet"):
+        meta["source"]["part"] = options["sheet"]
+    return target, meta
 
 
 def _copy_parquet_files(pattern: str, work: Path) -> tuple[Path, dict]:
@@ -1417,21 +2268,71 @@ def _first_line(error: Exception) -> str:
 # ---- types
 
 
+SAMPLE = 5_000  # so many rows say which types a column can have
+# What a date or an amount looks like in each type. Whatever `portable.cast_expr` can read has this form, and more may have it.
+_MONTH = "(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
+_FORMS = {
+    "date": rf"^[+-]?\d{{4}}[-/][^:]*$|{_MONTH}",
+    "date_dmy": r"^\d{1,2}[-/.]\s*(0?[1-9]|1[0-2])\s*[-/.]|^[+-]?\d{4}-[^:]*$",
+    "date_mdy": r"^(0?[1-9]|1[0-2])[-/]|^[+-]?\d{4}-[^:]*$",
+    "datetime": r"^[+-]?\d{4}-",
+    "amount": r"\d",
+    "amount_comma": r"\d",
+}
+
+
+def _fits(
+    sample: pl.LazyFrame, columns: list[str], kinds: list[str], whole: bool
+) -> tuple[dict[str, int], set[str]]:
+    """How many values each type can read, as `number of the column|type`, and `|any` for all values.
+
+    Trying a type is slow, above all a date, so it is tried only where nearly all values have its form. The second
+    answer are columns that need no other type because all values fit: only where the sample is the `whole` table."""
+    of = list(enumerate(columns))
+    ask = [core.clean_text(c).count().alias(f"{i}|any") for i, c in of]
+    ask += [
+        core.clean_text(c).str.contains(f).sum().alias(f"{i}|{k}") for i, c in of for k, f in _FORMS.items()
+    ]
+    like = sample.select(ask).collect().row(0, named=True)
+    count = {f"{i}|any": like[f"{i}|any"] for i, _ in of}
+    count |= {f"{i}|{k}": 0 for i, _ in of for k in kinds}
+    clear: set[str] = set()
+    for some in (
+        ("boolean", "integer", "number", "date"),
+        ("date_dmy", "date_mdy", "datetime", "amount", "amount_comma"),
+    ):
+        ask = [
+            core.cast_expr(c, k, pl.String()).count().alias(f"{i}|{k}")
+            for i, c in of
+            for k in some
+            if c not in clear and (k not in _FORMS or like[f"{i}|{k}"] >= max(0.95 * like[f"{i}|any"], 1))
+        ]
+        if ask:
+            count |= sample.select(ask).collect().row(0, named=True)
+        if whole:
+            clear = {c for i, c in of if count[f"{i}|any"] in (count[f"{i}|number"], count[f"{i}|date"])}
+    return count, clear
+
+
 def infer_types(
     lf: pl.LazyFrame,
     rows: int,
     *,
-    prefer_comma: bool = False,
+    prefer_comma: bool | list[str] = False,
     view: Path | None = None,
     signs: dict | None = None,
+    doubts: list[dict] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Pick the narrowest type that fits every value in the file, not just the first rows.
 
-    `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways. When all types of a large file are
+    `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways; a list names the columns. When all types of a large file are
     clear at once, the typed rows are also written to `view`, because they have been read anyway. `signs` is filled
-    with the currency and percent signs of each column that may hold amounts.
+    with the currency and percent signs of each column that may hold amounts, and `doubts` with the columns that can be
+    read in two ways: their `types`, the likely one first, and the `note` that says so.
     """
     schema = lf.collect_schema()
+    doubts = [] if doubts is None else doubts
+    comma = {*prefer_comma} if isinstance(prefer_comma, list) else {*schema} if prefer_comma else set()
     types, notes, to_check = {}, [], {}
     text_columns = []
     for column, dtype in schema.items():
@@ -1459,26 +2360,20 @@ def infer_types(
     if not text_columns:
         return _in_order(types, schema), notes
 
-    sample = lf.select(text_columns).head(5000).collect().lazy()
+    sample = lf.select(text_columns).head(SAMPLE).collect().lazy()
     candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime"]
-    candidates += ["amount_comma", "amount"] if prefer_comma else ["amount", "amount_comma"]
-    fits = sample.select(
-        [
-            core.cast_expr(c, k, pl.String()).is_not_null().sum().alias(f"{i}|{k}")
-            for i, c in enumerate(text_columns)
-            for k in candidates
-        ]
-        + [core.clean_text(c).is_not_null().sum().alias(f"{i}|any") for i, c in enumerate(text_columns)]
-    ).collect()
-    likely = fits.row(0, named=True)
+    candidates += ["amount", "amount_comma"]
+    likely, clear = _fits(sample, text_columns, candidates, whole=rows <= SAMPLE)
+    notes += _blank_names(lf, sample, text_columns)
     for i, column in enumerate(text_columns):
         present = likely[f"{i}|any"]
-        to_check[column] = [k for k in candidates if likely[f"{i}|{k}"] >= 0.95 * present]
+        in_order = [*candidates[:-2], *reversed(candidates[-2:])] if column in comma else candidates
+        to_check[column] = [k for k in in_order if likely[f"{i}|{k}"] >= 0.95 * present]
     if rows >= LARGE:
         guesses = {}
         for i, column in enumerate(text_columns):
             fitting = [k for k in to_check[column] if likely[f"{i}|{k}"] == likely[f"{i}|any"] > 0]
-            guesses[column] = _guess(to_check[column], fitting, prefer_comma)
+            guesses[column] = _guess(to_check[column], fitting, column in comma)
         if numbers := [
             c for c, g in guesses.items() if g == "number"
         ]:  # digits alone: too large for a number
@@ -1501,18 +2396,30 @@ def infer_types(
             value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
             value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
             value.str.contains(",", literal=True).any().alias(f"{i}|commas"),
-            value.str.contains(r"^[+-]?[1-9]\d{0,2}(\.\d{3})+$").all().alias(f"{i}|dots"),
+            (
+                value.str.contains(r"^[+-]?(\d+|[1-9]\d{0,2}(\.\d{3})+)$").all()
+                & value.str.contains(".", literal=True).any()
+            ).alias(f"{i}|dots"),  # each dot may separate thousands: 250, 1.234, 12.500
             value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short_years"),
+            value.str.contains(r"^[+-]?\d+\.\d+$").any().alias(f"{i}|points"),
             value.str.ends_with("%").mean().alias(f"{i}|percent"),
+            _other_signs(value).alias(f"{i}|odd"),
             value.approx_n_unique().alias(f"{i}|unique"),
         ]
-        if {"amount", "amount_comma"} & set(to_check[column]):
+        if "boolean" in to_check[column]:
+            expressions.append(_yes_and_no(value).alias(f"{i}|both"))
+        if {"amount", "amount_comma"} & set(to_check[column]) and column not in clear:
             expressions += [e.alias(f"{i}|{m}") for m, e in core.signs_in(column).items()]
-        expressions += [
-            core.cast_expr(column, k, pl.String()).is_not_null().sum().alias(f"{i}|{k}")
-            for k in to_check[column]
-        ]
-    full = lf.select(expressions).collect(engine="streaming").row(0, named=True)
+        if rows > SAMPLE:
+            expressions += [
+                core.cast_expr(column, k, pl.String()).count().alias(f"{i}|{k}") for k in to_check[column]
+            ]
+    full = likely | lf.select(expressions).collect(engine="streaming").row(0, named=True)
+    # A number such as 0.25 in another column says that the dot is the decimal mark of this file.
+    points = any(
+        "number" in to_check[c] and full[f"{i}|points"] and not full[f"{i}|dots"]
+        for i, c in enumerate(text_columns)
+    )
     for i, column in enumerate(text_columns):
         present, unique = full[f"{i}|any"], full[f"{i}|unique"]
         fitting = [k for k in to_check[column] if full[f"{i}|{k}"] == present] if present else []
@@ -1524,10 +2431,10 @@ def infer_types(
             notes.append(f"'{column}' has whole numbers too large to calculate with exactly. Kept as text.")
             types[column] = "text"
             continue
-        if "integer" in fitting:
+        if "integer" in fitting or not full.get(f"{i}|both"):
             fitting = [k for k in fitting if k != "boolean"]
         mixed = [m for m in core.SIGNS if full.get(f"{i}|{m}")]
-        if signs is not None and f"{i}|%" in full:
+        if signs is not None and {"number", "amount", "amount_comma"} & set(to_check[column]):
             signs[column] = mixed
         if fitting and fitting[0] in ("amount", "amount_comma") and len(mixed) > 1:
             types[column] = "category" if unique <= max(50, min(0.05 * rows, 1000)) else "text"
@@ -1546,14 +2453,19 @@ def infer_types(
             fitting = [k for k in fitting if k not in ("date_dmy", "date_mdy")]
         if "date_dmy" in fitting and "date_mdy" in fitting:
             notes.append(f"'{column}' could be day-first or month-first dates. Choose date_dmy or date_mdy.")
+            two = {"code": "day_or_month", "types": ["date_dmy", "date_mdy"]}
+            doubts.append({**two, "column": column, "note": notes[-1]})
             fitting = []
         if fitting:
             types[column] = fitting[0]
-            if prefer_comma and fitting[0] == "number" and full[f"{i}|dots"]:
+            if column in comma and fitting[0] == "number" and full[f"{i}|dots"]:
                 notes.append(
                     f"'{column}': the dot is read as the decimal mark, so 1.500 is one and a half. If it separates "
                     "thousands, choose amount_comma."
                 )
+                if not points:
+                    two = {"code": "thousands", "types": ["number", "amount_comma"]}
+                    doubts.append({**two, "column": column, "note": notes[-1]})
             if fitting[0] in ("date_dmy", "date_mdy") and full[f"{i}|short_years"]:
                 notes.append(
                     f"'{column}' has years of two digits: 00 to 69 are read as 20.., 70 to 99 as 19..."
@@ -1570,11 +2482,61 @@ def infer_types(
                     notes.append(f"'{column}': the comma is read as {mark}.{change}")
             continue
         types[column] = "category" if unique <= max(50, min(0.05 * rows, 1000)) else "text"
-        nearly = [k for k in to_check[column] if full[f"{i}|{k}"] >= 0.95 * present] if present else []
+        nearly = [k for k in to_check[column] if 0.95 * present <= full[f"{i}|{k}"] < present]
         if nearly and not full[f"{i}|zeros"] and "could be day-first" not in (notes[-1] if notes else ""):
             bad = present - full[f"{i}|{nearly[0]}"]
             notes.append(f"'{column}' looks like {nearly[0]}, but {bad:,} value(s) do not fit. Kept as text.")
+        elif full[f"{i}|odd"]:
+            notes.append(
+                f"'{column}' holds numbers with a sign that is not read, such as 1'234.50 or a long minus. Kept as text. To "
+                "calculate with them, write 1234.50 and -3 in the file."
+            )
     return _in_order(types, schema), notes
+
+
+def _yes_and_no(value: pl.Expr) -> pl.Expr:
+    """Whether a column that can be read as yes or no has both. NO alone can be Norway. True and false are clear."""
+    word = value.str.to_lowercase()
+    clear = word.is_in(["true", "false"]).all()
+    return (word.is_in(core.YES).any() & word.is_in(core.NO).any()) | clear
+
+
+def _other_signs(value: pl.Expr) -> pl.Expr:
+    """Whether a column holds numbers that no type reads: 1'234.50 as in Switzerland, or a minus that is a dash."""
+    number = value.str.contains(r"^[+\-\u2212\u2013]?\d+(['\u2019]\d{3})*([.,]\d+)?$").all()
+    return number & value.str.contains(r"['\u2019\u2212\u2013]").any()
+
+
+# What stands for "nothing" in most files, and is a value in some: among codes of two letters NA can be Namibia, and
+# among names Null and Na are surnames.
+_CODES, _NAMES = r"^[A-Z]{2}$", r"^\p{Lu}[\p{L}'’ .-]*\p{Ll}[\p{L}'’ .-]*$"
+
+
+def _blank_names(lf: pl.LazyFrame, sample: pl.LazyFrame, columns: list[str]) -> list[str]:
+    """Notes on codes and names that are read as blanks, because they are also the usual words for a blank."""
+    ask = []
+    for i, column in enumerate(columns):
+        raw, value = pl.col(column).cast(pl.String).str.strip_chars(), core.clean_text(column)
+        ask += [
+            (raw.eq("NA").any() & value.str.contains(_CODES).all() & value.count().gt(0)).alias(f"{i}|NA"),
+            (raw.is_in(["Null", "Na"]).any() & value.str.contains(_NAMES).all() & value.count().gt(0)).alias(
+                f"{i}|Null"
+            ),
+        ]
+    if not ask:
+        return []
+    seen, notes = sample.select(ask).collect().row(0, named=True), []
+    for i, column in enumerate(columns):
+        words = ["NA"] if seen[f"{i}|NA"] else ["Null", "Na"] if seen[f"{i}|Null"] else None
+        if words:
+            raw = pl.col(column).cast(pl.String).str.strip_chars()
+            count = lf.select(raw.is_in(words).sum()).collect(engine="streaming").item()
+            what = "a code, such as Namibia" if words == ["NA"] else "a name"
+            notes.append(
+                f"'{column}': {' or '.join(words)} is read as blank, in {count:,} row{'s' * (count != 1)}. If this is {what}, "
+                "write it in another way in the file and add it again."
+            )
+    return notes
 
 
 def _guess(likely: list[str], fitting: list[str], prefer_comma: bool) -> str | None:
@@ -1617,11 +2579,14 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
                 value.approx_n_unique().alias(f"{i}|unique"),
                 value.count().alias(f"{i}|any"),
                 value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
+                _other_signs(value).alias(f"{i}|odd"),
             ]
             continue
         ask += [value.count().alias(f"{i}|any"), pl.col(f"{i}|typed").count().alias(f"{i}|fit")]
         if guess in ("integer", "number"):
             ask.append(value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"))
+        elif guess == "boolean":
+            ask.append(_yes_and_no(value).alias(f"{i}|both"))
         elif guess in ("date_dmy", "date_mdy"):
             ask.append(value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short"))
     plans = [typed.select(ask)]
@@ -1644,10 +2609,15 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
     for i, column in enumerate(names):
         guess, present = guesses[column], found[f"{i}|any"]
         if guess == "text":
-            if not found[f"{i}|digits"]:
+            if not found[f"{i}|digits"] and not found[f"{i}|odd"]:
                 few = found[f"{i}|unique"] <= max(50, min(0.05 * rows, 1000))
                 types[column] = "category" if few else "text"
-        elif found[f"{i}|fit"] == present and not found.get(f"{i}|zeros") and not found.get(f"{i}|short"):
+        elif (
+            found[f"{i}|fit"] == present
+            and not found.get(f"{i}|zeros")
+            and not found.get(f"{i}|short")
+            and found.get(f"{i}|both", True)
+        ):
             types[column] = guess
     if view:  # only a shortcut: without it, the first look at the table writes the typed rows
         with contextlib.suppress(OSError):
@@ -1836,6 +2806,21 @@ def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     return [c for c, yes in ends.collect(engine="streaming").row(0, named=True).items() if yes]
 
 
+def _nones(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
+    """Labels spelled "none" are read as blanks, though none can be an answer, such as no other illness."""
+    labels = [c for c, kind in types.items() if kind in ("category", "text")]
+    if not labels:
+        return []
+    word = (pl.col(c).cast(pl.String).str.strip_chars().str.to_lowercase() for c in labels)
+    asked = [(w == "none").sum().alias(c) for c, w in zip(labels, word, strict=True)]
+    found = {c: n for c, n in lf.select(asked).collect(engine="streaming").row(0, named=True).items() if n}
+    return [
+        f"{c}: 'none' in {n:,} rows was read as blank. If it is an answer there, fill the blanks of {c} with a word such "
+        f"as 'no {c}' on the Data page."
+        for c, n in found.items()
+    ][:10]
+
+
 def _empty(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     """Columns without any value. Only those that start with blanks are read to the end."""
 
@@ -1867,9 +2852,21 @@ def few_values(store: Store, table: str) -> dict[str, int]:
     return {now.get(c, c): n for c, n in table_meta(store, table).get("few_values", {}).items()}
 
 
+# R writes the names of its rows beside the table: numbers, unless somebody gave them names.
+_ROW_NAMES = re.compile(r"^(row[ _.]?names?|\.\.\.1)$", re.IGNORECASE)
+
+
 def row_numbers(store: Store, table: str) -> list[str]:
-    now = names_now(store, table)
-    return [now.get(c, c) for c in table_meta(store, table).get("row_numbers", [])]
+    """Columns that count the rows of the file, by the names of today."""
+    now, meta = names_now(store, table), table_meta(store, table)
+    named = [c for c, kind in meta["types"].items() if kind == "integer" and _ROW_NAMES.match(c)]
+    return [now.get(c, c) for c in dict.fromkeys([*meta.get("row_numbers", []), *named])]
+
+
+def beside_rows(store: Store, table: str) -> list[str]:
+    """Columns that do not count when rows are compared: those that number the rows, and those that nobody uses."""
+    ignored = [c for c, role in store.table_entry(table)["roles"].items() if role == "ignore"]
+    return list(dict.fromkeys([*row_numbers(store, table), *ignored]))
 
 
 def keep_named(store: Store, table: str, kind: str, named: dict) -> None:
@@ -1954,6 +2951,9 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     if meta["types"].get("column 1") == "integer":
         out[now["column 1"]] = "row number"
     out |= dict.fromkeys(empty_columns(store, table), "empty")
+    # "Stack" writes which table a row came from. A file with new rows does not say that.
+    source = meta["source"].get("made", {})
+    out |= {now.get(c, c): "table name" for c, one in source.items() if one.get("how") == ["name"]}
     if recipe := meta["options"].get("combine"):
         from .combine import summarised_together
 
@@ -2089,19 +3089,66 @@ def fingerprint(store: Store, table: str) -> str:
 
 
 def source_scan(store: Store, table: str) -> pl.LazyFrame:
-    meta = table_meta(store, table)
-    return store_files.scan_source(source_file(store, meta["id"]), meta["dialect"])
+    return source_rows(store, table_meta(store, table)["id"])
+
+
+def source_rows(store: Store, snapshot: str) -> pl.LazyFrame:
+    """The rows of a snapshot as they were imported. Refused when somebody changed the file since."""
+    return store_files.scan_source(checked_source(store, snapshot), snapshot_meta(store, snapshot)["dialect"])
+
+
+def checked_source(store: Store, snapshot: str) -> Path:
+    """The file with the imported rows of a snapshot, for everything that reads it: another file in its place would
+    give other rows without a word. A file is read for this once in each process."""
+    file, meta = source_file(store, snapshot), snapshot_meta(store, snapshot)
+    if is_damaged(file, meta):
+        raise PipelineError(
+            f"The project's copy of {_called(meta)} is damaged, or somebody changed it: its checksum is another one than "
+            f"at the import. {_again(meta)}, then everything goes on as before.",
+            "integrity",
+        )
+    return file
+
+
+def _called(meta: dict) -> str:
+    return "several files" if "files" in meta["source"] else meta["source"]["name"]
+
+
+def _again(meta: dict) -> str:
+    """How to get the rows of a table back."""
+    source, known = meta["source"], meta["source"].keys()
+    if "inputs" in known:
+        return "Make it again in the same way"
+    if "copied" in known:  # a copy never replaces a table
+        return f"Make a copy of '{source['copied']['table']}' again, with the same fixes and another name"
+    if "origins" in known and not known & {
+        "prepared",
+        "files",
+    }:  # groups, unusual rows, a comparison, rows with outcomes
+        return "Save this result again, under another name"
+    return f"Import {'the same files' if 'files' in known else source['name']} again in the same way"
+
+
+def is_damaged(file: Path, meta: dict) -> bool:
+    """Whether the stored file is another one than at the import. Not known for files from before the app noted their
+    checksum, except for a Parquet file that stays as it was given."""
+    if given(meta) and file.suffix == ".parquet":
+        return store_files.is_changed(file, meta["source"]["sha256"])
+    if "checksum" not in meta:
+        return False
+    changed = store_files.is_changed if file.suffix == ".csv" else store_files.rows_changed
+    return changed(file, meta["checksum"])
 
 
 def source_file(store: Store, snapshot: str) -> Path:
-    """The imported rows of a snapshot."""
+    """Where the imported rows of a snapshot lie. To read them, use `checked_source`."""
     meta = snapshot_meta(store, snapshot)
     path = store.path / "data" / snapshot / meta["file"]
     path = store_files.find(path) or path  # the project may have moved to the other form since
     if not path.is_file():
         raise PipelineError(
-            f"The rows behind this were deleted to free up disk space. To get them back, import "
-            f"{meta['source']['name']} again in the same way.",
+            f"The rows of {_called(meta)} were deleted, for example to free up disk space. {_again(meta)} to get them "
+            "back.",
             "deleted",
         )
     return path
@@ -2174,7 +3221,10 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
             )
         if role not in ROLES + KNOWN_WHEN:
             allowed = ROLES + (KNOWN_WHEN if forecast else ())
-            raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(allowed)}.")
+            meant = {"know_ahead": "ahead", "known_ahead": "ahead", "label": "target", "input": "feature"}
+            near = difflib.get_close_matches(meant.get(str(role), str(role)), allowed, 1)
+            hint = f" Did you mean '{near[0]}'?" if near else ""
+            raise PipelineError(f"Unknown role '{role}'.{hint} Use one of: {', '.join(allowed)}.")
 
     unsure: list[str] = []  # who leaves a column out no longer says that it is known before the outcome
 
@@ -2282,18 +3332,16 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
                 f"Step {number}: No column named {', '.join(done['absent'])}.", "column_missing"
             )
 
+    # Read again under the lock: a use that was given meanwhile follows too.
     def change(manifest: dict) -> None:
         changed = manifest["tables"][table]
         counted.renamed(
             manifest, core.names_after(changed["steps"], columns), core.names_after(steps, columns)
         )
+        matches.follow(manifest, table, renames.changed(changed["steps"], steps, columns))
         changed.update(renames.follow(changed, steps, columns), steps=steps)
 
-    # Read again under the lock: a use that was given meanwhile follows too.
-    store.update(
-        change,
-        revision,
-    )
+    store.update(change, revision)
     renames.charts_follow(store, table, entry["steps"], steps, columns)
     _audit_steps(store, table, entry["steps"], steps, before, log)
     return log
@@ -2304,11 +3352,12 @@ def _check_new_formulas(store: Store, table: str, steps: list[dict], kept: list[
     new = [i for i, s in enumerate(steps) if s not in kept and s.get("op") in ("derive", "filter")]
     if not new:
         return
-    rows = _typed_rows(store, table, table_meta(store, table)["types"]).head(20).collect()
+    rows = _typed_rows(store, table, table_meta(store, table)["types"]).head(200).collect()
     for number, step in enumerate(steps[: new[-1] + 1], 1):
         try:
             if number - 1 in new:
                 core.check_kinds(step["formula"], rows.schema)
+                core.check_written(step["formula"], rows)
         except PipelineError as error:
             raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         if step.get("op") == "python":
@@ -2404,7 +3453,13 @@ def save_copy(
     if restore:
         before = step_log(store, table)
         columns = table_meta(store, table)["columns"]
-        store.update(lambda m: _restore(m["tables"][table], columns))
+
+        def back(manifest: dict) -> None:
+            now = manifest["tables"][table]
+            matches.follow(manifest, table, renames.changed(now["steps"], [], columns))
+            _restore(now, columns)
+
+        store.update(back)
         _audit_steps(store, table, entry["steps"], [], before, [])
     return {"table": name, "rows": made["rows"], "columns": len(made["columns"]), "restored": restore}
 
@@ -2433,7 +3488,7 @@ def _copy_rows(store: Store, seen: Store, table: str, name: str, progress: Progr
     # Labels stay labels, also when they are written as numbers. The file knows all other types.
     labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in columns}
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
-    defaults["codes"] = entry.get("codes", {})
+    defaults["codes"], defaults["titles"] = entry.get("codes", {}), entry.get("titles", {})
     defaults["measures"] = entry.get("measures", {})
     return add_table(store, name, fetch, options={}, defaults=defaults, progress=progress, **fits)
 
@@ -2471,6 +3526,8 @@ def _restore(entry: dict, columns: list[str]) -> None:
     if "stands_for" in entry:
         entry["stands_for"] = {c: a for c, a in entry["stands_for"].items() if c in columns}
     codes, measures = entry.pop("codes", {}), entry.pop("measures", {})
+    if titles := {c: t for c, t in entry.pop("titles", {}).items() if c in columns}:
+        entry["titles"] = titles
     if names := {c: n for c, n in codes.items() if c in columns}:
         entry["codes"] = names
     entry |= _measures_kept(measures, columns)
@@ -2772,8 +3829,8 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
         if step in (kept or ()) and fills_ahead([step], "regression"):
             continue  # it goes before a model is made, so the filled column can still be chosen as the target
         for target in sorted(c for c in targets if c in (reads or ()) or changes == c):
-            if step.get("watched") and target not in reads:
-                continue  # it makes the time or the event from dates, and new rows never need it
+            if step["op"] == "derive" and target not in reads:
+                continue  # it makes the target from other columns, and new rows never need it
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",
@@ -2893,35 +3950,18 @@ def _view(store: Store, table: str, steps: list[dict]) -> Path:
 def _typed_rows(store: Store, table: str, types: dict[str, str]) -> pl.LazyFrame:
     """The imported rows in these types, before any step. Columns that already have their type in a kept copy
     come from there, because reading them from the imported file again takes several times as long."""
-    source, meta = source_scan(store, table), table_meta(store, table)
+    meta = table_meta(store, table)
+    source_file(store, meta["id"])  # says so when the rows were deleted
     for known in (types, meta["types"]):
         place = store.path / "data" / meta["id"] / _view_name(known, [], "")
         kept = store_files.find(place)
         if not (kept and place.with_suffix(".json").exists()):
             continue
         if any(known.get(c) == t for c, t in types.items()):
-            if any(known.get(c) != t for c, t in types.items()):
-                _as_given(store, meta)
-            return _with_types(store_files.scan(kept), known, source, types)
-    _as_given(store, meta)
-    return core.cast_table(source, types)
-
-
-def _damaged(file: Path, meta: dict) -> bool:
-    return (
-        given(meta) and file.suffix == ".parquet" and store_files.is_changed(file, meta["source"]["sha256"])
-    )
-
-
-def _as_given(store: Store, meta: dict) -> None:
-    """Refuse an imported Parquet file that somebody changed since, before typed rows are made from it."""
-    if _damaged(source_file(store, meta["id"]), meta):
-        name = meta["source"]["name"]
-        raise PipelineError(
-            f"The project's copy of {name} is damaged, or somebody changed it: its checksum is another one than at the "
-            f"import. Import {name} again in the same way, then everything goes on as before.",
-            "integrity",
-        )
+            if all(known.get(c) == t for c, t in types.items()):
+                return store_files.scan(kept)
+            return _with_types(store_files.scan(kept), known, source_scan(store, table), types)
+    return core.cast_table(source_scan(store, table), types)
 
 
 def _with_types(
@@ -2933,6 +3973,11 @@ def _with_types(
         return rows
     fresh = core.cast_table(source, changed).drop(ROW)  # both files hold every row, in the same order
     return pl.concat([rows.drop(changed), fresh], how="horizontal").select(ROW, *types)
+
+
+def before_fixes(store: Store, table: str) -> pl.LazyFrame:
+    """All rows as they are before the first fix, also those that a split has locked. Nothing of them may be shown."""
+    return _typed_rows(store, table, file_types(store, table))
 
 
 def view_path(store: Store, table: str) -> Path:
@@ -2960,10 +4005,18 @@ def lock_of(store: Store, table: str) -> str | None:
     found = locks(store.manifest())
     if table in found:
         return found[table]
-    if same := next((split for other, split in found.items() if rows_alike(store, table, other)), None):
-        return same
+    if same := alike_splits(store, table):
+        return same[0]
     held = held_rows(store, table)
     return next((f["split"] for f in held["from"].values() if not f.get("unclear")), None) if held else None
+
+
+def alike_splits(store: Store, table: str) -> list[str]:
+    """The splits in use of tables with the very same rows, for a table that has no test rows of its own."""
+    found = locks(store.manifest())
+    if table in found:
+        return []
+    return [split for other, split in found.items() if rows_alike(store, table, other)]
 
 
 _made_again: ContextVar[str | None] = ContextVar("made_again", default=None)
@@ -2998,7 +4051,8 @@ def locked_files(store: Store, table: str, split_id: str) -> list[Path]:
     if held := held_rows(store, table):
         return [locked.file_of(store, held["id"])]
     others = _of_other_splits(store, table)
-    return [split_file(store, split_id, "test"), *([others] if others else [])]
+    splits = dict.fromkeys([split_id, *alike_splits(store, table)])
+    return [*(split_file(store, s, "test") for s in splits), *([others] if others else [])]
 
 
 def _of_other_splits(store: Store, table: str) -> Path | None:
@@ -3010,9 +4064,11 @@ def _of_other_splits(store: Store, table: str) -> Path | None:
 def locked_name(store: Store, table: str, split_id: str) -> str:
     """Changes with the rows that are locked in this table."""
     if held := held_rows(store, table):
-        return held["id"]
-    others = _of_other_splits(store, table)
-    return digest([split_id, others.stem]) if others else split_id
+        [first, *more] = [*held["from"].values()] or [{}]
+        # The very rows of a split keep its name when its table goes, so nothing counts as changed then.
+        return first["split"] if first.get("same") and not more else held["id"]
+    others, more = _of_other_splits(store, table), alike_splits(store, table)[1:]
+    return digest([split_id, *more, *([others.stem] if others else [])]) if others or more else split_id
 
 
 def splits_of(store: Store, table: str) -> list[str]:
@@ -3020,14 +4076,18 @@ def splits_of(store: Store, table: str) -> list[str]:
     if not (lock := lock_of(store, table)):
         return []
     held = store.table_entry(table).get("locked", {}).get("from", {})
-    return list(dict.fromkeys([lock, *(f["split"] for f in held.values() if not f.get("unclear"))]))
+    return list(
+        dict.fromkeys(
+            [lock, *alike_splits(store, table), *(f["split"] for f in held.values() if not f.get("unclear"))]
+        )
+    )
 
 
 def test_count(store: Store, table: str, split: dict) -> int:
     """How many rows of this table are locked."""
     if held := held_rows(store, table):
         return held["rows"]
-    if not _of_other_splits(store, table):
+    if not _of_other_splits(store, table) and len(alike_splits(store, table)) < 2:
         return split["rows"]["test"]
     return _locked_rows(locked_files(store, table, split["id"])).select(pl.len()).collect().item()
 
@@ -3074,8 +4134,10 @@ def set_fine(store: Store, table: str, revision: int | None = None) -> dict:
 def rows_alike(store: Store, one: str, two: str) -> bool:
     """Whether row 5 of one table is row 5 of the other: the same file was added twice, or one is a copy of the other."""
     a, b = table_meta(store, one), table_meta(store, two)
-    if (a["source"]["sha256"], a["dialect"]) == (b["source"]["sha256"], b["dialect"]):
-        return True
+    # Sheets of a workbook can look alike, and so can other choices of files from one folder.
+    parts = {str(m["source"].get("part") or m["source"].get("files")) for m in (a, b)} - {"None"}
+    if (a["source"]["sha256"], a["dialect"]) == (b["source"]["sha256"], b["dialect"]) and len(parts) < 2:
+        return a["rows"] == b["rows"]
     for copy, other, name in ((a, b, two), (b, a, one)):
         made = copy["source"].get("copied")
         if made and made["table"] == name and copy["rows"] == other["rows"]:
@@ -3213,17 +4275,19 @@ def rows_apart(store: Store, tables: list[str]) -> str:
     return " ".join(said)
 
 
-def learn_file(view: Path, split_id: str) -> Path:
-    """The place of the rows of a changed table without the test rows of a split made before the change."""
-    return view.with_name(f"{view.stem}-without-{split_id}")
+def learn_file(store: Store, table: str, view: Path, split: dict) -> tuple[Path, bool]:
+    """The place of the rows of a changed table without the test rows of a split made before the change, and whether
+    they are those of the split: then rows without a target are left out as before."""
+    own = not split["stale"] and split["table"] == table
+    without = locked_name(store, table, split["id"])
+    return view.with_name(f"{view.stem}-without-{without}{'-own' if own else ''}"), own
 
 
 def _changed_since(store: Store, table: str, split: dict) -> tuple[Path, list[str], dict]:
     """The table as it is now, for a split that was made before its types or steps changed. The rows of the
     split would show the table without that change. Its test rows stay out."""
     view = view_path(store, table)
-    place = learn_file(view, locked_name(store, table, split["id"]))
-    own = not split["stale"] and split["table"] == table  # then rows without a target are left out as before
+    place, own = learn_file(store, table, view, split)
     path = store_files.find(place)
     if not path:
         rows = split_file(store, split["id"], "dev") if own else view

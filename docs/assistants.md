@@ -2,7 +2,7 @@
 
 Claude, or another app that speaks MCP, can do the steps for you: clean, chart, test, train, forecast and write the report. The app starts `ithax-ml mcp` on your own computer, and no port is opened.
 
-**What an assistant receives goes to the company behind it. The setting that keeps single people out of its answers is still being tested, so don't connect one to a project with personal data.**
+**What an assistant receives goes to the company behind it.** With **Results only**, the setting at the start, it gets totals and averages, but no names and no rows, once you [say which columns name people](#say-which-columns-name-people).
 
 ## Connect it
 
@@ -41,37 +41,59 @@ It needs your yes, in a form it can't fill in, before it
 - replaces or removes a table, or changes how tables are stored
 - replaces words that you wrote in the report
 - changes which columns stand for people
+- imports a file whose first row could be data instead of names
 
 If the assistant's app can't show such a form, the action is refused and you get the command to run yourself.
 
-**These questions, "Results only" and the list of what it did hold for the connection only.** An assistant that may also run commands or open files on your computer can go around all three. In such a chat, allow commands one by one, or don't use it for this data.
+**All this holds for the connection only.** An assistant that may also run commands or open files on your computer can go around it. In such a chat, allow commands one by one.
 
 ## What leaves your computer
 
-Every project starts with **Results only**. You change it under **Project settings and log**. An assistant can't change it through the connection, but one that may run commands can.
+Every project starts with **Results only**. You change it under **Project settings and log**.
 
 | | Results only | Results and rows |
 | --- | --- | --- |
-| Totals, averages, tests, scores | for groups of at least 5 | yes |
-| Names of tables and columns | yes | yes |
+| Totals, averages, tests, scores | for groups of at least 5 people | yes |
+| Names of tables | yes | yes |
+| Names of columns | once you said which name people; until then "column 3" | yes |
 | Labels, such as a city | if at least 5 share them | yes |
 | Single rows, free text, ids, names of people | no | yes |
-| Smallest and largest value | no | yes |
+| Smallest and largest value | no; the 5% and 95% points stand in | yes |
 | Why one row got its answer | no | yes |
 | Locked test rows | no | no |
 
-- **Say which column stands for people.** Use it as [Group](model/test-rows.md#say-what-each-column-is-for). Then people are counted, not rows: a patient with 20 visits is one.
-- **Say which ones don't.** Codes for shops or machines look like people to the app. Tick them under **Columns that stand for things, not people**.
-- **Close a column** and it doesn't exist for an assistant, not even its name.
-- A table that lost its column of people sends no numbers until you allow it.
-- If something was left out, the answer says so.
+If something was left out, the answer says so.
 
-This prevents sending rows by accident. It doesn't stop an assistant that tries to work them out, for example by subtracting two totals. For data that must not leave, close the columns or use no assistant.
+## Say which columns name people
+
+You do this once for each imported table. Until then, an assistant gets the types of its columns and the number of rows, and nothing else.
+
+Under **Project settings and log**, look at the ticks, change what is wrong, and save. The ticks from the start are only a guess.
+
+- **People** need the tick. Then people are counted, not rows: a patient with 20 visits is one. Without it, an assistant can get numbers of a single person.
+- **Shops or machines** need none. Their values are sent like any label.
+- **Names of columns that are really values** mean that the file has no header. Import it again with `--header-row 0`.
+- **Tables without a column of people**, such as an average for each ward, send no numbers until you allow it.
+- **Closed columns** don't exist for an assistant, not even their names.
+
+Your answer also holds for newer files and for tables made from this one.
+
+## What stays possible
+
+"Results only" prevents sending rows by accident. An assistant can still learn something about one person from
+
+- two answers together, such as everybody, and everybody without one ward
+- a table with a column for each person, such as a pupil's marks
+- a table that you allowed
+- the name of a new column in a newer file, before you answered for it.
+
+For data that must not leave, close the columns or use no assistant.
 
 ```
 ithax-ml assistants                      # what is sent, and who was here last
 ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns
+ithax-ml assistants --people visits.patient shops  # patient names people; no column of shops does
 ithax-ml assistants --things sales.shop  # each shop is a thing, not a person
 ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people
 ```

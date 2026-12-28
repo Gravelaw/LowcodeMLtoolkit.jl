@@ -49,7 +49,7 @@ export async function againDialog(app, name, outdated = false) {
     const mine = ([one]) => {
       if (!one) return;
       if (usable(one.name)) take(`${one.name}/${one.size}`, { upload: one }, one.name);
-      else chosen.replaceChildren(notice("warn", `${one.name} cannot be read. Use a CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB file.`));
+      else chosen.replaceChildren(notice("warn", `${one.name} cannot be read. Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file.`));
     };
     const picker = h("input", { type: "file", hidden: true, accept: KINDS.join(","), "aria-label": "Choose the new file", onchange: () => {
       mine(picker.files);

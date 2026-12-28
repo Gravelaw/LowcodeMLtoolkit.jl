@@ -1,10 +1,13 @@
 name: Docs
 
-# Puts the docs site online. A release does this by itself, once GitHub Pages is on, so the site always describes the
-# version that people install. Started by hand, it takes the branch or tag that is chosen there.
+# Puts the docs site online, for the version that people install. It always runs on main, and "version" says which state
+# to build: release.yml starts it with the tag of a release. Started by hand, it takes a tag or a commit of main.
 on:
-  workflow_call:
   workflow_dispatch:
+    inputs:
+      version:
+        description: A release such as v0.2.0b2, or a commit of main
+        required: true
 
 permissions:
   contents: read
@@ -20,6 +23,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Take the version, if it is on main
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          commit=$(git rev-parse --verify --end-of-options "$VERSION^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main || { echo "This is not on main."; exit 1; }
+          git checkout --detach "$commit"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
@@ -42,3 +53,11 @@ jobs:
     steps:
       - id: site
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Open pages of the site
+        env:
+          SITE: ${{ steps.site.outputs.page_url }}
+        run: |
+          for page in "" start/first-project/ reference/commands/ assets/site.css images/model-light.png; do
+            curl --fail --silent --show-error --location --retry 8 --retry-all-errors --retry-delay 10 \
+              --output /dev/null --write-out "%{http_code} %{url_effective}\n" "${SITE%/}/$page"
+          done

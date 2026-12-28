@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import anyio
 import polars as pl
-from conftest import people
+from conftest import people, until
 from mcp import Client, StdioServerParameters
 from playwright.sync_api import expect
 from test_captions import faults
@@ -27,7 +27,7 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     p = lc.create(tmp_path / "projects" / "team")
     open_settings(page, workbench)
     expect(page.get_by_text("none yet")).to_be_visible()
-    expect(page.get_by_text(assistants.TESTED)).to_be_visible()
+    expect(page.get_by_text(assistants.LIMITS)).to_be_visible()
     expect(page.get_by_text(assistants.CONNECTED)).to_be_visible()
     copied = json.loads(page.get_by_label("Text to copy").inner_text())["mcpServers"]["ithax-ml"]
 
@@ -45,37 +45,55 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     assert line.startswith("claude mcp add --scope user ithax-ml -- ")
     assert line in assistants.how_to_connect(p.store.path.parent)
     for told in (assistants.how_to_connect(p.store.path.parent), assistants.in_words(p.assistants())):
-        assert assistants.TESTED in told and assistants.CONNECTED in told
+        assert assistants.LIMITS in told and assistants.CONNECTED in told
 
 
-def test_a_person_says_that_a_column_stands_for_things(page, workbench, tmp_path):
-    people(50).write_csv(tmp_path / "people.csv")
-    p = lc.create(tmp_path / "projects" / "team")
-    p.add(tmp_path / "people.csv", "people")
-    p.roles("people", age="group")
-    open_settings(page, workbench)
-    group = page.get_by_role("group", name="Columns that stand for things, not people")
-    group.get_by_role("checkbox", name="age").check()
-    assert faults(page, '"#main"') == []
-    page.get_by_role("button", name="Save the choice").click()
-    expect(page.get_by_text("Saved. It holds from the next question on.")).to_be_visible()
-    assert p.assistants()["things"] == ["people.age"]
-
-
-def test_a_person_says_once_what_a_row_is_about(page, workbench, tmp_path):
-    rows = [{"Werkster": f"{'abcd'[i % 4]}{i % 14:03}", "pay": 100 + i} for i in range(280)]
+def test_a_person_says_which_columns_name_people(page, workbench, tmp_path):
+    """All tables that nobody answered for, with one button. What was said can be changed later."""
+    rows = [
+        {"Werkster": f"{'abcd'[i % 4]}{i % 14:03}", "line": "xy"[i % 2], "pay": 9.5 + i} for i in range(280)
+    ]
     pl.DataFrame(rows).write_csv(tmp_path / "staff.csv")
+    pl.DataFrame({"shop": [f"s{i % 9}" for i in range(90)]}).write_csv(tmp_path / "shops.csv")
+    pl.DataFrame({"width": [i / 7 for i in range(90)]}).write_csv(tmp_path / "sizes.csv")
     p = lc.create(tmp_path / "projects" / "team")
-    p.add(tmp_path / "staff.csv", "staff")
-    open_settings(page, workbench)
-    asked = page.get_by_text("Who or what is a row about in staff? staff.Werkster holds codes or names")
+    for name in ("staff", "shops", "sizes"):
+        p.add(tmp_path / f"{name}.csv", name)
+    asked = page.get_by_text("Which columns name people in staff, shops, sizes?")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/team/data")
+    expect(page.get_by_role("heading", name="staff").first).to_be_visible()
+    expect(asked).to_have_count(0)  # nobody needs to say it before an assistant was here
+    assistants.end(p.store, assistants.begin(p.store, "describe_project", "Claude", {}), "done")
+    page.reload()
     expect(asked).to_be_visible()
-    assert "staff.Werkster" in assistants.in_words(p.assistants())
+    assert faults(page, '"#main"') == []
+    page.get_by_role("link", name="Answer…").click()
+    expect(page.get_by_role("heading", name="Work with an assistant")).to_be_visible()
+    assert asked.bounding_box()["y"] < 720, "in sight without scrolling"
+    expect(asked).to_be_visible()
+    expect(page.get_by_text("sizes has no column that could name people.")).to_be_visible()
+    staff, shops = (page.get_by_role("group", name=n, exact=True) for n in ("staff", "shops"))
+    expect(staff.get_by_role("checkbox", name="Werkster, such as a000, b001, c002")).to_be_checked()
+    expect(staff.get_by_role("checkbox", name="line")).not_to_be_checked()
+    expect(shops.get_by_role("checkbox", name="shop")).not_to_be_checked()
+    expect(staff.get_by_role("checkbox", name="pay")).to_have_count(0)
+    assert "--people staff.Werkster shops sizes" in assistants.in_words(p.assistants())
     assert faults(page, '"#main"') == []
     page.get_by_role("button", name="Save the choice").click()
     expect(page.get_by_text("Saved. It holds from the next question on.")).to_be_visible()
     expect(asked).to_have_count(0)
-    assert p.assistants()["asks"] == {} and counted.people(p.store, "staff") == ["Werkster"]
+    found = p.assistants()
+    assert (found["asks"], found["people"], found["things"]) == ({}, ["staff.Werkster"], [])
+    assert counted.people(p.store, "staff") == ["Werkster"]
+
+    page.get_by_text("Columns that name people, as you said before").click()
+    assert faults(page, '"#main"') == []
+    staff.get_by_role("checkbox", name="Werkster").uncheck()
+    shops.get_by_role("checkbox", name="shop").check()
+    page.get_by_role("button", name="Save the choice").click()
+    until(lambda: p.assistants()["people"] == ["shops.shop"])
+    assert p.assistants()["things"] == ["staff.Werkster"]
 
 
 def test_the_choice_and_the_record(page, workbench, tmp_path):

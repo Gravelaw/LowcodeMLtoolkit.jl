@@ -8,6 +8,7 @@ kind of model, and also when the rows were deleted.
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from typing import Any
 
 from . import data, forecasting, scores, training, weak
@@ -21,6 +22,7 @@ from .portable import (
     sha256_file,
 )
 from .project import Store
+from .related import told_copies
 from .report import groups_words
 from .side_by_side import beside_words
 from .words import listed, num, pct, plural
@@ -39,7 +41,7 @@ _ON_ITS_OWN = re.compile(r"^By .+?, this model is not better than .+?\.(\s+|$)")
 # How much a note of a run weighs. What nobody thought of here is read with care, so a new note cannot go unnoticed.
 _STOP = ("this model is not better than", "no clearer than in shuffled data", data.NOT_KNOWN_YET)
 _KNOW = re.compile(
-    r"left out: |was left out\b|^Used the (saved preparation|preparation saved)|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
+    r"left out: |was left out\b|^Used the (saved preparation|preparation saved)|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|^Continues |^Its settings were chosen among|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
     r"^Forecasts use past values|from the latest part of the history only|^Not used: |^This model does not use |^In this average, |^Left out of the average: |values to learn from lay more than|rows are flagged, more than asked|"
@@ -218,6 +220,9 @@ def cautions(store: Store, run: dict) -> list[dict]:
                 else "know"
             )
             found.append({"level": level, "about": "relies", "text": text})
+        with suppress(PipelineError):  # its split may be gone
+            for text in told_copies(training.get_split(store, run["split"])["warnings"]):
+                found.append({"level": "care", "about": None, "text": text})
     for note in notes:
         about = "worse" if _ON_ITS_OWN.match(note) else None
         found.append({"level": _weight(note), "about": about, "text": note})
@@ -339,6 +344,7 @@ def _how_tested(run: dict, split: dict | None, tested: dict | None) -> dict:
     if tested:
         by = f" by {tested['by']}" if tested.get("by") else ""
         text += f" This run was scored on them on {tested['time'][:10]}{by}."
+        text += f" {split['open']}" if split["open"] else ""
     return {"text": text, **({"note": tested["warning"]} if tested and tested.get("warning") else {})}
 
 

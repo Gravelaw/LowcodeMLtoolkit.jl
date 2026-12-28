@@ -1,7 +1,7 @@
 """Finished trials of a tuning, written down at once, so that a crash or a stop does not lose them.
 
 The first line says what was asked for. Then there is one line per round of a search, before its trials start, and one
-per trial, also for those that were stopped or failed, so that a search can go on where it was (see `again`). A tuning
+per trial, also for those that were stopped or failed, so that a search can go on where it was (see `further`). A tuning
 that reaches its end keeps its trials in the run, so then the file of a command is removed."""
 
 from __future__ import annotations

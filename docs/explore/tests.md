@@ -26,6 +26,7 @@ ithax-ml test regression passengers Survived Age Sex Pclass
 
 - **Say what size matters.** With `smallest_effect=5`, a comparison of averages says whether the difference is large enough, too small to matter, or undecided.
 - **One row per person.** If people have several rows, a comparison of averages counts each row and only warns you: its p-value can be far too small. Use a table with one row per person, or `regression` with `cluster`. A comparison by rank gives no p-value until you say which row counts: `one_row="first"`, `"last"` or `"average"`. For both, say which column names the person: `ithax-ml roles trial patient=group`.
+- **A group in which nobody, or everybody, has the outcome** stops a logistic regression. Join it with another label or leave its rows out.
 - **Read the checks.** The app never changes the method silently. The one exception is Fisher's test for small tables, and the result names it.
 
 ## Many tests

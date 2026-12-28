@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import duckdb
@@ -309,19 +310,23 @@ for _ in range(60):
 
 # Parquet files that are no stored rows, by module: files that people give or take away, and results that are read once.
 OTHER_FILES = {
+    "alone.py": 1,  # a preview
     "__init__.py": 1,  # a forecast for a script
     "cli.py": 1,  # --out
     "combine.py": 1,  # a preview
     "corrections.py": 4,  # a forecast that is kept, and what happened, as small files that never join a table
-    "data.py": 4,  # many files of the user as one, and typed rows on their way into the project
-    "originals.py": 8,  # rows for one trial of the query behind a table, which goes along with models
+    "data.py": 8,  # many files of the user as one, their first rows, and typed rows on their way into the project
+    "look.py": 1,  # how many rows a file of the user has, before it is added
+    "originals.py": 9,  # rows for one trial of the query behind a table, which goes along with models
+    "parts.py": 1,  # several files of the user as one
     "portable.py": 1,  # goes along with saved models, so it knows no project
-    "portable_sources.py": 10,  # goes along too
+    "portable_sources.py": 14,  # goes along too
     "prepared.py": 1,  # a file that somebody takes away
     "reshape.py": 1,  # a preview
     "samples.py": 3,  # rows for a quick first look, which can be made again at any time
     "scoring.py": 1,  # predictions
     "sql.py": 3,  # results of a query
+    "statfiles.py": 3,  # rows of a file of the user, in pieces
 }
 
 
@@ -515,3 +520,34 @@ def test_a_file_in_other_pieces_is_not_written_twice(store, monkeypatch):
         sizes.append(made.stat().st_size)
         assert (work / "pieces.parquet").exists() == (pieces == 100_000)
     assert sizes[1] < 1.1 * sizes[0]
+
+
+def test_small_files_written_at_the_same_time_are_all_complete(store):
+    def one(i):
+        rows = pl.DataFrame({"i": [i] * (i % 7 + 1), "text": [f"a{i}"] * (i % 7 + 1)})
+        file = stored(store, "duckdb", rows, f"t{i}")
+        return file.suffix == ".duckdb" and files.read(file).equals(rows)
+
+    with ThreadPoolExecutor(8) as pool:
+        assert all(pool.map(one, range(60)))
+    assert not list(store.path.rglob("*.wal*"))
+
+
+def test_after_a_file_that_failed_the_next_one_is_written(store):
+    rows = pl.DataFrame({"x": [1, 2]})
+    stored(store, "duckdb", rows, "before")
+    with pytest.raises(ValueError, match="stop"), files._writer():
+        raise ValueError("stop")
+    assert files._writers == {}
+    assert files.read(stored(store, "duckdb", rows, "after")).equals(rows)
+
+
+def test_only_few_values_are_written_without_a_limit_for_the_memory(store, monkeypatch):
+    """Millions of equal rows make a tiny file, but still need memory."""
+    asked, own = [], files._own_engine
+    monkeypatch.setattr(files, "_own_engine", lambda *a: asked.append(a) or own(*a))
+    stored(store, "duckdb", pl.DataFrame({"x": range(100)}), "few")
+    assert asked == []
+    many = pl.DataFrame({"x": pl.repeat(1, files.FEW + 1, eager=True)})
+    assert files.read(stored(store, "duckdb", many, "many")).equals(many)
+    assert len(asked) == 1

@@ -15,7 +15,7 @@ What Ithax-ML can't do, or shouldn't be used for.
 ## Personal data and AI assistants
 
 - What an AI assistant receives goes to the company that runs it. Rows are included only if you allow them.
-- The setting that keeps single people out of its answers is still being tested. Don't connect an assistant to a project with personal data.
+- With **Results only**, it gets no names and no rows, once you ticked the columns that name people. [Some limits stay](assistants.md#what-stays-possible).
 
 ## Systems
 

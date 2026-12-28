@@ -10,11 +10,13 @@ import pytest
 
 import lowcodeml as lc
 from lowcodeml import (
+    actions,
     again,
     chartmaker,
     dashboards,
     data,
     figures,
+    methods,
     report,
     reshape,
     several,
@@ -619,15 +621,16 @@ def test_a_table_beside_that_loses_rows_is_named(tmp_path, capsys):
     assert main(["again", "t", str(tmp_path / "next.csv"), "-p", str(p.store.path)]) == 0
     shown = capsys.readouterr().out
     now_ = data.scoped_file(p.store, "beside")[2]["total"]
-    assert before == 150 and now_ < 150
-    assert f"beside: It shows {now_} rows now, before 150" in shown and "Cents by day" in shown
+    assert before == 149 and now_ < before  # one row is the same as a test row of t
+    assert f"beside: It shows {now_} rows now, before {before}" in shown and "Cents by day" in shown
     [result] = [f for f in report.findings(p.store) if f["title"] == "Cents by day"]
-    assert "locked as test rows later" in report.changed(p.store, result)
+    assert "Other rows of beside are held back" in report.changed(p.store, result)
     assert p.again("t")["beside"] == []
 
 
 def test_a_result_is_marked_when_other_rows_are_held_back(tmp_path):
-    """Also when nothing is held back any more, and when an earlier file brings back its test rows of then."""
+    """Not when t gets a file of others: the same rows stay test rows beside it. Also when nothing is held back any
+    more, and when an earlier file brings back its test rows of then."""
     p = lc.create(tmp_path / "p", task="regression")
     whole = people(rows=1200)
     for name, ids in {"t": (0, 700), "other": (900, 1200), "more": (0, 900)}.items():
@@ -645,14 +648,22 @@ def test_a_result_is_marked_when_other_rows_are_held_back(tmp_path):
 
     first = keep("First")
     out = p.again("t", tmp_path / "other.csv")
-    assert "none now" in report.changed(p.store, first)
-    assert [(t["table"], t["results"]) for t in out["beside"]] == [("beside", ["First"])]
+    assert report.changed(p.store, first) is None and out["beside"] == []
     p.again("t", tmp_path / "more.csv")
     second = keep("Second")
     p.again("t", tmp_path / "t.csv")
     assert "held back" in report.changed(p.store, second) and report.changed(p.store, first) is None
+    assert report.before_the_lock(p.store, second) and not report.before_the_lock(p.store, first)
+    p.add_to_report("On t itself", "summarize", table="t", by=["day"], value="cents")
+    assert "Charts and tests did not use them." in str(methods.methods(p.store))
+    # The split of these rows is older than the result, and still not the one it was made with.
+    p.again("t", tmp_path / "more.csv", results_too=False)
+    assert "may have used some of these" in str(methods.methods(p.store))
+    p.again("t", tmp_path / "t.csv")
     old = {
         **first,
         "made": {k: {a: b for a, b in v.items() if a != "held"} for k, v in first["made"].items()},
     }
     assert report.changed(p.store, old) is None  # kept before it was written down: by the time alone
+    actions.set_task(p.store, "analysis")
+    assert "none now" in report.changed(p.store, first)
