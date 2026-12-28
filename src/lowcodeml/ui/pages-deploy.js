@@ -276,7 +276,8 @@ function versionTable(app, m) {
   return section(`Versions of ${m.name}`, m.back_to ? button("Roll back…", () => rollBack(app, m)) : null, table([
     { key: "version", label: "Version", render: (v) => (v.production ? h("b", null, `${v.version}, in production`) : v.withdrawn ? [String(v.version), h("small", { class: "warn" }, ` taken out of use on ${dayOf(v.withdrawn.time)}`)] : String(v.version)) },
     { key: "do", label: "", render: (v) => h("div", { class: "row" }, !v.production && !v.withdrawn && button("Promote…", () => promote(app, m, v.version), "text", { "aria-label": `Promote ${m.name} version ${v.version}` }), v.withdrawn ? button("Put back into use…", () => putBack(app, m, v), "text", { "aria-label": `Put ${m.name} version ${v.version} back into use` }) : others(app, m, v)) },
-    m.production && compares(m) && { key: "beside", label: "Beside the live one", wrap: true, render: (v) => (v.production || v.withdrawn ? "" : [v.beside_live && h("span", { class: v.beside_live.verdict === "worse" ? "bad" : "" }, `${SAID[v.beside_live.verdict]} `), button(v.beside_live ? "Again…" : "Compare…", () => compareDialog(app, m, v), "text", { "aria-label": `Compare ${m.name} version ${v.version} with the live version` })]) },
+    // Nobody can tell which rows a version from another project learned from, so it cannot be compared fairly.
+    m.versions.find((v) => v.production)?.run && compares(m) && { key: "beside", label: "Beside the live one", wrap: true, render: (v) => (v.production || v.withdrawn || !v.run ? "" : [v.beside_live && h("span", { class: v.beside_live.verdict === "worse" ? "bad" : "" }, `${SAID[v.beside_live.verdict]} `), button(v.beside_live ? "Again…" : "Compare…", () => compareDialog(app, m, v), "text", { "aria-label": `Compare ${m.name} version ${v.version} with the live version` })]) },
     { key: "card", label: "Card", render: (v) => button("Read", () => cardDialog(app, `${m.name}@${v.version}`), "text", { "aria-label": `Read the card of ${m.name} version ${v.version}` }) },
     { key: "label", label: "Model", wrap: true, render: (v) => [v.label, noteOf(app, v.run)] }, { key: "run", label: "Run", render: (v) => (v.run ? h("a", { href: app.runAddress(app.view.patterns.find((r) => r.id === v.run) ?? { id: v.run }) }, v.run) : `from ${v.added.file}`) },
     { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => (["clustering", "anomaly"].includes(v.task) ? "no target" : score(v.test, v)) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
@@ -344,14 +345,10 @@ const compares = (m) => ["classification", "regression"].includes(m.versions.at(
 /** Ask on which rows a version is compared with the one in production. against.py works it out. */
 function compareDialog(app, m, v) {
   const tables = Object.keys(app.view.tables), by = person(), sure = checkbox(false, { required: true }), opens = tick("Open the locked test rows for both versions", sure);
-  // The locked rows of a version that was added from a file are in the project it came from.
-  const rows = select([v.run ? ["", `The locked test rows of version ${v.version}`] : ["", "Choose a table"], ...tables.map((t) => [t, `${t}, which holds what happened`])], "", () => {
-    opens.hidden = rows.value !== "" || !v.run;
-    sure.required = !opens.hidden;
+  const rows = select([["", `The locked test rows of version ${v.version}`], ...tables.map((t) => [t, `${t}, which holds what happened`])], "", () => {
+    opens.hidden = rows.value !== "";
+    sure.required = rows.value === "";
   });
-  opens.hidden = !v.run;
-  sure.required = !opens.hidden;
-  rows.required = opens.hidden;
   const { close } = dialog(`Compare version ${v.version} with version ${m.production}`, form("Compare", async (say) => {
     remember(by);
     const found = await app.run("compare_versions", { first: `${m.name}@${v.version}`, source: rows.value || null, by: by.value }, `Compare ${m.name} version ${v.version} with version ${m.production}`, { say });

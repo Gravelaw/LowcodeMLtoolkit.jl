@@ -157,7 +157,8 @@ def test_rows_that_do_not_fit_stand_apart(page, workbench, shop, tmp_path):  # n
 def test_a_model_comes_from_a_file_and_goes_out_of_use(page, workbench, split, tmp_path):  # noqa: F811
     problems = []
     page.on("pageerror", lambda e: problems.append(str(e)))
-    split.register(split.train("lightgbm", params={"n_estimators": 20}), "churn")
+    run = split.train("lightgbm", params={"n_estimators": 20})
+    split.register(run, "churn", meant_for="calls", not_meant_for="prices", contact="Ada")
     split.package("churn@1", tmp_path / "churn.lcml")
     there = lc.create(tmp_path / "projects" / "shop", task="classification")
     page.goto(workbench)

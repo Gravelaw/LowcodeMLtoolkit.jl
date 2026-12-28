@@ -70,7 +70,7 @@ def test_a_model_goes_to_another_project_and_back_unchanged(split, other, tmp_pa
 
 def test_what_needs_the_project_of_the_training_is_not_known(split, other, tmp_path, csv):
     split.final_evaluation(split.train("lightgbm"))
-    split.register(1, "churn")
+    split.register(1, "churn", meant_for="calls", not_meant_for="prices", contact="Ada")
     split.package("churn@1", tmp_path / "m.lcml")
     # The other project has a run with the same number, which must not speak for this model.
     other.add(csv, "people")
@@ -366,3 +366,26 @@ def test_a_forecast_from_elsewhere_says_what_is_not_known(tmp_path):
     gates = {g["gate"]: g for g in registry.gates(far.store, "sales", 1)}
     assert gates["intact"]["passed"]
     assert not gates["better than the simple guess"]["known"]
+
+
+def test_what_needs_the_training_rows_does_not_take_those_of_another_run(churn, other, csv, tmp_path):
+    """Run 1 and split 1 are there too, in the project that the model moves to, and they are not its own."""
+    churn.package("churn@2", tmp_path / "m.lcml")
+    other.add(csv, "people")
+    other.roles("people", left="target", id="id")
+    other.split("people")
+    other.register(other.train("logistic"), "churn", meant_for="calls", not_meant_for="prices", contact="Ada")
+    other.promote("churn", 1, waive=True, **WHO)
+    assert other.add_model(tmp_path / "m.lcml")["version"] == 2
+    assert other.model_card("churn@2")["run"] is None
+    with pytest.raises(PipelineError, match="not made in this project"):
+        other.renew("churn@2", csv)
+    with pytest.raises(PipelineError, match="no test rows in this project"):
+        other.compare_versions("churn@2")
+    gate = {g["gate"]: g for g in registry.gates(other.store, "churn", 2)}["not worse than production"]
+    assert gate["known"] is False
+    found = other.compare_versions("churn@2", source=str(csv), actual="left")
+    assert found["verdict"] == "unknown" and "made in another project" in found["words"]
+    other.promote("churn", 2, waive=True, **WHO)
+    gate = {g["gate"]: g for g in registry.gates(other.store, "churn", 1)}["not worse than production"]
+    assert not gate["passed"] and "version 2, in production, was trained in another project" in gate["detail"]

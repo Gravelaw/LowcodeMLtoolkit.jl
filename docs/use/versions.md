@@ -53,7 +53,7 @@ Package it there with `ithax-ml model package titanic@production --out titanic.l
 ithax-ml model add titanic.lcml
 ```
 
-It becomes the next version and does not go live by itself. Its test rows and training rows stay behind, so `check` says "not known" for what needs them, and you decide with `--waive`. To compare it with the version in use, give a table with outcomes.
+It becomes the next version and does not go live by itself. Its test rows and training rows stay behind, so `check` says "not known" for what needs them, and you decide with `--waive`. It also can't be compared with your other versions, because nobody can tell which rows it learned from.
 
 A model with its own Python code comes in on the command line only, with `--allow-code`. Read its `steps.py` first.
 

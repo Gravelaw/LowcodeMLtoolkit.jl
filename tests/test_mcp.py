@@ -248,7 +248,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             "withdraw_model": {"name": "churn", "version": 2, "reason": "I dislike it"},
             "put_back_model": {"name": "churn", "version": 3, "reason": "I like it"},
             "remove_table": {"table": "people"},
-            "free_disk_space": {"items": [unused["id"]]},
+            "free_disk_space": {"items": [i["id"] for i in unused]},
             "change_storage": {"form": "duckdb"},
             "import_file": {"folder": "shared", "file": "people.csv", "table": "people", "replace": True},
             "set_project_task": {"task": "analysis"},

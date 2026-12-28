@@ -934,11 +934,7 @@ def _not_known(store: Store, name: str, version: int, manifest: dict) -> list[tu
         return f"{ELSEWHERE} Its file says: {told or 'never scored ' + what}."
 
     current = _pointer(version_folder(store, name, version).parent)["production"]
-    beside = []
-    if current and current != version and against.latest(store, name, version, current) is None:
-        beside = [
-            ("not worse than production", f"{ELSEWHERE} Compare the two versions on a table with outcomes.")
-        ]
+    beside = [("not worse than production", ELSEWHERE)] if current and current != version else []
     if manifest["task"] in core.PATTERN_TASKS:
         return [("stable", said("when learned again from half of the rows", manifest["validation"])), *beside]
     # A forecast is compared with one of several simple guesses, and the file does not say which.
@@ -957,11 +953,12 @@ def _beside_live(store: Store, name: str, version: int, current: int, manifest: 
     found = against.latest(store, name, version, current)
     live = version_folder(store, name, current)
     before = _read_manifest(live)
-    # A split of another project can have the same number, so only a version that was trained here shares its rows.
-    together = (
-        trained_here(store, live, before) and before["lineage"]["split"] == manifest["lineage"]["split"]
-    )
-    if found is None and together:
+    if not trained_here(store, live, before):
+        return False, (
+            f"Not known: version {current}, in production, was trained in another project, so nobody can tell which rows "
+            "it learned from."
+        )
+    if found is None and before["lineage"]["split"] == manifest["lineage"]["split"]:
         new, old = (
             Scorer(version_folder(store, name, version), f"{name}@{version}"),
             Scorer(live, f"{name}@{current}"),
