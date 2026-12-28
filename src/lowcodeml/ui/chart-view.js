@@ -489,8 +489,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const now = Math.min(2400, Math.max(280, Math.round(svg.clientWidth)));
     if (!svg.clientWidth || Math.abs(now - (view.wide ?? 640)) < 16) return;
     view.wide = now;
-    point(null);
-    later();
+    later(); // with the value that is being read: the first look at the size can come after the first key
   }).observe(svg);
 
   // ---- the form behind Adjust

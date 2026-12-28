@@ -337,8 +337,10 @@ def test_filters_and_derived_targets_also_apply_to_new_history(tmp_path):
     run = p.train("ets")
     assert set(run["spec"]["inputs"]) == {"month", "shop", "sales", "price", "kind"}
     assert p.forecast(run, "sales")["income"].max() < 30_000
-    with pytest.raises(PipelineError, match="give the answer away"):  # it would, in any other task
-        set_task(p.store, "regression")
+    set_task(p.store, "regression")  # in any other task, what the target is made from gives it away
+    p.roles("sales", shop=None)
+    warned = p.split("sales")["warnings"]
+    assert any("'income' is worked out from price" in w and "answer away" in w for w in warned), warned
 
 
 def test_a_registered_forecaster_in_production(sales, tmp_path, capsys):

@@ -207,6 +207,7 @@ def _runs_on(store: Store, names: set[str]) -> tuple[list[dict], int]:
 
 def hanging(store: Store, table: str) -> dict:
     """Everything that was made from a table: tables, charts, results of the report and runs."""
+    store.table_entry(table)  # says which tables there are
     tables = in_order(store, table)
     names = {table, *tables}
     runs, others = _runs_on(store, names)
@@ -512,11 +513,12 @@ def _move_filters(draft: Draft, olds: list[Store], table: str) -> tuple[list[dic
     return moved, fixed
 
 
-def _set_aside_again(draft: Draft, table: str, split_id: str) -> dict:
-    """New test rows with the settings of the old ones, so that the results of the new table do not show them either."""
+def _set_aside_again(draft: Draft, table: str, split_id: str) -> str | None:
+    """New test rows with the settings of the old ones, so that the results of the new table do not show them either.
+    Gives what is different now."""
     old = read_json(draft.path / "splits" / split_id / "split.json")
     try:
-        return training.make_split(draft, table, **training.split_options(old))
+        return training.repeat_split(draft, table, old)[1]
     except PipelineError as error:
         raise PipelineError(
             f"Test rows of {table} were set aside, and that does not work with the new rows. {error} Nothing was changed.",
@@ -1023,7 +1025,8 @@ def _again(
                 )
             if name in locked and data.locks(draft.now).get(name) != locked[name]:
                 progress(f"Setting test rows of {name} aside", None)
-                _set_aside_again(draft, name, locked[name])
+                if other := _set_aside_again(draft, name, locked[name]):
+                    said[name].append(other)
                 draft.splits.add(data.locks(draft.now)[name])
 
         if file is not None:

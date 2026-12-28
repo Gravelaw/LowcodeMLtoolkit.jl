@@ -137,7 +137,7 @@ function made(app, name, info, things, inShort) {
       h("small", null, any ? "Saved in this project. " : "Changes are saved in this project. ", `${from.inputs || from.copied ? "The rows it was made from stay" : `${from.name} stays`} as ${from.inputs || from.copied ? "they are" : "it is"}. `, button("Where?", where, "text", { "aria-label": `Where is ${name} saved?` }))] },
     models && { title: "Target and test rows", now: !target ? "not chosen yet" : `${target}, ${mine ? (mine.settings.strategy === "horizon" ? (mine.rows.test ? `last ${plural(mine.settings.horizon, "period")} aside` : "no test") : `${num(mine.rows.test)} aside`) : "no test rows yet"}`, gold: mine?.warnings.length > 0 || Boolean(asked), body: [
       target ? h("p", null, "Predict ", h("b", null, target), app.view.task === "forecasting" ? "" : ` from ${plural(inputsOf(info).length, "column")}`) : h("p", null, "What do you want to predict, and from which columns?"),
-      mine ? h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`) : target && h("small", null, "No test rows yet. They keep the final score honest."),
+      mine ? h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside${mine.settings.keep ? `, those of ${mine.settings.keep}` : ""}, ${mine.settings.folds} folds, ${mine.settings.strategy} split`) : target && h("small", null, "No test rows yet. They keep the final score honest."),
       mine?.event && h("small", null, `It happened when ${eventWords(mine.event)}. Other rows count as not yet, until the end of their time.`),
       mine?.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
       mine?.outcome_rows && outcomeShares(mine),
@@ -292,8 +292,9 @@ async function rowsView(app, name) {
 const ROLE_WORDS = { feature: "Input", target: "Target: predict this", id: "Identifier", ignore: "Not used", group: "Group: keep together", time: "Time: earlier predicts later", weight: "Weight of the row" };
 const EVENT_WORDS = { ...ROLE_WORDS, target: "Time: how long until it happened", event: "Event: did it happen?", time: "Date: earlier predicts later" };
 const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date", feature: "Input: say when you know it", ahead: "Known in advance", until_now: "Known only afterwards", fixed: "Never changes in a series" };
-/** Without anything to predict, a role only says what to leave out when rows are compared. */
-const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used" };
+const EVERY_WORD = { ...SERIES_WORDS, ...ROLE_WORDS, event: EVENT_WORDS.event };
+/** Without anything to predict, a role says what to leave out, which rows belong together and which date counts. */
+const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used", group: "Group: rows that belong together", time: "Time: the date of the row" };
 const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with the target", missing: "Not in the rows to score", "new values": "New values", empty: "Empty", constant: "Never changes", "repeated id": "Repeated identifier", identifier: "Almost all different" };
 const FINDING = ({ kind }) => FINDINGS[kind] ?? (CARD_WORDS[kind] ? CARD_WORDS[kind][0].toUpperCase() + CARD_WORDS[kind].slice(1) : kind);
 const SHOWN = 300;
@@ -374,8 +375,9 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   const words = !model ? ROW_WORDS : ({ forecasting: SERIES_WORDS, survival: EVENT_WORDS })[app.view.task] ?? (Object.values(info.roles).includes("event") ? { ...ROLE_WORDS, event: "Event: only for time until something happens" } : ROLE_WORDS);
   const apart = (c) => info.left_out[c.column];
-  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
-  const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
+  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows", "table name": "names the table" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
+  /** A use that this kind of project does not offer, such as one set from Python, is still shown where a column has it. */
+  const roleOptions = (c) => [["", auto(c)], ...Object.entries(words), ...[now(c).role].filter((r) => r && !words[r]).map((r) => [r, EVERY_WORD[r] ?? r])];
   const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
 

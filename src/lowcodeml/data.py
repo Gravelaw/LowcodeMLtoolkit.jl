@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import contextlib
 import csv
+import difflib
 import glob
 import gzip
 import hashlib
@@ -27,7 +28,7 @@ from typing import IO, Any
 
 import polars as pl
 
-from . import locked, matches, own_code, places, reading, renames, statfiles, store_files
+from . import by_place, locked, matches, own_code, places, reading, renames, statfiles, store_files
 from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
@@ -254,6 +255,10 @@ def read_file(path: Path, work: Path, settings: dict, progress: Progress = silen
     options = {**dict.fromkeys(reading.SETTINGS), "header_row": 1, **settings, "ask": asks}
     before = path.stat() if path.is_file() else None
     source, meta = _copy_in(path, work, options, progress)
+    if source.suffix == ".parquet":  # a file of text said its names where it was read
+        by_place.note(
+            c for c in store_files.scan_source(source, meta["dialect"]).collect_schema() if c != ROW
+        )
     if before and not options.get("rows"):
         after = path.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
@@ -329,6 +334,8 @@ def add_table(
                 )
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
+            types = by_place.meant(types, columns)
+            own_types, accept_blanks = (by_place.meant(one, columns) for one in (own_types, accept_blanks))
             if source.suffix == ".csv":  # often not the bytes of the given file, such as an Excel file
                 meta["checksum"] = core.sha256_file(source)
             elif not given(meta):  # written by the app, and again by every conversion
@@ -354,11 +361,12 @@ def add_table(
             notes += [d["note"] for d in of_parts]
             settled = {d["note"] for d in doubts if d["column"] in (types or {})}  # somebody has answered
             notes = [n for n in notes if n not in settled]
-            if ACTOR.get() and "inputs" not in meta["source"] and not keep_test_rows:
-                _person_says(store, like or name, [d for d in doubts if d["note"] not in settled])
             header = meta.pop("header", None)
             if ask and header and _header_is_data(header, meta["types"]):
                 raise _ask_names(header)
+            if ACTOR.get() and "inputs" not in meta["source"] and not keep_test_rows:
+                _person_says(store, like or name, [d for d in doubts if d["note"] not in settled], columns)
+            notes += _nones(lf, meta["types"])
             meta["row_numbers"] = _row_numbers(lf, meta["types"])
             meta["empty"] = _empty(lf, meta["types"])
             meta["few_values"] = _few_values(lf, meta["types"], meta["rows"])
@@ -391,6 +399,8 @@ def add_table(
         del meta["likely_header"], meta["first_rows"]
         meta.pop("count", None)
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
+        if sides := locked.sides(store, meta):
+            meta["source"]["sides"] = sides
         held = _held(store, name, meta, lf, progress)
         missing_test = _lost(store, name, meta["id"], held)
         if keep_test_rows and missing_test:
@@ -400,7 +410,7 @@ def add_table(
             "inputs",
             "copied",
         }:  # what is made from a table comes without test rows
-            said = {n for n, f in (held or {}).get("from", {}).items() if f.get("unclear") or f["found"]}
+            said = {n for n, f in (held or {}).get("from", {}).items() if f["found"] and not f.get("nearly")}
             said |= {name} if store.sets_aside and name in locks(store.manifest()) else set()
             meta["notes"] += locked.not_found([m for m in missing_test if m["table"] not in said])
         others = locked.without(store, name) if was and was["id"] != meta["id"] else {}
@@ -502,22 +512,26 @@ def _chosen_types(types: dict[str, str], found: dict[str, str]) -> tuple[dict[st
     return {c: t for c, t in types.items() if t != LEAVE_OUT}, unused
 
 
-def _person_says(store: Store, model: str, doubts: list[dict]) -> None:
-    """Refuse a file of an assistant in which a column can be read in two ways, unless the table before knows it."""
+def _person_says(store: Store, model: str, doubts: list[dict], columns_of_file: Iterable[str]) -> None:
+    """Refuse a file of an assistant in which a column can be read in two ways, unless the table before knows it. The
+    columns are told by their place, and can be given so: a name can be that of the first row of data."""
     old = store.manifest()["tables"].get(model)
     known = snapshot_meta(store, old["snapshot"])["columns"] if old else ()
-    asks = []
+    asks, order = [], [c for c in columns_of_file if c != ROW]
+    values = {d["column"] for d in doubts if like_data([d["column"]])[0]}
     for code, words in (
         ("day_or_month", "date_dmy if the day comes first, date_mdy if the month does, or text"),
         ("thousands", "number if the dot is the decimal mark, or amount_comma if it separates thousands"),
     ):
         columns = [d["column"] for d in doubts if d["code"] == code and d["column"] not in known]
-        if columns := list(dict.fromkeys(columns)):
+        columns = [f"column {order.index(c) + 1}" for c in dict.fromkeys(columns)]
+        if columns:
             asks.append((columns, f"{', '.join(columns)}: {words}"))
     if asks:
+        names = " If the file has no names of columns, set header_row to 0 first." if values else ""
         raise PipelineError(
             f"These columns can be read in two ways. {'; '.join(a for _, a in asks)}. Nothing was added. Ask the user which "
-            "is right, then give the types.",
+            f"is right, then give the types.{names}",
             "two_ways",
             [{"column": c} for columns, _ in asks for c in columns],
         )
@@ -585,7 +599,8 @@ def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progr
     if not (splits := locked.candidates(manifest, name, meta["id"], past, {name: own} if own else None)):
         return None
     progress("Looking for locked test rows")
-    return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits)
+    known = locked.sure((before or {}).get("locked")) | ({own} if own else set())
+    return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits, before=known)
 
 
 def _lost(store: Store, name: str, snapshot: str, held: dict | None) -> list[dict]:
@@ -949,6 +964,8 @@ def _name_table(
             if old.get("stands_for"):
                 entry["stands_for"] = {c: a for c, a in old["stands_for"].items() if c in there}
             gone = [c for c, a in old.get("stands_for", {}).items() if a == "person" and c not in there]
+            if "names_seen" in old:
+                entry["names_seen"] = old["names_seen"]
             if "people_said" in old and not gone:
                 entry["people_said"] = old["people_said"]
     elif defaults:
@@ -1009,11 +1026,10 @@ def _ask_two_rows(rows: list, meta: dict, header_row: int, first: int = 1) -> No
 def _header_is_data(header: list, types: dict[str, str]) -> bool:
     """Whether every column of numbers or dates has a number or a date as its name. Years that rise, and numbers that
     count the columns, are names."""
-    measured = [
-        str(raw or "").strip()
-        for raw, kind in zip(header, types.values(), strict=True)
-        if kind not in ("text", "category", "boolean")
-    ]
+    names = [str(raw or "").strip() for raw in header]
+    measured = [n for n, kind in zip(names, types.values(), strict=True) if not _all_text({n: kind})]
+    if ACTOR.get():
+        return bool(measured) and can_be_data(names, measured)
     if not measured or not all(map(reading.looks_like_data, measured)):
         return False
     if all(name.isdecimal() for name in measured):
@@ -1026,6 +1042,18 @@ def _header_is_data(header: list, types: dict[str, str]) -> bool:
         ):
             return False
     return True
+
+
+def can_be_data(names: list[str], measured: list[str]) -> bool:
+    """Whether the names of a file can be its first row of data, for an assistant, which would receive that row: one of
+    those above numbers or dates (`measured`) looks like a value, or all of them are blank. Three and more years in a
+    row, and numbers that count the columns, are names. It asks a person once too often rather than too seldom."""
+    if names in ([str(i) for i in range(start, start + len(names))] for start in (0, 1)) and len(names) > 2:
+        return False
+    said = [n for n in measured if n.strip().lower() not in core.NULL_TOKENS]
+    if len(said) > 2 and all(re.fullmatch(r"(?:19|20)\d\d", n) for n in said):
+        return any(int(b) - int(a) != 1 for a, b in itertools.pairwise(said))
+    return not said or any(like_data(said))
 
 
 def text_heading(path: Path, *how: Any) -> list[str] | None:
@@ -1044,7 +1072,7 @@ def first_row(
     header_row: int | None = None,
 ) -> tuple[list[str], bool, bool] | None:
     """What a file would call its columns, by its beginning, whether every column holds text, and whether the row can
-    be one of data: no word stands above numbers or dates. None if the file has names of its own, or none at all."""
+    be one of data, see `can_be_data`. None if the file has names of its own, or none at all."""
     if header_row == 0 or not may_lack_names(path):
         return None
     options = {"sheet": sheet, "separator": separator, "encoding": encoding, "sql": None}
@@ -1071,7 +1099,7 @@ def first_row(
             return None if getattr(error, "code", "") in ("not_found", "empty") else ([], True, True)
         names = [str(n or "") for n in meta["header"]]
         above = [n for n, kind in zip(names, types.values(), strict=False) if not _all_text({n: kind})]
-        return names, _all_text(types), all(map(is_like_data, above))
+        return names, _all_text(types), not above or can_be_data(names, above)
 
 
 def may_lack_names(name: str | Path) -> bool:
@@ -1108,11 +1136,12 @@ def _beginning(path: Path, sheet: str | None, folder: Path) -> tuple[Path | None
     return first, sheet
 
 
-def is_like_data(name: str) -> bool:
-    """Whether a name of a column is a number or a date, as in the first row of a file without names."""
+def like_data(names: list[str]) -> list[bool]:
+    """Which names of columns are a number, an amount or a date, as in the first row of a file without names."""
     kinds = ("number", "amount", "amount_comma", "date", "date_dmy", "date_mdy", "datetime")
-    one = pl.DataFrame({"n": [name]}, schema={"n": pl.String})
-    return any(one.select(core.cast_expr("n", k, pl.String()).is_not_null()).item() for k in kinds)
+    all_ = pl.DataFrame({"n": names}, schema={"n": pl.String})
+    fits = all_.select(pl.any_horizontal(core.cast_expr("n", k, pl.String()).is_not_null() for k in kinds))
+    return [bool(fit) or reading.looks_like_data(n) for n, fit in zip(names, fits.to_series(), strict=True)]
 
 
 def _all_text(types: dict[str, str]) -> bool:
@@ -1341,6 +1370,10 @@ def _copy_text(
             notes.append(f"{count} with {sign} {'was' if len(dropped) == 1 else 'were'} left out.")
     with open(target, encoding="utf-8", newline="") as handle:
         head = handle.read(256 << 10)
+    if not options["separator"] and (apart := _set_apart_by_spaces(head)):
+        _tabs_for_spaces(target, apart)
+        head = "".join(re.sub(apart, "\t", line.strip()) + "\n" for line in head.splitlines())
+        notes.append("The columns are set apart by spaces.")
     # Lines are read one by one, so that a lone quote in a title cannot swallow the table.
     lines = [line for n, line in enumerate(head.splitlines()[:60], 1) if n not in dropped][:50]
     top = [n for n in range(1, 61) if n not in dropped]  # the numbers of these lines in the file
@@ -1435,7 +1468,7 @@ def _csv_dialect(
         )
         columns = column_names([""] * widths.most_common(1)[0][0], [])
         return {"separator": separator, "skip_rows": 0, "columns": columns, "header": False}, []
-    columns = column_names(header, notes)
+    columns = _names_in_file(header, notes)
     return {"separator": separator, "skip_rows": header_row + name_rows - 2, "columns": columns}, header
 
 
@@ -1608,6 +1641,13 @@ def _take_out(path: Path, places: list[tuple[int, int]], drop: set[int]) -> None
     replace(kept, path)
 
 
+def _names_in_file(header: list, notes: list[str]) -> list[str]:
+    names = column_names(header, notes)
+    by_place.note(header)
+    by_place.note(names)
+    return names
+
+
 def column_names(header: list, notes: list[str]) -> list[str]:
     names: list[str] = []
     for position, raw in enumerate(header, 1):
@@ -1733,7 +1773,7 @@ def _copy_json(
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(names)
         writer.writerows([row.get(n) for n in names] for row in flat)
-    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(list(names), notes)}
+    dialect = {"separator": ",", "skip_rows": 0, "columns": _names_in_file(list(names), notes)}
     return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
 
 
@@ -1804,6 +1844,42 @@ def _detect_separator(head: str, header_row: int, quote: str = '"') -> str:
     return best
 
 
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _set_apart_by_spaces(head: str) -> str | None:
+    """What stands between the columns of a file that is aligned with spaces: two or more, or at least one. Every line
+    needs as many values as the others, and no other separator may split them."""
+    lines = [line.strip() for line in head.splitlines()[:-1][:200] if line.strip()]
+    if len(lines) < 5 or any(re.search(r'[,;\t|"]', line) for line in lines):
+        return None
+    for apart in (r" {2,}", r" +"):
+        widths = {len(re.split(apart, line)) for line in lines}
+        if len(widths) != 1 or max(widths) < 2:
+            continue
+        # A single space also stands within a name, so then most of the columns have to be numbers.
+        last = re.split(apart, lines[-1])
+        if apart == r" {2,}" or 2 * sum(map(_is_number, last)) > len(last):
+            return apart
+    return None
+
+
+def _tabs_for_spaces(path: Path, apart: str) -> None:
+    aside = path.with_name(f"{path.name}.tabs")
+    with (
+        open(path, encoding="utf-8", newline="") as reader,
+        open(aside, "w", encoding="utf-8", newline="") as out,
+    ):
+        for line in reader:
+            out.write(re.sub(apart, "\t", line.strip()) + "\n")
+    replace(aside, path)
+
+
 def _copy_excel(
     source: Path, work: Path, options: dict, original: Path, progress: Progress
 ) -> tuple[Path, dict]:
@@ -1854,7 +1930,7 @@ def _copy_excel(
     likely = None
     if named:
         likely = _likely_header([0] * (options["header_row"] - 1) + filled, options["header_row"])
-        columns = column_names(header, notes)
+        columns = _names_in_file(header, notes)
     else:
         columns = column_names([""] * cells.width, [])
     if below := options.get("skip_below") or 0:
@@ -2136,7 +2212,7 @@ def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tup
         raise PipelineError(f"SQLite: {error}", "unreadable") from error
     finally:
         connection.close()
-    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(header, notes)}
+    dialect = {"separator": ",", "skip_rows": 0, "columns": _names_in_file(header, notes)}
     meta = new_meta(original.name, sha, size, dialect, notes)
     if wanted:
         meta["source"]["part"] = wanted
@@ -2733,6 +2809,21 @@ def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     return [c for c, yes in ends.collect(engine="streaming").row(0, named=True).items() if yes]
 
 
+def _nones(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
+    """Labels spelled "none" are read as blanks, though none can be an answer, such as no other illness."""
+    labels = [c for c, kind in types.items() if kind in ("category", "text")]
+    if not labels:
+        return []
+    word = (pl.col(c).cast(pl.String).str.strip_chars().str.to_lowercase() for c in labels)
+    asked = [(w == "none").sum().alias(c) for c, w in zip(labels, word, strict=True)]
+    found = {c: n for c, n in lf.select(asked).collect(engine="streaming").row(0, named=True).items() if n}
+    return [
+        f"{c}: 'none' in {n:,} rows was read as blank. If it is an answer there, fill the blanks of {c} with a word such "
+        f"as 'no {c}' on the Data page."
+        for c, n in found.items()
+    ][:10]
+
+
 def _empty(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     """Columns without any value. Only those that start with blanks are read to the end."""
 
@@ -2764,9 +2855,21 @@ def few_values(store: Store, table: str) -> dict[str, int]:
     return {now.get(c, c): n for c, n in table_meta(store, table).get("few_values", {}).items()}
 
 
+# R writes the names of its rows beside the table: numbers, unless somebody gave them names.
+_ROW_NAMES = re.compile(r"^(row[ _.]?names?|\.\.\.1)$", re.IGNORECASE)
+
+
 def row_numbers(store: Store, table: str) -> list[str]:
-    now = names_now(store, table)
-    return [now.get(c, c) for c in table_meta(store, table).get("row_numbers", [])]
+    """Columns that count the rows of the file, by the names of today."""
+    now, meta = names_now(store, table), table_meta(store, table)
+    named = [c for c, kind in meta["types"].items() if kind == "integer" and _ROW_NAMES.match(c)]
+    return [now.get(c, c) for c in dict.fromkeys([*meta.get("row_numbers", []), *named])]
+
+
+def beside_rows(store: Store, table: str) -> list[str]:
+    """Columns that do not count when rows are compared: those that number the rows, and those that nobody uses."""
+    ignored = [c for c, role in store.table_entry(table)["roles"].items() if role == "ignore"]
+    return list(dict.fromkeys([*row_numbers(store, table), *ignored]))
 
 
 def keep_named(store: Store, table: str, kind: str, named: dict) -> None:
@@ -2851,6 +2954,9 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     if meta["types"].get("column 1") == "integer":
         out[now["column 1"]] = "row number"
     out |= dict.fromkeys(empty_columns(store, table), "empty")
+    # "Stack" writes which table a row came from. A file with new rows does not say that.
+    source = meta["source"].get("made", {})
+    out |= {now.get(c, c): "table name" for c, one in source.items() if one.get("how") == ["name"]}
     if recipe := meta["options"].get("combine"):
         from .combine import summarised_together
 
@@ -3118,7 +3224,10 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
             )
         if role not in ROLES + KNOWN_WHEN:
             allowed = ROLES + (KNOWN_WHEN if forecast else ())
-            raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(allowed)}.")
+            meant = {"know_ahead": "ahead", "known_ahead": "ahead", "label": "target", "input": "feature"}
+            near = difflib.get_close_matches(meant.get(str(role), str(role)), allowed, 1)
+            hint = f" Did you mean '{near[0]}'?" if near else ""
+            raise PipelineError(f"Unknown role '{role}'.{hint} Use one of: {', '.join(allowed)}.")
 
     unsure: list[str] = []  # who leaves a column out no longer says that it is known before the outcome
 
@@ -3246,11 +3355,12 @@ def _check_new_formulas(store: Store, table: str, steps: list[dict], kept: list[
     new = [i for i, s in enumerate(steps) if s not in kept and s.get("op") in ("derive", "filter")]
     if not new:
         return
-    rows = _typed_rows(store, table, table_meta(store, table)["types"]).head(20).collect()
+    rows = _typed_rows(store, table, table_meta(store, table)["types"]).head(200).collect()
     for number, step in enumerate(steps[: new[-1] + 1], 1):
         try:
             if number - 1 in new:
                 core.check_kinds(step["formula"], rows.schema)
+                core.check_written(step["formula"], rows)
         except PipelineError as error:
             raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         if step.get("op") == "python":
@@ -3722,8 +3832,8 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
         if step in (kept or ()) and fills_ahead([step], "regression"):
             continue  # it goes before a model is made, so the filled column can still be chosen as the target
         for target in sorted(c for c in targets if c in (reads or ()) or changes == c):
-            if step.get("watched") and target not in reads:
-                continue  # it makes the time or the event from dates, and new rows never need it
+            if step["op"] == "derive" and target not in reads:
+                continue  # it makes the target from other columns, and new rows never need it
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",
@@ -4010,7 +4120,8 @@ def wait_for_yes(store: Store, table: str) -> None:
 def can_show(store: Store, table: str) -> str:
     """What stands beside every result of a table that can hold test rows of others, also after a person allowed it."""
     held = store.table_entry(table).get("locked") or {}
-    others = dict.fromkeys(held.get("ask", []) if table not in locks(store.manifest()) else [])
+    asked = [] if table in locks(store.manifest()) else held.get("ask", [])
+    others = dict.fromkeys([*asked, *held.get("maybe", [])])
     if not lock_of(store, table):
         others |= dict.fromkeys(shares_locked(store, table))
     return f". Test rows that are locked in {' and '.join(others)} can be among them" if others else ""

@@ -1292,7 +1292,7 @@ async def test_a_person_says_once_what_a_row_is_about(tmp_path):
     [(_, error, text)] = await ask(
         server(tmp_path), [("overview", {**P, "table": "by_part"})], answered=False
     )
-    assert error and "ithax-ml assistants --people staff.Werkster" in text, (
+    assert error and "ithax-ml assistants shows the names" in text and "Werkster" not in text, (
         "also a table that was made from it"
     )
     seen = p.assistants()
@@ -1622,6 +1622,29 @@ async def test_no_day_of_a_single_row_is_named(tmp_path):
     assert "started before" in found[1][2] and "YYYY-MM-DD" in found[2][2]
     for tool, _, text in found:
         assert not any(str(d) in text for d in days), (tool, text)
+
+
+@pytest.mark.parametrize("ticked", [["shop", "customer"], ["round", "lane", "customer"], ["customer"]])
+async def test_a_refusal_has_a_command_only_when_one_column_can_be_meant(tmp_path, ticked):
+    """Else the command could open the customers to assistants."""
+    rows = [{"customer": f"c{i % 4}", "shop": f"s{i % 3}", "round": i % 3, "lane": i % 4} for i in range(200)]
+    pl.DataFrame(rows).with_columns(pay=pl.int_range(200) * 7 % 90).write_csv(tmp_path / "orders.csv")
+    p = lc.create(tmp_path / "demo", task="classification")
+    p.add(tmp_path / "orders.csv", "orders")
+    p.assistants(people=[f"orders.{c}" for c in ticked])
+    for said in (counted.way_out(p.store, "orders"), counted.way_out(p.store, "orders", ticked[0])):
+        assert all(c in said for c in ticked), said
+        assert ("--things orders.customer" in said) == (len(ticked) == 1) == ("--things" in said), said
+
+
+async def test_a_table_that_is_not_there_is_named(tmp_path):
+    for folder in ("work", "shared"):
+        (tmp_path / folder).mkdir()
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(pl.DataFrame({"a": [1, 2]}), "known")
+    asked = {**P, "table": "other"}
+    for _, error, text in await ask(server(tmp_path), [("do_again", asked), ("look_at_new_file", asked)]):
+        assert error and "No table named 'other'. Tables: known." in text, text
 
 
 async def test_shops_are_no_people_once_somebody_says_so(tmp_path):
@@ -1959,9 +1982,11 @@ async def test_do_again_trains_the_models_for_an_assistant(p, tmp_path):
     counted.as_it_looks(p.store)
     frame = pl.read_csv(tmp_path / "shared" / "staff.csv")
     first = pl.int_range(pl.len()) == 3
-    frame.with_columns(pl.when(first).then(None).otherwise(pl.col("age")).alias("age")).write_csv(
-        tmp_path / "shared" / "next.csv"
-    )
+    few = pl.int_range(pl.len()).is_in([5, 6, 7])
+    frame.with_columns(
+        pl.when(first).then(None).otherwise(pl.col("age")).alias("age"),
+        pl.when(few).then(pl.lit("none")).otherwise(pl.col("city")).alias("city"),
+    ).write_csv(tmp_path / "shared" / "next.csv")
     client, _ = connect(server(tmp_path).mcp, YES)
     asked = {**T, "folder": "shared", "file": "next.csv"}
     async with client:
@@ -1971,6 +1996,7 @@ async def test_do_again_trains_the_models_for_an_assistant(p, tmp_path):
     assert len(p.runs()) == 2
     for one in (looked, said):
         text = str(one.structured_content or one.content[0].text)
+        assert not re.search(r"'none' in \d", text)
         assert "is blank in some rows" in text and "blank in 1 of" not in text
 
 
@@ -1986,7 +2012,7 @@ async def test_nothing_about_a_table_before_a_person_said_who_it_is_about(tmp_pa
         [("import_file", {**P, "folder": "shared", "file": "tools.csv", "table": "tools"})],
         answered=False,
     )
-    assert not error and '"saved":true' in text and "ithax-ml assistants --people" in text
+    assert not error and '"saved":true' in text and "ithax-ml assistants shows the names" in text
     [(_, error, text)] = await ask(server(tmp_path), look, answered=False)
     assert error and "Nobody said yet which columns of tools name people" in text
 
@@ -2005,7 +2031,8 @@ async def test_an_answer_about_one_column_hides_no_other(tmp_path):
     p.assistants(things=["staff.Abteilung"])
     assert counted.unsaid(p.store, "staff") == {"工号": True}
     found = await ask(server(tmp_path), of_staff("工号"), answered=False)
-    assert found[1][1] and "staff.工号" in found[1][2] and not [x for *_, x in found if NOT_ONE.search(x)]
+    assert found[1][1] and "Nobody said yet" in found[1][2] and "工号" not in found[1][2]
+    assert not [x for *_, x in found if NOT_ONE.search(x)]
     p.assistants(people=["staff.工号"])
     for _, _, text in await ask(server(tmp_path), of_staff("工号"), answered=False):
         assert not NOT_ONE.search(text)
@@ -2052,7 +2079,7 @@ async def test_a_newer_file_keeps_the_answer_and_asks_about_a_new_column(tmp_pat
     assert not error and "of 280 rows" not in text
     text = await renew(frame.with_columns(badge=pl.int_range(pl.len()) % 14 + 1))
     assert p.assistants()["asks"] == {"staff": {"badge": True}}
-    assert by == "person" or ("staff.badge" in text and '"saved":true' in text)
+    assert by == "person" or ("badge" not in text and '"saved":true' in text)
     await renew(frame.with_columns(bonus=pl.int_range(pl.len()) / 7))
     assert p.assistants()["asks"] == {}, "a measured number is no question"
     await renew(frame.rename({"Werkster": "Naam"}))
