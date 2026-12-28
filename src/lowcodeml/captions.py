@@ -17,13 +17,13 @@ from .words import listed, num, plural
 STYLES = ("plain", "paper")
 FEW = 20  # rows; a percentage of fewer needs its count beside it
 
-_KINDS = {k: v.title for k, v in KINDS.items()} | {"histogram": "Histogram", "scatter": "Cloud of points"}
+_KINDS = {k: v.title for k, v in KINDS.items()}
 _OF_ACTION = {
-    **{"boxes": "Box plot", "tried_row": "Bars", "try_row": "Bars", "scatter": "Cloud of points"},
+    **{"boxes": "Box plot", "tried_row": "Bar chart", "try_row": "Bar chart", "scatter": "Scatter plot"},
     **{"regression": "Estimates with their range", "survival_curves": "Curves over time"},
     **{
         "survival_factors": "Estimates with their range",
-        "explain_change": "Bars",
+        "explain_change": "Bar chart",
         "time_pattern": "Line over time",
     },
     **{
@@ -37,14 +37,14 @@ _OF_KEYS = (
     ({"from", "to"}, "Histogram"),
     ({"false_alarms", "found"}, "Curve"),
     ({"predicted", "observed"}, "Line with points"),
-    ({"predicted", "residual"}, "Cloud of points"),
-    ({"expected", "observed"}, "Cloud of points"),
+    ({"predicted", "residual"}, "Scatter plot"),
+    ({"expected", "observed"}, "Scatter plot"),
     ({"certainty", "right"}, "Line with points"),
     ({"round"}, "Curve over the rounds"),
     ({"time"}, "Line over time"),
     ({"estimate", "low", "high"}, "Estimates with their range"),
-    ({"mean", "low", "high"}, "Averages with their range"),
-    ({"group", "n", "mean"}, "Averages with their range"),
+    ({"mean", "low", "high"}, "Error bar chart"),
+    ({"group", "n", "mean"}, "Error bar chart"),
 )
 
 
@@ -82,9 +82,9 @@ def _what(finding: dict, part: dict) -> tuple[str, str]:
     keys = {c["key"] for c in columns}
     kind = next((k for own, k in _OF_KEYS if own <= keys), None)
     if action == "compare_groups" and part is finding:
-        kind = "Box plot" if params.get("method") == "rank" else kind or "Averages with their range"
+        kind = "Box plot" if params.get("method") == "rank" else kind or "Error bar chart"
         return part.get("kind") or kind, f"{params.get('value')} by {params.get('group')}"
-    kind = part.get("kind") or kind or _OF_ACTION.get(action) or ("Bars" if columns else "Chart")
+    kind = part.get("kind") or kind or _OF_ACTION.get(action) or ("Bar chart" if columns else "Chart")
     labels, numbers = [c for c in columns if not c.get("num")], [c for c in columns if c.get("num")]
     if part.get("draw") or (labels and numbers):
         drawn = (part.get("draw") or {}).get("value")

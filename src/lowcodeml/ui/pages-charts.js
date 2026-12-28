@@ -3,7 +3,7 @@
 // are those that draw the same chart again, so a saved chart and a chart on a dashboard need nothing else.
 import { button, field, fold, h, input, notice, num, pct, plural, section } from "./core.js";
 import { DASHES, bars, boxPlot, chart, contourLines, curve, densityGrid, grouped, heatmap, histogram, intervals, lanes, legendOf, line, lines, outlines, padded, scatterPlot, timeline } from "./charts.js";
-import { areas, bubbleChart, calendar, dots, leaning, matrix, slopes, treemap } from "./charts-amounts.js";
+import { areas, bubbleChart, calendar, dots, leaning, matrix, pie, slopes, treemap } from "./charts-amounts.js";
 import { panels } from "./charts-panels.js";
 import { openClean } from "./pages-quality.js";
 
@@ -275,13 +275,20 @@ function fields(app, name, r, s) {
   return shown(app, name, r, s, title, { data: tableOf(r, figure), svg: treemap(title, { ...r, fields: own }, { by: byWords(r.by), split: r.split && byWords(r.split), rows: r.how === "rows" }), legend: r.groups.length > 0 && legendOf(r.groups.map((g, k) => [k < 3 ? `${byWords(r.by)} = ${g}` : g, TOPS[k]])) });
 }
 
+/** A few shares of a circle, and the way to the chart in which small differences show. */
+function slices(app, name, r, s) {
+  const figure = figureOf(r, s), by = byWords(r.by), title = `${figure} by ${by}`, { across, up, summary, where } = s;
+  const action = h("a", { href: app.address("explore", { table: name, q: "chart", kind: "bars", across, up, summary, where }) }, "Show as a bar chart");
+  return shown(app, name, r, s, title, { action, data: tableOf(r, figure), svg: pie(title, { ...r, fields: r.fields.map((f) => ({ ...f, pick: f.more ? undefined : pick([r.by, f.name]) })) }, { by, measure: figure, rows: r.how === "rows", ring: s.kind === "donut" }) });
+}
+
 function everyPair(app, name, r, s) {
   const title = `Every pair of ${r.columns.slice(0, -1).join(", ")} and ${r.columns.at(-1)}`, best = r.pairs.filter((p) => p.value != null).sort((a, b) => Math.abs(b.value) - Math.abs(a.value))[0];
   const action = best && h("a", { href: app.address("explore", { table: name, q: "chart", kind: "scatter", across: best.first, up: best.second }) }, `Open ${best.first} and ${best.second}`);
   return shown(app, name, r, s, title, { action, data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: "rank correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs }, svg: matrix(title, r) });
 }
 
-const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, distance: missed, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, matrix: everyPair };
+const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, distance: missed, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, pie: slices, donut: slices, matrix: everyPair };
 
 /** A chart of any kind, or the same chart for each group. `drawn` = {kind, result, settings}. */
 export function drawChart(app, name, { kind, result: r, settings: s }) {

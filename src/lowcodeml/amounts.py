@@ -1,5 +1,5 @@
 """The numbers behind charts of amounts: areas, slopes, two values with their distance, leaning answers, bubbles, a
-calendar and a treemap. Every chart counts all rows here, apart from bubbles, which are single rows."""
+calendar, a treemap and a pie. Every chart counts all rows here, apart from bubbles, which are single rows."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ PAIRS = 40  # lines of a chart with a dot or two on each
 ANSWERS = 7  # on a scale from one side to the other
 BUBBLES, NAMED = 200, 30
 YEARS = 8
+SLICES = 5  # shares of a pie with a name of their own, and one for all others
 PARTS, UPPER = 60, 3  # fields of a treemap, and the groups that get a colour of their own
 TINY = 0.005  # a part of less than this share is too small to see
 SAID = {"rows": "number of rows", "sum": "total", "mean": "average", "median": "median", "min": "lowest value",
@@ -658,9 +659,11 @@ def treemap(
     how: str = "rows",
     value: str | None = None,
     where: str | None = None,
+    called: str = "treemap",
+    most: int = PARTS,
 ) -> dict:
     """Which parts are large: a field for each value of `by`, or for each value of `split` inside those of `by`."""
-    _parts_only(how, "A treemap")
+    _parts_only(how, f"A {called}")
     lf, scope = explore.filtered(store, table, where, names=[by, split])
     lf = explore.with_parts(lf, [by, split])
     schema = lf.collect_schema()
@@ -671,7 +674,7 @@ def treemap(
     lf, scope = explore.groups_of(store, table, lf, scope, [by, split], value if how != "rows" else None)
     keys = {"a": pl.col(by)} | ({"b": pl.col(split)} if split else {})
     df = lf.group_by(**keys).agg(figure.alias("figure"), pl.len().alias("rows")).collect(engine="streaming")
-    _above_zero(df["figure"], value, "a treemap")
+    _above_zero(df["figure"], value, f"a {called}")
     df = df.with_columns(pl.col("figure").fill_null(0.0)).sort(
         ["figure", *keys], descending=[True, *[False] * len(keys)], nulls_last=True
     )
@@ -684,7 +687,7 @@ def treemap(
         .sort(["figure", "a"], descending=[True, False], nulls_last=True)
     )
     upper = dict(zip(sums["a"], charts._names(sums["a"]), strict=True))
-    fits = df.head(PARTS - (min(len(upper), UPPER + 1) if split else 1)).filter(
+    fits = df.head(most - (min(len(upper), UPPER + 1) if split else 1)).filter(
         pl.col("figure") >= TINY * total
     )
     if df.height == fits.height + 1:  # one part alone keeps its name
@@ -739,6 +742,17 @@ def treemap(
         "scope": scope,
         "doubt": explore.doubts(lf, [c for c in (by, split, value if how != "rows" else None) if c]),
     }
+
+
+def pie(store: Store, table: str, by: str, *, ring: bool = False, **figure: Any) -> dict:
+    """The largest shares of a whole and all others together, the largest first. With `ring`, the total stands inside."""
+    called = "doughnut chart" if ring else "pie chart"
+    r = treemap(store, table, by, called=called, most=SLICES + 1, **figure)
+    notes = ["Small differences are easier to see in a bar chart."]
+    if more := r["fields"][-1].get("more"):
+        r["fields"][-1]["name"] = REST
+        notes.append(f"“{REST}” are {more:,} smaller shares. The table has each of them.")
+    return r | {"notes": notes}
 
 
 def matrix(store: Store, table: str, columns: list[str] | None = None, *, where: str | None = None) -> dict:

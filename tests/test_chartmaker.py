@@ -108,7 +108,9 @@ def test_every_name_finds_a_kind():
         "mark_circle": "scatter",
         "hexbin": "hexagons",
         "clustermap": "together",
-        "px.pie": "share",
+        "px.pie": "pie",
+        "doughnut": "donut",
+        "sunburst": "treemap",
         "ecdfplot": "cumulative",
         "regplot": "trend",
         "residplot": "distance",
@@ -134,7 +136,7 @@ def test_every_name_finds_a_kind():
 def test_what_does_not_fit_is_said(project):
     for asked, words in [
         ({"across": "region", "kind": "scatter"}, "this needs two numbers"),
-        ({"across": "region", "kind": "px.pie"}, "Instead: shares of 100%"),
+        ({"across": "region", "kind": "radar"}, "Instead: Group clustermap"),
         ({"across": "region", "colour": "region"}, "another column for the colours"),
         ({"across": "day:hour"}, "no time of day"),
         ({"across": "region", "up": "shop"}, "not a number"),
@@ -255,14 +257,14 @@ def test_the_command(project, capsys):
     assert (
         "Box plot: The middle value of amount" in out
         and "saved as Amounts" in out
-        and "other kinds: Bars" in out
+        and "other kinds: Bar chart" in out
     )
     assert main(["chart", *here, "--list"]) == 0
     assert "Amounts: box of t" in capsys.readouterr().out
     assert main(["chart", *here, "--open", "Amounts", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["kind"] == "box"
     assert main(["chart", *here, "--find", "boxenplot"]) == 0
-    assert "Box with many steps (steps)" in capsys.readouterr().out
+    assert "Boxen plot (steps)" in capsys.readouterr().out
     assert main(["chart", *here]) != 0
 
 

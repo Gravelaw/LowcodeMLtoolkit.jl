@@ -343,6 +343,7 @@ ACTIONS: dict[str, str] = {
     "copy_dashboard": PERSON,
     "filter_values": DRAWS,
     "delete_dashboard": PERSON,
+    "chart_kinds": DRAWS,
     "find_kind": DRAWS,
     "saved_charts": "saved_charts",
     "save_chart": "save_chart",
