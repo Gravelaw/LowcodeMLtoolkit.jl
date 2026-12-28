@@ -528,7 +528,7 @@ fieldset {
   flex: 1;
 }
 /* The sheet scrolls and the card beside it doesn't, so the menu that holds both has no look of its own. */
-.kinds {
+.kind-menu {
   position: fixed;
   inset: auto;
   width: min(660px, calc(100vw - 24px));
@@ -629,31 +629,31 @@ fieldset {
   display: block;
 }
 /* No room beside the pictures: the card is the foot of the sheet, always as high, so that nothing moves. */
-.kinds.under .kind-sheet {
+.kind-menu.under .kind-sheet {
   max-height: calc(var(--high) - 150px);
 }
-.kinds.under .kind-card {
+.kind-menu.under .kind-card {
   top: calc(100% + var(--space-6));
   left: 0;
   grid-template-columns: 200px minmax(0, 1fr);
   width: 100%;
 }
-.kinds.under .kind-card > :last-child {
+.kind-menu.under .kind-card > :last-child {
   grid-column: 2;
 }
 /* On a phone: a line for each kind, with a button that explains it. */
-.kinds.lines .kind-sheet {
+.kind-menu.by-line .kind-sheet {
   max-height: var(--high);
 }
-.lines .kind-list ul {
+.by-line .kind-list ul {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
 }
-.lines .kind-list li {
+.by-line .kind-list li {
   grid-template-columns: minmax(0, 1fr) 44px;
   gap: var(--space-4);
 }
-.lines .kind-tile {
+.by-line .kind-tile {
   display: flex;
   gap: var(--space-12);
   align-items: center;
@@ -663,14 +663,14 @@ fieldset {
   border-color: transparent;
   text-align: left;
 }
-.lines .kind-tile[aria-current] {
+.by-line .kind-tile[aria-current] {
   border-color: var(--accent);
 }
-.lines .kind-tile .kind-picture {
+.by-line .kind-tile .kind-picture {
   width: 42px;
   height: 28px;
 }
-.lines .icon-only {
+.by-line .icon-only {
   width: 44px;
   min-height: 44px;
   border-color: transparent;
@@ -2170,9 +2170,6 @@ form > [role="alert"]:empty,
   color: var(--soft);
   font-size: var(--text-small);
 }
-.questions h2:first-child {
-  margin-top: 0;
-}
 .stations ul {
   display: grid;
   gap: var(--space-2);
@@ -3659,7 +3656,7 @@ dialog.large {
   dialog[open],
   .menu:popover-open,
   .options:popover-open,
-  .kinds:popover-open,
+  .kind-menu:popover-open,
   #lost:popover-open,
   .toast {
     animation: rise 0.16s ease-out;

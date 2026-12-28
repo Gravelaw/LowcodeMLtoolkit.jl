@@ -36,7 +36,7 @@ export function kindField(app, onpick) {
     tiles[0]?.click();
   } });
   const said = h("p", { class: "unseen", role: "status" }), list = h("div", { class: "kind-list" }), card = h("div", { class: "kind-card", id: `${id}-card`, role: "tooltip", hidden: true });
-  const sheet = h("div", { class: "kind-sheet" }, h("div", { class: "kind-head" }, fitting, whole, search), said, list), menu = h("div", { id, popover: "auto", class: "kinds", role: "group", "aria-label": name }, sheet, card);
+  const sheet = h("div", { class: "kind-sheet" }, h("div", { class: "kind-head" }, fitting, whole, search), said, list), menu = h("div", { id, popover: "auto", class: "kind-menu", role: "group", "aria-label": name }, sheet, card);
 
   const about = (k) => [h("p", null, k.says), h("p", null, h("small", null, `Answers: ${k.question}`), h("small", null, `Needs ${k.needs}.`), k.also && h("small", null, `Also called ${k.also}.`), !fits(k.kind) && h("small", null, "Your columns don’t fit it, so choosing it fills in others."))];
   const fits = (kind) => now.fits.includes(kind);
@@ -115,7 +115,7 @@ export function kindField(app, onpick) {
     const from = opener.getBoundingClientRect(), wide = Math.min(WIDE, innerWidth - 24), beside = innerWidth - 24 >= wide + GAP + CARD;
     const high = Math.min(Math.max(innerHeight - from.bottom - 18, 460), innerHeight - 24);
     menu.classList.toggle("under", !beside);
-    menu.classList.toggle("lines", LINES.matches);
+    menu.classList.toggle("by-line", LINES.matches);
     menu.style.left = `${Math.max(12, Math.min(from.left, innerWidth - 12 - wide - (beside ? GAP + CARD : 0)))}px`;
     menu.style.top = `${Math.max(12, Math.min(from.bottom + 6, innerHeight - 12 - high))}px`;
     menu.style.setProperty("--high", `${high}px`);

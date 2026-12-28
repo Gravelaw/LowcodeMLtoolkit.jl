@@ -127,7 +127,7 @@ def test_the_pictures_fit_every_window(page, maker, theme):  # noqa: F811
             "(all) => all.every((n) => n.scrollWidth <= n.clientWidth + 1)"
         )
         page.evaluate(AXE.read_text(encoding="utf-8"))
-        bad = page.evaluate("axe.run('.kinds')")["violations"]
+        bad = page.evaluate("axe.run('.kind-menu')")["violations"]
         assert not bad, [(v["id"], v["nodes"][0]["html"][:200], v["nodes"][0]["failureSummary"]) for v in bad]
         page.keyboard.press("Escape")
         page.goto(f"{page.url.split('#')[0]}#/")
