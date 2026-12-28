@@ -1756,8 +1756,10 @@ def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
 # How many people have two rows of the same moment, see `portable_sources.same_moment`.
 _AT_ONE_MOMENT = re.compile(r"\b\d[\d,]* (value|moment)s?((?: of .{1,200}?)?) (?:has|have) several rows in")
 _FEW_ROWS = re.compile(
-    r"(?<='none' in )[\d,]+ rows\b|(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
+    r"(?<='none' in )[\d,]+ rows\b|(?<=real blanks there, in )[\d,]+ rows\b|(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
 )
+# With rows kept together by a person, their number can be that of the rows of one person.
+_TWINS = re.compile(r"^[\d,]+ of [\d,]+ test rows(?= are the same as a row that models learn from)")
 _LONG_NUMBER = re.compile(r"(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{4,}")
 # What an error about a file shows of its rows, and what stands there instead.
 _OF_FILE: dict[str, list[tuple[re.Pattern, str]]] = {
@@ -1953,7 +1955,7 @@ def _to_save(gate: Gate, asked: dict, result: dict) -> dict:
 
 
 def _few_classes(gate: Gate, asked: dict, result: Any) -> Any:
-    """How many rows have each outcome in a part of a split, unless they are few."""
+    """How many rows have each outcome in a part of a split, unless they are few, and no number of copies."""
     least = gate.judge.smallest
 
     def counts(node: Any) -> Any:
@@ -1968,7 +1970,11 @@ def _few_classes(gate: Gate, asked: dict, result: Any) -> Any:
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
             return {k: counts(v) if k in ("outcomes", "outcome_rows") else walk(v) for k, v in node.items()}
-        return [walk(v) for v in node] if isinstance(node, list | tuple) else node
+        if not isinstance(node, str):
+            return [walk(v) for v in node] if isinstance(node, list | tuple) else node
+        said, times = _TWINS.subn("Some test rows", node)
+        gate.held += times
+        return said
 
     return walk(result)
 

@@ -12,7 +12,7 @@ pytest.importorskip("mcp")
 from test_gate import NO, YES, ask, server
 
 import lowcodeml as lc
-from lowcodeml import check, counted, gate, net
+from lowcodeml import check, counted, data, gate, net
 
 pytestmark = pytest.mark.anyio
 P = {"project": "demo"}
@@ -379,6 +379,38 @@ async def test_a_file_in_which_all_is_text_needs_a_person_for_its_heading(tmp_pa
     assert not error and "column 2" in text and "Oslo" not in text, "the names wait for the answer on people"
     [(_, _, text)] = await ask(server(tmp_path), [("describe_project", P)])
     assert "Oslo" in text, "a person has seen the names and said who the rows are about"
+
+
+async def test_blanks_beside_the_word_none_are_not_counted_out(tmp_path):
+    """All real blanks belong to one patient, so their number is the number of rows of that patient."""
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    who = [*(i % 79 for i in range(1600)), *[79] * 37]
+    words = ["" if w == 79 else ("none", "knee", "hip")[w % 3] for w in who]
+    pl.DataFrame({"emp_no": [4001 + w for w in who], "injury": words}).write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "work" / "demo")
+    p.add(tmp_path / "s.csv", "staff")
+    assert "in 37 rows" in str(data.table_meta(p.store, "staff")["notes"])
+    for tool, error, text in await ask(server(tmp_path), [("describe_project", P), ("profile_table", S)]):
+        assert not error and not re.search(r"\b37\b", re.sub(r"\d\d:\d\d:\d\d", "", text)), (tool, text)
+        assert tool != "describe_project" or "real blanks there" in text
+
+
+async def test_the_rows_of_one_person_under_a_new_number_are_not_counted_out(tmp_path):
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    df = staff(3200).drop("salary").with_columns(hours=pl.Series(range(3200)) / 7)
+    again = df.filter(pl.col("emp_no").is_in(range(4001, 4021))).with_columns(pl.col("emp_no") + 500)
+    pl.concat([df, again]).write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(tmp_path / "s.csv", "staff")
+    p.roles("staff", left="target", emp_no="group")
+    [(_, error, text)] = await ask(server(tmp_path), [("split_data", S)], YES)
+    assert not error and '"Some test rows are the same as a row that models learn from, apart from' in text, (
+        text
+    )
+    [said] = [w for w in p.split("staff", seed=1)["warnings"] if "new numbers" in w]
+    assert re.match(r"\d+ of \d+ test rows", said), "a person sees the number"
 
 
 async def test_blanks_of_a_few_people_are_not_counted_out(tmp_path):

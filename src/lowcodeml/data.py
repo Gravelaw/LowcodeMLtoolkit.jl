@@ -2828,7 +2828,11 @@ def _nones(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     return [
         f"{c}: 'none' in {n:,} rows was read as blank. If it is an answer there, fill the blanks of {c} with a word such "
         f"as 'no {c}' on the Data page."
-        + (f" The {more:,} other blanks of {c} get the same word then." if (more := blanks - n) else "")
+        + (
+            f" Then the real blanks there, in {more:,} rows, get the same word."
+            if (more := blanks - n)
+            else ""
+        )
         for (c, n), blanks in zip(found.items(), blank, strict=True)
     ][:10]
 

@@ -725,4 +725,4 @@ def test_other_blanks_are_told_beside_the_word_none(tmp_path):
     df = pl.DataFrame({"injury": ["none", "knee", "", "hip", "knee"] * 10, "x": range(50)})
     p = _project(tmp_path, df)
     [note] = [n for n in data.table_meta(p.store, "t")["notes"] if "'none'" in n]
-    assert note.startswith("injury: 'none' in 10 rows") and "The 10 other blanks of injury" in note
+    assert note.startswith("injury: 'none' in 10 rows") and "the real blanks there, in 10 rows" in note
