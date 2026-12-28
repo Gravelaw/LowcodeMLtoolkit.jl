@@ -298,6 +298,7 @@ def whole(part: str) -> list[tuple[str, dict]]:
         ]
     if part == "tests":
         return [
+            ("compare_shares", {**T, "outcome": "left"}),  # with many people only this has few labels
             ("test_log", P),
             ("test_again", {**P, "number": 1}),
             ("test_again", {**P, "number": 3}),
