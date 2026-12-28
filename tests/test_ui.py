@@ -5202,8 +5202,9 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     page.wait_for_function(f"(was) => {wide} < was - 16 && {fits}", arg=was)
     expect(tip).to_be_visible()
     assert tip.inner_text() == read
+    narrow = page.evaluate(wide)  # before the page takes its new width, because the chart can follow at once
     page.set_viewport_size({"width": 1360, "height": 860})
-    page.wait_for_function(f"(narrow) => {wide} > narrow + 16 && {fits}", arg=page.evaluate(wide))
+    page.wait_for_function(f"(narrow) => {wide} > narrow + 16 && {fits}", arg=narrow)
     choose("Colour", "city")
     choose("Kind of chart", "cumulative")
     expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ = \w+ and \d+% for \w+ = \w+"))
