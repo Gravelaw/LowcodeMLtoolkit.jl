@@ -30,6 +30,8 @@ In the browser, **Data** and **Model** lead through the same steps.
 
 The last `horizon` periods are the locked test. Before them, the forecast is tried from several starts, each knowing only what came before.
 
+A period is as long as the usual gap between your dates, unless you set another length. With one reading per second, `horizon=5` looks 5 seconds ahead, and `horizon=5, every="minute", combine="mean"` looks 5 minutes ahead. The app says this beside each number: "5 periods = 5 seconds". In Python, `p.split(...)["ahead"]` says it.
+
 | Setting | Says |
 | --- | --- |
 | `every` | the length of a period, from a second to a year; found from the dates |

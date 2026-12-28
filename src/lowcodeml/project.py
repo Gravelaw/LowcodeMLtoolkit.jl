@@ -53,6 +53,19 @@ class Threads(ThreadPoolExecutor):
 
 
 FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1 only
+# The .gitignore of a new project. `removal.py` knows by these lines that nobody added their own.
+IGNORED = [
+    "data/",
+    "splits/",
+    "runs/",
+    "models/",
+    "jobs/",
+    "exports/",
+    "searches/",
+    "pipelines/",
+    ".tmp/",
+    ".*lock",
+]
 STORAGE = "duckdb"  # how a new project keeps its tables, see store_files.py
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
 ROLES = ("target", "event", "id", "feature", "ignore", "group", "time", "weight")
@@ -388,6 +401,10 @@ class Store:
         if task not in TASKS:
             raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
         if path.exists() and any(path.iterdir()):
+            from .removal import finish
+
+            finish(path, keep_folder=True)  # an earlier project of this name whose deletion was cut off
+        if path.exists() and any(path.iterdir()):
             raise PipelineError(f"{path} already exists and is not empty.", "exists")
         for folder in ("data", "splits", "runs", "models", "jobs", "exports", ".tmp"):
             (path / folder).mkdir(parents=True, exist_ok=True)
@@ -401,10 +418,7 @@ class Store:
             "tables": {},
         }
         write_atomic(path / "project.toml", tomli_w.dumps(manifest))
-        write_atomic(
-            path / ".gitignore",
-            "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\nsearches/\npipelines/\n.tmp/\n.*lock\n",
-        )
+        write_atomic(path / ".gitignore", "\n".join(IGNORED) + "\n")
         store = cls(path)
         store.audit("project created", task=task)
         return store

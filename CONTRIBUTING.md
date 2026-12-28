@@ -63,8 +63,10 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `alone.py` | rows that find no match when tables are combined, and partners under nearly the same name |
 | `parts.py` | sheets, tables of a database, packed files and folders: each part a table, or all of them one |
 | `refresh.py`, `places.py` | reading the file or folder of a table again, and where it lay |
+| `extras.py` | the optional parts, and the command that adds one the way the app was installed |
 | `storage.py` | the choice between Parquet and DuckDB files, moving a project from one to the other, saving all tables as files |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
+| `removal.py` | deleting a whole project: the files and folders that the app makes, what stays, and going on after a crash. Name every new place in a project there |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
 | `sql.py` | SQL over the project's tables, and what a query may do |
 | `connections.py` | connections to databases, kept per computer: their fields, what an account may do, the yes per project |

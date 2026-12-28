@@ -6,6 +6,7 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b2 (soon)
 
+- A project can be deleted under "Project settings and log", or with `ithax-ml delete`. You see what goes first, and files that you put into its folder yourself stay.
 - The guide is now a site with one short page for each task, with search and a list of all commands and Python methods.
 - A copy or a newer version of a file can keep the test rows of the first one, so that the scores of both can be compared. "Set test rows aside" proposes it. A test row stays one when its answer is another one now.
 - A run says when it learned from test rows of another table, and when its test rows were open before it was scored.
@@ -26,6 +27,9 @@ A project made with one version opens in every later one. It may not open in an 
 - Drawn networks: a recommended start for your table, a list view, a range as the answer, more ways of learning, a search over any setting, a look inside (idle units, what Attention looks at), and export as PyTorch or ONNX.
 - A run that you train from an advice keeps the reason.
 - A count over a time or a size, such as visits in some days, can be predicted for one of it, with every kind of model.
+- Forecasts say what a number of periods is in real time, such as "5 periods = 5 seconds", while you type it and in the results. The length of one period that was found from your dates is shown too.
+- XGBoost comes with every installation. Before, it needed the extra `gpu`; that name still works. The download grows by about 56 MB on Windows, 3 MB on a Mac and 270 MB on Linux, where it brings a library for graphics cards.
+- When PyTorch or the part for AI assistants is missing, the app gives the command that fits how it was installed and keeps the parts you have. Forecasts, unusual rows and the preparation say it before you start, too.
 - If you close a column to assistants or take rows back while one is at work, its messages follow at once.
 - Test rows are also found when a formula, two dates or a query made what you predict, such as visits for each day. Before, another file with the same rows showed them, and a newer version of the file was refused.
 - A model file from another project can be added as a version: "Add a model file…" on Deploy, or `ithax-ml model add`. It does not go live by itself, and what only its own project knows is shown as "not known".

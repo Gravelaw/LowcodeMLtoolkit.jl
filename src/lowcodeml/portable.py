@@ -2,7 +2,7 @@
 
 RULE: import nothing from lowcodeml here. This file is stored with every run and copied unchanged into
 every exported project, which is why the app and the exported script cannot give different answers.
-Only the standard library, numpy, polars, scipy, scikit-learn, lightgbm and (optionally) xgboost are allowed.
+Only the standard library, numpy, polars, scipy, scikit-learn, lightgbm and xgboost are allowed.
 
 Two kinds of step, never mixed:
   table steps  (derive, filter, replace, fill, blank, tidy, drop_missing, dedupe, python) run before the split and learn nothing from data
@@ -4914,8 +4914,8 @@ def probe_cuda() -> str | None:
     """
     try:
         xgb = xgboost()
-    except ImportError:
-        return "XGBoost is not installed. Install Ithax-ML with its gpu extra."
+    except PipelineError as error:
+        return str(error)
     if not xgb.build_info().get("USE_CUDA"):
         return "This XGBoost build has no CUDA support."
     try:
@@ -4947,12 +4947,7 @@ def _fit_xgboost(
     own=None,
     odds=None,
 ):
-    try:
-        xgb = xgboost()
-    except ImportError as error:
-        raise PipelineError(
-            "XGBoost is not installed. Install Ithax-ML with its gpu extra, or use lightgbm."
-        ) from error
+    xgb = xgboost()
     requested, reason = str(params["device"]), None
     if requested not in ("cpu", "auto", "cuda"):
         raise PipelineError("device must be cpu, auto or cuda.")
@@ -5168,24 +5163,38 @@ def lightgbm() -> Any:
     try:
         import lightgbm
     except OSError as error:
-        fix = {
-            "darwin": "Run: brew install libomp",
-            "win32": "Install the Visual C++ Redistributable from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe",
-        }.get(sys.platform, "Install libgomp, such as with: sudo apt install libgomp1")
-        text = "Boosted trees and forests need OpenMP, which this computer does not have. "
-        raise PipelineError(f"{text}{fix}. Then start the app again.", "usage") from error
+        raise PipelineError(_no_openmp("Boosted trees and forests need"), "usage") from error
     return lightgbm
 
 
+def _no_openmp(who: str) -> str:
+    fix = {
+        "darwin": "Run: brew install libomp",
+        "win32": "Install the Visual C++ Redistributable from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe",
+    }.get(sys.platform, "Install libgomp, such as with: sudo apt install libgomp1")
+    return f"{who} OpenMP, which this computer does not have. {fix}. Then start the app again."
+
+
+def _with_pip(package: str, extra: str | None = None, again: bool = False) -> str:
+    return f"Install it with: pip install {package}"
+
+
+how_to_install = _with_pip  # in an export. The app puts its own way here: extras.py
+
+
 def xgboost() -> Any:
-    """The XGBoost package. The app installs it only when asked to."""
+    """The XGBoost package. It comes with the app, but an export may lack it, or a Mac the library it needs."""
     try:
         import xgboost
     except ModuleNotFoundError as error:
         if error.name != "xgboost":
             raise
-        text = "This model needs XGBoost. Install the app with its extra gpu, or run: pip install xgboost"
+        text = f"This model needs XGBoost, which is not installed. {how_to_install('xgboost')}"
         raise PipelineError(text, "usage") from error
+    except ValueError as error:  # its own error, when a library of the system is missing
+        if type(error).__name__ != "XGBoostError":
+            raise
+        raise PipelineError(_no_openmp("XGBoost needs"), "usage") from error
     return xgboost
 
 

@@ -155,14 +155,12 @@ def test_impossible_settings_are_refused(split, model, options):
 
 
 def test_xgboost_reports_the_device_it_really_used(split):
-    pytest.importorskip("xgboost")
     device = split.train("xgboost", params={"device": "auto", "n_estimators": 5})["device"]
     assert device["actual"] == "cpu" and "the CPU is faster" in device["reason"]
 
 
 @pytest.mark.parametrize(("rows", "asked"), [(99, 0), (100, 1)])
 def test_the_graphics_card_is_for_large_tables(monkeypatch, rows, asked):
-    pytest.importorskip("xgboost")
     probes = []
     monkeypatch.setattr(portable, "CARD_ROWS", 100)
     monkeypatch.setattr(portable, "probe_cuda", lambda: probes.append(1) or "No card here.")
