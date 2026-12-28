@@ -316,6 +316,25 @@ def test_all_comes_back_when_a_file_is_in_use(full, monkeypatch):
     full.delete("demo")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="other systems let go of a file that is open")
+def test_a_file_that_another_program_holds_open_stops_all_of_it(full):
+    file = full.store.path / "runs" / "0001" / "model.json"
+    hold = "import sys; f = open(sys.argv[1]); print('open', flush=True); sys.stdin.read()"
+    other = subprocess.Popen(
+        [sys.executable, "-c", hold, str(file)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert other.stdout.readline() == "open\n"
+        before = {p.relative_to(full.store.path) for p in full.store.path.rglob("*")}
+        with pytest.raises(PipelineError, match="Nothing was deleted, because another program"):
+            full.delete("demo")
+        assert {p.relative_to(full.store.path) for p in full.store.path.rglob("*")} == before
+    finally:
+        other.communicate()
+    full.delete("demo")
+    assert not (full.store.path / "project.toml").exists()
+
+
 def cut_off(p, keep_exports=False) -> Path:
     """The state after a crash in the middle: project.toml is out of sight, and little else."""
     folder = p.store.path
