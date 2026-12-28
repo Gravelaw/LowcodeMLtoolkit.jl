@@ -266,7 +266,7 @@ def test_two_tables_can_have_the_very_same_split(tmp_path):
 def test_a_table_made_before_with_more_rows_than_the_split_saw(tmp_path):
     """Its share of test rows is far smaller than in the split, because a step left out most rows there."""
     p = project(tmp_path, visits(100, 8), steps=(), split=False)
-    p.save_query("SELECT * FROM t WHERE x > -3", "made")
+    p.save_query("SELECT * FROM t WHERE x > -0.5", "made")
     p.roles("made", y="target")
     p.steps("t", [{"op": "dedupe", "columns": ["person"]}])
     p.split("made")
