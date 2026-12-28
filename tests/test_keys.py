@@ -1,6 +1,5 @@
 """Short ways by keyboard: a list of columns is one stop of the Tab key, and the arrow keys move inside it."""
 
-import re
 from pathlib import Path
 
 import numpy as np
