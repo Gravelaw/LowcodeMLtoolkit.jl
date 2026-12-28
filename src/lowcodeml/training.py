@@ -834,6 +834,10 @@ def feature_choice(
     return chosen, notes + _found_notes([c for c in chosen if c in found])
 
 
+def columns_there(store: Store, split: dict) -> list[str]:
+    return list(store_files.schema(tables.split_file(store, split["id"], "dev")))
+
+
 def with_groups(
     store: Store, split: dict, preps: list[dict], chosen: list[str]
 ) -> tuple[list[dict], list[str], list[str]]:
@@ -937,9 +941,12 @@ def _tried(spec: dict) -> dict:
     )
 
 
-def prep_settings(prep: dict | str | None, chosen: list[str] | None = None) -> dict:
+def prep_settings(
+    prep: dict | str | None, chosen: list[str] | None = None, there: list[str] | None = None
+) -> dict:
     """The settings of a preparation: "auto", settings by name, or a saved one. With `chosen`, a saved one goes without
-    its settings for columns that are not inputs here."""
+    its settings for columns that are not inputs here, and with `there`, all columns of the table, without comparisons
+    within a group that is not among them."""
     if prep == "auto":
         return dict(core.AUTO_PREP)
     from . import reuse
@@ -947,6 +954,8 @@ def prep_settings(prep: dict | str | None, chosen: list[str] | None = None) -> d
     settings, mark = reuse.split_prep(prep)
     if mark and chosen is not None:
         settings, _ = reuse.fitting(settings, chosen)
+        if there:
+            settings, _ = reuse.comparable(settings, there)
     return settings or {}
 
 
@@ -954,7 +963,12 @@ WHOLE = "prep"  # in a grid: whole preparations to try, each as in `prep`
 
 
 def _whole_preps(
-    prep_grid: dict[str, list], prep: Any, chosen: list[str], table: str, again_so: bool = False
+    prep_grid: dict[str, list],
+    prep: Any,
+    chosen: list[str],
+    table: str,
+    there: list[str],
+    again_so: bool = False,
 ) -> tuple[list, list[str]]:
     """The preparations that trials start from, as (settings, stamp, words), and notes about them. `again_so`: they
     come from an earlier run, so their stamps stay as they are."""
@@ -972,7 +986,7 @@ def _whole_preps(
             settings = dict(core.AUTO_PREP)
         words = "auto" if one == "auto" else f"settings {number}"
         if mark:
-            settings, said = reuse.for_columns(settings, mark, chosen, table)
+            settings, said = reuse.for_columns(settings, mark, chosen, table, there)
             words = f"{mark['name']}@{mark['version']}"
             notes += said
         out.append((core.check_prep(settings or {}, chosen), mark, words))
@@ -1380,7 +1394,9 @@ def train(
         kept_mark = store.table_entry(split["table"]).get("prep_from")
         came = f", which came from {reuse.mark_words(kept_mark)}" if kept_mark else ""
         notes.append(f"Used the preparation saved for '{split['table']}'{came}.")
-    bases, said = _whole_preps(prep_grid, prep, chosen, split["table"], bool(link))
+    bases, said = _whole_preps(
+        prep_grid, prep, chosen, split["table"], columns_there(store, split), bool(link)
+    )
     notes += said
     prep, marks = bases[0][0], [(mark or kept_mark, words) for _, mark, words in bases]
     parts_tried = {k: v for k, v in prep_grid.items() if k != WHOLE}

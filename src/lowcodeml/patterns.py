@@ -337,7 +337,7 @@ def _find(
         chosen = _without_known(store, table, schema, source, case["column"], chosen, features, notes)
     notes += tables.outdated_note(store, table)
     if mark:
-        prep, said = reuse.for_columns(prep, mark, chosen, table)
+        prep, said = reuse.for_columns(prep, mark, chosen, table, list(schema))
         notes += said
         # It names every setting. Those left as they are for models are left as they are here.
         prep = {k: v for k, v in prep.items() if v != core.DEFAULT_PREP.get(k)}

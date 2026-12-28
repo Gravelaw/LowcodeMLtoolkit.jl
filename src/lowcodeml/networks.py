@@ -781,7 +781,9 @@ def look(
     names, _ = training.feature_choice(store, split, features, prep)
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
-    settings = core.check_prep(training.prep_settings(prep, names), names)
+    settings = core.check_prep(
+        training.prep_settings(prep, names, training.columns_there(store, split)), names
+    )
     [settings], names, _ = training.with_groups(store, split, [settings], names)
     numbers = store.manifest()["task"] == "regression"
     log_target = bool(log_target) and numbers

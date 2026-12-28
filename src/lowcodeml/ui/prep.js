@@ -57,7 +57,8 @@ export function prepForm(info, old, columns, preview, saved = null) {
   const read = () => ({ ...values(), ...(from ? { saved: { ...from, ...(edited() ? { changed: true } : {}) } } : {}) });
   const said = () => {
     const gone = Object.keys(absent), newer = from && from.version === saved.from?.version && saved.newer?.[from.name];
-    came.replaceChildren(...[from && h("p", null, h("small", null, `From ${stampWords({ ...from, changed: edited() })}.${gone.length ? ` Its settings for ${gone.join(", ")} are left out: there is no such input here.` : ""}`)),
+    const lost = there ? Object.entries(own).filter(([, s]) => s.against && !others.includes(s.against)).map(([c, s]) => ` ${c} is not compared, because there is no ${s.against} here.`).join("") : "";
+    came.replaceChildren(...[from && h("p", null, h("small", null, `From ${stampWords({ ...from, changed: edited() })}.${gone.length ? ` Its settings for ${gone.join(", ")} are left out: there is no such input here.` : ""}${lost}`)),
       newer && newerNote(from.name, newer, openSaved)].filter(Boolean));
   };
   function use(one) {
@@ -97,7 +98,7 @@ export function prepForm(info, old, columns, preview, saved = null) {
   // Numbers beside the average of their own group. The two settings live with the other settings of the column.
   const there = saved?.app.view.tables[saved.table], kind = (c) => there?.types[c], numbers = columns.filter((c) => !there || !kind(c) || /^(u?int|float|decimal|amount|number)/.test(kind(c)));
   const others = there ? [...Object.keys(there.types), ...there.derived].filter((c) => there.roles?.[c] !== "target") : columns, pairs = h("div", { class: "form" });
-  const drawPairs = () => pairs.replaceChildren(...Object.entries(own).filter(([, settings]) => settings.against).map(([name, settings]) => {
+  const drawPairs = () => pairs.replaceChildren(...Object.entries(own).filter(([, settings]) => settings.against && (others.includes(settings.against) || !from)).map(([name, settings]) => {
     const extra = input(settings.against_rows ?? 10, { type: "number", min: 0, max: 10000, onchange: () => (settings.against_rows = Math.min(10000, Math.max(0, Number(extra.value) || 0))) });
     return h("fieldset", null, h("legend", null, `${name} compared with others of the same ${settings.against}`), field("Draw small groups to the average of all", extra, "As if so many more rows of each group had the average of all. 0: not at all."), button("Remove", () => {
       delete settings.against;

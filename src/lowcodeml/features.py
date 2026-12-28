@@ -47,7 +47,9 @@ def preview(
         model = "svm"
     if prep is None:
         prep = training.saved_prep(store, split["table"], chosen)
-    settings = core.check_prep(training.prep_settings(prep, chosen), chosen)
+    settings = core.check_prep(
+        training.prep_settings(prep, chosen, training.columns_there(store, split)), chosen
+    )
     [settings], chosen, said = training.with_groups(store, split, [settings], chosen)
     notes += said
     spec = {

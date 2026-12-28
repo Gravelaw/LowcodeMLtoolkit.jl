@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import lowcodeml as lc
-from lowcodeml import insight, registry, renames, store_files
+from lowcodeml import data, insight, registry, renames, store_files
 from lowcodeml import portable as core
 from lowcodeml.portable import PipelineError
 from lowcodeml.scoring import Scorer
@@ -209,3 +209,22 @@ def test_a_new_name_of_the_group_is_followed():
     steps = [{"op": "rename", "names": {"hospital": "clinic"}}]
     out = renames.follow(entry, steps, ["hospital", "hb"])
     assert out["prep"]["columns"] == {"hb": {"against": "clinic"}}
+
+
+def test_a_saved_preparation_goes_without_a_group_that_is_not_there(ward, tmp_path, user_folder):
+    prep = {"columns": {"hb": {"against": "hospital", "against_rows": 5}, "age": {"bins": 4}}}
+    ward.save_for_all("preparation", "by hospital", table="visits", prep=prep)
+    visits(300, seed=2).drop("hospital").write_csv(tmp_path / "other.csv")
+    p = lc.create(tmp_path / "project", task="classification")
+    p.add(tmp_path / "other.csv")
+    p.roles("other", ill="target")
+    p.split("other")
+    run = p.train("logistic", prep="by hospital")
+    assert run["spec"]["prep"]["columns"] == {"age": {"bins": 4}}
+    [note] = [n for n in run["notes"] if "compares" in n]
+    assert note.endswith("other has no column hospital, so hb is not compared.")
+    kept = data.set_prep(p.store, "other", "by hospital")
+    assert "hb" not in json.dumps(kept)
+    assert (
+        ward.train("logistic", prep="by hospital")["spec"]["prep"]["columns"]["hb"] == prep["columns"]["hb"]
+    )
