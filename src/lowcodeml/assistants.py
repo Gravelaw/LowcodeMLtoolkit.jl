@@ -16,7 +16,7 @@ from typing import Any
 
 import polars as pl
 
-from . import counted, data, doors, holds, report
+from . import counted, data, doors, extras, holds, report
 from .portable import ROW, PipelineError
 from .project import Store, append_line, file_lock, now, read_lines, write_atomic
 from .words import listed, plural
@@ -26,7 +26,6 @@ USUAL = "results"
 SECTION = "assistants"  # in project.toml
 KEEP, LEAST_KEPT, MOST_KEPT = 90, 30, 3650  # days
 FILE = "assistant.jsonl"
-MISSING = 'This needs the mcp extra. Install it with: uv tool install "ithax-ml[mcp]"'
 GOES_TO = "What it receives goes to the company behind its language model."
 LIMITS = (
     "If you ticked every column that names people, an assistant gets totals, averages and middle values, but no names "
@@ -242,6 +241,10 @@ def installed() -> bool:
     return importlib.util.find_spec("mcp") is not None
 
 
+def missing() -> str:
+    return f"The part for AI assistants is not installed. {extras.how_to_install('mcp', 'mcp')}"
+
+
 def connection(
     folder: str | Path,
     roots: Iterable[str | Path] = (),
@@ -260,7 +263,7 @@ def connection(
     command = " ".join(f'"{a}"' if re.search(r"[\s\\&()']", a) else a for a in [sys.executable, *args])
     return {
         "installed": installed(),
-        "install": None if installed() else MISSING,
+        "install": None if installed() else missing(),
         "code": f"claude mcp add --scope user ithax-ml -- {command}",
         "desktop": json.dumps(config, indent=2, ensure_ascii=False),
         "try": "Which projects do I have in Ithax-ML, and what is in them?",

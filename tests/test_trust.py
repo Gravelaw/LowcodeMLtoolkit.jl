@@ -1,7 +1,6 @@
 """Scores and chances that can be trusted: trees that stop by themselves, chances that are real shares again after
 outcomes were weighted, and a range on the test score. Data is made up, so what is true is known."""
 
-import importlib.util
 import json
 
 import numpy as np
@@ -17,7 +16,7 @@ from lowcodeml.scoring import Scorer
 
 SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
 
-BOOSTED = ["lightgbm", *(["xgboost"] if importlib.util.find_spec("xgboost") else [])]
+BOOSTED = ["lightgbm", "xgboost"]
 WHO = {"by": "Ada", "reason": "test"}
 
 

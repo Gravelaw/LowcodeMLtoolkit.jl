@@ -253,6 +253,7 @@ export function forecastTrainForm(app, now, old) {
     level();
     metric.say();
     const several = LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination."), own = rows.length ? [h("div", { class: "two" }, rows.map(([p]) => fields[p])), several].filter(Boolean) : [];
+    if (key === "past_network" && app.info.networks.missing) own.unshift(notice("warn", app.info.networks.missing));
     if (!app.info.search.spaces.forecasting[key] || !LEARNERS.has(key)) return holder.replaceChildren(...own);
     const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words, saved: { params: () => plain().params, apply: (params) => fill(boxes, params) } }), spot = h("div", { hidden: true }), plain = read;
     const ordinary = () => Object.keys(app.info.search.spaces.forecasting[key]).forEach((p) => (fields[p].hidden = false));

@@ -26,7 +26,7 @@ If the terminal doesn't know `ithax-ml`, run `uv tool update-shell` and open a n
 
 **Windows.** Some models need the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). Most computers have it, and the app tells you if yours doesn't. Windows on ARM is not supported yet.
 
-**Mac.** Boosted trees and forests need one library: `brew install libomp`. The app is new on Macs and has had less use there than on Windows and Linux.
+**Mac.** Boosted trees (LightGBM and XGBoost) and forests need one library: `brew install libomp`. The app is new on Macs and has had less use there than on Windows and Linux.
 
 **Linux.** Desktop systems have what is needed. A very small server or container may lack the package `libgomp1`.
 
@@ -35,10 +35,11 @@ If the terminal doesn't know `ithax-ml`, run `uv tool update-shell` and open a n
 | Install | For |
 | --- | --- |
 | `uv tool install "ithax-ml[mcp]"` | [AI assistants](../assistants.md) that work with your projects |
-| `uv tool install "ithax-ml[gpu]"` | XGBoost, also on an NVIDIA [graphics card](../model/train.md#a-graphics-card) |
 | `uv tool install --torch-backend auto "ithax-ml[networks]"` | [Neural networks that you draw](../model/networks.md) |
 
-Name several at once, such as `"ithax-ml[gpu,mcp]"`. Installing again with other names replaces the choice from before.
+Close the app first. Name several at once, such as `"ithax-ml[mcp,networks]"`: installing again replaces the choice from before. Where a part is missing, the app shows the command for your computer, with the parts you already have.
+
+XGBoost comes with the app. The older name `ithax-ml[gpu]` still works and adds nothing.
 
 ## Use it as a Python library
 

@@ -27,7 +27,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 ithax-ml model package titanic@production --out titanic.lcml
 ithax-ml model verify titanic.lcml        # on the other computer
 ithax-ml serve --model titanic.lcml
-ithax-ml model dockerfile --model titanic.lcml > Dockerfile
+ithax-ml model dockerfile > Dockerfile
 ```
 
 `verify` checks every file and 20 rows with known answers. These rows are mixed from real values, so the file can hold single real ids. Open models only from people you trust. A model with its own Python code runs only with `--allow-code`.
