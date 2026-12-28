@@ -85,14 +85,12 @@ def side_by_side(
     )
     whole = wide.drop_nulls([f"g{i}" for i in range(len(names))])
     if whole.height < 3:
-        raise PipelineError(
-            f"Only {whole.height} of {wide.height:,} have a value in every group, using '{', '.join(pair)}'."
-        )
+        raise PipelineError(f"Fewer than 3 have a value in every group, using '{', '.join(pair)}'.")
     return whole.select(f"g{i}" for i in range(len(names))).to_numpy(), wide.height - whole.height
 
 
-def over_moments(values: np.ndarray, names: list[str], group: str) -> dict:
-    """The same people at three or more moments, by rank (Friedman)."""
+def over_moments(values: np.ndarray, names: list[str], group: str, who: str) -> dict:
+    """The same people at three or more moments, by rank (Friedman). `who` names them in the sentence."""
     found = ranks.in_rows(values, ALPHA)
     pairs = []
     for one in found["pairs"]:
@@ -115,13 +113,43 @@ def over_moments(values: np.ndarray, names: list[str], group: str) -> dict:
             "interval": None,
         },
         "pairs": pairs,
-        "sentence": f"{'The values change' if clear else 'No clear change'} with {group} in the same {len(values):,} subjects "
+        "sentence": f"{'The values change' if clear else 'No clear change'} with {group} in the same {who} "
         f"({stats._p_text(found['p'])}). The clearest {'difference' if clear else 'one'}: '{top['first']}' is typically "
         f"{stats.show(abs(size))} {'higher' if size >= 0 else 'lower'} than '{top['second']}' ({span}adjusted "
         f"{stats._p_text(top['p'])}).",
         "code": "from lowcodeml import ranks\n\nprint(stats.friedmanchisquare(*wide.T))\n"
         f"print(ranks.in_rows(wide, {ALPHA:.2f}))  # the pairs, with p-values and ranges for all of them\n",
     }
+
+
+def _same_slopes(
+    after: np.ndarray, before: np.ndarray, x: np.ndarray, k: int, value: str, baseline: str
+) -> dict:
+    """Whether the value from before says as much in every group."""
+    import statsmodels.api as sm
+
+    crossed = np.column_stack([x, x[:, 1:k] * (before - before.mean())[:, None]])
+    exact = 1.0
+    if np.linalg.matrix_rank(crossed) == crossed.shape[1]:
+        exact = float(
+            (np.linalg.qr(crossed)[0] ** 2).sum(axis=1).max()
+        )  # 1 where a line meets its row by itself
+    if exact > 1 - 1e-9:
+        text = (
+            f"A group has too few rows, or too few different values of {baseline}, to see whether its link with "
+            f"{value} is the same in every group."
+        )
+        return stats._check("same slope in every group", False, text)
+    own = sm.OLS(after, crossed).fit(cov_type="HC3", use_t=True)
+    p = float(own.f_test(np.eye(crossed.shape[1])[k + 1 :]).pvalue)
+    text = f"The link between {baseline} and {value} is about the same in every group."
+    if p < ALPHA:
+        text = (
+            f"The link between {baseline} and {value} differs between the groups ({stats._p_text(p)}), so the "
+            f"difference depends on {baseline}. The answer holds for an average {baseline} of "
+            f"{stats.show(float(before.mean()))} only."
+        )
+    return stats._check("same slope in every group", p >= ALPHA, text)
 
 
 def held_before(
@@ -144,19 +172,8 @@ def held_before(
     fit = sm.OLS(after, x).fit(cov_type="HC3", use_t=True)
     middles, pairs = adjusted.averages(design, "group", fit.params, fit.cov_params(), fit.df_resid, ALPHA)
     k = len(names)
-    crossed = np.column_stack([x, x[:, 1:k] * (before - before.mean())[:, None]])
-    own = sm.OLS(after, crossed).fit(cov_type="HC3", use_t=True)
-    slopes = float(own.f_test(np.eye(crossed.shape[1])[k + 1 :]).pvalue)
     checks = [
-        stats._check(
-            "same slope in every group",
-            slopes >= ALPHA,
-            f"The link between {baseline} and {value} is about the same in every group."
-            if slopes >= ALPHA
-            else f"The link between {baseline} and {value} differs between the groups ({stats._p_text(slopes)}), so the "
-            f"difference depends on {baseline}. The answer holds for an average {baseline} of "
-            f"{stats.show(float(before.mean()))} only.",
-        ),
+        _same_slopes(after, before, x, k, value, baseline),
         stats._check(
             "measured before",
             True,

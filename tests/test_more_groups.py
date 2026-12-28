@@ -354,3 +354,28 @@ def test_an_assistant_gets_nothing_about_a_few_complete_subjects(tmp_path, times
     monkeypatch.setattr(counted, "least", lambda *_: 5)
     with pytest.raises(PipelineError, match="fewer than 5 subjects"):
         p.compare_groups("t", "pain", "week", **asked)
+
+
+# ---- very small groups, and counts of a few people
+
+
+def test_a_group_of_two_does_not_stop_the_comparison_with_a_value_from_before(tmp_path):
+    rng = np.random.default_rng(3)
+    before = rng.normal(size=24)
+    p = table(tmp_path, pl.DataFrame({"g": ["a"] * 22 + ["b"] * 2, "was": before, "v": before + rng.normal(size=24)}))  # fmt: skip
+    found = p.compare_groups("t", "v", "g", baseline="was")
+    low, high = found["interval"]
+    assert low < found["estimate"] < high and (found["p"] < 0.05) == (low > 0 or high < 0)
+    slopes = next(c for c in found["checks"] if c["check"] == "same slope in every group")
+    assert not slopes["ok"] and "too few rows" in slopes["detail"]
+
+
+def test_an_assistant_does_not_hear_how_few_lack_a_moment(tmp_path, monkeypatch):
+    rows = [(w, m, w * 0.1 + m + (w * m) % 5) for w in range(20) for m in (1, 2, 3)][:-1]
+    p = table(tmp_path, pl.DataFrame(rows, schema=["who", "week", "v"], orient="row"))
+    assert "19 subjects" in p.compare_groups("t", "v", "week", pair="who", method="rank")["sentence"]
+    monkeypatch.setattr(counted, "least", lambda store: 5)
+    found = p.compare_groups("t", "v", "week", pair="who", method="rank")
+    said = " ".join(c["detail"] for c in found["checks"]) + found["sentence"]
+    assert found["n"] == {} and "19" not in said and "A few lack a value" in said
+    assert not any({"n", "count"} & set(g) for g in found["groups"])

@@ -529,7 +529,8 @@ def compare_groups(
         if few_left_out(store, lost):
             detail = "A few lack a value in one of the groups and are left out."
         checks.append(_check("complete", lost == 0, detail))
-        result, shape = more_groups.over_moments(wide, said, group), _shape_checks(data, method)
+        who = "subjects" if few_left_out(store, lost) else f"{len(wide):,} subjects"
+        result, shape = more_groups.over_moments(wide, said, group, who), _shape_checks(data, method)
     elif pair:
         a, b, lost = _matched(df, value, group, pair, names)
         _enough_whole(store, len(a))
@@ -849,7 +850,7 @@ def _matched(df: pl.DataFrame, value: str, group: str, pair: list[str], names: l
     matched = both.filter((pl.col("n0") == 1) & (pl.col("n1") == 1))
     lost = both.height - matched.height
     if matched.height < 3:
-        raise PipelineError(f"Only {matched.height} complete pairs were found using '{', '.join(pair)}'.")
+        raise PipelineError(f"Fewer than 3 complete pairs were found using '{', '.join(pair)}'.")
     a, b = (matched[g].list.first().to_numpy() for g in names)
     return a, b, lost
 
