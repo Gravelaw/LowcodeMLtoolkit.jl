@@ -394,10 +394,22 @@ def calls(part: str, columns: tuple[str, ...] = COLUMNS) -> list[tuple[str, dict
 
 
 PARTS = ("look", "tables", "tests", "models")
+SHOP = {"connection": "shop", "source": "shop.staff", "columns": list(COLUMNS)}
+RUN = ("refresh_pipeline", {**P, "name": "nightly"})
+FROM_A_DATABASE = [
+    ("list_databases", {}),
+    ("list_database_tables", {"connection": "shop"}),
+    ("describe_database_table", {"connection": "shop", "table": "shop.staff"}),
+    ("make_pipeline", {**T, "name": "nightly", "expected": "1 day"}),
+    RUN,
+    ("list_pipelines", P),
+    ("copy_database_table", {**P, **SHOP, "table": "again", "like": "staff"}),
+    ("profile_table", {**P, "table": "again"}),
+]
 
 
 def test_every_tool_is_called_or_has_a_reason():
-    called = {tool for part in PARTS for tool, _ in calls(part)}
+    called = {tool for part in PARTS for tool, _ in calls(part)} | {tool for tool, _ in FROM_A_DATABASE}
     others = set().union(*OTHERWISE.values())
     assert sorted(doors.TOOLS.keys() - called - others) == [], "a new tool: give it calls here"
     assert sorted((called | others) - doors.TOOLS.keys()) == [] and not called & others
@@ -462,6 +474,45 @@ async def test_the_ends_and_the_name_never_leave(tmp_path, part, people):
         {t for t, _ in asked} - answered - ({"compare_visits"} if people == 19 else set())
     )  # it needs 20 people
     assert sorted(silent) == [], "a tool that never answers shows nothing here"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("people", [19, 300])
+async def test_nor_from_a_database(tmp_path, monkeypatch, people):
+    """The same table on a server: copied, kept up to date, and with a run that a rule stops."""
+    from standin import TABLES, StandIn
+
+    from lowcodeml import connections, remote
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(tmp_path / "own"))
+    (tmp_path / "shared").mkdir()
+    made = staff(people)
+    kinds = {pl.Int64: "Int64", pl.Float64: "Float64", pl.String: "String", pl.Date: "Date"}
+    types = {name: kinds[kind] for name, kind in made.schema.items()}
+    monkeypatch.setitem(TABLES, ("shop", "staff"), ("Who works here", types, made))
+    shop = StandIn()
+    connections.save(shop.connection(), "pw")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    blanks = made["bonus"].null_count()
+    few = re.compile(
+        rf"(?<![\w.,-])(?:{blanks}|{made.height - blanks:,}|{made.height - blanks})(?![\w]|[.,]\d)"
+    )
+    try:
+        p.add("shop:shop.staff", "staff", columns=list(COLUMNS))
+        p.roles("staff", left="target")
+        p.rules("staff", [{"column": "pay", "max": 987_654, "level": "stop"}])
+        p.assistants(people=["staff.badge", "staff.nurse"])
+        found = await ask(server(tmp_path), FROM_A_DATABASE)
+        assert [text for _, error, text in found if error] == []
+        shop.changed = lambda df: df.with_columns(pl.col("pay") + 5)
+        stopped = await ask(server(tmp_path), [RUN, ("list_pipelines", P)])
+        assert stopped[0][1] and "nothing was replaced" in stopped[1][2]
+        for tool, _, text in [*found, *stopped]:
+            assert not PLANTED.search(text) and "987,659" not in text and not few.search(text), (tool, text)
+    finally:
+        remote.close_all()
+        connections.remove("shop")
+        shop.close()
 
 
 WRONG = [
