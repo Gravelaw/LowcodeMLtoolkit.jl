@@ -224,6 +224,16 @@ On the command line: `ithax-ml add year.xlsx --all-sheets --as-one`, `ithax-ml a
 
 **Formulas.** "Write a formula…" suggests columns and functions while you type. After a short pause it shows what the formula gives in the first rows, or says what is wrong. "Functions" lists all of them with an example from your table, such as `years_between(born, admitted)` for an age in full years, or `wave(month(day), 12)` so that December lies beside January. Under "Changes", "Change…" opens a saved formula again. On the command line, `ithax-ml formula people "years_between(born, admitted)"` tries one, and `ithax-ml formula people` lists the functions.
 
+**Distances.** `distance_km(lat1, lon1, lat2, lon2)` gives the kilometres between two places, in a straight line over the surface of the earth. A latitude beyond 90 or a longitude beyond 180 is no place, so the distance is blank there, and the page counts these rows. If most latitudes can only be longitudes, it asks whether the two are swapped.
+
+**Change against a base column.** With one column per visit, tick them all on "Clean this table" and choose "Change against a base column…". The first ticked column is the base, unless you choose another one. Each other column gets a new one, such as `hb_v2_change`, as a difference or in percent of the base. In percent, a base of 0 gives a blank, and the page counts these rows. A chart shows the average change per column with the middle half of the rows. Every new column is a fix of its own, and one press on undo takes all of them back. More than 200 new columns need a yes.
+
+```python
+p.change("study", "hb_v1", ["hb_v2", "hb_v3"], percent=True)
+```
+
+On the command line, `ithax-ml change study hb_v1 "hb_v*" --percent` shows what it would give, and `--save` keeps it.
+
 **Rules.** "Keep or remove rows…" can also keep all rows and only warn. Choose "Only warn: set a rule" and say what must be true: conditions such as "discharged is at least admitted", limits, allowed labels, the form of a text, or values that are not repeated. The page shows how many rows break it, and which. Under "More" you can let a rule stop: then a check fails, and a model gives no answer for such a row. A blank breaks no rule. Broken rules appear under "Found", and "Changes" lists all of them.
 
 ```python
@@ -784,6 +794,14 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `missing_flag`, `max_categories`, `max_words` | | marking blanks, and how many labels and words to keep |
 
 `outliers`, `transform`, `scale`, `bins`, `categories`, `text`, `numeric_missing` and `label_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+
+**Compare a number within its group.** A haemoglobin of 12 can be high in one hospital and low in another. Open "Preparation", then "Compare a number within its group", and choose the number and the group. The model gets one more column: the number minus the average of its group. The number itself stays.
+
+```python
+p.train("logistic", prep={"columns": {"hb": {"against": "hospital"}}})
+```
+
+The averages are learned in every fold from the rows to learn from, never from test rows, and kept in the run. Small groups are drawn to the average of all, as if 10 more rows of each had that one; `against_rows` changes the 10. A hospital that the model never saw gets the average of all. If all rows of one hospital stay on the same side of the split, every hospital in the test is new, so the column only repeats the number there. The run says so. "Show what this does" shows the averages. On the command line: `--prep hb:against=hospital`.
 
 **Keep the preparation with the table.** `p.prep("passengers", "auto")` stores the settings, and every new run that brings none of its own uses them. In the browser: Data page, "4 Prepare for models". `p.prep("passengers", None)` goes back to the standard ones, and `prep={}` uses the standard ones for one run.
 
@@ -1565,6 +1583,7 @@ For anyone with more than one file. Open Data and then "Combine tables".
 | You want | Choose | Example |
 | --- | --- | --- |
 | more facts about the same people or things | Add columns from other tables | results next to players |
+| what was known from the rows before, in the same table | Add columns from earlier rows | the last value of the same patient |
 | more rows of the same kind | Put tables under each other | a file per year |
 
 1. Choose the table to start from. Its rows are the rows of the result.
@@ -1694,6 +1713,35 @@ All of these take seconds for a million rows and a million visits, except the mo
 
 **What is left out, and why.** Straight lines between two results use a later one, so a model would know the future. Gaussian processes and state-space models give a value with a range for every moment. They need many results for each ID and assumptions about how the value moves, and they too lean on later rows unless they are fitted again for each moment. If you need them, make the column elsewhere and import it. For a picture, "Fill from the row before or after" draws a straight line between two values.
 Further reading: [tables as of a moment](https://docs.databricks.com/aws/en/machine-learning/feature-store/time-series), [`merge_asof` in pandas](https://pandas.pydata.org/docs/reference/api/pandas.merge_asof.html), [pitfalls with laboratory and process data](https://arxiv.org/pdf/2211.06440), [visit windows in clinical studies](https://onbiostatistics.blogspot.com/2018/12/visit-window-for-longitudinal-studies.html?m=1), [Gaussian processes and simpler ways compared](https://pmc.ncbi.nlm.nih.gov/articles/PMC6561479).
+
+### Columns from earlier rows
+
+A table of visits, sales or measurements often holds its own best inputs: the last value of the same patient, how it changed, and how long ago that was. On "Combine tables", choose "Add columns from earlier rows". One table is enough.
+
+1. Choose what the rows have in common, such as the patient or the shop. It can be several columns.
+2. Choose the date that says which row came first. A number that counts up works too.
+3. Tick the columns to take, and what each row gets from the rows before it: the last value, or up to 10 side by side; the average of the last few; the change from the one before to the last; how long ago the last row was. Under "More figures" are the first value, the slope (change per day, by a straight line), the share of yes or of one label, and the average, lowest and highest of all earlier rows.
+4. A sentence sums it up, and a picture shows the rows of one patient with what each of them got. Then save. The result is a new table.
+
+- **Only what came before counts.** A row never sees itself, a later row, or another row of the same moment, whatever their order in the file. Where dates have no time of day, that is the same day.
+- **The first row of each patient gets blanks**, not 0. An average over fewer rows than you asked for uses those that there are, and the page counts them. The slope is blank until there are two different moments.
+- **Earlier answers.** The column that you want to predict is not taken by itself. If you tick it, the page asks how long after the date it is known, such as 30 days until a result is there. A model may then learn from it only when the last rows by that date are the test rows, or when all rows of one patient stay together. Otherwise the answers of test rows would reach the rows it learns from, so the split is refused.
+- **New rows.** Choose "I have the original tables" on Deploy. The earlier rows are those in the project, and the new rows count for each other. If many new rows have no earlier ones, or time is missing between the two, the page says so. A single row that is sent over HTTP must already hold these columns.
+
+```python
+p.combine(
+    "visits",
+    "visits",  # the table itself: its earlier rows
+    on="patient",
+    known_by="seen",
+    measures={"hb": ["last", "change", "average_of", "slope"], "ward": ["share=north"], "seen": ["days_since"]},
+    average_of=3,
+    back="365 days",
+    save="visits_earlier",
+)
+```
+
+On the command line: `ithax-ml combine visits visits --on patient --in-time before --measure hb=last,change,average_of --average-of 3 --save visits_earlier`. The measures `first`, `share`, `slope`, `change`, `average_of` and `days_since` also work for a summary of another table in the time before.
 
 ### Where a column comes from
 

@@ -72,6 +72,8 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
 | `matches.py` | the columns two tables were last matched on, and whether that still holds |
 | `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
+| `past_rows.py` | the earlier rows of the same table: figures that need to know which row came last, and which splits they allow |
+| `from_base.py` | the change of many columns against one base column |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `overview.py` | what stands out in a table: findings, their next steps, one open question, and the quick first look |
 | `overview_again.py` | two overviews of a table beside each other: what is new, gone, changed or the same within chance |

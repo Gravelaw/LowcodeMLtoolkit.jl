@@ -116,12 +116,8 @@ export function earlierPage(app) {
         tell(answer.querySelector(".lead").textContent);
       } catch (error) {
         if (mine !== asked) return;
-        answer.replaceChildren(problem(error));
+        answer.replaceChildren(error.code === "delay" ? known() : problem(error));
         tell(error.message);
-        if (error.code === "delay") {
-          const time = settings.querySelector("details.time");
-          if (time) time.open = true;
-        }
       } finally {
         if (mine === asked) {
           stop = null;
@@ -131,6 +127,17 @@ export function earlierPage(app) {
         }
       }
     }, wait);
+  }
+
+  /** The target was ticked: its earlier values were not known at once, so somebody has to say when they were. */
+  function known() {
+    const target = joined(state.columns.filter((c) => roles()[c] === "target")) || "This column", after = input("", { placeholder: "30 days" });
+    return empty(`When is ${target} known?`, h("p", null, `${target} is what the project wants to find out, or was made from it. Its earlier values help only once they are known. Say how long after ${state.when} that is, or 0 if it is always before the next row.`),
+      form("Use this time", () => {
+        if (after.value.trim() === "") throw new ApiError({ title: "Type a time, such as 30 days, or 0." });
+        change({ delay: span(after.value) });
+        drawSettings();
+      }, field("Known this much later", after)), h("p", null, h("small", null, `Or take the tick at ${target} away.`)));
   }
 
   // ---- left: the choices
@@ -185,7 +192,6 @@ export function earlierPage(app) {
     const { gaps } = listed.time, long = (at, label, hint, placeholder) => field(label, input(state[at] ?? "", { placeholder, onchange: (e) => change({ [at]: span(e.target.value) }) }), hint);
     const time = fold("More about the time", long("back", "Only rows from this long before", gaps && `Two rows of the same one are usually ${gaps.words[0]} apart.`, "all earlier rows"),
       long("delay", "Values are known this much later", "Such as 30 days for an outcome, or 0 if it is always known before the next row.", "at once"));
-    time.classList.add("time");
     time.open = state.back != null || state.delay != null;
     say();
     return [step(4, "What does each row get?", words), state.given && Object.keys(state.given).length > 0 && from && h("small", null, "As it was saved. A new choice below holds for every ticked column."), picker,

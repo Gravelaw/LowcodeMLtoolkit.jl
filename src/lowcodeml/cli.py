@@ -2076,7 +2076,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         from . import from_base
 
         there = [c for c in data.scoped_scan(store, args.table)[0].collect_schema() if c != data.ROW]
-        columns = [c for asked in args.columns for c in (fnmatch.filter(there, asked) or [asked])]
+        made = tuple(
+            name.format("") for name in from_base.NAMES.values()
+        )  # hb_v* means the visits, not their changes
+        fresh = [c for c in there if not c.endswith(made)]
+        columns = [c for asked in args.columns for c in (fnmatch.filter(fresh, asked) or [asked])]
         more = {"percent": args.percent, "many": args.many, "save": args.save}
         return from_base.change_columns(store, args.table, args.base, columns, **more), 0
     if name == "origin":

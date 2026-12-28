@@ -118,3 +118,5 @@ def test_the_command_line(visits, capsys):
     assert main([*line, "--percent", "--save", "--json"]) == 0
     assert len(json.loads(capsys.readouterr().out)["names"]) == 11
     assert len(p.store.table_entry("visits")["steps"]) == 11
+    assert main([*line, "--json"]) == 0  # the new columns are no visits
+    assert len(json.loads(capsys.readouterr().out)["names"]) == 11

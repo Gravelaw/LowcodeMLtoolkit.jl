@@ -118,9 +118,10 @@ def test_earlier_answers_need_the_time_after_which_they_are_known(opened):
     box(page, "Table").select_option("visits")
     expect(lead).to_contain_text("For each row of visits")
     page.get_by_role("checkbox", name="ill", exact=True).check()
-    expect(page.locator("main")).to_contain_text("Say how long after seen that is")
-    page.get_by_label("Values are known this much later").fill("30 days")
-    page.get_by_label("Values are known this much later").press("Enter")
+    expect(page.get_by_role("heading", name="When is ill known?")).to_be_visible()
+    box(page, "Known this much later").fill("30 days")
+    page.get_by_role("button", name="Use this time").click()
+    expect(page.get_by_label("Values are known this much later")).to_have_value("30 days")
     expect(page.locator("main")).to_contain_text(
         "A model may only learn from them when the last rows by seen"
     )
