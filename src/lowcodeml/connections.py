@@ -364,7 +364,7 @@ def _allowed_file() -> Path:
     return home_folder() / "allowed-connections.json"
 
 
-def _key(store: Store) -> str:
+def key_of(store: Store) -> str:
     """This project in this place. A copy of it is another one, because it may come from somebody else."""
     return f"{store.path}|{store.manifest().get('created', '')}"
 
@@ -382,10 +382,18 @@ def allow(store: Store, name: str, tables: list[str]) -> None:
     folder()
     with file_lock(_allowed_file().with_name(".allowed-connections.lock")):
         known = _allowed()
-        mine = known.setdefault(_key(store), {}).get(name) or {}
+        mine = known.setdefault(key_of(store), {}).get(name) or {}
         before = mine.get("tables", []) if mine.get("server") == server else []
-        known[_key(store)][name] = {"tables": sorted({*before, *tables}), "server": server, "time": now()}
+        known[key_of(store)][name] = {"tables": sorted({*before, *tables}), "server": server, "time": now()}
         write_json(_allowed_file(), known)
+
+
+def forget_project(key: str) -> None:
+    """The project is deleted, so nobody has to know which tables it read."""
+    if key not in _allowed():
+        return
+    with file_lock(_allowed_file().with_name(".allowed-connections.lock")):
+        write_json(_allowed_file(), {k: v for k, v in _allowed().items() if k != key})
 
 
 def consent(store: Store, wanted: list[dict]) -> None:
@@ -396,7 +404,7 @@ def consent(store: Store, wanted: list[dict]) -> None:
 
 def require(store: Store, name: str, tables: list[str]) -> None:
     """Refuse with a question when this project was not allowed to read these tables on this computer."""
-    held = _allowed().get(_key(store), {}).get(name) or {}
+    held = _allowed().get(key_of(store), {}).get(name) or {}
     server = passwords.server_of(get(name))
     missing = [t for t in tables if t not in held.get("tables", []) or held.get("server") != server]
     if missing:

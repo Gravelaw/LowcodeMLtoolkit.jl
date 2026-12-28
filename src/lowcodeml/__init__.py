@@ -618,6 +618,14 @@ class Project:
             raise PipelineError('by must be "assistant", or left out.', "usage")
         return assistants.log(self.store) if by else self.store.audit_log()
 
+    def delete(self, name: str, *, keep_exports: bool = False, accept_losses: bool = False) -> dict:
+        """Delete the whole project for good. `name` is the name of its folder, to say that you mean this one. Files that
+        Ithax-ML did not make stay, and the folder with them. While a model of it is live, or something else needs the
+        project, that is refused until you `accept_losses`. `keep_exports` leaves the exports folder."""
+        from .removal import delete_project
+
+        return delete_project(self.store, name, keep_exports=keep_exports, accept_losses=accept_losses)
+
     def disk_space(self) -> dict:
         """What the project takes up, and what no table uses any more."""
         from .space import disk_space

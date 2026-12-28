@@ -545,6 +545,7 @@ COMMANDS: dict[str, str] = {
     "fills": "suggest_fills",
     "profile": "profile_table",
     "space": "disk_space",
+    "delete": PERSON,
     "storage": "change_storage",
     "save-all": PERSON,
     "clustermap": "clustermap",

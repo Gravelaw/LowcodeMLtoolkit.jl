@@ -53,6 +53,7 @@ from . import (
     pretrained,
     refresh,
     registry,
+    removal,
     renewal,
     report,
     report_page,
@@ -71,7 +72,7 @@ from . import (
 from . import portable as core
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .advice import near
-from .jobs import JobRunner, get_job, list_jobs
+from .jobs import FINISHED, JobRunner, get_job, list_jobs
 from .portable import (
     AUTO_PREP,
     DEFAULT_PREP,
@@ -102,6 +103,8 @@ from .watch import forget_old
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = parts.data_files() | parts.PACKED
+# Jobs that a page starts without being asked, the same as QUIET in ui/core.js.
+BY_ITSELF = {"profile", "suggest_cleaning", "related_rows", "overview", "about", "look"}
 NO_DATA = {
     "node_modules",
     "__pycache__",
@@ -284,6 +287,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     )
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
+    for path in [workspace.folder, *workspace.folder.iterdir()]:
+        if path.is_dir():
+            removal.finish(path, keep_folder=path == workspace.folder)
     for path in workspace.stores().values():
         space.tidy(path)
         runner.recover(Store(path))
@@ -622,6 +628,32 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return assistants.choose(workspace.store(project), send, never, keep_days, allow, things, people)
 
     # ---- changing a project
+
+    @app.get("/api/projects/{project}/deletion")
+    def before_deleting(project: str) -> dict:
+        """What would go with the project, what stays, and what else would notice."""
+        return removal.before_deleting(workspace.store(project))
+
+    @app.post("/api/projects/{project}/deletion")
+    def delete_project(
+        project: str,
+        name: str = Body(),
+        created: str = Body(),
+        accept_losses: bool = Body(False),
+        keep_exports: bool = Body(False),
+    ) -> dict:
+        store = workspace.store(project)
+        for job in list_jobs(store, 10_000):  # nobody waits for these: a page had started them by itself
+            if job["kind"] in BY_ITSELF and job["state"] not in FINISHED:
+                runner.cancel(store, job["id"])
+        return removal.delete_project(
+            store,
+            name,
+            created=created,
+            accept_losses=accept_losses,
+            keep_exports=keep_exports,
+            keep_folder=store.path == workspace.folder,
+        )
 
     @app.post("/api/projects/{project}/actions/{action}")
     def act(project: str, action: str, params: dict = Body(default={})) -> Any:

@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeGroups, inList, inZone, zoneGroups, zoneOf, withPlaces, kindOfType, writtenAs, url, when, isType } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeGroups, inList, inZone, zoneGroups, zoneOf, withPlaces, kindOfType, writtenAs, url, when, isType, byProject } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -103,7 +103,7 @@ const whoNotice = (app) => app.view.who_is_who?.length > 0 && notice("warn", `Wh
 // ---- how the table is made
 
 /** Which step somebody opened or closed by hand, for as long as the same one is due. */
-const opened = new Map();
+const opened = byProject(new Map());
 
 /**
  * The steps of a table in one row, each with where it stands. Only the one that is still to do is open below, on a line
@@ -226,7 +226,7 @@ function outcomeShares({ outcome_rows: outcomes, labels, classes, settings }) {
 }
 
 /** Where somebody was in the rows of a table, and how they are sorted, for a page that is drawn again. */
-const turned = new Map();
+const turned = byProject(new Map());
 const WIDE = 40; // columns of the rows that are drawn at first: hundreds take a second and nobody reads them all
 async function rowsView(app, name) {
   const holder = h("div"), many = 100, imported = app.query.as === "imported", { count } = changesOf(app.view.tables[name]);
@@ -308,9 +308,9 @@ const FINDING = ({ kind }) => FINDINGS[kind] ?? (CARD_WORDS[kind] ? CARD_WORDS[k
 const SHOWN = 300;
 export const QUICK = 2_000_000; // larger tables are only measured and looked through when somebody asks
 // Profiles take time on large tables, so one is kept per table state while the page is open.
-const profiles = new Map(), measuring = new Map(), recounted = new Set();
+const profiles = byProject(new Map()), measuring = byProject(new Map()), recounted = byProject(new Set());
 /** What somebody changed in the list of columns and did not save yet, how it is sorted and what was searched, per table. */
-const lists = new Map();
+const lists = byProject(new Map());
 const listOf = (app, name) => {
   const key = JSON.stringify([app.id, name]);
   if (!lists.has(key)) lists.set(key, { edits: new Map(), open: new Set(), order: {}, find: "", only: false });
