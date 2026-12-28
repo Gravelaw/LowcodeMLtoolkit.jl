@@ -4,6 +4,13 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## 0.2.0b2
+
+- "Replace values…" also finds letters inside a text or a pattern, ignores capitals if you like, and works on numbers, dates and yes/no. Such a column stays what it is; when a new value does not fit, the app asks.
+- Before you save a fix, the page names different values that become the same.
+- "Repair broken letters…" turns `SÃ£o` back into `São`, and "Found" names the columns that need it. "Tidy up text…" can take accents off.
+- "Split a column…", "Put columns together…" and "Take a part out of a text…" work without a formula. New functions in formulas: `part`, `part_by`, `rest`, `cut`, `inside`, `number_in`, `join` and `join_all`.
+
 ## 0.2.0b1
 
 The first beta.

@@ -64,6 +64,8 @@ RIGHT = [
     ("name_outcomes", T),
     ("similar_spellings", {**T, "column": "city"}),
     ("similar_spellings", {**T, "column": "email"}),
+    ("split_column", {**T, "column": "city", "mark": " "}),
+    ("split_column", {**T, "column": "email", "at": [2]}),
     ("rename_columns", {**T, "tidy": True, "save": False}),
     ("column_origin", {**T, "column": "income"}),
     ("check_formula", {**T, "formula": "income / age"}),

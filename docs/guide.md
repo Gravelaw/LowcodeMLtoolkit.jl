@@ -528,7 +528,9 @@ p.steps(
 | Step | What it does |
 | --- | --- |
 | `filter`, `derive` | keeps rows, or makes a column, by a formula. A result such as 1 / 0 is a blank. |
-| `replace`, `tidy` | swaps values in a `column` or in several `columns`; removes extra spaces and, with `case`, makes letters `lower`, `upper` or `title` |
+| `replace` | swaps values in a `column` or in several `columns`, whole or in part, see below |
+| `tidy` | removes extra spaces and, with `case`, makes letters `lower`, `upper` or `title`; with `"accents": true`, `São` becomes `Sao` |
+| `letters` | repairs letters that were read in the wrong encoding: `SÃ£o` becomes `São` |
 | `fill` | puts a fixed `value` where `columns` are blank, or with `how` a value from other rows, see below |
 | `blank` | turns `values`, or everything `below` or `above` a limit, into blanks |
 | `drop_missing`, `dedupe` | removes rows with a blank in `columns`; removes repeated rows |
@@ -536,7 +538,24 @@ p.steps(
 
 Write a column name with spaces as `[Total due]`.
 
-**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, a total in the last row, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search can miss. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
+**Replace a part, or by a pattern.** `replace` swaps whole values. With `"match": "part"` it finds letters inside a text, and every sign means itself: a dot is a dot. With `"match": "pattern"` it finds a regular expression, and `$1` in the new text is what the first pair of brackets found. `"any_case": true` ignores capitals. Several lines run one after the other in both. A text of which nothing is left becomes a blank. On the page, choose this under "What to find" in "Replace values…".
+
+A column of numbers, dates or yes and no stays what it is, so 98 in place of 99 is still a number. When a new value does not fit, such as `Phase I` among numbers, the app asks what the column should become: `"type": "number"` for numbers with decimals, or `"type": "text"`. Before you save, the page names different values that become the same.
+
+**Split a column, put columns together.** "Split a column…" makes several columns of one text: at a mark such as a comma, after so many letters, or by a pattern. The app finds the usual mark by itself, proposes how many columns the rows need, up to 20, and says how many rows have more parts or fewer. With a mark, the last column keeps what is left over. "Put columns together…" is the way back, and "Take a part out of a text…" gives a number from a text, or what stands between two marks, such as the town in `Smith (Oslo)`. Each of them only writes formulas for new columns, so you can see and change them, and next month's file gets the same columns. The first column stays.
+
+| Formula | What it gives |
+| --- | --- |
+| `part(name, ", ", 1)`, `rest(name, ", ", 2)` | the first part; the second part and all after it |
+| `part_by(name, "[,;] *", 1)`, `cut(code, 1, 3)` | the first part by a pattern; the first three letters |
+| `join(" ", first, last)`, `join_all(",", a, b, c)` | one text, without the blank ones; the same, where a blank between two values keeps its place |
+| `number_in(dose, 1)`, `inside(name, "(", ")")` | the first number in a text; what stands between two marks |
+
+In Python, `p.split_column("people", "name", ", ", into=["last", "first"])` gives the steps, and `ithax-ml split-column people name --into last,first --save` makes the columns.
+
+**Broken letters.** `SÃ£o` for `São` comes from a file that was saved in one encoding and read in another. "Found" names the columns that hold such values, and "Repair broken letters…" puts them right, also when it happened twice. Only a value that can be put right without a loss changes, so `SÃO` stays as it is.
+
+**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, a total in the last row, blanks, stand-ins for "unknown" such as 999, different spellings of the same value, broken letters and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search can miss. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
 
 **Without a formula.** In the browser, open the Data page and press "Clean this table". On the right you see every column with its quality: a small picture of its values, its range, the share of blanks, how many different values it has, and what was found in it. Tick the columns to fix there. On the left you choose the fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns or across many, take a part of a date, put numbers into groups. You see the rows and values that change before you save, and you can undo each fix. The file itself never changes.
 
@@ -1827,7 +1846,7 @@ This matters, because "Results only", the questions below and the list of what a
 | About | Tools |
 | --- | --- |
 | Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `storage`, `change_storage`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
-| Data | `list_files`, `look_at_file`, `import_file`* (asks), `import_together`* (asks), `refresh_table`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `suggest_names`, `save_unmatched`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
+| Data | `list_files`, `look_at_file`, `import_file`* (asks), `import_together`* (asks), `refresh_table`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `split_column`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `suggest_names`, `save_unmatched`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
 | Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
 | Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
 | Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `model_card`, `check_model`, `compare_versions`* (asks), `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `train_again`*, `origin_of_predictions`, `draft_contract` |

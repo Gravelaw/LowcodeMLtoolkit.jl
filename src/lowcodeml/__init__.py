@@ -347,6 +347,14 @@ class Project:
 
         return similar(self.store, table, column, **options)
 
+    def split_column(self, table: str, column: str, mark: str | None = None, **options: Any) -> dict:
+        """The steps that split a column of text, and how many rows have more or fewer parts. Nothing is changed. At a
+        `mark`, by a `pattern` or `at` places counted in letters; `into` is a number of columns or their names. Pass
+        `steps` to `p.steps` together with those that should stay."""
+        from .texts import split_column
+
+        return split_column(self.store, table, column, mark, **options)
+
     def overview(self, table: str, understand: str | None = None, where: str | None = None) -> dict:
         """What is in a table: at most eight findings, how sure each one is and where it leads, and the facts of every
         column. `understand` names the column whose links come first. With `where`, such as 'region == "West"', only those
@@ -447,11 +455,11 @@ class Project:
 
         return origin.origin(self.store, table, column) if column else origin.origins(self.store, table)
 
-    def preview_step(self, table: str, step: dict) -> dict:
-        """What one more table step would change. Nothing is saved."""
+    def preview_step(self, table: str, step: dict, more: list[dict] | None = None) -> dict:
+        """What one more table step would change, or a new column with `more` new columns. Nothing is saved."""
         from .clean import preview_step
 
-        return preview_step(self.store, table, step)
+        return preview_step(self.store, table, step, more=more)
 
     def prep(self, table: str, prep: dict | str | None) -> dict:
         """Keep preparation settings with a table, for every new run that brings none of its own: "auto",

@@ -659,6 +659,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("table")
     p.add_argument("file", nargs="?")
 
+    p = command("split-column", "Split a column of text into several")
+    p.add_argument("table")
+    p.add_argument("column")
+    way = p.add_mutually_exclusive_group()
+    way.add_argument(
+        "--at", metavar="MARK", help='what stands between the parts, such as ", " (default: found)'
+    )
+    way.add_argument("--pattern", metavar="REGEX", help="a pattern that finds what stands between them")
+    way.add_argument("--after", metavar="LETTERS", help="cut after so many letters, such as 3,5")
+    p.add_argument("--into", metavar="COLUMNS", help="how many columns, or their names with commas")
+    p.add_argument("--save", action="store_true", help="add the new columns to the table")
+
     p = command("origin", "Say where a column comes from, and what uses it")
     p.add_argument("table")
     p.add_argument("column", nargs="?", help="without it: one sentence for each column")
@@ -2046,6 +2058,20 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
             ), 0
         return store.table_entry(args.table)["steps"], 0
+    if name == "split-column":
+        into, after = args.into, args.after
+        try:
+            after = [int(n) for n in after.split(",")] if after else None
+        except ValueError as error:
+            raise PipelineError("--after takes whole numbers with commas, such as 3,5.", "usage") from error
+        if into:
+            into = int(into) if into.isdigit() else [n.strip() for n in into.split(",")]
+        found = project.split_column(
+            args.table, args.column, args.at, pattern=args.pattern, at=after, into=into
+        )
+        if args.save:
+            data.set_steps(store, args.table, [*store.table_entry(args.table)["steps"], *found["steps"]])
+        return {**found, "saved": args.save}, 0
     if name == "origin":
         from . import origin
 
@@ -3348,6 +3374,8 @@ def show(result: Any) -> str:
         return show_metrics(result)
     if "times" in result and "groups" in result:
         return show_similar(result)
+    if "fewer" in result and "more" in result and "parts" in result:
+        return show_parts(result)
     if "columns_before" in result:
         return show_reshaped(result)
     if "called" in result and "asked" in result:
@@ -4128,6 +4156,24 @@ def show_similar(result: dict) -> str:
     step = [{"op": "replace", "column": result["column"], "values": pairs}]
     lines += ["To replace them, keep what is right of this and add it with ithax-ml steps:"]
     return "\n".join([*lines, json.dumps(step, ensure_ascii=False)])
+
+
+def show_parts(result: dict) -> str:
+    """The new columns, and the rows that do not have as many parts."""
+    names = [s["name"] for s in result["steps"]]
+    lines = [
+        f"{result['column']} {'is split' if result['saved'] else 'can be split'} into {', '.join(names)}."
+    ]
+    lines += [f"  {s['name']} = {s['formula']}" for s in result["steps"]]
+    if result["more"]:
+        kept = "the last column holds the rest" if "mark" in result else "what is left over is not kept"
+        lines.append(f"{plural(result['more'], 'row')} with more parts: {kept}.")
+    if result["fewer"]:
+        lines.append(f"{plural(result['fewer'], 'row')} with fewer parts: the last columns are blank there.")
+    lines.append(f"Counted in {result['note']}.")
+    return "\n".join(
+        lines if result["saved"] else [*lines, "Nothing is saved yet. Add --save to make the columns."]
+    )
 
 
 def show_reshaped(result: dict) -> str:

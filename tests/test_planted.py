@@ -102,6 +102,7 @@ LOOK = [
     ("suggest_fills", T),
     ("suggest_cleaning", T),
     ("similar_spellings", {**T, "column": "ward"}),
+    ("split_column", {**T, "column": "ward", "at": [1]}),
     ("check_rules", {**T, "rules": RULES}),
     ("set_table_rules", {**T, "rules": RULES}),
     ("check_formula", {**T, "formula": "rare_lab > 0"}),

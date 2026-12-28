@@ -21,7 +21,7 @@ from .portable import ROW, PipelineError
 from .profile import describe, known_facts
 from .project import Store
 from .related import equal_rows
-from .words import listed
+from .words import listed, plural
 
 # Words and numbers that people type when they do not know a value. The import already blanks "NA" and "null".
 UNKNOWN_WORDS = {
@@ -156,6 +156,9 @@ def suggest(
         )
     totals = _total_row(file, lf, schema, fixed) if not about or schema[about] == pl.String else []
     found += totals
+    found += _broken_letters(
+        lf, [c for c in names if schema[c] == pl.String and c in needed and c not in fixed]
+    )
     for number, name in enumerate(names):
         progress(f"Looking at {name}", (number + 1) / (len(names) + 1))
         if (fact := facts.get(name)) and not fact["missing"] and fact["count"]:
@@ -625,6 +628,40 @@ def blank_map(store: Store, table: str, groups: list[list[str]]) -> dict:
         "alike": [per_slice(n) for n in names],
         "order": [order[n].round(4).to_list() for n in names],
     }
+
+
+def _broken_letters(lf: pl.LazyFrame, names: list[str]) -> list[dict]:
+    """Columns with letters that were read in the wrong encoding, such as "SÃ£o" for "São"."""
+    if not names:
+        return []
+    odd = [pl.col(c).str.contains(core.BROKEN).any().alias(f"{i}") for i, c in enumerate(names)]
+    found = []
+    for name, has in zip(names, lf.select(odd).collect(engine="streaming").row(0), strict=True):
+        if not has:
+            continue
+        column = lf.select(pl.col(name).alias("value")).filter(pl.col("value").str.contains(core.BROKEN))
+        each = column.group_by("value").agg(pl.len().alias("rows")).collect(engine="streaming")
+        each = each.with_columns(core.all_mended(each["value"]).alias("right"))
+        each = each.filter(pl.col("value") != pl.col("right")).sort(
+            ["rows", "value"], descending=[True, False]
+        )
+        if not each.height:
+            continue
+        old, _, new = each.row(0)
+        many = each.height > 1
+        found.append(
+            {
+                "kind": "broken letters",
+                "columns": [name],
+                "rows": int(each["rows"].sum()),
+                "text": f'{name} holds {plural(each.height, "value")} such as "{old}". '
+                f'{"They look" if many else "It looks"} like "{new}"',
+                "why": "The file was saved in one encoding and read in another. Only values that can be put right without "
+                "a loss change.",
+                "steps": [{"op": "letters", "columns": [name]}],
+            }
+        )
+    return found
 
 
 def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
@@ -1174,13 +1211,34 @@ def _pictured(store: Store, table: str, lf: pl.LazyFrame, df: pl.DataFrame, colu
     return {k: v for k, v in found.items() if k not in ("min", "max")}
 
 
-def preview_step(store: Store, table: str, step: dict, at: int | None = None) -> dict:
+def _become_one(before: pl.DataFrame, after: pl.DataFrame, names: list[str]) -> dict:
+    """Different values that a fix makes the same, such as "N.Y." and "NYC". That may be the aim, or a mistake."""
+    out = []
+    for name in names:
+        pairs = pl.DataFrame({"old": before[name].cast(pl.String), "new": after[name].cast(pl.String)})
+        one = pairs.lazy().drop_nulls().group_by("new", "old").agg(pl.len().alias("rows"))
+        one = one.filter(pl.len().over("new") > 1).sort(["rows", "old"], descending=[True, False])
+        groups = one.group_by("new", maintain_order=True).agg("old", pl.col("rows").sum()).collect()
+        out += [
+            {"column": name, "to": to, "from": old[:EXAMPLES], "values": len(old), "rows": rows}
+            for to, old, rows in groups.sort(["rows", "new"], descending=[True, False]).iter_rows()
+        ]
+    return {"become_one": out[:MOST_ANSWERS], "become_one_in_all": len(out)} if out else {}
+
+
+def preview_step(
+    store: Store, table: str, step: dict, at: int | None = None, more: list[dict] | None = None
+) -> dict:
     """What one more step would do: rows before and after, changed values, and a few examples. Nothing is
-    saved. With `at`, the step takes the place of that saved one, counted from 0, and sees the rows before it."""
+    saved. With `at`, the step takes the place of that saved one, counted from 0, and sees the rows before it. `more`
+    are new columns that are made together with it, such as the other parts of a text."""
+    more = more or []
+    if any(s.get("op") != "derive" for s in [step, *more]) and more:
+        raise PipelineError("Only new columns can be looked at together.", "usage")
     entry = store.table_entry(table)
     before_it, task = entry["steps"] if at is None else entry["steps"][:at], store.manifest()["task"]
     kept = [s for s in before_it if s != step]
-    tables.check_steps([*before_it, step], entry["roles"], task, kept=kept)
+    tables.check_steps([*before_it, step, *more], entry["roles"], task, kept=kept)
     if step.get("op") == "python":
         raise PipelineError("A step in Python can only be saved, not previewed.")
     if step["op"] == "rename":
@@ -1190,6 +1248,9 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
     lf, note = _rows(store, table) if at is None else tables.rows_at(store, table, at)
     names = [c for c in lf.collect_schema() if c != ROW]
     reads = core.step_columns(step) if step.get("op") in core.STEPS else set()
+    made = [s["name"] for s in more]
+    for other in more:
+        reads = reads | (core.step_columns(other) - {step["name"], *made})
     if absent := sorted(c for c in [step.get("column"), *step.get("columns", [])] if c and c not in names):
         raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
     used = [c for c in names if c in reads or c == step.get("name")]
@@ -1198,7 +1259,8 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
     try:
         if step["op"] in ("derive", "filter"):
             core.check_kinds(step["formula"], before.schema)
-        after, _ = core.apply_steps(before, [step])
+        step = tables.keeps_type(step, before.schema)
+        after, _ = core.apply_steps(before, [step, *more])
     except PipelineError as error:
         raise PipelineError(str(error).removeprefix("Step 1: "), error.code, error.details) from error
     out = {"note": note, "rows_before": before.height, "rows_after": after.height, "changed": []}
@@ -1210,7 +1272,9 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
         examples = lf.filter(pl.col(ROW).is_in(gone.implode())).select(shown).collect()
         return out | {"examples": tables.json_rows(examples), "examples_are": "rows that go"}
     main, most, places = None, 0, None
-    for name in [step["name"]] if step["op"] == "derive" else [step.get("column"), *step.get("columns", [])]:
+    for name in (
+        [step["name"], *made] if step["op"] == "derive" else [step.get("column"), *step.get("columns", [])]
+    ):
         if name is None:
             continue
         if name not in before.columns:  # a new column: every row that gets a value
@@ -1225,6 +1289,8 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
         out["changed"].append({"column": name, "rows": rows})
         if main is None or rows > most:
             main, most, places = name, rows, differs
+    if step["op"] in ("replace", "tidy", "letters"):
+        out |= _become_one(before, after, [c["column"] for c in out["changed"] if c["rows"]])
     if step["op"] == "fill":
         out["still_blank"] = sum(after[c].null_count() for c in step["columns"])
         if step.get("how") == "same":
@@ -1237,6 +1303,11 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
                 for c in step["columns"]
             ]
             out["disagree"] = sum(before.select(unsure).row(0))
+    if more:
+        names = [step["name"], *made]
+        rows = after.filter(pl.any_horizontal(pl.col(n).is_not_null() for n in names))
+        shown = rows.select(*[c for c in used if c not in names][:3], *names).unique(maintain_order=True)
+        return out | {"examples": tables.json_rows(shown.head(EXAMPLES)), "examples_are": "new columns"}
     here = after.filter(places).select(*[c for c in used if c != main][:5], pl.col(main).alias("after"))
     if main in before.columns:
         here = here.with_columns(before.filter(places)[main].alias("before"))

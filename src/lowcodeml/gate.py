@@ -371,10 +371,12 @@ _OF_ONE = ("value", "column", "outcome", "first", "second", "time", "event")  # 
 # Settings of a fix that name columns or a way of working, and answers under which a formula stands.
 _OF_STEP = {
     *("op", "column", "columns", "name", "names", "how", "within", "order", "case", "saved", "keep"),
+    *("match", "any_case", "type", "accents"),
 }
 # Tools whose answers hold nothing that somebody else typed: a proposal, or the code of what was just asked.
 _OWN_ANSWER = {
     *("month_filters", "time_from_dates", "suggest_cleaning", "suggest_fills", "similar_spellings"),
+    "split_column",
     *("describe_groups", "compare_groups", "compare_visits", "relate_columns", "regression"),
     *("survival_curves", "survival_table", "survival_factors"),
 }
@@ -1687,7 +1689,11 @@ def _steps_log(gate: Gate, asked: dict, result: Any) -> Any:
 
 def _tried(gate: Gate, asked: dict, result: dict) -> dict:
     """What one more step would do."""
-    result = {k: v for k, v in result.items() if k not in ("examples", "examples_are")}
+    result = {
+        k: v
+        for k, v in result.items()
+        if k not in ("examples", "examples_are", "become_one", "become_one_in_all")
+    }
     gate.held += 1
     if "rows_after" in result:
         line = {"op": (asked.get("step") or {}).get("op")}

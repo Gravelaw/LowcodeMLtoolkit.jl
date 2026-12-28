@@ -1935,6 +1935,32 @@ def _projects_and_data(app: Server) -> None:
         options = {"alike": alike, "times": times, "accept_time": accept_time}
         return await app.job(ctx, project, "similar", table=table, column=column, **options)
 
+    @app.tool("Split a column", reads=True)
+    def split_column(
+        project: Project,
+        table: Table,
+        column: Annotated[str, Field(description="A column with text")],
+        mark: Annotated[
+            str | None,
+            Field(description='What stands between the parts, such as ", ". Left out: found in the rows'),
+        ] = None,
+        pattern: Annotated[
+            str | None, Field(description="In place of a mark: a regular expression that finds it")
+        ] = None,
+        at: Annotated[
+            list[int] | None,
+            Field(description="In place of a mark: after how many letters to cut, such as [3, 5]"),
+        ] = None,
+        into: Annotated[
+            int | list[str] | None, Field(description="How many columns, 2 to 20, or their names")
+        ] = None,
+    ) -> dict:
+        """The steps that split a column of text into several, for set_table_steps. Nothing is changed. With a mark the last
+        column keeps what is left over. To put columns together, or to take a number or a part out of a text, write a
+        derive step with join, number_in, inside or cut."""
+        options = {"mark": mark, "pattern": pattern, "at": at, "into": into}
+        return app.act(project, "split_column", table=table, column=column, **options)
+
     @app.tool("Overview of a table", reads=True)
     async def overview(
         project: Project,
@@ -2076,11 +2102,15 @@ def _projects_and_data(app: Server) -> None:
                 '{"op":"derive","name":"family","formula":"SibSp + Parch + 1"}, '
                 '{"op":"replace","column":"port","values":{"S":"Southampton"}} (or "columns":[...]), {"op":"dedupe","columns":["id"]}, '
                 '{"op":"fill","columns":["age"],"value":0}, {"op":"blank","columns":["age"],"values":[999],"below":0}, '
-                '{"op":"tidy","columns":["city"],"case":"title"}, {"op":"drop_missing","columns":["price"]}, '
+                '{"op":"tidy","columns":["city"],"case":"title","accents":true} (true takes accents off), '
+                '{"op":"letters","columns":["city"]} (SÃ£o back into São), {"op":"drop_missing","columns":["price"]}, '
                 '{"op":"rename","names":{"Income":"income"}}. '
                 'fill takes a fixed value, or "how" in place of it: forward, backward or between (a straight line), with '
                 '"within":["patient"] and "order":"day", or several in "order":["year","visit"]; or same, the one known value of the same patient, for facts that never change. Only in a project without models also mean, median and common; '
-                "elsewhere averages belong to the preparation"
+                "elsewhere averages belong to the preparation. "
+                'replace swaps whole values; "match":"part" finds letters inside a text, "match":"pattern" a regular '
+                'expression ($1 is its first group), "any_case":true ignores capitals. A column of numbers stays one, or says '
+                'what it should become: "type":"number" (with decimals) or "text"'
             ),
         ],
     ) -> dict:

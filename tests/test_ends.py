@@ -116,6 +116,8 @@ def looks(column: str) -> list[tuple[str, dict]]:
         ("overview", {**T, "understand": c}),
         ("column_origin", {**T, "column": c}),
         ("similar_spellings", {**T, "column": c}),
+        ("split_column", {**T, "column": c}),
+        ("split_column", {**T, "column": c, "at": [1]}),
         ("check_formula", {**T, "formula": f"[{c}]"}),
         ("check_formula", {**T, "formula": f"{c} * 2"}),
         ("preview_table_step", {**T, "step": {"op": "derive", "name": "twin", "formula": f"{c} * 1"}}),

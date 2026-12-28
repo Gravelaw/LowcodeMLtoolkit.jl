@@ -51,7 +51,10 @@ def step_words(step: dict) -> str:
     if op == "replace":
         pairs = [f'"{a}" with "{b}"' for a, b in step["values"].items()]
         more = f" and {len(pairs) - 3} more" if len(pairs) > 3 else ""
-        return f"in {listed or step['column']}, replace {', '.join(pairs[:3])}{more}"
+        what = {"part": "the letters ", "pattern": "the pattern "}.get(step.get("match"), "")
+        said = [", capitals or not" if step.get("any_case") else ""]
+        said += [{"number": ", as numbers with decimals", "text": ", as text"}.get(step.get("type"), "")]
+        return f"in {listed or step['column']}, replace {what}{', '.join(pairs[:3])}{more}{''.join(said)}"
     if op == "fill" and step.get("how"):
         ways = {
             "forward": "the last known value",
@@ -75,7 +78,11 @@ def step_words(step: dict) -> str:
         return f"make blank in {listed}: {', '.join(what)}"
     if op == "tidy":
         case = {"lower": "small letters", "upper": "large letters", "title": "first letter large"}
-        return f"tidy the text in {listed}" + (f" ({case[step['case']]})" if step.get("case") in case else "")
+        said = [case[step["case"]]] if step.get("case") in case else []
+        said += ["without accents"] if step.get("accents") else []
+        return f"tidy the text in {listed}" + (f" ({', '.join(said)})" if said else "")
+    if op == "letters":
+        return f"repair broken letters in {listed}"
     if op == "rename":
         pairs = [f"{a} to {b}" for a, b in step["names"].items()]
         return f"rename {', '.join(pairs[:3])}" + (f" and {len(pairs) - 3} more" if len(pairs) > 3 else "")

@@ -42,6 +42,7 @@ TOOLS: dict[str, tuple[str, str]] = {
     "name_codes": ("data", "Read or set the names of codes"),
     "column_origin": ("data", "Read where a column comes from"),
     "similar_spellings": ("data", "Looked for similar spellings"),
+    "split_column": ("data", "Looked how to split a column"),
     "check_formula": ("data", "Tried a formula"),
     "check_rules": ("data", "Checked the rules of a table"),
     "set_table_rules": ("data", "Set the rules of a table"),
@@ -444,6 +445,7 @@ ACTIONS: dict[str, str] = {
     "reshape": "try_reshape",
     "save_reshape": "save_reshape",
     "similar": "similar_spellings",
+    "split_column": "split_column",
     "update_report": "update_report",
     "pack_report": FILES,
     "codes": "name_codes",
@@ -548,6 +550,7 @@ COMMANDS: dict[str, str] = {
     "measures": "set_columns",
     "blanks": "overview",
     "compare-tables": "compare_tables",
+    "split-column": "split_column",
     "about": "about_column",
     "stands-out": "stands_out",
 }

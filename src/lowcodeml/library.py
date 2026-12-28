@@ -130,10 +130,11 @@ class Kind:
 _STEP_KEYS = {
     "derive": ("name", "formula"),
     "filter": ("formula",),
-    "replace": ("column", "columns", "values"),
+    "replace": ("column", "columns", "values", "match", "any_case", "type"),
     "fill": ("columns", "value", "how", "within", "order"),
     "blank": ("columns", "values", "below", "above"),
-    "tidy": ("columns", "case"),
+    "tidy": ("columns", "case", "accents"),
+    "letters": ("columns",),
     "drop_missing": ("columns",),
     "dedupe": ("columns",),
     "rename": ("names",),

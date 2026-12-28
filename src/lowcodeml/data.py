@@ -18,6 +18,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import time
 import uuid
 import zipfile
 from collections import Counter
@@ -698,6 +699,7 @@ _SEEN_AGAIN = (
     "replace",
     "blank",
     "tidy",
+    "letters",
     "filter",
 )  # a fix of these kinds that finds nothing may be out of date
 
@@ -3292,6 +3294,7 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     steps = renames.settled(entry["steps"], steps, columns)
     follows = renames.follow(entry, steps, columns)
     check_steps(steps, {**entry, **follows}["roles"], store.manifest()["task"], kept=entry["steps"])
+    steps = _new_replaces(store, table, steps, entry["steps"])
     _check_new_formulas(store, table, steps, entry["steps"])
     path, before = _view(store, table, steps), step_log(store, table)
     log = read_json(path.with_suffix(".json"))
@@ -3338,6 +3341,45 @@ def _check_new_formulas(store: Store, table: str, steps: list[dict], kept: list[
             return  # the whole table says it with the right number
 
 
+SLOWEST = 5.0  # seconds that a pattern may need for the first rows
+
+
+def keeps_type(step: dict, schema: pl.Schema) -> dict:
+    """A `replace` step that says what becomes of a column of numbers, dates or yes and no: it stays what it is, unless
+    the step says otherwise. Steps from before there was a choice made text of it."""
+    if step.get("op") != "replace" or step.get("type") or step.get("saved"):
+        return step
+    named = step.get("columns") or [step.get("column")]
+    return {**step, "type": "keep"} if any(schema.get(c, pl.String) != pl.String for c in named) else step
+
+
+def _new_replaces(store: Store, table: str, steps: list[dict], kept: list[dict]) -> list[dict]:
+    """New `replace` steps with what their columns become, and without a pattern that takes too long."""
+    new = [i for i, s in enumerate(steps) if s not in kept and s.get("op") == "replace"]
+    if not new:
+        return steps
+    rows, out = _typed_rows(store, table, table_meta(store, table)["types"]).head(10_000).collect(), [*steps]
+    for i, step in enumerate(steps[: new[-1] + 1]):
+        if step.get("op") == "python":
+            break  # it may not run before the person agreed to it
+        if i in new:
+            out[i] = step = keeps_type(step, rows.schema)
+        if step.get("op") in core.ROW_REMOVING:
+            continue  # only the types count here, not the rows
+        began = time.monotonic()
+        try:
+            rows = core.apply_steps(rows, [step])[0]
+        except PipelineError:
+            break  # the whole table says it with the right number
+        if i in new and step.get("match") == "pattern" and time.monotonic() - began > SLOWEST:
+            raise PipelineError(
+                f"Step {i + 1}: this pattern takes too long, more than {SLOWEST:g} seconds for {rows.height:,} rows. "
+                "Write a simpler one.",
+                "pattern",
+            )
+    return out
+
+
 def _audit_steps(store: Store, table: str, old: list, new: list, before: list | None, after: list) -> None:
     """Note which cleaning steps came and went, and what that did to the number of rows."""
     if old == new:
@@ -3367,6 +3409,7 @@ def step_kind(step: dict) -> str:
         ),
         "blank": lambda: f"make values blank in {columns}",
         "tidy": lambda: f"tidy the text in {columns}",
+        "letters": lambda: f"repair broken letters in {columns}",
         "drop_missing": lambda: f"remove rows with a blank in {columns}",
         "rename": lambda: "rename " + ", ".join(f"{a} to {b}" for a, b in step["names"].items()),
         "dedupe": lambda: "remove repeated rows" + (f" (same {columns})" if columns else ""),
@@ -3786,6 +3829,11 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
             renames.check(number, step)
         if step.get("op") == "blank" and not (step.get("values") or {"below", "above"} & set(step)):
             raise PipelineError(f"Step {number} needs values, below or above: what to turn into blanks.")
+        if step.get("op") == "replace":
+            try:
+                core.check_replace(step)
+            except PipelineError as error:
+                raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         listed = step.get("columns", [])
         if not isinstance(listed, list) or not all(isinstance(c, str) for c in listed):
             raise PipelineError(f"Step {number}: columns must be a list of column names.")

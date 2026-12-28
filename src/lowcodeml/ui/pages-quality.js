@@ -98,7 +98,7 @@ function cleaning(app, name, mine) {
       const { rules } = await saving(() => app.act("rules", { table: name, rules: [...info.rules, step.rule], revision: app.view.revision })), { rows } = rules.at(-1);
       return changed(`Saved. ${rows ? `${plural(rows, "row")} in ${name} ${rows === 1 ? "breaks" : "break"} this rule.` : `No row in ${name} breaks this rule.`}`);
     }
-    const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps.slice(0, at), step, ...info.steps.slice(at + 1)], revision: app.view.revision }));
+    const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps.slice(0, at), ...(step.op === "several" ? step.steps : [step]), ...info.steps.slice(at + 1)], revision: app.view.revision }));
     await changed(at < info.steps.length ? `Saved. Fix ${at + 1} of ${name} is changed.` : savedWords(name, steps));
   }
   async function leaveOut(columns) {
@@ -264,7 +264,7 @@ function cleaning(app, name, mine) {
       clear();
       const now = asked, step = await read();
       if (direct) return saveStep(step, from.at);
-      const isRule = step.op === "rule", [work, more] = isRule ? ["check_rules", { rules: [step.rule] }] : ["preview_step", { step, ...(from.at === undefined ? {} : { at: from.at }) }];
+      const isRule = step.op === "rule", [work, more] = isRule ? ["check_rules", { rules: [step.rule] }] : ["preview_step", { ...(step.op === "several" ? { step: step.steps[0], more: step.steps.slice(1) } : { step }), ...(from.at === undefined ? {} : { at: from.at }) }];
       const seen = await app.run(work, { table: name, ...more }, fix.title, { always: true, say: (text, cancel, share) => {
         stop = text ? cancel : null;
         saying(text, cancel, share);

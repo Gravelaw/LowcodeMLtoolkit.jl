@@ -5,7 +5,7 @@ every exported project, which is why the app and the exported script cannot give
 Only the standard library, numpy, polars, scipy, scikit-learn, lightgbm and (optionally) xgboost are allowed.
 
 Two kinds of step, never mixed:
-  table steps  (derive, filter, replace, fill, blank, tidy, drop_missing, dedupe, python) run before the split and learn nothing from data
+  table steps  (derive, filter, replace, fill, blank, tidy, letters, drop_missing, dedupe, python) run before the split and learn nothing from data
   preparation  (impute, limit, bend, encode, select, combine, scale) learns from training rows only
 """
 
@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import threading
+import unicodedata
 import warnings
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -641,6 +642,81 @@ def _wave(value: pl.Expr, period: float) -> pl.Expr:
     return (value * (2 * math.pi / period)).sin()
 
 
+def _text_or_blank(text: pl.Expr) -> pl.Expr:
+    return pl.when(text != "").then(text)
+
+
+def _between_parts(mark: Any) -> str:
+    if not isinstance(mark, str) or not mark:
+        raise PipelineError('A mark is text in quotes, such as ", " or "-".')
+    return mark
+
+
+def _from_one(n: Any) -> int:
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise PipelineError("Count parts and letters from 1.")
+    return n
+
+
+def _readable_pattern(pattern: Any) -> str:
+    check_replace({"values": {_between_parts(pattern): ""}, "match": "pattern"})
+    return pattern
+
+
+def _nth_part(parts: pl.Expr, n: Any) -> pl.Expr:
+    return _text_or_blank(parts.list.get(_from_one(n) - 1, null_on_oob=True))
+
+
+def _cut_out(a: pl.Expr, first: Any, last: Any = None) -> pl.Expr:
+    """The letters from one place to another, both counted from 1 and both included."""
+    first = _from_one(first)
+    if last is not None and _from_one(last) < first:
+        raise PipelineError("The last letter comes before the first one.")
+    return _text_or_blank(_text(a).str.slice(first - 1, None if last is None else last - first + 1))
+
+
+def _from_inside(a: pl.Expr, before: str = "", after: str = "") -> pl.Expr:
+    """What stands between two marks: after the first `before`, up to the next `after`. Without one of them, from the
+    beginning or to the end."""
+    if not isinstance(before, str) or not isinstance(after, str) or not before + after:
+        raise PipelineError('inside needs the marks as text, such as inside(name, "(", ")").')
+    start = _literal(before) if before else "^"
+    return _text_or_blank(
+        _text(a).str.extract(f"(?s){start}(.*{'?' if after else ''}){_literal(after) or '$'}", 1)
+    )
+
+
+def _number_in(a: pl.Expr, n: Any = 1, decimal: str = ".") -> pl.Expr:
+    """The n-th number in a text. A minus counts where it does not stand between two values, as in 5-10."""
+    if decimal not in (".", ","):
+        raise PipelineError('The sign before decimals is "." or ",".')
+    sign, between = _literal(decimal), "," if decimal == "." else r"\."
+    text = _text(a).str.replace_all("\u2212", "-", literal=True).str.replace_all(r"([\w)])-", "${1} ")
+    found = text.str.extract_all(
+        rf"-?(?:\d{{1,3}}(?:{between}\d{{3}})+(?:{sign}\d+)?\b|\d+(?:{sign}\d+)?|{sign}\d+)"
+    )
+    one = found.list.get(_from_one(n) - 1, null_on_oob=True)
+    bare = one.str.replace_all("," if decimal == "." else ".", "", literal=True)
+    return bare.str.replace(decimal, ".", literal=True).cast(pl.Float64, strict=False)
+
+
+def _join(mark: str, one: pl.Expr, *more: pl.Expr) -> pl.Expr:
+    texts = [_text(c) for c in (one, *more)]
+    joined = pl.concat_str(texts, separator=str(mark), ignore_nulls=True)
+    return pl.when(_filled(tuple(texts)) > 0).then(joined)
+
+
+def _join_all(mark: str, one: pl.Expr, *more: pl.Expr) -> pl.Expr:
+    """Like join, but a blank between two values keeps its place: "a,,c"."""
+    texts = [_text(c) for c in (one, *more)]
+    later = [_filled(tuple(texts[i:])) > 0 for i in range(len(texts))]  # whether anything is still to come
+    parts = [
+        pl.when(more).then(pl.lit(str(mark) if i else "") + t.fill_null("")).otherwise(pl.lit(""))
+        for i, (t, more) in enumerate(zip(texts, later, strict=True))
+    ]
+    return pl.when(later[0]).then(pl.concat_str(parts))
+
+
 def _filled(columns: tuple[pl.Expr, ...]) -> pl.Expr:
     return pl.sum_horizontal(c.is_not_null().cast(pl.Int64) for c in columns)
 
@@ -699,8 +775,22 @@ FUNCTIONS = {
     "number": lambda a: a.cast(pl.Float64, strict=False),
     "text": _text,
     "whole": lambda a: a.round(0).cast(pl.Int64, strict=False),
+    "part": lambda a, mark, n: _nth_part(_text(a).str.split(_between_parts(mark)), n),
+    "part_by": lambda a, pattern, n: _nth_part(
+        _text(a).str.split(_readable_pattern(pattern), literal=False), n
+    ),
+    "rest": lambda a, mark, n: _text_or_blank(
+        _text(a).str.split(_between_parts(mark)).list.slice(_from_one(n) - 1).list.join(_between_parts(mark))
+    ),
+    "cut": _cut_out,
+    "inside": _from_inside,
+    "number_in": _number_in,
+    "join": _join,
+    "join_all": _join_all,
 }
 _PLAIN_ARGUMENTS = {"date": {0}, "round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
+_PLAIN_ARGUMENTS |= {name: {1, 2} for name in ("part", "part_by", "rest", "cut", "inside", "number_in")}
+_PLAIN_ARGUMENTS |= {"join": {0}, "join_all": {0}}
 _PLAIN_ARGUMENTS["read_date"] = {1}
 _PLAIN_ARGUMENTS["in_unit"] = {1, 2}
 # These give a blank for text they cannot read. While scoring, that is an error and not a missing value.
@@ -960,6 +1050,7 @@ def check_written(formula: str, rows: pl.DataFrame) -> None:
             continue
         name = node.func.id
         given = {"text": node.args[:1], "read_date": node.args[:1], "concat": node.args}.get(name, [])
+        given = node.args[1:] if name in ("join", "join_all") else given
         for part in given:
             try:
                 values = rows.select(v=compile_formula(ast.unparse(part), rows.schema))["v"].drop_nulls()
@@ -1020,6 +1111,8 @@ def check_kinds(formula: str, schema: pl.Schema) -> None:
     def call(name: str, given: list[ast.expr]) -> None:
         if name in ("min", "max", "total", "average", "filled", "concat") and not given:
             raise PipelineError(f"{name}() needs at least one column, such as {name}(a, b).")
+        if name in ("join", "join_all") and len(given) < 2:
+            raise PipelineError(f'{name} needs a mark and at least one column, such as {name}(" ", a, b).')
         if name == "if_else" and given:
             a_test(given[0], "if_else")
         if name in ("if_else", "if_missing", "min", "max"):
@@ -1139,8 +1232,11 @@ def filter_rows(lf: pl.LazyFrame, formula: str) -> pl.LazyFrame:
     return lf.filter(_is_true(formula, lf.collect_schema(), "filter"))
 
 
-STEPS = {"derive", "filter", "replace", "fill", "blank", "tidy", "drop_missing", "dedupe", "rename", "python"}
-VALUE_STEPS = {"fill", "blank", "tidy"}  # change values in `columns`
+STEPS = {
+    *("derive", "filter", "replace", "fill", "blank", "tidy", "letters", "drop_missing", "dedupe", "rename"),
+    "python",
+}
+VALUE_STEPS = {"fill", "blank", "tidy", "letters"}  # change values in `columns`
 # Ways for `fill` to take values from other rows, in place of a fixed `value`. Those of NEIGHBOURS need rows that belong
 # together, in some order; the others are worked out from all rows, so where models learn they belong to the
 # preparation.
@@ -1274,21 +1370,184 @@ def _typed(value: Any, dtype: pl.DataType, column: str) -> pl.Expr:
     raise PipelineError(f"'{value}' does not fit in '{column}', which holds {kind}.")
 
 
+MATCHES = ("whole", "part", "pattern")  # what `replace` looks for: a whole value, letters in it, or a pattern
+BECOMES = ("keep", "number", "text")  # what a column that holds no text is after `replace`
+
+
+def check_replace(step: dict) -> None:
+    """Refuse a `replace` step that says something it cannot do."""
+    values, match = step["values"], step.get("match", "whole")
+    if not isinstance(values, dict):
+        raise PipelineError('values must say what becomes what, such as {"N.Y.": "New York"}.')
+    if match not in MATCHES:
+        raise PipelineError(f"match must be one of: {', '.join(MATCHES)}. Got: {match!r}.")
+    if step.get("type") not in (None, *BECOMES):
+        raise PipelineError(f"type must be one of: {', '.join(BECOMES)}. Got: {step['type']!r}.")
+    if match != "whole" and "" in values:
+        raise PipelineError(
+            "Say which letters to replace. Nothing at all is found between every two letters."
+        )
+    if match == "pattern":
+        for pattern, new in values.items():
+            try:
+                pl.select(pl.lit("a").str.contains(pattern))  # a single sign is no pattern to `replace_all`
+                pl.select(pl.lit("a").str.replace_all(pattern, _numbered(new)))
+            except pl.exceptions.PolarsError as error:
+                said = (re.findall(r"error: (.+)", str(error)) or ["It breaks the rules of patterns"])[
+                    -1
+                ].rstrip(".")
+                raise PipelineError(
+                    f"This pattern cannot be read: {pattern}. {said[:1].upper()}{said[1:]}. To find these very signs, "
+                    "replace a part of the text instead of a pattern.",
+                    "pattern",
+                ) from error
+    if step.get("any_case") and match == "whole":
+        meant: dict[str, Any] = {}
+        for old, new in values.items():
+            if meant.setdefault(old.lower(), new) != new:
+                raise PipelineError(
+                    f"'{old}' is there twice with different new values, when capitals make no difference."
+                )
+
+
+def _literal(text: str) -> str:
+    """A pattern that finds these very signs."""
+    return re.sub(r"([\\.+*?()|\[\]{}^$#&~-])", r"\\\1", text)
+
+
+def _numbered(new: Any) -> str:
+    """`$1` for the first group of a pattern, also right before a letter: `$1st`."""
+    return re.sub(r"\$(\d+)", r"${\1}", "" if new is None else str(new))
+
+
+def _replaced(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
+    """What `replace` makes of one column. Without `type` every column becomes text, as in steps saved before there was
+    a choice."""
+    check_replace(step)
+    column, values, match = pl.col(name), step["values"], step.get("match", "whole")
+    loose, becomes = bool(step.get("any_case")), step.get("type")
+    if match != "whole":  # one line after the other
+        if dtype != pl.String:
+            raise PipelineError(f"'{name}' does not hold text, so only whole values can be replaced in it.")
+        text = column
+        for old, new in values.items():
+            if match == "part" and not loose:
+                text = text.str.replace_all(old, "" if new is None else str(new), literal=True)
+            else:
+                new = (
+                    str("" if new is None else new).replace("$", "$$") if match == "part" else _numbered(new)
+                )
+                old = _literal(old) if match == "part" else old
+                text = text.str.replace_all(f"(?i){old}" if loose else old, new)
+        return pl.when((text != "") | (column == "")).then(text).alias(name)  # nothing left: a blank
+    if becomes in (None, "text") or dtype == pl.String:
+        text = column.cast(pl.String)
+        if not loose:
+            return text.replace(list(values), list(values.values()))
+        small = {old.lower(): new for old, new in values.items()}
+        new = pl.Series([None if v is None else str(v) for v in small.values()], dtype=pl.String)
+        return text.str.to_lowercase().replace_strict(list(small), new, default=text).alias(name)
+    if becomes == "number":
+        if not dtype.is_numeric():
+            raise PipelineError(f"'{name}' does not hold numbers, so it cannot stay a number.")
+        dtype = pl.Float64()
+    old = pl.select(_typed(v, dtype, name).alias(f"{i}") for i, v in enumerate(values)).row(0)
+    try:
+        new = pl.select(
+            (pl.lit(None, dtype) if v in (None, "") else _typed(v, dtype, name)).alias(f"{i}")
+            for i, v in enumerate(values.values())
+        ).row(0)
+    except PipelineError as error:
+        decimals = 'numbers with decimals ("type": "number") or ' if dtype.is_integer() else ""
+        raise PipelineError(
+            f'{error} Say what the column should become: {decimals}text ("type": "text").', "type_changes"
+        ) from error
+    return column.cast(dtype).replace(pl.Series(old, dtype=dtype), pl.Series(new, dtype=dtype)).alias(name)
+
+
+# Letters that are no letter with an accent to Unicode.
+_NO_ACCENT = {"ø": "o", "ł": "l", "ß": "ss", "æ": "ae", "œ": "oe", "đ": "d", "ð": "d", "þ": "th", "ı": "i"}
+_NO_ACCENT |= {"Ø": "O", "Ł": "L", "ẞ": "SS", "Æ": "Ae", "Œ": "Oe", "Đ": "D", "Ð": "D", "Þ": "Th"}
+
+
+def _without_accents(column: pl.Expr) -> pl.Expr:
+    """São as Sao. Only Latin and Greek letters: elsewhere such a mark makes another letter."""
+    bare = column.str.normalize("NFD").str.replace_all(r"([\p{Latin}\p{Greek}])\p{Mn}+", "${1}")
+    return bare.str.normalize("NFC").str.replace_many(list(_NO_ACCENT), list(_NO_ACCENT.values()))
+
+
+# Text that was saved as UTF-8 and read as if every byte were a letter of Windows-1252 or Latin-1: "SÃ£o" for "São".
+# Windows-1252 has no letter for five bytes; programs then leave the bare sign that Latin-1 has there.
+_AS_BYTES = {chr(b): b for b in range(256)}
+_AS_BYTES |= {bytes([b]).decode("cp1252"): b for b in range(128, 160) if b not in (129, 141, 143, 144, 157)}
+BROKEN = (
+    "[\u00c2-\u00f4][" + "".join(sorted(re.escape(c) for c, b in _AS_BYTES.items() if 128 <= b < 192)) + "]"
+)
+
+
+def mended(text: str) -> str:
+    """Text with its letters put right if it was read in the wrong encoding, once or twice. Everything else, and what
+    cannot be put right without a loss, comes back as it is."""
+    once = _undone(text)
+    best = text if once is None else _undone(once) or once
+    # Where a bare sign is left, something was lost before.
+    return text if any(_unlikely(c) or "\x80" <= c <= "\x9f" for c in best) else best
+
+
+def _undone(text: str) -> str | None:
+    if text.isascii() or _QUOTED.search(text):
+        return None
+    try:
+        better = bytes(_AS_BYTES[c] for c in text).decode("utf-8")
+    except (KeyError, UnicodeDecodeError):
+        return None
+    if any(_unlikely(c) for c in better if c not in _AS_BYTES) or _TWO_SCRIPTS.search(better):
+        return None
+    return better
+
+
+# “BLÄ“ is a word before a quotation mark, and so is “SEÑ”, which would become one Cyrillic letter in a Latin word.
+_QUOTED = re.compile(r"[A-ZÀ-Þ][ÄÅ][“”„](?!\w)")
+_TWO_SCRIPTS = re.compile(r"[A-Za-zÀ-ɏ][Ͱ-λν-᳿]|[Ͱ-λν-᳿][A-Za-zÀ-ɏ]")
+_USUAL = set("ƏƠơƯưǍǎǏǐǑǒǓǔǦǧȘșȚțə") | {
+    chr(c) for c in (*range(0x300, 0x305), *range(0x306, 0x30D), 0x323, 0x327, 0x328)
+}
+
+
+def _unlikely(c: str) -> bool:
+    """A sign that names and words hardly ever hold. Where one comes out, the text was right before."""
+    code = ord(c)
+    rare = 0x180 <= code < 0x370 or 0x700 <= code < 0x900
+    return (rare and c not in _USUAL) or unicodedata.category(c) in ("Cn", "Co", "Cs")
+
+
+def all_mended(values: pl.Series) -> pl.Series:
+    """Each different text once, and only those that hold such a pair of letters."""
+    odd = values.filter(values.str.contains(BROKEN).fill_null(False)).unique()
+    right = {old: new for old in odd if (new := mended(old)) != old}
+    return values.replace(list(right), list(right.values())) if right else values
+
+
 def _new_values(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
-    """What `fill`, `blank` or `tidy` makes of one column."""
+    """What `fill`, `blank`, `tidy` or `letters` makes of one column."""
     column, op = pl.col(name), step["op"]
     if op == "fill":
         return pl.coalesce(column, _typed(step["value"], dtype, name)).alias(name)
     if op == "tidy":
         if dtype != pl.String:
             raise PipelineError(f"'{name}' does not hold text, so there is nothing to tidy.")
-        text = column.str.replace_all(r"\s+", " ").str.strip_chars()
+        text = _without_accents(column) if step.get("accents") else column
+        text = text.str.replace_all(r"\s+", " ").str.strip_chars()
         cases = {"lower": "to_lowercase", "upper": "to_uppercase", "title": "to_titlecase"}
         if case := step.get("case"):
             if case not in cases:
                 raise PipelineError(f"case must be one of: {', '.join(cases)}. Got: {case!r}.")
             text = getattr(text.str, cases[case])()
         return pl.when(text != "").then(text).alias(name)
+    if op == "letters":
+        if dtype != pl.String:
+            raise PipelineError(f"'{name}' does not hold text, so no letter in it can be broken.")
+        return column.map_batches(all_mended, return_dtype=pl.String).alias(name)
     tests = [column == _typed(v, dtype, name) for v in step.get("values", [])]
     if (step.get("below") is not None or step.get("above") is not None) and dtype in (pl.String, pl.Boolean):
         raise PipelineError(f"'{name}' does not hold numbers or dates, so it has no lowest or highest value.")
@@ -1378,9 +1637,10 @@ def apply_steps(
             elif op == "filter":
                 df = filter_rows(df.lazy(), step["formula"]).collect()
             elif op == "replace":
-                old, new = list(step["values"]), list(step["values"].values())
                 changed = step.get("columns") or [step["column"]]
-                df = df.with_columns(pl.col(c).cast(pl.String).replace(old, new) for c in changed)
+                if absent := [c for c in changed if c not in df.columns]:
+                    raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
+                df = df.with_columns([_replaced(step, c, df.schema[c]) for c in changed])
             elif op == "fill" and step.get("how"):
                 if step["how"] not in FILL_WAYS:
                     raise PipelineError(f"how must be one of: {', '.join(sorted(FILL_WAYS))}.")
