@@ -437,12 +437,12 @@ def test_a_wrong_tool_cannot_tell_the_ends(tmp_path, monkeypatch, people):
     p = lc.create(tmp_path / "demo")
     p.add(tmp_path / "staff.csv", "staff")
     p.assistants(people=[f"staff.{people}"])
-    monkeypatch.setitem(sent.SENT, "listed", {sent.SETTING: "**"})
+    monkeypatch.setitem(sent.SENT, "listed_wrongly", {sent.SETTING: "**"})
     who = ACTOR.set("an assistant")
     counted.COUNTS.set([])
     try:
         for wrong in WRONG:
-            said = str(gate.Gate(p.store, {"staff"}).clean("listed", {"table": "staff"}, wrong))
+            said = str(gate.Gate(p.store, {"staff"}).clean("listed_wrongly", {"table": "staff"}, wrong))
             assert not PLANTED.search(said) and "912000" not in said, said
         fine = {
             "column": "pay",
@@ -450,7 +450,7 @@ def test_a_wrong_tool_cannot_tell_the_ends(tmp_path, monkeypatch, people):
             "median": 50_011,
             "text": "On average 48,123.5 since 2016-02-03.",
         }
-        kept = gate.Gate(p.store, {"staff"}).clean("listed", {"table": "staff"}, fine)
+        kept = gate.Gate(p.store, {"staff"}).clean("listed_wrongly", {"table": "staff"}, fine)
         assert kept["mean"] == 48_123.5 and kept["median"] == 50_011 and kept["text"] == fine["text"], kept
     finally:
         ACTOR.reset(who)
