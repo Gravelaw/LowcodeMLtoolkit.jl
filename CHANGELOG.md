@@ -27,7 +27,11 @@ A project made with one version opens in every later one. It may not open in an 
 - Drawn networks: a recommended start for your table, a list view, a range as the answer, more ways of learning, a search over any setting, a look inside (idle units, what Attention looks at), and export as PyTorch or ONNX.
 - A run that you train from an advice keeps the reason.
 - A count over a time or a size, such as visits in some days, can be predicted for one of it, with every kind of model.
+- Forecasts say what a number of periods is in real time, such as "5 periods = 5 seconds", while you type it and in the results. The length of one period that was found from your dates is shown too.
+- XGBoost comes with every installation. Before, it needed the extra `gpu`; that name still works. The download grows by about 56 MB on Windows, 3 MB on a Mac and 270 MB on Linux, where it brings a library for graphics cards.
+- When PyTorch or the part for AI assistants is missing, the app gives the command that fits how it was installed and keeps the parts you have. Forecasts, unusual rows and the preparation say it before you start, too.
 - If you close a column to assistants or take rows back while one is at work, its messages follow at once.
+- Test rows are also found when a formula, two dates or a query made what you predict, such as visits for each day. Before, another file with the same rows showed them, and a newer version of the file was refused.
 - A model file from another project can be added as a version: "Add a model file…" on Deploy, or `ithax-ml model add`. It does not go live by itself, and what only its own project knows is shown as "not known".
 - A version can be taken out of use, with a reason, and put back. Services and streams that use the project stop answering with it within seconds.
 - A model can start with the computer: Deploy and `ithax-ml model autostart` write the file for Linux or Windows and the commands to install it. The Windows task usually needs no password.
@@ -37,7 +41,6 @@ A project made with one version opens in every later one. It may not open in an 
 - The app asks about columns that together give the target also when the target was cut, such as the days left but never more than 130. It asks on the Data page already, not only after training.
 - When the same rows were added again under a new number, such as a new patient number, the split tells how many test rows have a twin among the rows to learn from.
 - The note on the word "none" says how many real blanks the column has beside it, because filling the blanks gives them the same word.
-- Test rows are also found when a formula, two dates or a query made what you predict, such as visits for each day. Before, another file with the same rows showed them, and a newer version of the file was refused.
 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
 

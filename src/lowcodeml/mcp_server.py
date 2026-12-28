@@ -403,6 +403,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
             "event",
             "labels",
             "settings",
+            "ahead",
             "rows",
             "outcomes",
             "outcome_rows",
@@ -3688,9 +3689,17 @@ def _models(app: Server) -> None:
         ] = None,
         ended_by: EndedBy = None,
         seed: int | None = None,
-        horizon: Annotated[int | None, Field(description="Forecasting: periods to forecast")] = None,
+        horizon: Annotated[
+            int | None,
+            Field(
+                description="Forecasting: periods to forecast. The answer says how long that is in real time"
+            ),
+        ] = None,
         every: Annotated[
-            str | None, Field(description=f"Forecasting: length of a period: {', '.join(EVERY)}")
+            str | None,
+            Field(
+                description=f"Forecasting: length of a period: {', '.join(EVERY)}. Left out: the usual gap between dates"
+            ),
         ] = None,
         combine: Annotated[
             Literal["sum", "mean", "last"] | None,

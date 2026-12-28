@@ -35,11 +35,12 @@ dependencies = [
   "statsmodels>=0.14.4",
   "tomli-w>=1.1",
   "uvicorn>=0.32",
+  "xgboost>=3.0",
   "xlsxwriter>=3.2.5",
 ]
 
 [project.optional-dependencies]
-gpu = ["xgboost>=3.0"]
+gpu = []  # XGBoost comes with every installation since 0.2.0b2; older commands still name this
 # Only to train a network of the user's own and to write it as an ONNX file. It answers without.
 networks = ["torch>=2.6", "onnxscript>=0.5"]
 mcp = ["mcp>=2.4,<3"]

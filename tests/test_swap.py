@@ -24,12 +24,7 @@ from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
-TREE = "xgboost" if importlib.util.find_spec("xgboost") else "lightgbm"
-
-
-def here(models) -> list[str]:
-    """Those that can be trained on this computer. XGBoost is an extra."""
-    return [m for m in models if "xgboost" not in m or importlib.util.find_spec("xgboost")]
+TREE = "xgboost"
 
 
 SWAPS = ["custom_network", "neural_network"]
@@ -689,7 +684,7 @@ def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch, mad
     """Season, holidays, a column known ahead, ranges and totals: set once, whatever model comes next."""
     walked = {}
     pretrained.add_file(made_up_weights)
-    for model in here(pf.FORECASTERS):
+    for model in pf.FORECASTERS:
         folder = tmp_path / model
         folder.mkdir()
         sold(days=200).write_csv(folder / "sold.csv")  # long enough for a network over the whole past
@@ -721,7 +716,7 @@ def test_every_model_of_time_keeps_the_steps_around_it_working(tmp_path):
     shop.watched("parts", "built", "failed", day(3650), unit="years")
     shop.split("parts")
     walked = {}
-    for model in here(core.SURVIVAL_MODELS):
+    for model in core.SURVIVAL_MODELS:
         folder = tmp_path / model
         run = shop.train(model, at=2)
         shop.compare(run, shop.train("cox", at=2))

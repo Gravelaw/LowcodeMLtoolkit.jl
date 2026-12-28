@@ -823,6 +823,8 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
         and tables.file_types(store, split["table"]) == split["types"]
     )
     split["open"] = locked.why_open(store, split)
+    if split["settings"]["strategy"] == "horizon":
+        split["ahead"] = forecasting.how_far(split["settings"])
     return split
 
 

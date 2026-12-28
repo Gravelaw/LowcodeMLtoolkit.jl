@@ -436,7 +436,7 @@ def _write(path: Path, text: str) -> None:
 def onnx_missing() -> str | None:
     """None when an ONNX file can be written, otherwise what to do."""
     if why := pn.installed():
-        return why.replace("Training a network of your own", "Writing an ONNX file")
+        return why
     if importlib.util.find_spec("onnxscript") and importlib.util.find_spec("onnx"):
         return None
     return f"Writing an ONNX file needs onnxscript, which is not installed. {pn._how_to_install()}"

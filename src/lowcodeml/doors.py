@@ -450,6 +450,7 @@ ACTIONS: dict[str, str] = {
     "look_again": "look_at_new_file",
     "again": "do_again",
     "renewals": "do_again",
+    "find_period": DRAWS,
     "time_pattern": "time_pattern",
     "tried_row": "add_to_report",
     "try_row": "try_row",

@@ -1214,8 +1214,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="undo blanks filled from all rows and let the preparation fill them from training rows",
     )
     group = p.add_argument_group("forecasting projects")
-    group.add_argument("--horizon", type=int, help="how many periods to forecast")
-    group.add_argument("--every", choices=EVERY, help="length of a period (default: found from the dates)")
+    group.add_argument(
+        "--horizon", type=int, help="how many periods to forecast: with --every hour, 24 is one day"
+    )
+    group.add_argument(
+        "--every", choices=EVERY, help="length of a period (default: the usual gap between the dates)"
+    )
     group.add_argument("--combine", choices=COMBINE, help="how to join several rows of one period")
     group.add_argument("--gaps", choices=["missing", "zero"], default="missing", help="periods without rows")
     group.add_argument(
@@ -2167,7 +2171,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--out", help="with --stream: the file for the answers")
     p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions)
-    p.add_argument("--model", help="the bundle or version, to install what this model needs")
+    p.add_argument("--model", help="no longer needed: the image can run every model")
 
     p = command("serve", "Answer prediction requests over HTTP for one model")
     p.add_argument(
@@ -3008,7 +3012,7 @@ def _run_mcp(args: argparse.Namespace) -> str | None:
     except ModuleNotFoundError as error:
         if (error.name or "").partition(".")[0] != "mcp":
             raise
-        raise PipelineError(assistants.MISSING, "usage") from error
+        raise PipelineError(assistants.missing(), "usage") from error
     serve(args.workspace, args.root, args.read_only, tools)
     return None
 
@@ -3258,9 +3262,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
 
     action = args.action
     if action == "dockerfile":
-        extra = registry.extra_of(_model_path(args.project, args.model)) if args.model else None
-        ours = f"ithax-ml[{extra}]" if extra else "ithax-ml"
-        return DOCKERFILE.replace("ithax-ml==VERSION", f"{ours}=={__version__}"), 0
+        return DOCKERFILE.replace("VERSION", __version__), 0
     if action == "describe":
         from .serve import create_app
 
@@ -4938,6 +4940,8 @@ def show_split(split: dict) -> str:
         f"split {split['id'][:8]} of {split['table']}: {rows['test']:,} test rows, locked; {rows['dev']:,} rows to "
         f"learn from in {settings['folds']} folds ({settings['strategy']}, seed {settings['seed']})"
     ]
+    if split.get("ahead"):
+        lines.append(split["ahead"])
     if settings.get("keep"):
         lines.append(f"The test rows are those of {settings['keep']}.")
     if outcomes := split["outcome_rows"]:
