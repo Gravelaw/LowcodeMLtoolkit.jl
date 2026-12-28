@@ -494,3 +494,10 @@ def test_a_chosen_type_says_how_it_is_written(tmp_path):
     seen = look(tmp_path / "t.csv")
     assert [c["type"] for c in seen["columns"]] == ["date_dmy", "decimal_3"]
     assert any("gives 'day' the type integer" in n for n in seen["notes"])
+
+
+@pytest.mark.parametrize("other, likely", [("2,5", "amount_comma"), ("2,500", "number"), ("x", "number")])
+def test_a_decimal_comma_elsewhere_says_what_a_dot_is(tmp_path, other, likely):
+    (tmp_path / "t.csv").write_text(f"price;w\n1.200;{other}\n3.400;{other}\n")
+    (question,) = look(tmp_path / "t.csv")["questions"]
+    assert question["setting"] == {"types": {"price": likely}}

@@ -2491,6 +2491,11 @@ def infer_types(
         "number" in to_check[c] and full[f"{i}|points"] and not full[f"{i}|dots"]
         for i, c in enumerate(text_columns)
     )
+    # And 2,5, which only a decimal comma reads, says that a dot separates thousands.
+    commas = any(
+        full[f"{i}|any"] == full[f"{i}|amount_comma"] > max(full[f"{i}|amount"], full[f"{i}|number"])
+        for i, _ in enumerate(text_columns)
+    )
     for i, column in enumerate(text_columns):
         present, unique = full[f"{i}|any"], full[f"{i}|unique"]
         fitting = [k for k in to_check[column] if full[f"{i}|{k}"] == present] if present else []
@@ -2545,7 +2550,8 @@ def infer_types(
                     "thousands, choose how it is written (amount_comma)."
                 )
                 if not points:
-                    two = {"code": "thousands", "types": ["number", "amount_comma"]}
+                    ways = ["amount_comma", "number"] if commas else ["number", "amount_comma"]
+                    two = {"code": "thousands", "types": ways}
                     doubts.append({**two, "column": column, "note": notes[-1]})
             if fitting[0] in ("date_dmy", "date_mdy") and full[f"{i}|short_years"]:
                 notes.append(
