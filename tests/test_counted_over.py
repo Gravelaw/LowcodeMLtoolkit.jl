@@ -50,6 +50,25 @@ def test_a_count_is_learned_for_one_of_what_it_covers(clinic):
     assert entry["roles"] == {"visits": "target"} and entry["steps"] == [] and counted_over(entry) is None
 
 
+def test_no_range_is_promised_for_a_rate_and_a_newer_file_keeps_it(clinic, tmp_path):
+    clinic.count_over("t", "days")
+    clinic.split("t", folds=3)
+    run = clinic.train("glm")
+    assert not run["spec"].get("range") and "range" not in run
+    with pytest.raises(PipelineError, match="no range yet around visits counted over days"):
+        clinic.train("glm", range=0.9)
+    # A newer file, and a copy of it: the test rows are found in both by the count, which is what a file holds.
+    old = pl.read_csv(tmp_path / "t.csv")
+    old.vstack(old.head(1).with_columns(age=pl.lit(9.5))).write_csv(tmp_path / "t.csv")
+    assert clinic.refresh("t")["fresh"]
+    entry = clinic.store.table_entry("t")
+    assert entry["locked"]["rows"] == 120
+    old.with_columns(site=pl.lit("a")).write_csv(tmp_path / "copy.csv")
+    clinic.add(tmp_path / "copy.csv")
+    assert clinic.store.table_entry("copy")["locked"]["rows"] == 120
+    assert counted_over(entry)["over"] == "days" and entry["roles"]["days"] == "weight"
+
+
 def test_it_is_the_same_as_an_offset(tmp_path):
     """Learning the rate with the days as weights has the same best answer as the count with log(days) held in."""
     df = pl.read_csv(visits(tmp_path))

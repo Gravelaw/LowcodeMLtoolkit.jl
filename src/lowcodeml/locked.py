@@ -1393,6 +1393,9 @@ def _variants(store: Store, split: dict, related: bool, part: str = "test") -> l
     test = _part(store, split, part)
     columns = tables.snapshot_meta(store, split["snapshot"])["columns"]
     answers = [split["target"], *([split["event"]["column"]] if split.get("event") else [])]
+    # A file holds the count itself, not what it is for one of what it was counted over.
+    held = split["counted"]["count"] if split.get("counted") else split["target"]
+    in_files = [held, *answers[1:]]
     then = core.names_after(split["steps"], columns)
 
     dev = store_files.scan(tables.split_file(store, split["id"], "dev"))
@@ -1406,8 +1409,8 @@ def _variants(store: Store, split: dict, related: bool, part: str = "test") -> l
         return _Variant(
             there,
             lambda: imported(names, test),
-            called.get(split["target"], split["target"]),
-            {called.get(c, c) for c in answers},
+            called.get(held, held),
+            {called.get(c, c) for c in in_files},
             lambda: imported(names, some),
             lambda: _imported(store, split).rename(names),
         )
@@ -1430,7 +1433,7 @@ def _variants(store: Store, split: dict, related: bool, part: str = "test") -> l
     if any(c != n for c, n in then.items()):
         out.append(in_file(then, {}))
     if back := _before_copy(tables.snapshot_meta(store, split["snapshot"])):
-        out.append(in_file(back, {c: back.get(before.get(c, c), before.get(c, c)) for c in answers}))
+        out.append(in_file(back, {c: back.get(before.get(c, c), before.get(c, c)) for c in in_files}))
     if related:  # joins and queries read the cleaned rows
         out.append(cleaned({}, {}))
     entry = store.manifest()["tables"].get(split["table"])

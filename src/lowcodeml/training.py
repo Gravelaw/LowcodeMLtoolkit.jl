@@ -1353,7 +1353,11 @@ def train(
     around = core.check_range(0.8 if range is None else range) if task == "regression" else None
     if around and (per := split.get("counted")):
         if range is not None:
-            raise PipelineError(networks.no_range(per), "usage")
+            raise PipelineError(
+                f"There is no range yet around {per['count']} counted over {per['over']}: a row that covers little "
+                "varies much more than one that covers a lot. Leave the range out.",
+                "usage",
+            )
         around = None
     if link:  # what came from saved values to try is said as it was, even when they are gone by now
         search, saved = dict(search) if isinstance(search, dict) else search, None
