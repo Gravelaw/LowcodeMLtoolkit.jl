@@ -380,6 +380,26 @@ def test_the_server_has_to_prove_who_it_is(tmp_path):
         server.close()
 
 
+def test_certificates_that_a_system_keeps_in_a_folder_count(tmp_path, monkeypatch):
+    """As on Ubuntu and Debian: no file with all of them, but a folder with a file for each."""
+    server = StandIn(PASSWORD, context=certificates(tmp_path))
+    trusted = tmp_path / "trusted"
+    trusted.mkdir()
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "none.pem"))
+    monkeypatch.setenv("SSL_CERT_DIR", str(trusted))
+    ours = server.connection(encryption="checked", certificate_name="db.test")
+    try:
+        if sys.platform == "linux":  # the others bring their own store as well
+            with refusal("source") as error:
+                remote.test(ours, PASSWORD)
+            assert "certificate is not known" in str(error.value) and server.asked == []
+        (trusted / "0a1b2c3d.0").write_bytes((tmp_path / "ca.pem").read_bytes())
+        (trusted / "0a1b2c3e.0").write_text("no certificate")
+        assert remote.test(ours, PASSWORD)["tables"] == 4
+    finally:
+        server.close()
+
+
 def test_a_page_names_no_files(server, tmp_path):
     file = tmp_path / "x.pem"
     file.write_text("x")

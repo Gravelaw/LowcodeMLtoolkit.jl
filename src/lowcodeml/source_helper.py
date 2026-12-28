@@ -1125,10 +1125,17 @@ def _trusted(folder: str, connection: dict) -> str:
         if not Path(named).is_file():
             raise Problem("certificate_file")
         return named
-    context = ssl.create_default_context()
+    context, places = ssl.create_default_context(), ssl.get_default_verify_paths()
+    # Many Linux systems have a folder with a file for each certificate, which Python only looks into while it connects.
+    for file in Path(places.capath).iterdir() if places.capath else ():
+        if re.fullmatch(r"[0-9a-f]{8}\.\d+", file.name):
+            with contextlib.suppress(OSError):  # a link without a file, or one that is no certificate
+                context.load_verify_locations(cafile=file)
     known = context.get_ca_certs(binary_form=True)
-    if not known and (file := ssl.get_default_verify_paths().cafile):
-        return file
+    if not known and places.cafile:
+        return places.cafile
+    if not known:
+        raise Problem("certificate", "this system trusts no certificate")
     path = Path(folder) / "trusted.pem"
     if not path.exists():
         path.write_text("".join(ssl.DER_cert_to_PEM_cert(c) for c in known), encoding="ascii")
