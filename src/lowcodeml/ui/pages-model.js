@@ -492,7 +492,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   for (const part of [features, prep.node, ...(scaled ? [scaled.node] : [])]) part.addEventListener("change", later);
   recount = countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : { ...tries.grid(prep.read()), ...scaled?.grid() }) }), () => read().search?.trials);
   const change = advised && insteadOf(app, advised, old.network.graph);
-  if (change) return [h("h2", null, "New run"), h("small", { class: "advised" }, `Settings copied from run ${old.id}, with ${change}. `, button("Put the old value back", () => app.go("model", { ...app.query, advised: null }), "text")), asForm];
+  if (change) return [h("h2", null, "New run"), h("small", { class: "advised" }, `Settings copied from run ${old.id}, with ${change}. `, button("Put the old value back", () => app.go("model", { ...app.query, run: old.id, reuse: 1, advised: null }), "text")), asForm];
   return [h("h2", null, "New run"), old && h("small", null, `${old.stopped ? "The best settings from before the tuning was stopped" : `Settings copied from run ${old.id}`}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`, goesOn(app, old)), asForm];
 }
 

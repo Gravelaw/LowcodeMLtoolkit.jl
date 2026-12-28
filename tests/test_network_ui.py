@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from pathlib import Path
 
 import polars as pl
@@ -356,6 +357,25 @@ def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # n
     way.select_option("sgd")
     expect(step).to_have_value("0.05")
     expect(form.get_by_label(re.compile("^Share of the last step"))).to_have_value("0.9")
+
+
+def test_the_old_value_comes_back_while_the_page_is_still_changing(builder, page):  # noqa: F811
+    builder.save_network("small", builder.network("simple"))
+    params = {"network": "small", "max_epochs": 6, "optimizer": "sgd", "learning_rate": 5.0}
+    assert builder.train("custom_network", params=params)["training_advice"]["change"] == {
+        "learning_rate": 0.05
+    }
+    page.goto(page.url.split("#")[0] + "#/demo/model?run=0001")
+    page.reload()
+    page.get_by_role("button", name="Try size of a step 0.05 instead of 5").click()
+    step = page.locator(".panel").get_by_label(re.compile("^Size of a step"))
+    expect(step).to_have_value("0.05")
+    # The address has gone back already, and the page before is still there because its answer takes a while.
+    page.route("**/runs/**", lambda route: (time.sleep(1.5), route.continue_()))
+    page.evaluate("history.back()")
+    page.wait_for_function("!location.hash.includes('advised')")
+    page.get_by_role("button", name="Put the old value back").click()
+    expect(step).to_have_value("5")
 
 
 def test_a_network_is_compared_with_a_tree_and_the_version_before(builder, page):  # noqa: F811
