@@ -19,7 +19,7 @@ A project made with one version opens in every later one. It may not open in an 
 - Without a mouse: a list or table is one stop of the Tab key, however many columns it has. The arrow keys move inside it, and letters go to a name. After "Save" and "Set aside", Enter goes on to the next step.
 - The pattern of a report can be saved for other projects. Titles and texts that hold a number or a label stay in the project unless you tick them.
 - Tables of a report show the unit in the heading.
-- Charts go by their usual names, such as clustermap, scatter plot or violin plot. "Kind of chart" shows them as small pictures, and each explains what it shows, which question it answers and what it needs.
+- Charts go by their usual names, such as clustermap, scatter plot or violin plot. "Kind of chart" shows them as small pictures, and each explains what it shows, which question it answers and what it needs. The name also stands above the drawn chart.
 - New charts: pie and doughnut, with the five largest shares and all others together.
 - A search above the questions on Explore finds them by their words, or by the name of a test or chart, such as t-test, chi-squared or Kaplan-Meier.
 - When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".

@@ -133,12 +133,12 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
 
     take(page, "Question", "Make a chart")
     take_kind(page, "together")
-    expect(page.get_by_role("figure", name="Columns that move together")).to_contain_text("income")
+    expect(page.get_by_role("figure", name="Correlation clustermap")).to_contain_text("income")
     field("Look for").select_option("strength")
-    expect(page.get_by_role("figure", name="Columns that move together")).to_contain_text("city")
+    expect(page.get_by_role("figure", name="Correlation clustermap")).to_contain_text("city")
     take_kind(page, "groups")
     field("Across").select_option("city")
-    expect(page.get_by_role("figure", name="Groups of city compared")).to_contain_text("Rome")
+    expect(page.get_by_role("figure", name="Group clustermap of city")).to_contain_text("Rome")
 
     go("Model")
     click("Set aside")

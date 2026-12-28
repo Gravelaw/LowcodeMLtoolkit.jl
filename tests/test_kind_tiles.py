@@ -66,6 +66,8 @@ def test_each_picture_has_its_name_and_explains_itself(page, maker):  # noqa: F8
     expect(menu).to_be_hidden()
     expect(page.get_by_role("button", name="Kind of chart: Pie chart")).to_be_focused()
     expect(page.locator(".lead").first).to_contain_text("%")
+    # The name that was chosen stands above the chart again.
+    expect(page.locator(".says .called").first).to_have_text("Pie chart")
     page.get_by_role("link", name="Show as a bar chart").click()
     expect(field).to_be_visible()
 
