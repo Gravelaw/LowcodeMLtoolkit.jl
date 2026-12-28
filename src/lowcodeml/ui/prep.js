@@ -110,7 +110,7 @@ export function prepForm(info, old, columns, preview, saved = null) {
   }));
   /** `opened`: columns whose other settings were asked for, so that they show although nothing is chosen yet. */
   const number = select([["", "Choose a number"], ...numbers], ""), group = select([["", "Choose a column"], ...others], ""), opened = new Set(), wrong = h("div", { role: "alert" });
-  const compare = h("div", { class: "form" }, h("small", null, "One new column: the number minus the average of its group, such as hb compared with others of the same hospital. The averages come from the training rows of each fold, and the number itself stays."), pairs, field("Number", number), field("Compared with others of the same", group, "Such as the hospital, the shop or the product."),
+  const compare = h("div", { class: "form" }, h("small", null, "One new column: the number minus the average of its group, such as hb compared with others of the same hospital. The averages come from the training rows of each fold, and the number itself stays."), pairs, field("Number", number), field("Within the same", group, "Such as the hospital, the shop or the product."),
     h("div", null, button("Compare", () => {
       const text = !number.value || !group.value ? "Choose a number and a column." : number.value === group.value ? "Choose two different columns." : "";
       wrong.replaceChildren(...(text ? [h("p", { class: "warn" }, text)] : []));

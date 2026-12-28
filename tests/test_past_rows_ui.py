@@ -135,8 +135,9 @@ def test_many_columns_against_the_first_one(opened, clinic):
         page.get_by_role("button", name=re.compile(r"^Found \("))
     ).to_be_visible()  # every column is measured
     page.get_by_role("button", name="Change against a base column…").click()
-    page.get_by_role("button", name="Choose columns…").click()
     dialog = page.get_by_role("dialog")
+    page.wait_for_load_state("networkidle")  # the page draws itself once more when the rows are counted
+    page.get_by_role("button", name="Choose columns…").click()
     dialog.get_by_role("checkbox", name=re.compile("hb_v")).first.check()
     dialog.get_by_role("button", name="Use these columns").click()
     expect(page.get_by_label("Base column")).to_have_value("hb_v1")
@@ -178,7 +179,7 @@ def test_a_number_is_compared_within_its_group(opened, clinic):
     page.get_by_role("button", name="Compare", exact=True).click()
     expect(page.get_by_text("Choose a number and a column.")).to_be_visible()
     box(page, "Number").select_option("hb")
-    box(page, "Compared with others of the same").select_option("hospital")
+    box(page, "Within the same").select_option("hospital")
     page.get_by_role("button", name="Compare", exact=True).click()
     expect(page.get_by_text("hb compared with others of the same hospital", exact=True)).to_be_visible()
     page.get_by_role("button", name="Show what this does").click()

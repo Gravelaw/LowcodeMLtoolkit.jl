@@ -434,11 +434,12 @@ def walk(shop, run, folder, model, options):
     )
     for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)
-    own = options.get("prep", {}).get("columns", {})
+    prep = options.get("prep") if isinstance(options.get("prep"), dict) else {}  # or "auto"
+    own = prep.get("columns", {})
     fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text())
     compared = {name: s["against"] for name, s in own.items() if "against" in s}
     assert {s["of"][0]: s["of"][1] for s in fitted["prep"] if s["kind"] == "against"} == compared
-    if own and not compared and not options["prep"].get("text"):
+    if own and not compared and not prep.get("text"):
         assert {s["name"] for s in fitted["prep"] if s["kind"] == "pieces"} == {"city"}
     seen["out of fold"] = shop.out_of_fold(run).columns
     seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]
