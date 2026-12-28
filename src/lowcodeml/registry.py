@@ -97,16 +97,18 @@ def register(
             answers = store_files.read(source / "rows")
             weight = told = core.row_weights(answers, {"weight": scorer.spec.get("weight") and "weight"})
             rows, answers = answers[ROW], _names(answers["answer"], run["task"])
-            if (source / insight.CENTER).is_file():
-                shutil.copyfile(source / insight.CENTER, work / insight.CENTER)
         else:
             dev = store_files.read(tables.split_file(store, run["split"], "dev"))
             rows = dev[ROW]
             oof = store_files.read(source / "oof")
             weight, answers = core.row_weights(dev, scorer.spec), oof["predicted"]
             told = core.row_weights(oof, {"weight": "weight" if scorer.spec.get("weight") else None})
-            if not scorer.forecasts:
-                write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
+        if (source / insight.CENTER).is_file():  # the version gives the same reasons as its run
+            shutil.copyfile(source / insight.CENTER, work / insight.CENTER)
+        elif not pattern and not scorer.forecasts:
+            write_json(
+                work / insight.CENTER, insight.background(store, run["split"], scorer.fitted, older=True)
+            )
         raw = raw_inputs(store, split or run, core.read_inputs(scorer.spec), rows)
         write_json(work / "golden.json", _golden(scorer, raw, dev))
         baseline = make_baseline(as_read(raw.drop(ROW), scorer.spec), answers, weight, told)

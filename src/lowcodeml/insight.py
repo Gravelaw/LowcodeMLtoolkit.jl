@@ -20,14 +20,16 @@ from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, read_json
 from .scoring import Scorer, blank_notes, left_notes
-from .training import get_model_run, get_run, raw_inputs
+from .training import get_model_run, get_run, get_split, raw_inputs
 
 BACKGROUND_ROWS = 20_000  # rows behind the average that linear models are compared with
 MAX_LABELS = 15
 MAX_SHAP_ROWS = 5000  # for a summary; `shap_values` has no limit
 MAP_ROWS, MAP_COLUMNS = 120, 20  # what still fits in a picture
 CENTER = "explain.json"  # beside a model: the average row, or some typical rows, that it is compared with
-TYPICAL_ROWS = 24  # rows that stand in for "column unknown" where SHAP values are estimated
+# Rows that stand in for "column unknown" where SHAP values are estimated: the closest of several draws among these.
+TYPICAL_ROWS, TYPICAL_DRAWS, TYPICAL_AMONG = 50, 200, 2000
+OLDER_ROWS = 24  # any rows, for a run that was made before they were kept beside it
 MAX_ESTIMATED = 5000  # rows whose SHAP values can be estimated in one go
 QUICK_ROWS = 150  # estimated rows behind a chart
 TREE_WORK = 20_000_000  # leaves times rows that exact SHAP values of trees may visit for a chart: seconds
@@ -892,24 +894,87 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
     return out - out.mean(axis=1, keepdims=True) if out.shape[1] > 1 else out
 
 
-def background(store: Store, split_id: str, fitted: dict) -> dict:
+def background(store: Store, split_id: str, fitted: dict, older: bool = False) -> dict:
     """What an explanation needs beside the model: the average row for a linear model, some typical rows where
-    SHAP values are estimated. Trees carry their own starting point."""
+    SHAP values are estimated. Trees carry their own starting point. `older`: as it was before the typical rows were
+    chosen with care, so that the reasons of an old run stay the same."""
     run = {"split": split_id, "spec": fitted["spec"]}
     if fitted["model"]["kind"] == "linear":
         matrix = core.apply_prep(_sample(store, run, BACKGROUND_ROWS), fitted["prep"])[0]
         return {"average_row": matrix.mean(axis=0, dtype=np.float64).tolist()}
     if _estimated(fitted):
-        rows = _sample(store, run, TYPICAL_ROWS).select(fitted["spec"]["features"])
+        rows = _sample(store, run, OLDER_ROWS) if older else _typical(store, run, fitted)
+        rows = rows.select(fitted["spec"]["features"])
         numbers = [c.to_physical() if c.dtype.is_temporal() else c for c in rows]
         return {"average_row": None, "rows": {c.name: c.to_list() for c in numbers}}
     return {"average_row": None}
 
 
+def _typical(store: Store, run: dict, fitted: dict) -> pl.DataFrame:
+    """Real training rows that together are like all of them.
+
+    Each column that is "not known yet" takes its value from these rows, so a lopsided handful moves every reason. Of
+    many random draws, the one counts whose averages, spreads, labels, blanks and answers lie closest to those of all
+    rows. In each draw, a group of the split has its share of the rows, to within one, and so has a row with a large
+    weight, which can then stand here more than once."""
+    features, group = fitted["spec"]["features"], get_split(store, run["split"])["settings"].get("group")
+    more = [group] if group and group in _dev(store, run).collect_schema() else []
+    rows = _sample(store, run, TYPICAL_AMONG, list(dict.fromkeys([*features, *more])))
+    weight = _weights(rows, fitted["spec"])
+    if weight is None and rows.height <= TYPICAL_ROWS:
+        return rows
+    share = np.full(rows.height, 1 / rows.height) if weight is None else weight / weight.sum()
+    owner = np.zeros(rows.height, dtype=int)
+    if more:
+        owner = np.unique(rows[group].cast(pl.String).fill_null("").to_numpy(), return_inverse=True)[1]
+    answers = _totals(fitted, core.predict_pipeline(fitted, rows.select(features))[0])
+    parts = [_facts(rows[name], share) / np.sqrt(len(features)) for name in features]
+    parts.append(_scaled(answers, share))
+    rng = np.random.default_rng([run["spec"]["seed"], 58])
+    best, nearest = None, np.inf
+    for _ in range(TYPICAL_DRAWS):
+        # All rows stand in line, group after group, each as long as its share. Every fiftieth part of the line, the
+        # row that stands there is taken.
+        line = np.lexsort((rng.random(rows.height), rng.permutation(owner.max() + 1)[owner]))
+        ends = np.cumsum(share[line])
+        at = (rng.random() + np.arange(TYPICAL_ROWS)) / TYPICAL_ROWS
+        chosen = line[np.searchsorted(ends / ends[-1], at, side="right")]
+        gap = sum(float((part[chosen].mean(axis=0) ** 2).mean()) for part in parts)
+        if (gap := round(gap, 9)) < nearest:  # further digits depend on the computer
+            best, nearest = chosen, gap
+    return rows[np.sort(best).tolist()]
+
+
+def _scaled(values: np.ndarray, share: np.ndarray) -> np.ndarray:
+    """Columns with the average 0 and the spread 1 over all rows. A column with one value says nothing."""
+    values = values - share @ values
+    spread = np.sqrt(share @ values**2)
+    return values / np.where(spread > 1e-12, spread, np.inf)
+
+
+def _facts(column: pl.Series, share: np.ndarray) -> np.ndarray:
+    """What makes some values of a column like all of them, as numbers whose average is 0 over all rows."""
+    blank = column.is_null().to_numpy()
+    if core._is_numeric(column.dtype) or column.dtype.is_temporal():
+        value = np.array(core._as_float(column), dtype=np.float64)
+        blank = blank | ~np.isfinite(value)
+        known = share * ~blank
+        value[blank] = known @ np.where(blank, 0.0, value) / known.sum() if known.any() else 0.0
+        value = _scaled(value[:, None], share)
+        return np.hstack([value, _scaled(value**2, share), _scaled(blank[:, None].astype(float), share)])
+    text = column.cast(pl.String).fill_null("")
+    length = text.str.len_chars().to_numpy().astype(float)
+    common = (
+        text.filter(pl.Series(~blank)).value_counts().sort(["count", text.name], descending=[True, False])
+    )
+    signs = [text.to_numpy() == label for label in common[text.name].head(MAX_LABELS)]
+    return _scaled(np.column_stack([length, blank, *signs]).astype(float), share)
+
+
 def _center(store: Store, run: dict, scorer: Scorer) -> dict:
     if (scorer.folder / CENTER).is_file():
         return _stored_center(scorer)
-    return background(store, run["split"], scorer.fitted)  # a run from before it was kept
+    return background(store, run["split"], scorer.fitted, older=True)  # a run from before it was kept
 
 
 def _stored_center(scorer: Scorer) -> dict:
