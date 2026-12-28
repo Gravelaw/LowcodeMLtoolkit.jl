@@ -6,6 +6,7 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b2 (soon)
 
+- A project can be deleted under "Project settings and log", or with `ithax-ml delete`. You see what goes first, and files that you put into its folder yourself stay.
 - The guide is now a site with one short page for each task, with search and a list of all commands and Python methods.
 - A copy or a newer version of a file can keep the test rows of the first one, so that the scores of both can be compared. "Set test rows aside" proposes it. A test row stays one when its answer is another one now.
 - A run says when it learned from test rows of another table, and when its test rows were open before it was scored.

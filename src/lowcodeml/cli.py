@@ -1010,6 +1010,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--safe", action="store_true", help="delete everything that can be made again")
     p.add_argument("--accept-losses", action="store_true", help="also delete rows that runs still need")
 
+    p = command("delete", "Delete a whole project for good, after showing what goes and asking for its name")
+    p.add_argument("--keep-exports", action="store_true", help="leave the exports folder where it is")
+    p.add_argument(
+        "--accept-losses", action="store_true", help="also while a model is live or a schedule runs"
+    )
+    p.add_argument("--name", help="the name of the project, instead of typing it when asked")
+
     p = command("clustermap", "Show which columns move together, or how groups differ")
     p.add_argument("table")
     p.add_argument("columns", nargs="*", help="default: every column that fits")
@@ -2525,6 +2532,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return storage.set_storage(store, args.form) if args.form else storage.storage(store), 0
     if name == "save-all":
         return storage.save_tables(store, args.kind), 0
+    if name == "delete":
+        return _run_delete(store, args), 0
     if name == "space":
         wanted = list(args.delete or [])
         if args.safe:
@@ -3814,6 +3823,65 @@ def _changed_only(args: argparse.Namespace) -> dict[str, dict | None]:
         names = [c.strip() for c in ids.get(table, "").split(",") if c.strip()]
         ways[table] = {"changed": column, "id": names, "back": args.back, "full": args.full}
     return ways
+
+
+def _run_delete(store: Store, args: argparse.Namespace) -> Any:
+    from . import removal
+
+    found, name = removal.before_deleting(store), args.name
+    if not name:
+        if not sys.stdin.isatty():
+            raise PipelineError(
+                "Deleting a project needs its name, typed in a terminal or given with --name. Nothing was deleted.",
+                "usage",
+            )
+        print(show_deletion(found, args.keep_exports), file=sys.stderr)
+        if found["in_the_way"]:
+            raise PipelineError("Nothing was deleted, because a model of this project is running.", "locked")
+        print("Type the name of the project to delete it: ", end="", file=sys.stderr, flush=True)
+        name = sys.stdin.readline().strip()
+        if not name:
+            return "Nothing was deleted."
+    done = removal.delete_project(
+        store,
+        name,
+        created=found["created"],
+        accept_losses=args.accept_losses,
+        keep_exports=args.keep_exports,
+    )
+    return done if args.json else show_deleted(done)
+
+
+def show_deletion(found: dict, keep_exports: bool) -> str:
+    exports = found["exports"]
+    lines = [
+        f"{found['name']} in {found['folder']}",
+        f"Goes for good, {size_words(found['bytes'])}: {plural(found['tables'], 'table')}, "
+        f"{plural(found['runs'], 'run')}, {plural(found['models'], 'model')}, the charts, the report, the test rows set "
+        "aside and the log. A file that you put inside the folder of a single table or run goes, too.",
+    ]
+    if exports["files"]:
+        word = "Stays" if keep_exports else "Goes, too, unless you add --keep-exports"
+        lines.append(f"{word}: the exports folder with {plural(exports['files'], 'file')}.")
+    if found["stays"]:
+        lines.append(f"Stays, as Ithax-ML did not make it: {', '.join(found['stays'][:20])}")
+    for one in found["in_the_way"]:
+        lines += [one["text"], *(f"  {line}" for line in one["commands"].splitlines())]
+    if found["loses"]:
+        lines += ["Still in use (needs --accept-losses):", *(f"  {line}" for line in found["loses"])]
+    return "\n".join([*lines, "This cannot be undone. Your original files are not touched."])
+
+
+def show_deleted(done: dict) -> str:
+    text = f"Deleted {done['deleted']}, {size_words(done['freed'])}."
+    if done["stays"]:
+        text += f" Still in {done['folder']}: {', '.join(done['stays'][:20])}."
+    if done["waits"]:
+        text += " Another program holds some of its files open. They go at the next start of ithax-ml ui."
+    for one in done["schedules"]:
+        if not one["removed"]:
+            text += f"\nThe schedule of {one['pipeline']} is still there. Take it away with:\n{one['off']}"
+    return text
 
 
 def _run_schedule(store: Store, args: argparse.Namespace) -> Any:
