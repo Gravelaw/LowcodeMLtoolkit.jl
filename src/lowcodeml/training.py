@@ -38,7 +38,7 @@ from . import (
     originals,
     outcomes,
     own_code,
-    past_rows,
+    past_answers,
     portable_network,
     rare,
     related,
@@ -170,7 +170,7 @@ def make_split(
 
     from . import origin  # it reads runs, which are made here
 
-    past_rows.check_split(store, table, by_role, strategy)
+    past_answers.check_split(store, table, by_role, strategy)
     if fills := tables.fills_ahead(store.table_entry(table)["steps"], task):
         if not move_fills:
             columns = ", ".join(dict.fromkeys(c for s in fills for c in s["columns"]))
@@ -1373,6 +1373,10 @@ def train(
             "usage",
         )
     chosen, notes = feature_choice(store, split, features, prep)
+    how = split["settings"]  # the uses of the columns can have changed since the test rows were set aside
+    uses = {"target": split["target"], "event": (split.get("event") or {}).get("column")}
+    uses |= {r: how.get(r) for r in ("time", "group")}
+    past_answers.check_split(store, split["table"], uses, how["strategy"], chosen)
     directions = core.check_directions(directions, chosen, model, task, len(split["classes"] or []))
     today = tables.types_after(split["steps"], split["types"])
     if directions and (named := [c for c in directions if today.get(c) in ("category", "text")]):

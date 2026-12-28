@@ -1662,6 +1662,8 @@ class _Link:
         if recipe["repeats"] in in_time.ONE:
             say(f"Comparing the times of {self.base} and {self.other.label}", None)
             self.time.look()
+        if self.other.again and recipe["on"] and facts["right"]["most"] == 1:
+            past_rows.refuse_single(self)
         if recipe["repeats"] in in_time.ONE or facts["right"]["most"] == 1:
             self._leave_out_copies()
         self.settle(anew=False)

@@ -127,16 +127,23 @@ def test_earlier_answers_need_the_time_after_which_they_are_known(opened):
     )
 
 
+def clean_wide(page):  # noqa: F811
+    page.get_by_role("link", name=re.compile("^wide")).first.click()
+    expect(page.get_by_role("heading", level=1)).to_have_text(
+        "wide"
+    )  # until then, Clean is that of the other table
+    page.get_by_role("link", name="Clean", exact=False).first.click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Clean wide")
+
+
 def test_many_columns_against_the_first_one(opened, clinic):
     page = opened  # noqa: F811
-    page.get_by_role("link", name=re.compile("^wide")).first.click()
-    page.get_by_role("link", name="Clean", exact=False).first.click()
+    clean_wide(page)
     expect(
         page.get_by_role("button", name=re.compile(r"^Found \("))
     ).to_be_visible()  # every column is measured
     page.get_by_role("button", name="Change against a base column…").click()
     dialog = page.get_by_role("dialog")
-    page.wait_for_load_state("networkidle")  # the page draws itself once more when the rows are counted
     page.get_by_role("button", name="Choose columns…").click()
     dialog.get_by_role("checkbox", name=re.compile("hb_v")).first.check()
     dialog.get_by_role("button", name="Use these columns").click()
@@ -158,8 +165,7 @@ def test_many_columns_against_the_first_one(opened, clinic):
 
 def test_a_distance_asks_whether_two_numbers_are_swapped(opened):
     page = opened  # noqa: F811
-    page.get_by_role("link", name=re.compile("^wide")).first.click()
-    page.get_by_role("link", name="Clean", exact=False).first.click()
+    clean_wide(page)
     page.get_by_role("button", name="Write a formula…").click()
     formula = page.get_by_role("textbox", name="Formula")
     formula.fill("distance_km(lat, lon, shop_lon, shop_lat)")

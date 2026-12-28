@@ -1,6 +1,7 @@
 """Columns from the earlier rows of the same table, and the measures that need them (FE-16 and FE-18 of the specs)."""
 
 import datetime as dt
+import json
 import random
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from polars.testing import assert_frame_equal
 from sklearn.metrics import roc_auc_score
 from test_known_by_then import project, read
 
-from lowcodeml import origin
+from lowcodeml import actions, origin, past_rows
 from lowcodeml.portable import PipelineError
 
 START = dt.datetime(2024, 3, 1)
@@ -415,3 +416,121 @@ def test_a_forecast_cannot_know_them_ahead(tmp_path):
         p.split("t", horizon=7)
     p.roles("t", average_of_last_7_sold="until_now")
     p.split("t", horizon=7)
+
+
+@pytest.fixture
+def answered(tmp_path):
+    """Visits with the share of earlier answers (t), a second date that says nothing about them, and a list of people."""
+    rows = by_chance(n=200)
+    rows["asked"] = rows["seen"][::-1]
+    who = sorted(set(rows["patient"]))
+    people = {"patient": who, "ward": [f"w{i % 12}" for i, _ in enumerate(who)]}
+    p = project(tmp_path, "classification", visits=rows, people=people)
+    p.roles("visits", ill="target")
+    p.combine(
+        "visits",
+        "visits",
+        on="patient",
+        known_by="seen",
+        measures={"ill": ["share", "last"]},
+        delay=0,
+        save="t",
+    )
+    return p
+
+
+def answers_refused(p, table, strategy, **roles):
+    p.roles(table, ill="target", **roles)
+    try:
+        p.split(table, strategy=strategy)
+    except PipelineError as error:
+        assert error.code == "past_answers", error
+        return True
+    finally:
+        p.roles(table, **dict.fromkeys(roles, "feature"))
+    return False
+
+
+QUERIES = {
+    "all": ("SELECT * FROM t", True, True),
+    "with answers": ("SELECT * FROM t WHERE ill IS NOT NULL", True, True),
+    "named anew": ("SELECT ill, share_ill * 100 AS part, seen, asked, patient FROM t", True, True),
+    "with people": ("SELECT t.*, ward FROM t JOIN people USING (patient)", True, True),
+    "without the date": ("SELECT ill, share_ill, asked, asked AS seen, patient FROM t", False, True),
+    "without the people": ("SELECT ill, share_ill, seen, asked, 'a' AS patient FROM t", True, False),
+    "dates of other rows": ("SELECT a.ill, b.share_ill, a.seen, a.asked, a.patient FROM t a JOIN t b ON a.asked = b.seen",
+        False, False),
+    "in steps": ("WITH x AS (SELECT * FROM t) SELECT * FROM x", False, False),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("how", QUERIES)
+def test_a_query_does_not_hide_earlier_answers(answered, how):
+    query, by_time, by_person = QUERIES[how]
+    name = how.replace(" ", "_")
+    answered.save_query(query, name)
+    assert answers_refused(answered, name, "random")
+    assert answers_refused(answered, name, "time", asked="time")
+    assert answers_refused(answered, name, "time", seen="time") != by_time
+    assert answers_refused(answered, name, "group", patient="group") != by_person
+
+
+def test_earlier_answers_are_followed_into_other_tables(answered):
+    p = answered
+    p.combine("t", "people", on="patient", save="joined")
+    p.save_query("SELECT patient, seen, asked, ill FROM t", "bare")
+    p.combine("bare", "t", on=["patient", "seen"], columns=["share_ill"], repeats="each", save="fetched")
+    p.save_query("SELECT * FROM joined", "asked_again")
+    p.steps("asked_again", [{"op": "rename", "names": {"seen": "day", "share_ill": "part"}}])
+    for table, date in {"joined": "seen", "fetched": "seen", "asked_again": "day"}.items():
+        assert answers_refused(p, table, "random"), table
+        assert answers_refused(p, table, "time", asked="time"), table
+        assert not answers_refused(p, table, "time", **{date: "time"}), table
+        assert not answers_refused(p, table, "group", patient="group"), table
+    p.steps("asked_again", [{"op": "derive", "name": "day", "formula": "asked"}])
+    assert answers_refused(p, "asked_again", "time", day="time")
+
+
+def test_a_model_is_checked_again_when_it_learns(answered):
+    p = answered
+    p.save_query("SELECT * FROM t", "later")
+    p.roles("later", ill="target", share_ill="ignore", last_ill="ignore")
+    p.split("later", strategy="random")
+    p.train("logistic")
+    with pytest.raises(PipelineError, match="share_ill holds earlier values of ill"):
+        p.train("logistic", features=["share_ill"])
+    p.roles("later", share_ill="feature")
+    with pytest.raises(PipelineError, match="by seen, which says which rows came earlier"):
+        p.train("logistic")
+
+
+def test_nobody_with_two_rows_is_said(tmp_path):
+    rows = {"visit": list(range(30)), "seen": [START + d * DAY for d in range(30)], "hb": [1.5] * 30}
+    p = project(tmp_path, "regression", visits=rows)
+    for asked in ({}, {"measures": {"hb": ["last"]}}):
+        with pytest.raises(PipelineError, match="No two rows of visits have the same visit"):
+            p.combine("visits", "visits", on="visit", known_by="seen", **asked)
+
+
+def test_many_rows_of_one_are_said_to_take_long(tmp_path, monkeypatch):
+    monkeypatch.setattr(past_rows, "MANY", 20)
+    p = project(tmp_path, "regression", visits=visits())
+    asked = {"on": "patient", "known_by": "seen", "back": "10 days"}
+    slow = p.combine("visits", "visits", measures={"hb": ["median", "average"]}, **asked)
+    assert any("median looks through all earlier ones" in n for n in slow["warnings"])
+    quick = p.combine("visits", "visits", measures={"hb": ["average"]}, **asked)
+    assert "minute" not in json.dumps(quick["warnings"])
+
+
+def test_earlier_answers_are_known_after_the_tables_before_are_removed(answered):
+    p = answered
+    p.save_query("SELECT * FROM t", "q")
+    p.combine("t", "people", on="patient", save="joined")
+    p.save_query("SELECT * FROM joined", "last")
+    for table in ("t", "visits", "joined"):
+        actions.remove_table(p.store, table)
+    for table in ("q", "last"):
+        assert answers_refused(p, table, "random"), table
+        assert answers_refused(p, table, "time", asked="time"), table
+        assert not answers_refused(p, table, "time", seen="time"), table
+        assert not answers_refused(p, table, "group", patient="group"), table

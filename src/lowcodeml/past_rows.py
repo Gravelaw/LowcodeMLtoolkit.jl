@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 MEASURES = ("first", "share", "slope", "change", "average_of", "days_since")
 DATED = ("first", "slope", "change", "average_of", "days_since")  # they need to know when each row was
 USUAL_AVERAGE = 3
+SLOW = ("median", "rows_back")  # these take long for one patient with many rows
+MANY = 50_000
 
 
 def plain(measure: str) -> str:
@@ -126,6 +128,15 @@ def settle(link: _Link, measures: dict[str, list[str]]) -> None:
         )
 
 
+def refuse_single(link: _Link) -> None:
+    who = in_time.listed([a for a, _ in link.recipe["on"]])
+    raise PipelineError(
+        f"No two rows of {link.base} have the same {who}, so no row has an earlier one. Choose the column that says who "
+        "or what a row is about, such as the patient or the shop, and that comes back in several rows.",
+        "who",
+    )
+
+
 # ---- pieces of the query
 
 
@@ -211,6 +222,13 @@ def notes(link: _Link) -> list[str]:
             f"rows by {link.recipe['dated']} are the test rows, or when all rows with the same "
             f"{in_time.listed([a for a, _ in link.recipe['on']])} stay together."
         )
+    asked = {plain(m) for wanted in (link.recipe["measures"] or {}).values() for m in wanted}
+    if (most := link.facts["right"]["most"]) >= MANY and (slow := [m for m in SLOW if m in asked]):
+        out.append(
+            f"There are up to {most:,} rows with the same {in_time.listed([a for a, _ in link.recipe['on']] or ['time'])}. "
+            f"For each of them, {in_time.listed([m.replace('_', ' ') for m in slow])} "
+            f"{'looks' if len(slow) == 1 else 'look'} through all earlier ones, so saving can take a minute or more."
+        )
     if not k or not (fewer := link.time.facts.get("fewer")):
         return out
     return [
@@ -218,87 +236,3 @@ def notes(link: _Link) -> list[str]:
         f"{in_time.counted(fewer)} of {link.base} {'has' if fewer == 1 else 'have'} fewer than {k} rows before "
         f"{'it' if fewer == 1 else 'them'}. There, the average is over those that there are.",
     ]
-
-
-# ---- before a model learns
-
-
-def check_split(store: Store, table: str, by_role: dict[str, str], strategy: str) -> None:
-    """Earlier answers are inputs that hold the answers of other rows. With test rows from anywhere, those of test rows
-    would reach the rows to learn from."""
-    from .origin import Origins  # it reads runs, which are made with this
-
-    known = Origins(store).of(table)
-    if by_role["target"] not in known:
-        return
-    target, unused = known[by_role["target"]], {"ignore", "id", "target", "event", "weight"}
-    itself = target.reads - target.sources
-    roles = store.table_entry(table)["roles"]
-    found = [c for c, trail in known.items() if trail.earlier & itself and roles.get(c) not in unused]
-    if strategy == "horizon":
-        ahead = [c for c, trail in known.items() if roles.get(c) == "ahead" and (trail.earlier or c in found)]
-        if ahead:
-            one = len(ahead) == 1
-            raise PipelineError(
-                f"{in_time.few(ahead)} {'comes' if one else 'come'} from earlier rows, so nobody knows "
-                f"{'it' if one else 'them'} for the whole time ahead. Give {'it' if one else 'them'} the use 'until_now' "
-                "(known only afterwards).",
-                "past_answers",
-            )
-        return
-    if (
-        not found
-        or (strategy == "time" and _same_order(store, table, by_role["time"]))
-        or (strategy == "group" and _stays_inside(store, table, by_role["group"]))
-    ):
-        return
-    one = len(found) == 1
-    raise PipelineError(
-        f"{in_time.few(found)} {'holds' if one else 'hold'} earlier values of {by_role['target']}. With these test rows, "
-        f"their answers would reach the rows to learn from through {'it' if one else 'them'}. Set the last rows aside "
-        f"instead (give the date that says which rows came earlier the use Time), keep all rows of one person or shop together (the use Group), or give "
-        f"{'it' if one else 'them'} the use Not used.",
-        "past_answers",
-    )
-
-
-def _own_links(store: Store, table: str) -> tuple[list[dict], dict[str, str]]:
-    """How a table was combined with its own earlier rows, and the names that the columns of the first table have now."""
-    meta = data.table_meta(store, table)
-    if copied := meta["source"].get("copied"):
-        return (
-            _own_links(store, copied["table"]) if copied["table"] in store.manifest()["tables"] else ([], {})
-        )
-    recipe, made = meta["options"].get("combine") or {}, meta["source"].get("made") or {}
-    links = [x for x in recipe.get("links", [recipe]) if x.get("tables") == [recipe.get("base")]]
-    called = data.names_now(store, table)
-    now = {m["from"][0][1]: called.get(c, c) for c, m in made.items() if len(m["from"]) == 1 and not m["how"]}
-    return links, now
-
-
-def _same_order(store: Store, table: str, time: str) -> bool:
-    """Whether the rows are split by the date that said which rows came earlier."""
-    links, now = _own_links(store, table)
-    return all(now.get(link["dated"]) == time for link in links)
-
-
-def _stays_inside(store: Store, table: str, group: str) -> bool:
-    """Whether every row found its earlier rows in its own group, so that no answer leaves it."""
-    links, now = _own_links(store, table)
-    rows = store_files.scan(data.view_path(store, table))
-    there = rows.collect_schema()
-    for link in links:
-        on = [now.get(a) for a, _ in link["on"]]
-        if not on or None in on or not {*on, group} <= {*there}:
-            return False
-        if group in on:
-            continue
-        of_one = (
-            rows.select(*on, group)
-            .drop_nulls(on)
-            .group_by(on)
-            .agg(pl.col(group).n_unique().alias("__groups"))
-        )
-        if of_one.select((pl.col("__groups") > 1).any()).collect(engine="streaming").item():
-            return False
-    return bool(links)
