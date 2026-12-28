@@ -252,8 +252,7 @@ def test_a_task_of_windows_is_found_and_its_commands_take_it_away(full, tmp_path
         with pytest.raises(PipelineError, match="starts it by itself"):
             full.delete("demo", accept_losses=True)
         done = subprocess.run(
-            way["commands"].splitlines()[1],
-            input="Y\n",
+            way["commands"].splitlines()[1] + " /F",  # its question did not take an answer from a pipe
             text=True,
             shell=True,
             capture_output=True,
