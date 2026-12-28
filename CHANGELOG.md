@@ -16,6 +16,9 @@ A project made with one version opens in every later one. It may not open in an 
 - "Fix…" for repeated rows works beside a column with row numbers. Before, it removed nothing there.
 - Columns may have names such as "count", "rows" or "sum" in many more places. Before, about twenty parts of the app failed with them, and a target of words named "count" could not be used to set test rows aside.
 - Months whose numbers start again at 1 no longer hide rows of each other, and a table with few different values can be updated while its old rows are all there.
+- Without a mouse: a list or table is one stop of the Tab key, however many columns it has. The arrow keys move inside it, and letters go to a name. After "Save" and "Set aside", Enter goes on to the next step.
+- The pattern of a report can be saved for other projects. Titles and texts that hold a number or a label stay in the project unless you tick them.
+- Tables of a report show the unit in the heading.
 - When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".
 - The app asks about columns that together give the target also when the target was cut, such as the days left but never more than 130. It asks on the Data page already, not only after training.
 - When the same rows were added again under a new number, such as a new patient number, the split tells how many test rows have a twin among the rows to learn from.

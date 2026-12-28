@@ -71,14 +71,14 @@ function inShort(app, name) {
 const DOING = {
   import: "Importing", import_together: "Importing", refresh: "Updating", profile: "Measuring", suggest_cleaning: "Checking", preview_step: "Checking", blank_map: "Checking", blank_patterns: "Checking", compare_tables: "Comparing", about: "Measuring", stands_out: "Measuring", suggest_fills: "Checking", fill_effect: "Checking", split: "Splitting", preview_prep: "Preparing", train: "Training",
   score_runs: "Scoring", final_evaluation: "Testing", register: "Registering", export: "Exporting", score: "Predicting", drift: "Comparing", add_outcomes: "Comparing", find_groups: "Grouping", find_unusual: "Searching",
-  look_again: "Checking", again: "Updating", save_copy: "Copying", save_file: "Writing", prepared: "Preparing", save_prepared: "Writing", save_result: "Saving", keep_differences: "Saving", make_list: "Writing", read_list: "Reading", combine: "Combining", combine_sample: "Combining", save_combine: "Combining", alone: "Combining", save_alone: "Saving", suggest_names: "Comparing", query: "Querying", save_query: "Querying",
+  look_again: "Checking", again: "Updating", save_copy: "Copying", save_file: "Writing", prepared: "Preparing", save_prepared: "Writing", save_result: "Saving", report_from_saved: "Asking", keep_differences: "Saving", make_list: "Writing", read_list: "Reading", combine: "Combining", combine_sample: "Combining", save_combine: "Combining", alone: "Combining", save_alone: "Saving", suggest_names: "Comparing", query: "Querying", save_query: "Querying",
 };
 const MAKES = ["import", "import_together", "save_copy", "save_result", "keep_differences", "read_list", "save_combine", "save_alone", "save_query"]; // `name` is the table that comes out
 const OF_THE_SPLIT = ["train", "preview_prep", "score_runs"];
 /** The tables that a job reads or writes, also one that is not there yet. */
 export function touched(view, { kind, params = {} }) {
   const { table, source, base, tables = [], links = [], sql, run_id: run, name } = params, quoted = (n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const known = [table, source, base, ...tables, ...links.flatMap((l) => l.tables ?? []), runsOf(view).find((r) => r.id === run)?.table, OF_THE_SPLIT.includes(kind) && view.split?.table,
+  const known = [table, source, base, ...Object.values(tables), ...links.flatMap((l) => l.tables ?? []), runsOf(view).find((r) => r.id === run)?.table, OF_THE_SPLIT.includes(kind) && view.split?.table,
     ...(sql ? Object.keys(view.tables).filter((n) => new RegExp(`\\b(from|join)\\s+"?${quoted(n)}(?![\\w])`, "i").test(sql)) : [])];
   return [...new Set([...known.filter((n) => view.tables[n]), MAKES.includes(kind) && name].filter(Boolean))];
 }

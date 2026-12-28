@@ -1,6 +1,7 @@
 // What the menu "More" of the report holds: saved versions, several reports, and how the results were made.
 import { blob, button, checkbox, closer, copyText, dialog, field, fold, form, get, h, input, list, more, notice, plural, post, put, del, save, section, select, table, tick, toast, url, when } from "./core.js";
 import { drawn, pixels } from "./chart-file.js";
+import { savedDialog, stampWords } from "./saved.js";
 
 const file = (title) => title.replace(/[^\w -]+/g, "").trim() || "report";
 
@@ -16,6 +17,7 @@ export function reportActions(app, reports, title) {
       button("Saved files…", () => savedFiles(app)),
       button("Copy this report…", () => copyReport(app, title, true)),
       button("New empty report…", () => copyReport(app, title, false)),
+      button("Patterns for all projects…", () => patterns(app)),
       button("Folder to repeat it", () => packIt(app)),
       open.id !== "first" && button("Delete this report…", () => deleteReport(app, open)),
     ),
@@ -46,6 +48,26 @@ function copyReport(app, title, results) {
     close();
     await other(app, `Now open: ${name.value}.`);
   }, field("Title", name), h("small", null, results ? "Results are shared: an update shows in both reports. Texts and the order are its own." : "What you add from now on goes into the new report. The others stay.")), [closer("Cancel")]);
+}
+
+/** The report without its numbers, kept for other projects, and those that were kept. */
+function patterns(app) {
+  savedDialog(app, "report", { keep: { given: () => ({}) }, use: (one) => usePattern(app, one) });
+}
+
+/** Which table here takes the place of which, and then every question again. */
+function usePattern(app, one) {
+  const here = Object.keys(app.view.tables), asked = Object.keys(one.needs), ref = `${one.name}@${one.version}`;
+  if (asked.length && !here.length) throw new Error("This project has no table yet. Add one first.");
+  const chosen = asked.map((name) => [name, select([["", "Choose a table"], ...here.map((t) => [t, t])], here.includes(name) ? name : here.length === 1 ? here[0] : "", null, { required: true })]);
+  const { close } = dialog(`New report from ${one.name}`, form("Make the report", async (say) => {
+    const made = await app.run("report_from_saved", { name: ref, tables: Object.fromEntries(chosen.map(([name, box]) => [name, box.value])) }, `New report from ${one.name}`, { say, always: true, at: app.address("report") });
+    if (!made) return;
+    close();
+    await other(app, `Now open: ${made.title}, with ${plural(made.kept, "result")}.`);
+    if (made.left_out.length) dialog(`${plural(made.left_out.length, "result")} left out`, [h("p", null, `These questions of ${stampWords(made.from)} do not fit the tables here:`), list(made.left_out.map((l) => `${l.title}. ${l.why}`))]);
+  }, h("p", null, `It gets the headings and texts of ${stampWords(one)}. Every question is asked again of the tables here, so all numbers are those of this project. Your other reports stay as they are.`),
+  chosen.map(([name, box]) => field(`Table in place of ${name}`, box))), [closer("Cancel")]);
 }
 
 function deleteReport(app, open) {

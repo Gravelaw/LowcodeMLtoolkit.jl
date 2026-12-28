@@ -1,6 +1,7 @@
 // Building blocks shared by every page: elements, requests, background jobs, tables and dialogs.
 // Text always goes in through textContent, so data can never become markup.
 import { icon } from "./icons.js";
+import { oneStop, stopIn } from "./keys.js";
 
 export function h(tag, props, ...children) {
   return fill(document.createElement(tag), props, children);
@@ -186,7 +187,7 @@ function mend() {
   const now = document.activeElement ?? document.body;
   if (!held || usable(held.node) || (now !== document.body && now !== held.node)) return;
   const near = held.around.filter((n) => n.isConnected), { tag, name } = describe(held.node);
-  let next = near.length && [...near[0].querySelectorAll(tag)].find((n) => usable(n) && describe(n).name === name);
+  let next = near.length && ([...near[0].querySelectorAll(tag)].find((n) => usable(n) && describe(n).name === name) ?? stopIn(near[0]));
   for (const part of near) {
     if (next || part === document.body) break;
     next = [...part.querySelectorAll('h1, h2, h3, h4, [aria-current="step"]')].find(usable);
@@ -563,12 +564,23 @@ export function room(wide = 700, node, changed) {
   }
   return { get matches() { return look(); } };
 }
-/** Tell the styles how much of the panel lies below the edge of the screen. */
+/**
+ * Tell the styles how much of the panel lies below the edge of the screen, and how high the bar with its button is: what
+ * gets the keyboard focus must not lie behind it.
+ */
 const reach = () => {
-  const beside = innerHeight >= 480 && room().matches;
-  for (const panel of document.querySelectorAll(".split > .panel")) panel.style.setProperty("--below", `${beside ? Math.max(0, Math.round(panel.getBoundingClientRect().bottom - innerHeight)) : 0}px`);
+  const beside = innerHeight >= 480 && room().matches, sticks = (n) => n.offsetHeight > 0 && getComputedStyle(n).position === "sticky";
+  let over = 0; // what covers the answer: a panel that stands below it, at the lower edge
+  for (const panel of document.querySelectorAll(".split > .panel")) {
+    const bars = [...panel.querySelectorAll(":scope > .stay, form > .go")];
+    for (const n of bars) if (!seen.has(n)) seen.add(n) && heights.observe(n);
+    panel.style.setProperty("--below", `${beside ? Math.max(0, Math.round(panel.getBoundingClientRect().bottom - innerHeight)) : 0}px`);
+    panel.style.setProperty("--bar", `${Math.max(0, ...bars.filter(sticks).map((n) => n.offsetHeight))}px`);
+    if (!beside && sticks(panel)) over = panel.offsetHeight;
+  }
+  document.documentElement.style.setProperty("--bar", `${over}px`);
 };
-const heights = new ResizeObserver(reach);
+const seen = new WeakSet(), heights = new ResizeObserver(reach);
 addEventListener("scroll", reach, { passive: true });
 addEventListener("resize", reach);
 
@@ -872,19 +884,20 @@ const beyond = (box) => {
   box.classList.toggle("beyond", box.scrollWidth - box.clientWidth - box.scrollLeft > 24);
   box.style.setProperty("--bar", `${box.offsetWidth - box.clientWidth}px`); // the shadow belongs beside the scrollbar, not under it
 };
-/** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. */
+/** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. In a list the focus moves it up and down. */
 const sizes = new ResizeObserver((seen) => {
   for (const { target: box } of seen) beyond(box);
-  for (const { target: box } of seen) box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
+  for (const { target: box } of seen) box.scrollWidth > box.clientWidth || (box.scrollHeight > box.clientHeight && !box.querySelector("[role=grid]")) ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
 });
 /**
  * columns: [{key, label, num, render, wrap, sort, head}]; sort: a key or a function of the row; head: this column names
  * the row, so it is read out with every other cell. Give each table a `label`, its name. `order` remembers
  * {key, down} for a table that is drawn again. With `sorting`, the rows are a part of a larger table that somebody
  * else sorts: every heading calls it with its key, except those with sort: false. The result has again(row), which draws one line anew, and
- * listed(), the rows in the order they have now.
+ * listed(), the rows in the order they have now. Where a row or a heading has something to use, the table is one stop of
+ * the Tab key, with the arrow keys inside; `each` says what its rows are, such as "columns".
  */
-export function table(columns, rows, { picked, label, more, order = {}, sorting } = {}) {
+export function table(columns, rows, { picked, label, more, order = {}, sorting, each = "rows" } = {}) {
   const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : [], String(c.label ?? c.key)) }));
   const body = h("tbody"), lines = new Map();
   let listed = rows;
@@ -909,9 +922,9 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
   let first = rows;
   const heads = shown.map((c) => {
     if (sorting && c.sort !== false) {
-      return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(c.label ?? c.key, () => sorting(c.key)));
+      return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(heading(c), () => sorting(c.key)));
     }
-    if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : c.label ?? c.key);
+    if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : heading(c));
     const of = typeof c.sort === "function" ? c.sort : (r) => r[c.key];
     const sorted = (down) => {
       head.setAttribute("aria-sort", down ? "descending" : "ascending");
@@ -922,7 +935,7 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
         return (down ? -1 : 1) * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y)));
       });
     };
-    const head = h("th", { scope: "col", class: c.num ? "num" : "" }, button(c.label ?? c.key, () => {
+    const head = h("th", { scope: "col", class: c.num ? "num" : "" }, button(heading(c), () => {
       const down = head.getAttribute("aria-sort") === "ascending";
       for (const other of heads) other.removeAttribute("aria-sort");
       Object.assign(order, { key: c.key, down });
@@ -932,7 +945,9 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
     return head;
   });
   draw(first);
-  const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, h("table", null, h("thead", null, h("tr", null, heads)), body));
+  const top = h("tr", null, heads), whole = h("table", null, h("thead", null, top), body), naming = (line) => line.querySelector("th") ?? line.cells[0];
+  const keys = oneStop(whole, { lines: () => [...body.children].filter((line) => !line.matches(".more")), head: () => top, grid: whole, label, each, name: (line) => (naming(line).querySelector("button, a") ?? naming(line)).textContent });
+  const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, whole, keys);
   sizes.observe(box);
   sizable(box, label ?? "the table", () => label ?? box.closest("section")?.querySelector("h2")?.textContent ?? "");
   box.addEventListener("scroll", () => beyond(box), { passive: true });
@@ -951,9 +966,17 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
 }
 const plain = (v) => (v == null ? "" : String(v));
 
+/** What stands above a column, with the unit where it is known. Like `heading` in units.py. */
+const heading = (c) => {
+  if (c.label instanceof Node) return c.label;
+  const name = String(c.label ?? c.key), unit = c.unit?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!unit || new RegExp(`(?:^|[^\\p{L}\\p{N}])${unit}[^\\p{L}\\p{N}]*$`, "iu").test(name)) return name;
+  return name.endsWith(")") ? `${name}, ${c.unit}` : `${name} (${c.unit})`;
+};
+
 /** Copies as a real table for Word, Outlook and Excel, and as tab-separated text for everything else. */
 export async function copyTable(columns, rows) {
-  const names = columns.map((c) => c.label ?? c.key);
+  const names = columns.map(heading).map((name) => name.textContent ?? name);
   const values = rows.map((r) => columns.map((c) => plain(r[c.key])));
   const text = [names, ...values].map((line) => line.map((v) => v.replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
   const markup = h("table", null, h("tr", null, names.map((n) => h("th", null, n))), values.map((r) => h("tr", null, r.map((v) => h("td", null, v)))));

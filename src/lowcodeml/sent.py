@@ -223,6 +223,7 @@ SENT: dict[str, dict[str, str]] = {
     "read_report": {GATE: "**"},
     "write_report": {GATE: "text"},
     "update_report": {GATE: "**"},
+    "report_from_saved": {SETTING: "**"},
     "save_report": {GATE: "holds", SETTING: "results"},
 }
 

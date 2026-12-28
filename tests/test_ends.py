@@ -40,7 +40,7 @@ OTHERWISE = {
         *("add_saved_file", "write_saved_file", "delete_saved_thing", "remove_table", "name_codes"),
         *("model_options", "add_metric", "network_options", "get_network", "check_network", "save_network"),
         *("note_run", "export_run", "list_dashboards", "set_question", "name_groups", "outcomes_arrive"),
-        *("save_for_all_projects", "use_saved_fixes"),
+        "use_saved_fixes",
     },
     "it is about single rows, so it is refused, which tests/test_gate.py checks": {
         *("explain_prediction", "largest_errors", "rows_to_handle", "suggest_names"),
@@ -335,6 +335,9 @@ def whole(part: str) -> list[tuple[str, dict]]:
             ("write_report", {**P, "text": "The first result."}),
             ("update_report", P),
             ("save_report", P),
+            ("save_for_all_projects", {**P, "kind": "report", "name": "monthly", "values_seen": True}),
+            ("report_from_saved", {**P, "name": "monthly"}),
+            ("read_report", P),
         ]
     return [
         ("prepared_table", {**P, "run": "1"}),
