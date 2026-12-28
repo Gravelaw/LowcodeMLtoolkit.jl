@@ -15,4 +15,11 @@ The first beta on PyPI: `uv tool install ithax-ml`.
 
 **Came from GitHub before?** Run `uv tool uninstall lowcodeml` once, then install `ithax-ml`. If you had extras, name them again, such as `"ithax-ml[mcp]"`. If an AI assistant is connected, run `ithax-ml mcp my-projects --setup` and paste the new text. Projects, saved models and scripts with `import lowcodeml` work as they are; `import ithax_ml` is the same thing under the new name. A folder that was packed to repeat a report may ask for Ithax-ML 0.1.0, which was only on GitHub: install this version instead.
 
-**Do again:** add Excel files again that hold numbers with more than 9 decimals, if you added them before 27 December 2026. Earlier versions cut those numbers. Then make again what you built on them; the app marks it as out of date.
+**Do again,** if you used it from GitHub before 28 December 2026:
+
+- Set test rows aside again and train again if rows are kept together by a group, if a table may hold copies of rows or was made by stacking, or if a column says how a series ended. The score on the test rows could be off.
+- Train random forests again on tables with up to a few thousand rows. They hardly used columns with four or more labels.
+- Predict again where a table of the project had fixes of its own. They were left out.
+- Run a logistic regression again if one of its groups had no case, or only cases.
+- Add Excel files again that hold numbers with more than 9 decimals. They were cut. Then make again what you built on them.
+- In scores of your own, use `smallest` or `largest` instead of `min` or `max` of a single value.
