@@ -78,7 +78,7 @@ def time_trend(
     p, slope, (low, high) = got["p"], got["slope"], got["interval"]
     # Most pairs of periods can be equal, such as months without a case. The middle slope is then 0, whatever the others do.
     # With a season the middle of the slopes inside it says so: taking it out leaves small steps between other periods.
-    level = p < ALPHA and (slope == 0 or got["first"] == 0)
+    level = got["first"] == 0 or (slope == 0 and p < ALPHA)
     one, many = found["every"], _periods_of(found["every"])
     what, span = found["measure"], len(y) - 1
     checks = [
@@ -129,6 +129,8 @@ def time_trend(
     scope = found["scope"]
     rows = scope["note"]
     scope["note"] = f"{rows}, put together to {len(y):,} {many}"
+    if n["excluded"]:
+        scope["note"] += f", {n['used']:,} of them with a value"
     say, clear = stats.show, p < ALPHA
     way = "rises" if got["s"] > 0 else "falls"
     per = one if one not in ("number", "weekday") else "step" if one == "number" else "weekday"
@@ -142,9 +144,12 @@ def time_trend(
     )
     if level:
         ways = "up more often than down" if got["s"] > 0 else "down more often than up"
+        none = "No usual step can be given, because most pairs of periods have the same value."
+        sentence = f"No clear trend of {what} over time ({stats._p_text(p)}). {none}"
+    if level and clear:
         sentence = (
-            f"{what} {way} over time ({stats._p_text(p)}): from one of the {len(y):,} periods to a later one it goes {ways}. No "
-            "usual step can be given, because most pairs of periods have the same value."
+            f"{what} {way} over time ({stats._p_text(p)}): from one of the {len(y):,} periods to a later one it goes {ways}. "
+            f"{none}"
         )
     if not clear:
         sentence += " This could be chance."
@@ -186,7 +191,10 @@ def time_trend(
         "combine": combine,
         "where": where,
     }
-    return record(store, table, result, variables, family)
+    result = record(store, table, result, variables, family)
+    # What this test uses are periods, not rows of the table.
+    scope["note"] = scope["note"].replace(f"; {n['used']:,} rows used", "")
+    return result
 
 
 def of_periods(y: np.ndarray, season: int = 1) -> dict:

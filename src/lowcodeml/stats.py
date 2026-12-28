@@ -217,7 +217,13 @@ _AMOUNTS = {
     "patients",
     "clusters",
     "total",
+    "watched",
 }
+# A number of rows or people in a sentence, such as "23 of 300 rows" or "277 rows".
+_OF_ROWS = re.compile(
+    r"(?<![\w.,])(\d[\d,]*)(?= (?:of (?:the )?[\d,]+ )?(?:complete |different |separate )?"
+    r"(?:rows?|people|subjects|patients|pairs|answers|clusters)\b)"
+)
 
 
 def without_amounts(store: Store, result: dict) -> dict:
@@ -245,8 +251,12 @@ def without_amounts(store: Store, result: dict) -> dict:
         for total in mark["totals"]:
             near |= set(range(max(total - max(mark["rows"], fewest - 1), 1), total))
 
+    whole = {t for m in marks for t in m["totals"]}
+
     def words(text: str) -> str:
         text = re.sub(r"; [\d,]+ rows used", "", text)
+        text = _OF_ROWS.sub(lambda m: m[0] if int(m[1].replace(",", "")) in whole else "some", text)
+        text = text.replace("the some ", "the ")
 
         def one(found: re.Match) -> str:
             if int(found[2].replace(",", "")) not in near:
@@ -257,13 +267,22 @@ def without_amounts(store: Store, result: dict) -> dict:
 
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
-            return {k: walk(v) for k, v in node.items() if k not in _AMOUNTS and k != "code"}
+            # "rows" is a number of them, or the lines of a table.
+            lines = {k for k, v in node.items() if k == "rows" and isinstance(v, list)}
+            return {k: walk(v) for k, v in node.items() if k in lines or (k not in _AMOUNTS and k != "code")}
         if isinstance(node, list | tuple):
             return [walk(v) for v in node]
         return words(node) if isinstance(node, str) else node
 
     out = walk(result) | {k: result[k] for k in ("code",) if k in result}
-    return out | ({"n": {}} if "n" in result else {})
+    return out | ({"n": {}, "not_sent": counts_held(fewest)} if "n" in result else {})
+
+
+def counts_held(fewest: int) -> str:
+    return (
+        f"How many rows and people are in this answer is left out: fewer than {fewest} people are not in it, and the numbers would "
+        "tell how many. A person can see them on Explore."
+    )
 
 
 def _numeric(df: pl.DataFrame, column: str) -> np.ndarray:
@@ -509,6 +528,13 @@ def _verdict(interval: list[float] | None, smallest: float | None) -> str | None
     return f"Inconclusive: the range includes differences both smaller and larger than {smallest:g}."
 
 
+def above_zero(smallest: float | None) -> None:
+    if smallest is not None and not smallest > 0:
+        raise PipelineError(
+            "The smallest difference that matters is a number above 0. It counts in both directions."
+        )
+
+
 def _pair_verdicts(pairs: list[dict], smallest: float | None) -> str | None:
     """The same comparison for every pair of three or more groups."""
     if smallest is None:
@@ -613,6 +639,7 @@ def compare_groups(
     """
     if method not in ("mean", "rank"):
         raise PipelineError("method must be mean or rank.")
+    above_zero(smallest_effect)
     if one_row not in (None, *ONE_ROW):
         raise PipelineError("one_row must be first, last or average.")
     if one_row and (pair or method != "rank"):
@@ -745,6 +772,8 @@ def compare_groups(
         from . import verdicts
 
         shape = [c for c in shape if c["check"] != "group size"] + verdicts.order_checks(result)
+        if permutation and not pair and method == "mean":
+            shape += verdicts.spread_checks(data)
     if not pair:
         checks += _repeated_check(store, table, [value, group], where)
     sides = _sides(value, group, _as_stored(names, stored))
@@ -809,7 +838,7 @@ def compare_groups(
     variables |= {"permutation": permutation, "one_row": one_row, "control": control, "baseline": baseline}
     variables |= {"equal_within": equal_within, "chances": chances}
     result = record(store, table, result, variables, family)
-    return without_counts(result) if pair and few_left_out(store, lost) else result
+    return without_counts(store, result) if pair and few_left_out(store, lost) else result
 
 
 def _decided(
@@ -1003,9 +1032,10 @@ def few_left_out(store: Store, people: int) -> bool:
     return fewest is not None and 0 < people < fewest
 
 
-def without_counts(result: dict) -> dict:
+def without_counts(store: Store, result: dict) -> dict:
     """An answer without the numbers that say, beside those of the whole table, how many people were left out."""
     result["n"] = {}
+    result["not_sent"] = counts_held(counted.least(store))
     result["scope"].pop("used", None)
     result["scope"]["note"] = re.sub(r"; [\d,]+ rows used", "", result["scope"]["note"])
     result["groups"] = [

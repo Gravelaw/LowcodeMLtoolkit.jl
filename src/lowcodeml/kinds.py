@@ -154,7 +154,7 @@ def enough_of_each(
 ) -> None:
     """An assistant gets no ratio, average or chance that a few people make up: in each label, and in each combination
     of a product, enough people must have the outcome, and enough must not have it. `yes` is the answer that is meant, or
-    None for a count, which says it when it is above 0."""
+    None for a count of several values: then enough people must have anything but 0, and few zeros tell nothing."""
     fewest = counted.least(store)
     if fewest is None:
         return
@@ -165,8 +165,10 @@ def enough_of_each(
         if not schema[c].is_numeric() or schema[c] == pl.Boolean:
             lf = counted.enough(store, table, lf, [c])
     who = [c for c in counted.people(store, table) if c in schema]
-    said = pl.col(outcome) > 0 if yes is None else stats._label(outcome, schema[outcome]) == yes
+    said = pl.lit(True) if yes is None else stats._label(outcome, schema[outcome]) == yes
     labels = [f for f in factors if not schema[f].is_numeric() or f in both]
+    if yes is None:
+        lf = lf.filter(pl.col(outcome) != 0)
     for keys in [[], *([f] for f in labels), *(p for p in products or () if set(p) <= set(labels))]:
         found = lf.group_by(said.alias("__yes"), *keys).agg(n=counted.size(who)).collect()
         if found["n"].min() < fewest:

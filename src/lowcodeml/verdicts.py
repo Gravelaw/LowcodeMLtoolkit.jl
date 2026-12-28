@@ -239,3 +239,18 @@ def order_checks(result: dict) -> list[dict]:
         text = f"There are only {count:,} orders, so the p-value cannot fall below 5% and there is no range."
         return [stats._check("few orders", False, text)]
     return []
+
+
+def spread_checks(data: dict[str, np.ndarray]) -> list[dict]:
+    """Shuffling takes the groups for alike in all but their name. In small groups of different spread the smaller group
+    with the larger spread then gives false alarms: 17 of 100 with 8 and 5 skewed values, one three times as wide."""
+    spreads = {g: float(v.std(ddof=1)) for g, v in data.items()}
+    low, high = min(spreads.values()), max(spreads.values())
+    if min(len(v) for v in data.values()) >= 15 or high < 2 * low or high == 0:
+        return []
+    text = (
+        "The groups are few and spread very differently (standard deviation "
+        f"{' and '.join(f'{stats.show(v)} in {g}' for g, v in spreads.items() if v in (low, high))}). Shuffling takes them for "
+        "alike, so a small p-value can come from the spread and not from the average. Take more rows, or look at the values."
+    )
+    return [stats._check("different spread", False, text)]

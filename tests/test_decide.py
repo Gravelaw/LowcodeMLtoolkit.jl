@@ -310,3 +310,17 @@ def test_a_smallest_difference_is_above_zero(tmp_path):
 def test_limits_in_words_are_refused_in_words(two):
     with pytest.raises(PipelineError):
         two[0].compare_groups("rows", "value", "arm", equal_within="x")
+
+
+def test_shuffled_groups_of_different_spread_are_warned_about(tmp_path):
+    rng = np.random.default_rng(3)
+    wide, narrow = 3 * rng.exponential(size=5), rng.exponential(size=8)
+    frame = pl.DataFrame({"v": [*narrow, *wide], "g": ["a"] * 8 + ["b"] * 5})
+    p = made(tmp_path, frame, "rows")
+    found = p.compare_groups("rows", "v", "g", permutation=True)
+    assert "spread very differently" in str(found["checks"])
+    alike = pl.DataFrame({"v": [*narrow, *(narrow + 1)], "g": ["a"] * 8 + ["b"] * 8})
+    p = made(tmp_path / "alike", alike, "rows")
+    assert "spread very" not in str(p.compare_groups("rows", "v", "g", permutation=True)["checks"])
+    with pytest.raises(PipelineError, match="above 0"):
+        p.compare_groups("rows", "v", "g", smallest_effect=-0.1)

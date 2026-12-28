@@ -528,3 +528,17 @@ def test_rare_counts_with_a_season_get_no_tiny_slope(tmp_path):
     found = p.time_trend("t", "cases", "month", every="month")
     assert found["season"] == 12 and found["p"] < 0.05 and "rises over time" in found["sentence"]
     assert found["estimate"] is None and found["interval"] is None
+
+
+def test_periods_are_not_called_rows_and_no_small_slope_stands(tmp_path):
+    months = pl.date_range(pl.date(2016, 1, 1), pl.date(2023, 12, 1), "1mo", eager=True)
+    counts = np.random.default_rng(1).poisson(0.3, 96)
+    p = table(tmp_path, pl.DataFrame({"month": months, "cases": counts}))
+    found = p.time_trend("t", "cases", "month", every="month")
+    assert found["season"] == 12 and found["p"] >= 0.05 and found["estimate"] is None
+    assert found["sentence"].startswith("No clear trend") and "No usual step" in found["sentence"]
+    gone = pl.DataFrame({"month": months, "cases": np.arange(96.0)}).filter(pl.int_range(96) % 9 != 2)
+    gone.write_parquet(tmp_path / "gone.parquet")
+    p.add(tmp_path / "gone.parquet", "gone")
+    note = p.time_trend("gone", "cases", "month", every="month")["scope"]["note"]
+    assert "rows used" not in note and "85 of them with a value" in note

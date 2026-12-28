@@ -99,7 +99,7 @@ def compare_shares(
     variables = {"outcome": outcome, "label": said, "expected": expected, "person": ", ".join(people)}
     variables |= {"moment": moment, "moments": chosen, "where": where}
     result = record(store, table, result, variables, family)
-    return stats.without_counts(result) if stats.few_left_out(store, lost) else result
+    return stats.without_counts(store, result) if stats.few_left_out(store, lost) else result
 
 
 def _label(

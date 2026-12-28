@@ -52,10 +52,7 @@ def compare_ab(
         raise PipelineError("The planned number of visitors per version must be 2 or more.")
     if not 0 < control_share < 1:
         raise PipelineError("The share of visitors that the control gets must lie between 0 and 1.")
-    if smallest_effect is not None and not smallest_effect > 0:
-        raise PipelineError(
-            "The smallest difference that matters is a number above 0. It counts in both directions."
-        )
+    stats.above_zero(smallest_effect)
     known = codes.codes_of(store, table)
     schema = explore.filtered(store, table, where)[0].collect_schema()
     chosen = _shown(known, version, versions, schema) if versions else None

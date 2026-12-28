@@ -169,9 +169,11 @@ def regression(
         n |= {"supplied": df.height + n["excluded"], "used": df.height}
         rare = rare | pl.col(f).is_in(few.implode()).fill_null(False)
     if counted.least(store) is not None:
-        whole = known_rows.with_row_index(stats._PLACE)
-        kept = whole.filter(~rare).select(stats._PLACE).collect().to_series()
-        n["__few"] = stats.few_gone(store, table, whole, kept) or n.get("__few")
+        whole = stats.filtered(store, table, where)[0].with_row_index(stats._PLACE)
+        places = whole.select(stats._PLACE, rare=rare, known=pl.col(outcome).is_not_null()).collect()
+        kept = places.filter(~pl.col("rare") & pl.col("known"))[stats._PLACE]
+        lost = places.filter("rare", "known")[stats._PLACE]
+        n["__few"] = stats.few_gone(store, table, whole, kept, [outcome], [lost])
     if df.height > MOST_ROWS:
         raise PipelineError(
             f"Filling the blanks 20 times is for up to {MOST_ROWS:,} rows, and these are {df.height:,}. Choose some rows, or leave "

@@ -2207,3 +2207,52 @@ def test_yes_and_no_as_numbers_and_rows_without_weight_tell_of_nobody(tmp_path):
         assert p.survival_table("t", "age", "half", "arm")["rows"]
     finally:
         ACTOR.reset(who)
+
+
+def test_no_answer_of_a_test_gives_a_few_people_away_by_itself(tmp_path):
+    n, rng = 300, np.random.default_rng(6)
+    gaps = [None if i % 15 == 4 else float(v) for i, v in enumerate(rng.normal(size=n))]
+    arm = np.array(["a", "b", "c"])[np.arange(n) % 3]
+    frame = pl.DataFrame(
+        {
+            "score": rng.normal(size=n),
+            "visits_made": rng.poisson(3.5, n),
+            "arm": arm,
+            "side": [None] * 3 + list(rng.choice(["u", "v"], n - 3)),
+            "level": gaps,
+            "months": [None] * 3 + list(rng.exponential(10, n - 3).round(1) + 0.1),
+            "ended": rng.choice(["yes", "no"], n),
+        }
+    )
+    frame.write_parquet(tmp_path / "t.parquet")
+    several = pl.DataFrame(
+        {
+            "patient": np.repeat(np.arange(300), 3),
+            "score": [None] * 6 + list(rng.normal(size=894)),
+            "level": [None if i % 9 == 4 else float(v) for i, v in enumerate(rng.normal(size=900))],
+        }
+    )
+    several.write_parquet(tmp_path / "s.parquet")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.parquet", "t")
+    p.add(tmp_path / "s.parquet", "s")
+    counted.as_it_looks(p.store)
+    who = ACTOR.set("an assistant")
+    try:
+        # Ordinary counts: a few people with a zero are no reason to refuse.
+        assert p.regression("t", "visits_made", ["arm"], model="poisson")["n"]["used"] == n
+        table = p.survival_table("t", "months", "ended", "arm", happened="yes", adjust=["level"])
+        assert [row["group"] for row in table["rows"]] == ["a", "b", "c"] and "rows" not in table["rows"][0]
+        answers = [
+            table,
+            p.survival_curves("t", "months", "ended", happened="yes", group="arm"),
+            p.regression("t", "score", ["side", "level"]),
+            p.regression("s", "score", ["level"], fill_blanks=True),
+        ]
+    finally:
+        ACTOR.reset(who)
+    for found in answers:
+        told = json.dumps({k: v for k, v in found.items() if k != "code"}, default=str)
+        assert found["n"] == {} and "fewer than 5 people are not in it" in found["not_sent"]
+        assert '"watched"' not in told
+        assert not re.search(r"(?<![\d.])(9[7-9]|23|27[67]|29[5-9]|89[4-9])(?![\d.])", told), told
