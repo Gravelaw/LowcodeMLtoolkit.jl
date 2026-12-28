@@ -6,9 +6,11 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b2 (soon)
 
+- The guide is now a site with one short page for each task, with search and a list of all commands and Python methods.
 - A copy or a newer version of a file can keep the test rows of the first one, so that the scores of both can be compared. "Set test rows aside" proposes it. A test row stays one when its answer is another one now.
 - A run says when it learned from test rows of another table, and when its test rows were open before it was scored.
 - Test rows are found in more places: in columns that a combined table copied, in copies and queries of such a table, and in a copy whose columns have new names. Where nobody can tell, a note says so.
+- An assistant could hear the name of a very small group when a newer file brought it and "Do it again" took longer. It no longer does.
 - Months whose numbers start again at 1 no longer hide rows of each other, and a table with few different values can be updated while its old rows are all there.
 - When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".
 
