@@ -73,7 +73,7 @@ def in_text(text: str, at: dict[str, str], is_word: Callable[[str], bool]) -> st
             rf"(column \d+(?:,| and| or) )({every})(?=[,.:;?)]| and | or |$)", lambda m: m[1] + at[m[2]], text
         )
         text = re.sub(rf"(?<!\w)({every})(?=(?:,| and| or) column \d+)", lambda m: at[m[1]], text)
-    return text
+    return re.sub(r"\bcolumn (?=column \d)", "", text)
 
 
 def told(
