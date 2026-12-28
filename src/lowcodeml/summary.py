@@ -8,6 +8,7 @@ kind of model, and also when the rows were deleted.
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from typing import Any
 
 from . import data, forecasting, scores, training, weak
@@ -21,6 +22,7 @@ from .portable import (
     sha256_file,
 )
 from .project import Store
+from .related import told_copies
 from .report import groups_words
 from .side_by_side import beside_words
 from .words import listed, num, pct, plural
@@ -218,6 +220,9 @@ def cautions(store: Store, run: dict) -> list[dict]:
                 else "know"
             )
             found.append({"level": level, "about": "relies", "text": text})
+        with suppress(PipelineError):  # its split may be gone
+            for text in told_copies(training.get_split(store, run["split"])["warnings"]):
+                found.append({"level": "care", "about": None, "text": text})
     for note in notes:
         about = "worse" if _ON_ITS_OWN.match(note) else None
         found.append({"level": _weight(note), "about": about, "text": note})
