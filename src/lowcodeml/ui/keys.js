@@ -98,11 +98,12 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
     at.tabIndex = 0;
     at.dataset.stop = "here";
   }
-  /** Something that sticks to the edge of the screen, such as a panel or a row of buttons, may lie over the control. */
+  /** Something that sticks to the edge of the screen, such as a panel or a row of buttons, may lie over the control. Or a list
+   * that was drawn again has scrolled it out of its own box. */
   function uncover(n) {
     for (const block of ["center", "start"]) {
       const { left, top, width, height } = n.getBoundingClientRect(), over = document.elementFromPoint(left + width / 2, top + height / 2);
-      if (over && (n.contains(over) || over.contains(n))) return;
+      if (over && (n.contains(over) || (over.contains(n) && over.closest(".scroll") === n.closest(".scroll")))) return;
       n.scrollIntoView({ block, inline: "nearest" });
     }
   }
