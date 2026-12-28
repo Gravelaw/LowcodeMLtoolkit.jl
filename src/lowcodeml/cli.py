@@ -825,6 +825,10 @@ def build_parser() -> argparse.ArgumentParser:
     text = "with --rank: which row stands for a person who has several"
     p.add_argument("--one-row", choices=["first", "last", "average"], help=text)
     p.add_argument("--smallest", type=float, metavar="SIZE", help="the smallest difference that matters")
+    text = "compare every group with this one only (Dunnett)"
+    p.add_argument("--control", metavar="GROUP", help=text)
+    text = "column with the value from before, which is then held equal"
+    p.add_argument("--baseline", metavar="COLUMN", help=text)
     belongs(p)
 
     p = command("columns", "Do two columns go together?", kinds)
@@ -858,6 +862,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cluster", type=_names, metavar="a,b", help=text)
     text = "compare the labels of a factor with this one, such as arm=placebo (repeat for more)"
     p.add_argument("--reference", action="append", default=[], metavar="FACTOR=LABEL", help=text)
+    text = "the effect of one factor may depend on the other, such as arm,sex (repeat for more)"
+    p.add_argument("--product", type=_names, action="append", default=[], metavar="a,b", help=text)
+    text = "also the average outcome for each label of this factor, with the others held equal"
+    p.add_argument("--averages", metavar="FACTOR", help=text)
+    text = "in averages the labels of other factors count the same, or as often as they are in the rows"
+    p.add_argument("--weights", choices=["equal", "data"], default="equal", help=text)
     belongs(p)
 
     p = command("log", "Every test done so far, with p-values that allow for how many there were", kinds)
@@ -3871,6 +3881,7 @@ def _test(project: Project, args: argparse.Namespace) -> Any:
     if args.test == "groups":
         shared |= {"groups": args.only, "pair": args.pair, "one_row": args.one_row}
         shared |= {"method": "rank" if args.rank else "mean", "permutation": args.shuffle}
+        shared |= {"control": args.control, "baseline": args.baseline}
         return project.compare_groups(
             args.table, args.value, args.group, smallest_effect=args.smallest, **shared
         )
@@ -3885,6 +3896,7 @@ def _test(project: Project, args: argparse.Namespace) -> Any:
     if wrong := next((r for r, (_, sign, _) in zip(args.reference, pairs, strict=True) if not sign), None):
         raise PipelineError(f"'{wrong}' is not a reference. Write arm=placebo.", "usage")
     references = {factor: label for factor, _, label in pairs}
+    shared |= {"products": args.product or None, "averages": args.averages, "weights": args.weights}
     return project.regression(
         args.table, args.outcome, args.factors, cluster=args.cluster, references=references or None, **shared
     )
@@ -3897,6 +3909,19 @@ def show_test(result: dict) -> str:
         low, high = t["interval"]
         said = "" if t["p"] is None else f"  p {t['p']:.3g}"
         lines.append(f"  {t['term'][:32]:32} {t['estimate']:+10.4g}  ({low:.4g} to {high:.4g}){said}")
+    for one in result.get("averages", []):
+        name = one["group"] + (f", {one['within']}" if one.get("within") else "")
+        if one["estimate"] is None:
+            lines.append(f"  {name[:32]:32}  no rows to tell")
+        else:
+            low, high = one["interval"]
+            lines.append(f"  {name[:32]:32} {one['estimate']:10.4g}  ({low:.4g} to {high:.4g})")
+    for one in result.get("pairs", []):
+        name = f"{one['first']} - {one['second']}" + (f", {one['within']}" if one.get("within") else "")
+        size = next((one[k] for k in ("difference", "odds_ratio", "estimate", "chance") if k in one), None)
+        span = "({:.4g} to {:.4g})".format(*one["interval"]) if one["interval"] else ""
+        said = "" if one["p"] is None else f"  adjusted p {one['p']:.3g}"
+        lines.append(f"  {name[:32]:32} {size:+10.4g}  {span}{said}")
     effect = result.get("effect") or {}
     if effect.get("value") is not None:
         lines.append(f"{effect['name']} {effect['value']:.3g}")

@@ -2680,19 +2680,29 @@ def _questions(app: Server) -> None:
             Literal["first", "last", "average"] | None,
             Field(description="With rank: what stands for a person with several rows, if asked for"),
         ] = None,
+        control: Annotated[
+            str | None,
+            Field(description="Compare every group with this one only (Dunnett). Ask the user which it is"),
+        ] = None,
+        baseline: Annotated[
+            str | None, Field(description="Column with the value from before, which is then held equal")
+        ] = None,
         smallest_effect: Annotated[
             float | None, Field(description="Smallest difference that would matter, in units of value")
         ] = None,
         where: Where = None,
         family: Family = "",
     ) -> dict:
-        """Test if a number differs between groups, with effect size, interval and checks. It is logged."""
+        """Test if a number differs between groups, with effect size, interval and checks. The same subjects in
+        three or more groups need pair and method rank. It is logged."""
         options = {
             "groups": groups,
             "pair": pair,
             "method": method,
             "permutation": permutation,
             "one_row": one_row,
+            "control": control,
+            "baseline": baseline,
             "smallest_effect": smallest_effect,
         }
         return app.act(
@@ -2818,12 +2828,29 @@ def _questions(app: Server) -> None:
                 "if there is one, or the most common label"
             ),
         ] = None,
+        products: Annotated[
+            list[list[str]] | None,
+            Field(description="Pairs of factors, if the effect of one may depend on the other"),
+        ] = None,
+        averages: Annotated[
+            str | None,
+            Field(
+                description="A factor with labels: also give the average outcome of each, others held equal"
+            ),
+        ] = None,
+        weights: Annotated[
+            Literal["equal", "data"],
+            Field(
+                description="In averages the labels of other factors count the same, or as often as in the rows"
+            ),
+        ] = "equal",
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """The effect of each factor with the others held equal, with intervals. Logistic for yes/no. It is
         logged. To predict new rows use train_model."""
         options = {"cluster": cluster, "references": references, "where": where, "family": family}
+        options |= {"products": products, "averages": averages, "weights": weights}
         return app.act(project, "regression", table=table, outcome=outcome, factors=factors, **options)
 
     @app.tool("Work out a time from dates")

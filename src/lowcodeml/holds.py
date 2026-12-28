@@ -820,7 +820,9 @@ def _behind(
     sizes = [counted.size(people, known).alias(f"n{i}") for i, known in enumerate(each)]
     out = {"count": min(min(s.select(sizes).collect().row(0)) for s in sets)}
     labels = [pl.col(c) for c in params.get("factors") or [] if not schema[c].is_numeric()]  # each on its own
-    if splits := [[c] for c in labels] or ([items] if items else []):
+    splits = [[c] for c in labels]
+    splits += [two for two in params.get("products") or [] if not any(schema[c].is_numeric() for c in two)]
+    if splits := splits or ([items] if items else []):
         found = [
             s.group_by(by).agg(sizes).select(f"n{i}" for i in range(len(sizes)))
             for s in sets
@@ -836,7 +838,7 @@ def _all_known(params: dict, settings: dict, schema: pl.Schema) -> pl.Expr:
     one = [
         *(
             params.get(k)
-            for k in ("value", "first", "second", "outcome", "time", "event", "patient", "moment")
+            for k in ("value", "first", "second", "outcome", "time", "event", "patient", "moment", "baseline")
         ),
         *(settings.get(k) for k in ("up", "size")),
         *(params.get("factors") or []),

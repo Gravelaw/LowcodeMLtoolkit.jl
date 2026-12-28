@@ -855,7 +855,8 @@ def title_of(tool: str, asked: dict, found: dict) -> str:
     if tool == "describe_groups":
         return f"Overview of {asked['table']}" + (f" by {asked['group']}" if asked.get("group") else "")
     if tool == "compare_groups":
-        return f"{asked['value']} by {asked['group']}{of}"
+        held = f", with {asked['baseline']} held equal" if asked.get("baseline") else ""
+        return f"{asked['value']} by {asked['group']}{held}{of}"
     if tool == "compare_shares":
         return f"Share of {asked['outcome']}" + (f" by {asked['moment']}" if asked.get("moment") else "") + of
     if tool == "relate_columns":

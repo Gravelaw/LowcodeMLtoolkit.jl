@@ -66,8 +66,9 @@ ELSEWHERE = {
         *(
             "stats._repeated_check",
             "stats._matched",
+            "stats._levels",
+            "more_groups.side_by_side",
             "stats._every_group_has_both",
-            "stats.factor_matrix",
             "survival._reach",
             "versus._labelled",
         ),

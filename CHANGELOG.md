@@ -8,6 +8,8 @@ A project made with one version opens in every later one. It may not open in an 
 
 - "Is a share different?" on Explore: how large a share is, whether it differs from the one you expected, and whether the same people changed their answers.
 - "Do two things go together?" can hold up to 10 other columns equal, and always shows the points of two numbers. For labels you can choose the exact test.
+- "Do groups differ?" can compare all groups with one control, hold a value from before equal, and compare the same people at three or more times.
+- A regression can give the average of each group with the other factors held equal, and let the effect of one factor depend on another.
 - Omega squared, Cramér's V and Cohen's dz for pairs now come with a 95% range.
 
 **Do again:** tests of two labels with two values each and few rows. Until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you, so choose the exact test if you want it.

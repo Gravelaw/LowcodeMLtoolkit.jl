@@ -627,7 +627,10 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | --- | --- | --- |
 | Do two groups differ? | `p.compare_groups("passengers", "Fare", "Survived")` | Welch's t-test |
 | Do more than two groups differ? | `p.compare_groups("passengers", "Fare", "Pclass")` | Welch's ANOVA, Games-Howell pairs |
+| Do several groups differ from one control? | add `control="placebo"`, or the group that counts for you | Dunnett's comparisons, with the own spread of each group |
+| Do groups differ, given the value from before? | `p.compare_groups("trial", "pressure", "arm", baseline="pressure_before")` | analysis of covariance with HC3 errors; Tukey pairs for three or more groups |
 | Same people measured twice? | add `pair="person"`, or `pair=["site", "person"]` when both together name somebody | paired t-test, or Wilcoxon with `method="rank"` |
+| Same people at three or more times, or under three or more conditions? | `p.compare_groups("visits", "pain", "week", pair="patient", method="rank")` | Friedman's test with Kendall's W, and pairs by Wilcoxon (Bonferroni) |
 | Skewed values, or a few very large ones? | add `method="rank"`, for 2 to 20 groups | Brunner-Munzel for two groups; Kruskal-Wallis and Brunner-Munzel pairs (Bonferroni) for more |
 | Fewer than 10 rows in a group? | add `method="rank", permutation=True` | the same, with up to 9,999 shuffles instead of the t distribution |
 | Do two arms differ over several visits? | `p.compare_visits("trial", "pressure", "patient", "arm", "week", baseline="before")` | mixed model for repeated measures: own spread per visit, own correlation per pair of visits, REML, Satterthwaite |
@@ -637,6 +640,8 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall (tau-b), always with the picture of the points |
 | The same, with others held equal? | add `factors=["Pclass", "Sex"]`, up to 10 columns | partial correlation: what these columns leave unexplained of both numbers |
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
+| Average of each group, others held equal? | add `averages="Pclass"` to `regression` | adjusted averages, or chances for a yes-or-no outcome, with Tukey pairs |
+| Does the effect of one factor depend on another? | add `products=[["Sex", "Pclass"]]` to `regression` | a product of the two factors, up to 5 |
 | How long until something happens? | `p.survival_curves("patients", "days", "died", group="arm")` | Kaplan-Meier curves, log-rank test, hazard ratio for two groups |
 | The same as a table for a paper | `p.survival_table("patients", "days", "died", "arm")` | one row per group, with hazard ratios from Cox models |
 | What makes it happen sooner, others held equal? | `p.survival_factors("patients", "days", "died", ["age", "arm"])` | Cox regression with Efron's ties. Add `within="hospital"` to compare only inside each hospital |
@@ -652,6 +657,21 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 - A partial correlation shows no direct cause. Columns that you did not hold equal can still be behind it.
 
 On the command line: `ithax-ml test shares visits pain_free --person patient --moment week`, `ithax-ml test shares visits pain_free --expected 0.4`, `ithax-ml test columns passengers Age Fare --equal Pclass,Sex` and `ithax-ml test columns passengers Sex Survived --exact`.
+
+**One control group.** When only the comparisons with one group matter, name it. There are fewer comparisons than between all pairs, so smaller differences show. The app never guesses which group it is. The p-values and ranges allow for the number of comparisons.
+
+**A value from before.** If everybody was measured before the start, too, name that column under "Was there a value before?". The answer then compares people who started alike, which is more exact than comparing the change. It warns you when the link between before and after is not the same in every group, because one difference then does not fit all. To compare the change alone, make a column with it on the Data page.
+
+- Use a value from before the groups began to differ. One that was measured later may already hold a part of the effect.
+- With fewer than about 20 people per group the ranges are rough.
+
+**Averages with the others held equal.** In a regression, "Averages for each" shows what each group would average if the groups were alike in all other factors.
+
+- Each label of the other factors counts the same. Choose "As often as in the rows" (`weights="data"`) to describe the people that you have.
+- In a product with another factor, the averages stand once for each label of that factor, because one average over all would hide what the product is for.
+- A combination without any row gets no number, and the answer says so.
+
+On the command line: `ithax-ml test groups plants weight group --control ctrl`, `ithax-ml test groups trial pressure arm --baseline pressure_before` and `ithax-ml test regression passengers Fare Sex Pclass --product Sex,Pclass --averages Sex`.
 
 **The first table of a study.** On Explore, "How do the groups compare at a glance?" puts one row per column beside one figure per group: median and quartiles, mean and SD, or both, and for labels the number and share of the rows.
 

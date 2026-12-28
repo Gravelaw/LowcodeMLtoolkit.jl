@@ -407,7 +407,7 @@ _COLUMNS = {
     "references",
 }
 _COLUMNS |= {"time", "event", "within", "columns", "visit_column", "segments", "patient", "arm", "baseline"}
-_COLUMNS |= {"entry", "adjust", "person", "moment"}
+_COLUMNS |= {"entry", "adjust", "person", "moment", "products", "averages"}
 
 
 def _named(value, names: dict[str, str]):

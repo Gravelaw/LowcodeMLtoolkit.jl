@@ -176,25 +176,38 @@ function groupsForm({ app, name, columns, was = {}, ...rest }) {
   const one = select([["", "Not chosen yet"], ["first", "The first"], ["last", "The last"], ["average", "Their average"]], was.one_row ?? "");
   const shuffled = field("p-value from", shuffle, "Shuffled groups are fairer below 10 rows per group."), single = person && field(`Rows with the same ${person}`, one, "They count as one. Say which row stands for them.");
   const smallestField = field("Smallest difference that matters", smallest, "Decide this before you look.");
+  const before = select([["", "No"], ...columns.numbers], ""), control = select([["", "Every group with every other"]], "");
+  put(before, was.baseline);
+  const beforeField = field("Was there a value before?", before, "Such as the pressure at the start. It is then held equal, and the answer gets more exact."), controlField = field("With three or more groups, compare", control, "One control needs fewer comparisons, so smaller differences show.");
+  const labels = async () => {
+    [...control.options].slice(1).forEach((o) => o.remove());
+    const found = await app.act("column_values", { table: name, column: group.value }).catch(() => null);
+    if (found) control.append(...found.values.slice(0, 20).map((v) => h("option", { value: v.value }, `All with ${{ true: "yes", false: "no" }[v.value] ?? v.value}`)));
+  };
+  group.addEventListener("change", labels);
+  const ready = labels().then(() => put(control, was.control));
   const ranked = () => method.value === "rank", apart = () => ranked() && !pair.chosen.length;
   const fit = () => {
+    beforeField.hidden = ranked() || pair.chosen.length > 0;
+    controlField.hidden = beforeField.hidden || !!before.value;
     shuffled.hidden = !apart();
     if (single) single.hidden = !apart() || person === group.value || person === value.value;
     smallestField.hidden = ranked(); // it is about averages
   };
-  for (const control of [method, pair.node, group, value]) control.addEventListener("change", fit);
+  for (const box of [method, pair.node, group, value, before]) box.addEventListener("change", fit);
   fit();
-  return form("Test", async () => {
+  return Object.assign(form("Test", async () => {
     const asked = {
       permutation: !shuffled.hidden && !!shuffle.value, one_row: (single && !single.hidden && one.value) || null,
       table: name, value: value.value, group: group.value, groups: only.value.trim() ? only.value.split(",").map((g) => g.trim()) : null,
-      pair: pair.chosen.length ? pair.chosen : null, method: method.value, smallest_effect: !ranked() && smallest.value ? Number(smallest.value) : null, where: where(), family: family(),
+      pair: pair.chosen.length ? pair.chosen : null, method: method.value, smallest_effect: !ranked() && smallest.value ? Number(smallest.value) : null,
+      control: (!controlField.hidden && control.value) || null, baseline: (!beforeField.hidden && before.value) || null, where: where(), family: family(),
     };
     const r = await app.act("compare_groups", asked);
     answer({ app, name, ...rest }, r, drawAnswer("compare_groups", r, asked));
-  }, field("Number", value), field("Between groups in", group), fold("Options",
+  }, field("Number", value), field("Between groups in", group), beforeField, fold("Options",
     field("Only these groups", only, "Separate with commas."), pair.node, field("Compare", method),
-    shuffled, single, smallestField, familyBox, whereBox));
+    controlField, shuffled, single, smallestField, familyBox, whereBox)), { ready });
 }
 
 function visitsForm({ app, name, columns, was = {}, ...rest }) {
@@ -375,12 +388,30 @@ function regressionForm({ app, name, columns, was = {}, ...rest }) {
     }
     bases.replaceChildren(...labels().map((f) => base.get(f).node));
   };
-  factors.addEventListener("change", offer);
-  outcome.addEventListener("change", offer);
+  const averages = select([["", "None"]], ""), weights = select([["equal", "Each label counts the same"], ["data", "As often as in the rows"]], was.weights ?? "equal");
+  const averagesField = field("Averages for each", averages, "The average outcome of each label, with the other factors held equal."), weightsField = field("Labels of the other factors", weights);
+  const crossed = new Set((was.products ?? []).map((two) => JSON.stringify(two))), crossings = h("fieldset", { class: "form" });
+  /** What depends on the chosen factors: which can have averages, and which pairs can depend on each other. */
+  const offerMore = async () => {
+    const known = await kinds, chosen = factors.chosen, wanted = averages.value || (averages.options.length === 1 ? was.averages : "") || "";
+    averages.replaceChildren(h("option", { value: "" }, "None"), ...chosen.filter((f) => known[f] === "text").map((f) => h("option", { value: f, selected: f === wanted }, f)));
+    averagesField.hidden = averages.options.length === 1;
+    weightsField.hidden = averagesField.hidden || !averages.value;
+    const pairs = chosen.slice(0, 6).flatMap((a, i) => chosen.slice(i + 1, 6).map((b) => [a, b]));
+    crossings.hidden = !pairs.length;
+    crossings.replaceChildren(h("legend", null, "Effects that depend on each other"), ...pairs.map((two) => {
+      const key = [two, two.toReversed()].map((v) => JSON.stringify(v)).find((k) => crossed.has(k)) ?? JSON.stringify(two), box = checkbox(crossed.has(key), { onchange: () => (box.checked ? crossed.add(key) : crossed.delete(key)) });
+      return tick(two.join(" and "), box);
+    }));
+  };
+  const products = () => [...crossed].map((k) => JSON.parse(k)).filter((two) => two.every((f) => factors.chosen.includes(f)));
+  averages.addEventListener("change", offerMore);
+  for (const box of [factors, outcome]) for (const act of [offer, offerMore]) box.addEventListener("change", act);
+  const ready = Promise.all([offer(), offerMore()]);
   return Object.assign(form("Estimate", async () => {
-    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.chosen.length ? cluster.chosen : null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), where: where(), family: family() });
+    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.chosen.length ? cluster.chosen : null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), products: products().length ? products() : null, averages: averages.value || null, weights: averages.value ? weights.value : "equal", where: where(), family: family() });
     answer({ app, name, ...rest }, r, drawAnswer("regression", r, { outcome: outcome.value }));
-  }, field("Outcome", outcome), factors, bases, fold("Options", cluster.node, familyBox, whereBox)), { ready: was.test && offer() });
+  }, field("Outcome", outcome), factors, bases, averagesField, weightsField, fold("Options", crossings, cluster.node, familyBox, whereBox)), { ready });
 }
 
 /** The shared layout of every test: the answer first, then what to check, the charts, and the method folded away. */

@@ -422,7 +422,8 @@ _ABOUT_COLUMNS = {
 # Settings that hold a column of which figures are made. A column that names people can only be counted.
 _FIGURES_OF = {
     **dict.fromkeys(("chart",), ("up", "across", "colour", "panels")),
-    **dict.fromkeys(("averages", "grouped_bars", "summarize", "compare_groups", "time_pattern"), ("value",)),
+    **dict.fromkeys(("averages", "grouped_bars", "summarize", "time_pattern"), ("value",)),
+    "compare_groups": ("value", "baseline"),
     "explain_change": ("value",),
     "value_spread": ("column",),
     **dict.fromkeys(("compare_visits", "compare_shares"), ("outcome",)),

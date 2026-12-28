@@ -83,7 +83,9 @@ def patients() -> pl.DataFrame:
     return pl.DataFrame(rows, infer_schema_length=None)
 
 
-REFUSED = re.compile(r"No group here has at least|too few to test|only one value|values for fewer than")
+REFUSED = re.compile(
+    r"No group here has at least|too few to test|only one value|values for fewer than|hold fewer than 5 people"
+)
 P = {"project": "demo"}
 T = {**P, "table": "staff"}
 ENDS = {**T, "time": "time", "event": "ended", "happened": "yes"}
@@ -153,6 +155,9 @@ TESTED = [
     ("compare_groups", {**T, "value": "rare_lab", "group": "left"}),
     ("compare_groups", {**T, "value": "rare_flag", "group": "ward"}),
     ("compare_groups", {**T, "value": "income", "group": "left", "method": "rank"}),
+    ("compare_groups", {**T, "value": "rare_flag", "group": "ward", "control": "South"}),
+    ("compare_groups", {**T, "value": "age", "group": "left", "baseline": "rare_lab"}),
+    ("compare_groups", {**T, "value": "rare_flag", "group": "ward", "baseline": "income"}),
     ("relate_columns", {**T, "first": "rare_lab", "second": "age"}),
     ("relate_columns", {**T, "first": "ward", "second": "arm"}),
     ("relate_columns", {**T, "first": "ward", "second": "arm", "exact": True}),
@@ -164,6 +169,9 @@ TESTED = [
     ("regression", {**T, "outcome": "income", "factors": ["rare_lab"]}),
     ("regression", {**T, "outcome": "income", "factors": ["age", "ward"]}),
     ("regression", {**T, "outcome": "rare_flag", "factors": ["ward"]}),
+    ("regression", {**T, "outcome": "income", "factors": ["ward", "arm"], "averages": "ward"}),
+    ("regression", {**T, "outcome": "income", "factors": ["ward", "arm"], "products": [["ward", "arm"]]}),
+    ("regression", {**T, "outcome": "rare_flag", "factors": ["ward", "arm"], "averages": "arm"}),
     ("survival_curves", ENDS),
     ("survival_curves", {**ENDS, "time": "rare_lab"}),
     ("survival_curves", {**ENDS, "group": "ward"}),

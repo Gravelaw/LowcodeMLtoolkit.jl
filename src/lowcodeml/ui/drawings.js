@@ -14,7 +14,12 @@ export const legend = (list) => legendOf([...list.slice(0, 3).map((g) => [g.name
 function groups(r, p) {
   const data = { columns: [{ key: "group", label: p.group }, { key: "n", label: "rows", num: true }, { key: "mean", label: "average", num: true }, { key: "median", num: true }, { key: "sd", label: "spread (SD)", num: true }], rows: r.groups };
   const figures = [];
-  if (r.differences && r.interval) {
+  if (r.averages) {
+    const title = `Average ${p.value} by ${p.group}, with ${p.baseline} held equal`, raw = Object.fromEntries(r.groups.map((g) => [g.group, g]));
+    const rows = r.averages.map((a) => ({ group: a.group, n: raw[a.group].n, before: raw[a.group].before, mean: raw[a.group].mean, estimate: a.estimate, low: a.interval[0], high: a.interval[1] }));
+    const wide = { columns: [{ key: "group", label: p.group, head: true }, { key: "n", label: "rows", num: true }, { key: "before", label: p.baseline, num: true }, { key: "mean", label: "average as it is", num: true }, { key: "estimate", label: "held equal", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }], rows };
+    figures.push({ title, data: wide, svg: intervals(title, rows.map((a) => ({ label: `${p.group} = ${a.group}`, estimate: a.estimate, interval: [a.low, a.high], tip: `${num(a.estimate)}\n${num(a.low)} to ${num(a.high)}\n${num(a.n)} rows` })), { zero: null, label: `Average ${p.value}` }), note: `What each group would average if all had started at ${num(r.average_before)}. The lines are 95% ranges.` });
+  } else if (r.differences && r.interval) {
     const title = `${r.boxes ? "Typical" : "Average"} difference in ${p.value} within pairs`;
     figures.push({ title, data, svg: intervals(title, [{ label: "Difference", estimate: r.estimate, interval: r.interval, tip: `${num(r.estimate)}\n${range(r.interval)}` }], { label: "The dashed line means no difference." }) });
   } else if (r.boxes) {
@@ -32,9 +37,9 @@ function groups(r, p) {
     const rows = r.pairs.map((t) => ({ label: `${t.first} above ${t.second}`, estimate: t.chance, interval: t.interval, low: t.interval?.[0], high: t.interval?.[1], p: t.p, tip: t.interval ? `${pct(t.chance)}\n${pct(t.interval[0])} to ${pct(t.interval[1])}` : `${pct(t.chance)}\nThe groups do not overlap` }));
     const title = "Which groups differ", share = (key) => (t) => (t[key] == null ? "" : pct(t[key]));
     figures.push({ title, data: { columns: [{ key: "label", label: "pair" }, { key: "estimate", label: "chance", num: true, render: share("estimate") }, { key: "low", num: true, render: share("low") }, { key: "high", num: true, render: share("high") }, { key: "p", label: "p (adjusted)", num: true, render: (t) => pText(t.p) }], rows }, svg: intervals(title, rows, { zero: 0.5, label: "Chance that a value of the first group is larger. At the dashed line it is one half." }), note: "The ranges allow for the number of pairs. A range across the dashed line may be chance." });
-  } else if (r.pairs?.length && r.pairs[0].interval) {
-    const rows = r.pairs.map((t) => ({ label: `${t.first} − ${t.second}`, estimate: t.difference, interval: t.interval, low: t.interval[0], high: t.interval[1], p: t.p, tip: `${num(t.difference)}\n${range(t.interval)}` }));
-    const title = "Which groups differ";
+  } else if (r.pairs?.some((t) => t.interval)) {
+    const rows = r.pairs.map((t) => ({ label: `${t.first} − ${t.second}`, estimate: t.difference, interval: t.interval, low: t.interval?.[0], high: t.interval?.[1], p: t.p, tip: `${num(t.difference)}\n${t.interval ? range(t.interval) : "too few for a range"}` }));
+    const title = r.control ? `Each group against ${r.control}` : "Which groups differ";
     figures.push({ title, data: { columns: [{ key: "label", label: "pair" }, { key: "estimate", label: "difference", num: true }, { key: "low", num: true }, { key: "high", num: true }, { key: "p", label: "p (adjusted)", num: true, render: (t) => pText(t.p) }], rows }, svg: intervals(title, rows, { label: `Difference in ${p.value}. A range across the dashed line may be chance.` }) });
   }
   return { figures };
@@ -103,11 +108,30 @@ function change(r) {
   return { title, text, periods, figures: [{ title, data, svg: bars(title, top), note: "Within one column, the parts add up to the whole change." }], plain: true };
 }
 
+/** The average outcome of each label with the other factors held equal, and which labels differ. */
+function averagesOf(r, p) {
+  const chance = r.positive != null, title = chance ? `Chance of "${r.positive}" by ${r.average_of}, others held equal` : `Average ${p.outcome} by ${r.average_of}, others held equal`;
+  const say = (v) => (v == null ? "" : chance ? pct(v) : num(v)), name = (a) => (a.within ? `${a.group}, ${a.within}` : a.group), size = (v) => (v == null ? null : chance ? 100 * v : v);
+  const rows = r.averages.map((a) => ({ label: name(a), estimate: a.estimate, low: a.interval?.[0], high: a.interval?.[1] })), shown = (key, label) => ({ key, label, num: true, render: (a) => (key === "estimate" && a.estimate == null ? "no such rows" : say(a[key])) });
+  const pairs = r.pairs.map((t) => {
+    const value = chance ? t.odds_ratio : t.difference;
+    return { label: `${t.first} ${chance ? "/" : "−"} ${t.second}${t.within ? `, ${t.within}` : ""}`, value, estimate: chance ? Math.log(value) : value, interval: chance ? t.interval.map(Math.log) : t.interval, low: t.interval[0], high: t.interval[1], p: t.p, tip: `${ratioOr(chance, value)}\n${t.interval.map((v) => ratioOr(chance, v)).join(" to ")}\nadjusted p ${pText(t.p)}` };
+  });
+  const which = `Which labels of ${r.average_of} differ`, told = (key, label) => ({ key, label, num: true, render: (t) => ratioOr(chance, t[key]) });
+  return [
+    { title, data: { columns: [{ key: "label", label: r.average_of, head: true }, shown("estimate", chance ? "chance" : "average"), shown("low", "95% low"), shown("high", "95% high")], rows }, svg: intervals(title, rows.filter((a) => a.estimate != null).map((a) => ({ label: a.label, estimate: size(a.estimate), interval: [size(a.low), size(a.high)], tip: `${say(a.estimate)}\n${say(a.low)} to ${say(a.high)}` })), { zero: null, label: chance ? "Chance in %" : `Average ${p.outcome}` }), note: r.weights === "data" ? "The other labels count as often as they are in the rows." : "Each label of the other factors counts the same, and numbers stand at their average." },
+    pairs.length > 0 && { title: which, data: { columns: [{ key: "label", label: "pair", head: true }, told("value", chance ? "odds ratio" : "difference"), told("low", "low"), told("high", "high"), { key: "p", label: "p (adjusted)", num: true, render: (t) => pText(t.p) }], rows: pairs }, svg: intervals(which, pairs, { label: `${chance ? "Logarithm of the odds ratio" : `Difference in ${p.outcome}`}. A range across the dashed line may be chance.` }), note: "The ranges allow for the number of pairs." },
+  ].filter(Boolean);
+}
+const ratioOr = (chance, v) => (chance ? ratio(v) : num(v));
+
 function factors(r, p) {
   const terms = r.terms.filter((t) => t.term !== "(intercept)");
   const data = { columns: [{ key: "term" }, { key: "estimate", label: r.positive != null ? "estimate (log-odds)" : "estimate", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }, ...(r.positive != null ? [{ key: "odds_ratio", label: "odds ratio (95% range)" }] : [])], rows: r.terms.map((t) => ({ ...t, low: t.interval[0], high: t.interval[1], odds_ratio: r.positive == null || t.term === "(intercept)" ? "" : `${ratio(t.odds_ratio)} (${t.odds_interval.map(ratio).join(" to ")})` })) };
+  const adjusted = r.averages && averagesOf(r, p);
   const effects = r.marginal_effects?.map((m) => ({ label: m.term, value: m.average_change_in_probability }));
   const figures = [
+    ...(adjusted ?? []),
     { title: `Factors that go with ${p.outcome}`, tableFirst: true, data, svg: intervals("Factors", terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${num(t.estimate)}\n${range(t.interval)}\np ${pText(t.p)}` })), { label: r.estimand }) },
     effects && { title: `Average change in the chance of "${r.positive}"`, svg: bars("Average change in chance", effects, { format: (v) => `${(100 * v).toFixed(1)} pts` }), data: { columns: [{ key: "label", label: "factor" }, { key: "value", label: "change", num: true }], rows: effects }, note: "Percentage points, for one more unit or compared with the reference label." },
     r.residuals && { title: "Is a straight line a fair description?", svg: scatterPlot("Errors against predictions", r.residuals.predicted.map((x, i) => ({ x, y: r.residuals.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.residuals.predicted.map((predicted, i) => ({ predicted, residual: r.residuals.residual[i] })) }, note: "A curve or a funnel here means the line misses something." },

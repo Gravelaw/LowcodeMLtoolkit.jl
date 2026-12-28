@@ -114,6 +114,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `forecasting.py` | forecasting runs, their charts, trend and season, the accuracy check |
 | `patterns.py` | groups of similar rows and unusual rows, without a target |
 | `describe.py` | the first table of a study: one row per column, one figure per group |
+| `more_groups.py`, `adjusted.py` | one control, the same people at several times, a value from before; averages with the others held equal |
 | `share_tests.py`, `shares.py` | one share against an expected one, and shares of the same people at several moments; the numbers behind all tests of shares and the ranges of effect sizes |
 | `visits.py` | two arms over several visits: the mixed model (REML, Satterthwaite) and what it refuses |
 | `cluster.py` | clustermaps, and which columns say much the same |
