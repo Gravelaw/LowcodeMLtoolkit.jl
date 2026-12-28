@@ -6,9 +6,11 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b2 (soon)
 
+- The guide is now a site with one short page for each task, with search and a list of all commands and Python methods.
 - A copy or a newer version of a file can keep the test rows of the first one, so that the scores of both can be compared. "Set test rows aside" proposes it. A test row stays one when its answer is another one now.
 - A run says when it learned from test rows of another table, and when its test rows were open before it was scored.
 - Test rows are found in more places: in columns that a combined table copied, in copies and queries of such a table, and in a copy whose columns have new names. Where nobody can tell, a note says so.
+- An assistant could hear the name of a very small group when a newer file brought it and "Do it again" took longer. It no longer does.
 - When you undo or change "remove repeated rows" after test rows were set aside, the rows that repeat a test row stay out of sight with it. So do the other rows of a test person, when the step kept one row for each person.
 - Repeated rows are judged by one rule everywhere: when they are cleaned, counted, set aside and scored. They are called copies only when there are far more of them than chance makes. In between, you get the number and decide yourself.
 - "Fix…" for repeated rows works beside a column with row numbers. Before, it removed nothing there.
@@ -17,6 +19,7 @@ A project made with one version opens in every later one. It may not open in an 
 - Without a mouse: a list or table is one stop of the Tab key, however many columns it has. The arrow keys move inside it, and letters go to a name. After "Save" and "Set aside", Enter goes on to the next step.
 - The pattern of a report can be saved for other projects. Titles and texts that hold a number or a label stay in the project unless you tick them.
 - Tables of a report show the unit in the heading.
+- When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".
 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
 

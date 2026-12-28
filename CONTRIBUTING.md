@@ -157,8 +157,12 @@ Add one only if it replaces a real amount of code. Run `uv lock` and commit `uv.
 
 Write commits in plain English and say why.
 
+## Docs
+
+One short page for each task in `docs/`: what to do, one example, the traps. Name buttons in **bold** and commands as they are typed; `tests/test_docs.py` checks that they exist. The lists of commands, Python methods and assistant tools are made from the code. `uv run scripts/docs.py --serve` shows the site.
+
 ## Releases
 
 `CHANGELOG.md` gets a line with every change that people notice, under the version that comes next. "Do again" says what to repeat if an older version answered wrongly.
 
-The version is in `pyproject.toml`. After `uv run scripts/pictures.py` and a merge with the new version, the owner tags that commit on `main`, such as `v0.2.0b1`. `.github/workflows/release.yml` then checks the tag and the tests, tries the package on Linux, Windows and a Mac, and publishes it. It waits for an approval only if the environment `pypi` names a reviewer, so try TestPyPI before you tag. Started by hand, it sends a trial to TestPyPI. A version can be uploaded only once, so the first pull request after a release gives `main` a higher number, such as `0.2.0b2`.
+The version is in `pyproject.toml`. After `uv run scripts/pictures.py` and a merge with the new version, the owner tags that commit on `main`, such as `v0.2.0b1`, for example by publishing a release with this tag on GitHub. `.github/workflows/release.yml` then checks the tag and the tests, tries the package on Linux, Windows and a Mac, and publishes it. It waits for an approval only if the environment `pypi` names a reviewer, so try TestPyPI before you tag. Started by hand, it sends a trial to TestPyPI. A version can be uploaded only once, so the first pull request after a release gives `main` a higher number, such as `0.2.0b2`.

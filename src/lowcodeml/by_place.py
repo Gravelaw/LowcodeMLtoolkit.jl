@@ -93,8 +93,10 @@ def told(
         out = {}
         for k, v in node.items():
             here = {**at, **tables[k]} if k in tables else at
+            # The types of columns, also of each table, are words of the program: {"age": "date"}.
+            inside = key if key in ("types", "roles") else str(k)
             out[at.get(k, k) if named or (k in at and not is_word(k)) else k] = told(
-                v, here, tables, is_word, str(k)
+                v, here, tables, is_word, inside
             )
         return out
     if isinstance(node, list | tuple):
