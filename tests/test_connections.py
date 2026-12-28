@@ -371,7 +371,8 @@ def test_the_server_has_to_prove_who_it_is(tmp_path):
                 remote.test({**ours, "certificate_name": "db.test", "proxy": address}, PASSWORD)["tables"]
                 == 4
             )
-            assert seen and all(line == f"CONNECT 127.0.0.1:{server.port} HTTP/1.1" for line in seen)
+            # Python 3.11 asks in the older version of the protocol
+            assert {line.rsplit("/", 1)[0] for line in seen} == {f"CONNECT 127.0.0.1:{server.port} HTTP"}
         with refusal("source") as error:
             remote.test({**ours, "certificate_name": "db.test", "proxy": address}, PASSWORD)
         assert PASSWORD not in str(error.value)
