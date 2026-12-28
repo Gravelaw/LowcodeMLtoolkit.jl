@@ -143,7 +143,7 @@ function startPage(app, { networks, templates, recommended, blocks, parts, pytor
     title: "Networks", heading: "Build a neural network", about: "Put blocks together, connect them with arrows, and train the result like every other model.",
     actions: [h("a", { href: app.address("model") }, "Back to the models")],
     body: [
-      pytorch && notice("warn", pytorch.replace("Training a network of your own needs PyTorch, which is not installed.", "You can draw and check networks now. Training them needs PyTorch, which is not installed.")),
+      pytorch && notice("warn", pytorch.replace("This needs", "You can draw and check networks now. Training them needs")),
       networks.length > 0 && section("Your networks", null, h("ul", { class: "cards" }, mine)),
       section(networks.length ? "Begin a new one" : "Begin with one of these", null, h("p", null, "Each can be trained as it is, and changed as you like."), h("ul", { class: "cards" }, [...templates].sort((a, b) => (b.name === recommended.name) - (a.name === recommended.name)).map((t) => card(t.label, t.about, app.address("model", { view: "network", from: t.name }), t.graph, t.name === recommended.name && recommended.why)),
         card("Empty sheet", "Only the columns and the answer. Everything between them is yours.", app.address("model", { view: "network", from: "empty" }), null))),
@@ -1022,7 +1022,7 @@ export function networkPart(app, { own, tip, stops, old, advised, wanted, task, 
       settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "", compares ? compareWith : "");
     }
     spot.replaceChildren(...[
-      pytorch && notice("bad", pytorch),
+      pytorch && notice("warn", pytorch),
       field("Network", which), versionField, h("div", { class: "row" }, edit, link({}, "All networks")), state, settings,
     ].filter(Boolean));
     ask();

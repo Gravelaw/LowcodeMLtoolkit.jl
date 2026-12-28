@@ -21,7 +21,7 @@ p.compare(a, b)
 | --- | --- | --- |
 | `logistic`, `linear`, `ridge` | a first model that can be read | sees only straight lines |
 | `random_forest` | a sturdy model with little tuning | can't go beyond the values it saw |
-| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model; `xgboost` needs the [extra](../start/install.md#optional-parts) `gpu` |
+| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model |
 | `glm`, `quantile` | counts and amounts; a level such as 90% | straight lines too; see [Scores](scores.md#let-the-model-learn-for-the-score) |
 | `svm` | smooth curves with a few thousand rows | at most 20,000 training rows, unless `kernel=linear` |
 | `neural_network` | smooth curves with many rows | slightly different on another computer |
@@ -78,7 +78,7 @@ ithax-ml roles visits patient=group --each-id-once
 
 ## A graphics card
 
-Install the [extra](../start/install.md#optional-parts) `gpu`, then check it with a small real fit:
+XGBoost can train on an NVIDIA card. Check yours with a small real fit:
 
 ```
 ithax-ml gpu

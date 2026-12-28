@@ -88,7 +88,7 @@ from .portable import (
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS, READS
-from .portable_network import BLOCKS
+from .portable_network import BLOCKS, installed
 from .project import (
     ROLES,
     TASKS,
@@ -383,7 +383,6 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 "auto": tuning.AUTO,
                 "auto_rows": tuning.AUTO_ROWS,
                 "card_rows": core.CARD_ROWS,
-                "xgboost": "xgboost" in tuning.auto_models("regression", 1),
                 "trials": {
                     "one": tuning.USUAL_TRIALS,
                     "auto": tuning.USUAL_TRIALS_AUTO,
@@ -391,10 +390,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "more": further.MORE,
                 },
             },
-            "networks": {"parts": BLOCKS},
+            "networks": {"parts": BLOCKS, "missing": installed()},
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
-            "prep": {"standard": {**DEFAULT_PREP, **MORE_PREP}, "automatic": AUTO_PREP},
+            "prep": {
+                "standard": {**DEFAULT_PREP, **MORE_PREP},
+                "automatic": AUTO_PREP,
+                "no_network": installed(),
+            },
             "patterns": {
                 name: {k: m.get(k, {}) for k in ("label", "task", "params", "choices")}
                 for name, m in PATTERNS.items()

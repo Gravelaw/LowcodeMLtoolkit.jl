@@ -209,6 +209,25 @@ export const writtenAs = (type) => {
 /** A note from the import, with the types called as in the lists. */
 export const inWords = (note) => note.replace(/\b(date_dmy|date_mdy|amount_comma)\b/g, (type) => `"${typeWords(type)}"`);
 export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+/** The length of one period of a forecast, in words. */
+export const onePeriod = (every) => (every === "number" ? "one step" : /^\d/.test(every) ? every : `one ${every}`);
+const LENGTHS = [["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]], IN_YEAR = { month: 12, quarter: 4, year: 1 };
+/** What so many periods are in real time: 300 of one second are "300 seconds (5 minutes)". The same as `real_time` in forecasting.py. */
+export function realTime(n, every) {
+  if (every === "number") return plural(n, "step");
+  const [, size, unit] = every.match(/^(\d*) ?(.*?)s?$/), said = plural(n * (size || 1), unit), parts = [];
+  if (IN_YEAR[unit]) parts.push([Math.floor(n / IN_YEAR[unit]), "year"], [n % IN_YEAR[unit], unit]);
+  else if (unit === "weekday") parts.push([n % 5 ? 0 : n / 5, "week"]);
+  else {
+    let left = n * (size || 1) * LENGTHS.find(([name]) => name === unit)[1];
+    for (const [name, length] of LENGTHS) if (name !== "week" || left % length === 0) { // 10 days stay 10 days, and 14 are 2 weeks
+      parts.push([Math.floor(left / length), name]);
+      left %= length;
+    }
+  }
+  const longer = parts.filter(([count]) => count).map(([count, name]) => plural(count, name)).join(" ");
+  return longer && longer !== said ? `${said} (${longer})` : said;
+}
 
 // ---- keeping what somebody was doing
 

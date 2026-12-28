@@ -15,7 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import store_files
+from . import extras, portable, store_files
 from .portable import PipelineError
 from .project import Store
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .writer import Report
 
 __version__ = version("ithax-ml")
+portable.how_to_install = extras.how_to_install
 __all__ = ["PipelineError", "Project", "create", "databases", "open", "practice"]
 
 

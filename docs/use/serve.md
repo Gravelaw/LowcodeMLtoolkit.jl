@@ -39,7 +39,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 ithax-ml model package titanic@production --out titanic.lcml
 ithax-ml model verify titanic.lcml        # on the other computer
 ithax-ml serve --model titanic.lcml
-ithax-ml model dockerfile --model titanic.lcml > Dockerfile
+ithax-ml model dockerfile > Dockerfile
 ```
 
 To take the file into another project instead, see [versions](versions.md#bring-in-a-model-from-another-project).

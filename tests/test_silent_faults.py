@@ -18,7 +18,7 @@ import pytest
 from conftest import PATIENCE, until
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, combine, data, forecasting, registry, store_files, stream, survival
+from lowcodeml import PipelineError, combine, data, forecasting, store_files, stream, survival
 from lowcodeml import portable as core
 from lowcodeml import portable_forecast as pf
 from lowcodeml.scoring import Scorer
@@ -551,19 +551,9 @@ def test_only_one_program_holds_a_lock(tmp_path):
 
 def test_a_model_without_its_package_says_what_to_install(monkeypatch):
     monkeypatch.setitem(sys.modules, "xgboost", None)
-    with pytest.raises(PipelineError, match="Install the app with its extra gpu") as found:
+    with pytest.raises(PipelineError, match="XGBoost, which is not installed") as found:
         core.xgboost()
     assert found.value.code == "usage"
-
-
-def test_the_dockerfile_installs_what_the_model_needs(model, tmp_path, capsys):
-    from lowcodeml.cli import main
-
-    (tmp_path / "model.json").write_text(json.dumps({"model": {"members": [{"model": {"kind": "xgboost"}}]}}))
-    assert registry.extra_of(tmp_path) == "gpu"
-    place = ["--project", str(model.store.path)]
-    assert main(["model", "dockerfile", *place, "--model", "m@1"]) == 0
-    assert "[gpu]" not in capsys.readouterr().out
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows ends a program without asking it")

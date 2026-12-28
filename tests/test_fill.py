@@ -292,8 +292,6 @@ def test_everything_after_the_fills_works_with_every_kind_of_model(tmp_path, req
     """Trees and networks get the same filled table, and every step after training takes either."""
     if model == "custom_network":
         request.getfixturevalue("torch")
-    elif model == "xgboost":
-        pytest.importorskip("xgboost")
     rows = range(400)
     pl.DataFrame(
         {
