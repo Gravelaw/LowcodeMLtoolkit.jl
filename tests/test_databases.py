@@ -193,7 +193,7 @@ def _connect(server: Server, password: str = PASSWORD, **more) -> None:
 
 def _copied(project, **options) -> pl.DataFrame:
     done = remote.copy_table(project.store, "shop", "ithax_test.odd", "odd", **options)
-    return store_files.read(data.source_file(project.store, done["id"])), done
+    return store_files.read(data.source_file(project.store, done["id"]), exact=True), done
 
 
 def test_every_difficult_value_arrives_as_it_is(odd, project):
