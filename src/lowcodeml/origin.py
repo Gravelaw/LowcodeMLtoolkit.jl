@@ -109,10 +109,11 @@ class _Trail:
 
 
 class Origins:
-    """The origins of all columns of a project, each table worked out once."""
+    """The origins of all columns of a project, each table worked out once. Without `dated` nothing is said about which
+    dates belong to what a typed query used, which takes long with thousands of columns."""
 
-    def __init__(self, store: Store):
-        self.store, self.tables = store, store.manifest()["tables"]
+    def __init__(self, store: Store, dated: bool = True):
+        self.store, self.tables, self.dated = store, store.manifest()["tables"], dated
         self.known: dict[str, dict[str, _Trail]] = {}
         self.open: list[str] = []  # tables that are being worked out
         self.signs: dict[tuple[str, str], tuple | None] = {}
@@ -129,9 +130,22 @@ class Origins:
 
     # -- one table
 
-    def _raw(self, table: str) -> dict[str, _Trail]:
+    def behind(self, table: str, meta: dict) -> dict[str, list[str]]:
+        """By which names the tables before this one have what its columns were taken or worked out from, for the
+        columns where that is not just their own name. `table` is the name that it has or gets."""
+        kept = {t: tables.table_meta(self.store, t)["source"].get("behind", {}) for t in self.tables}
+        out = {}
+        for column, trail in self._raw(table, meta).items():
+            read = trail.reads | trail.sources
+            # What was before those tables can be gone, so what they say about it counts too.
+            names = {c for _, c in read}.union(*(kept[t].get(c, ()) for t, c in read if t in kept))
+            if names := names - {column, ""}:
+                out[column] = sorted(names)
+        return out
+
+    def _raw(self, table: str, meta: dict | None = None) -> dict[str, _Trail]:
         """The columns as they are before the first fix."""
-        meta = tables.table_meta(self.store, table)
+        meta = meta or tables.table_meta(self.store, table)
         source, out = meta["source"], {}
         columns = list(meta["types"])
         copied, made = source.get("copied") or source.get("of_run"), source.get("made")
@@ -242,14 +256,17 @@ class Origins:
         """What the columns of a typed query may hold, only to keep an answer out. It is no origin to tell anybody."""
         before = {n: self._before(table, n) or {} for n in inputs}
 
+        called: dict[str, list[_Trail]] = {}  # by name, because a table can have thousands of columns
+        for trails in before.values():
+            for column, trail in trails.items():
+                called.setdefault(column.lower(), []).append(trail)
+
         def behind(names: set[str]) -> _Trail:
             out = _Trail()
-            for trails in before.values():
-                for column, trail in trails.items():
-                    if column.lower() in names:
-                        out.computed |= trail.reads | trail.computed
-                        out.chosen |= trail.chosen
-                        out.told |= trail.told
+            for trail in (t for name in names for t in called.get(name, ())):
+                out.computed |= trail.reads | trail.computed
+                out.chosen |= trail.chosen
+                out.told |= trail.told
             return out
 
         every = {c.lower() for trails in before.values() for c in trails}
@@ -259,7 +276,9 @@ class Origins:
         whole = {c for _, c in targets} - others
         read = sql.columns_read(query, columns, every, whole) if query else dict.fromkeys(columns, every)
         out = {column: behind(names) for column, names in read.items()}
-        rows = sql.rows_behind(query, columns, {n: list(t) for n, t in before.items()}) if query else None
+        rows = None
+        if query and self.dated:
+            rows = sql.rows_behind(query, columns, {n: list(t) for n, t in before.items()})
         known = {(n, c.lower()): t for n, trails in before.items() for c, t in trails.items()}
         same = {c: known[one].same for c, (one, _) in (rows or {}).items() if one in known}
         for column, trail in out.items():
@@ -267,8 +286,8 @@ class Origins:
                 trail.across = {one: set() for one in trail.computed}
                 continue
             trail.same = (table, column) if same.get(column) else None
-            for name, called, dates in rows[column][1]:
-                used = known.get((name, called), _Trail())
+            for name, its, dates in rows[column][1]:
+                used = known.get((name, its), _Trail())
                 for one in used.reads | used.computed:
                     was = used.across.get(one)
                     fits = {d for d in dates if same.get(d) and (was is None or same[d] in was)}

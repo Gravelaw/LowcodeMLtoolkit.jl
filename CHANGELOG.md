@@ -27,8 +27,11 @@ A project made with one version opens in every later one. It may not open in an 
 - A run that you train from an advice keeps the reason.
 - A count over a time or a size, such as visits in some days, can be predicted for one of it, with every kind of model.
 - If you close a column to assistants or take rows back while one is at work, its messages follow at once.
+- Test rows are also found when a formula, two dates or a query made what you predict, such as visits for each day. Before, another file with the same rows showed them, and a newer version of the file was refused.
 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
+
+If a formula, two dates or a query made what you predict, and another table holds the same rows, set test rows aside again. Until then the other table shows them, also in 0.2.0b1. Then train again what learned from that other table.
 
 If your table has a column with row numbers and you removed its repeated rows with "Fix…", look at the Data page once more: they may still be there. Remove them, set test rows aside again and train again.
 

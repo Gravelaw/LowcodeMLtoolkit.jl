@@ -410,6 +410,8 @@ def add_table(
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
         if sides := locked.sides(store, meta):
             meta["source"]["sides"] = sides
+        if behind := locked.behind(store, meta, name):
+            meta["source"]["behind"] = behind
         held = _held(store, name, meta, lf, progress)
         missing_test = _lost(store, name, meta["id"], held)
         if keep_test_rows and missing_test:
@@ -4484,13 +4486,22 @@ def hidden_columns(store: Store, table: str) -> tuple[list[str], str]:
     if not held.get("hidden"):
         return [], ""
     there = store_files.scan(view_path(store, table)).collect_schema()
-    now = names_now(store, table)  # what is kept has the names of the file
-    hidden = [now.get(c, c) for c in held["hidden"] if now.get(c, c) in there]
+    hidden = _made_of(store, table, store.table_entry(table)["steps"], held["hidden"], there)
     said = (
         f". {' and '.join(hidden)} is hidden, because locked test rows of {' and '.join(held['unclear'])} are among "
         "these rows and cannot be told apart. Make this table again, then it comes without them"
     )
     return hidden, said
+
+
+def _made_of(
+    store: Store, table: str, steps: list[dict], hidden: list[str], columns: Iterable[str]
+) -> list[str]:
+    """Those of these columns that show a hidden one of the file, under its new name or through a formula."""
+    if not hidden:
+        return []
+    file = table_meta(store, table)["types"]
+    return [c for c in columns if c != ROW and locked.in_file(steps, file, [c]) & {*hidden}]
 
 
 def rows_apart(store: Store, tables: list[str]) -> str:
@@ -4566,8 +4577,7 @@ def rows_at(store: Store, table: str, at: int) -> tuple[pl.LazyFrame, str]:
     lf, held = store_files.scan(_view(store, table, steps)), held_rows(store, table)
     if lock := lock_of(store, table):
         lf = _without_test_rows(store, table, lf, lock)
-    now = core.names_after(steps, table_meta(store, table)["types"])
-    lf = lf.drop([now.get(c, c) for c in (held or {}).get("hidden", [])], strict=False)
+    lf = lf.drop(_made_of(store, table, steps, (held or {}).get("hidden", []), lf.collect_schema()))
     return lf, f"the rows before fix {at + 1}"
 
 
