@@ -2206,7 +2206,12 @@ def known_rows(raw: pl.DataFrame, dev: pl.DataFrame, fitted: dict) -> pl.DataFra
         rows = dev.filter(pl.Series(at > at.max() - needed))[ROW]
         return raw.filter(pl.col(ROW).is_in(rows.to_list()))
     if group := settings["group"]:
-        counts = dev[group].cast(pl.String).value_counts().sort(["count", group], descending=[True, False])
+        counts = (
+            dev[group]
+            .cast(pl.String)
+            .value_counts(name="__rows")
+            .sort(["__rows", group], descending=[True, False])
+        )
         dev = dev.filter(pl.col(group).cast(pl.String) == counts[group][0])
     rows = dev.sort(settings["time"], ROW)[ROW]
     if settings["combine"]:

@@ -2510,8 +2510,8 @@ def _in_use(gate: Gate, asked: dict, result: dict) -> dict:
     for table in tables:
         lf, _ = data.scoped_scan(gate.judge.store, table)
         for person in gate.judge.about(table)["people"]:
-            each = lf.filter(pl.col(person).is_not_null()).group_by(person).len()
-            most = max(most, each.select(pl.col("len").max()).collect(engine="streaming").item() or 1)
+            each = lf.filter(pl.col(person).is_not_null()).group_by(person).len("__rows")
+            most = max(most, each.select(pl.col("__rows").max()).collect(engine="streaming").item() or 1)
     least, out, few = gate.judge.smallest * most, {**result}, False
 
     def enough(one: Any) -> bool:

@@ -4042,8 +4042,12 @@ def show_split(split: dict) -> str:
         lines.append(f'  no:  ithax-ml roles "{split["table"]}" {no}')
     if copies := found.get("copies"):
         beside = found.get("beside")
+        if found.get("unsure"):
+            what = f"{'row is' if copies == 1 else 'rows are'} the same as another row"
+        else:
+            what = f"{'row is an exact copy' if copies == 1 else 'rows are exact copies'} of another row"
         lines.append(
-            f"note: {copies:,} {'row is an exact copy' if copies == 1 else 'rows are exact copies'} of another row{f', apart from {listed(beside)}' if beside else ''}. See: ithax-ml clean"
+            f"note: {copies:,} {what}{f', apart from {listed(beside)}' if beside else ''}. See: ithax-ml clean"
         )
     return "\n".join(lines)
 
