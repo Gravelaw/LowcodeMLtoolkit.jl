@@ -1,6 +1,6 @@
 // The network builder: blocks at the left, the drawing in the middle, the settings of the chosen block at the right.
 // Also the part of the Model page that trains a network, and the picture of one in a run.
-import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when } from "./core.js";
+import { button, byProject, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when } from "./core.js";
 import { bars, chart } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
@@ -85,7 +85,7 @@ const sizesOf = (found) => Object.fromEntries((found?.layers ?? []).map((l) => [
 
 // ---- the page
 
-const drafts = new Map(); // by project and network, so nothing that was drawn is lost by looking at another page
+const drafts = byProject(new Map()); // by project and network, so nothing that was drawn is lost by looking at another page
 const draftKey = (app, name) => `${app.id}/${name}`;
 /** Whether a drawing has changes that are not saved. */
 export const unsavedNetwork = () => [...drafts.values()].some((d) => d.changed());
@@ -136,7 +136,7 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
     title: "Networks", heading: "Build a neural network", about: "Put blocks together, connect them with arrows, and train the result like every other model.",
     actions: [h("a", { href: app.address("model") }, "Back to the models")],
     body: [
-      pytorch && notice("warn", pytorch.replace("Training a network of your own needs PyTorch, which is not installed.", "You can draw and check networks now. Training them needs PyTorch, which is not installed.")),
+      pytorch && notice("warn", pytorch.replace("This needs", "You can draw and check networks now. Training them needs")),
       networks.length > 0 && section("Your networks", null, h("ul", { class: "cards" }, mine)),
       section(networks.length ? "Begin a new one" : "Begin with one of these", null, h("p", null, "Each can be trained as it is, and changed as you like."), h("ul", { class: "cards" }, templates.map((t) => card(t.label, t.about, app.address("model", { view: "network", from: t.name }), t.graph)),
         card("Empty sheet", "Only the columns and the answer. Everything between them is yours.", app.address("model", { view: "network", from: "empty" }), null))),
@@ -961,7 +961,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "", compares ? compareWith : "");
     }
     spot.replaceChildren(...[
-      pytorch && notice("bad", pytorch),
+      pytorch && notice("warn", pytorch),
       field("Network", which), versionField, h("div", { class: "row" }, edit, link({}, "All networks")), state, settings,
     ].filter(Boolean));
     ask();

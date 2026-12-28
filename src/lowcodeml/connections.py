@@ -20,6 +20,7 @@ from pathlib import Path
 import tomli_w
 
 from . import passwords
+from .extras import how_to_install
 from .own_code import home_folder
 from .portable import PipelineError
 from .project import Store, check_name, digest, file_lock, now, read_json, write_atomic, write_json
@@ -364,7 +365,7 @@ def _allowed_file() -> Path:
     return home_folder() / "allowed-connections.json"
 
 
-def _key(store: Store) -> str:
+def key_of(store: Store) -> str:
     """This project in this place. A copy of it is another one, because it may come from somebody else."""
     return f"{store.path}|{store.manifest().get('created', '')}"
 
@@ -382,10 +383,18 @@ def allow(store: Store, name: str, tables: list[str]) -> None:
     folder()
     with file_lock(_allowed_file().with_name(".allowed-connections.lock")):
         known = _allowed()
-        mine = known.setdefault(_key(store), {}).get(name) or {}
+        mine = known.setdefault(key_of(store), {}).get(name) or {}
         before = mine.get("tables", []) if mine.get("server") == server else []
-        known[_key(store)][name] = {"tables": sorted({*before, *tables}), "server": server, "time": now()}
+        known[key_of(store)][name] = {"tables": sorted({*before, *tables}), "server": server, "time": now()}
         write_json(_allowed_file(), known)
+
+
+def forget_project(key: str) -> None:
+    """The project is deleted, so nobody has to know which tables it read."""
+    if key not in _allowed():
+        return
+    with file_lock(_allowed_file().with_name(".allowed-connections.lock")):
+        write_json(_allowed_file(), {k: v for k, v in _allowed().items() if k != key})
 
 
 def consent(store: Store, wanted: list[dict]) -> None:
@@ -396,7 +405,7 @@ def consent(store: Store, wanted: list[dict]) -> None:
 
 def require(store: Store, name: str, tables: list[str]) -> None:
     """Refuse with a question when this project was not allowed to read these tables on this computer."""
-    held = _allowed().get(_key(store), {}).get(name) or {}
+    held = _allowed().get(key_of(store), {}).get(name) or {}
     server = passwords.server_of(get(name))
     missing = [t for t in tables if t not in held.get("tables", []) or held.get("server") != server]
     if missing:
@@ -440,9 +449,8 @@ _WORDS = {
     "proxy": "The web proxy for {name} did not let the connection through. Check the proxy.",
     "redirect": "{name} sent us on to another address. This is not followed, because the password was typed for this one.",
     "not_this_kind": "What answers there is not a ClickHouse database. For ClickHouse, use its port for HTTP, usually 8443.",
-    "missing_extra": 'Reading PostgreSQL needs one more package. Install it with: uv tool install "ithax-ml[postgres]"',
-    "extra_version": "The package for PostgreSQL does not fit the DuckDB that is installed. Install both again with: uv "
-    "tool upgrade ithax-ml",
+    "missing_extra": "Reading PostgreSQL needs one more package. {install}",
+    "extra_version": "The package for PostgreSQL does not fit the DuckDB that is installed. {install}",
     "helper": "The part that talks to {name} ended without a word. Try again.",
     "nan": "{name} sent a number that can't be read.",
 }
@@ -451,7 +459,9 @@ _WORDS = {
 def problem(name: str, code: str, text: str = "") -> PipelineError:
     if code == "server":
         return PipelineError(f"{name} answered: {text.strip()[:500]}", "source")
-    words = _WORDS.get(code, _WORDS["lost"]).format(name=name, text=text[:200].strip())
+    extra = "postgres" if code == "missing_extra" else None  # without one, all is installed again
+    install = how_to_install("duckdb-core-ext-postgres", extra) if "extra" in code else ""
+    words = _WORDS.get(code, _WORDS["lost"]).format(name=name, text=text[:200].strip(), install=install)
     codes = {
         "password": "password_refused",
         "memory": "memory",

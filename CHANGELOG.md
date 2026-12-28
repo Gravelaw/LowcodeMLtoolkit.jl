@@ -6,6 +6,7 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b2 (soon)
 
+- A project can be deleted under "Project settings and log", or with `ithax-ml delete`. You see what goes first, and files that you put into its folder yourself stay.
 - The guide is now a site with one short page for each task, with search and a list of all commands and Python methods.
 - A copy or a newer version of a file can keep the test rows of the first one, so that the scores of both can be compared. "Set test rows aside" proposes it. A test row stays one when its answer is another one now.
 - A run says when it learned from test rows of another table, and when its test rows were open before it was scored.
@@ -23,6 +24,10 @@ A project made with one version opens in every later one. It may not open in an 
 - Without a mouse: a list or table is one stop of the Tab key, however many columns it has. The arrow keys move inside it, and letters go to a name. After "Save" and "Set aside", Enter goes on to the next step.
 - The pattern of a report can be saved for other projects. Titles and texts that hold a number or a label stay in the project unless you tick them.
 - Tables of a report show the unit in the heading.
+- Forecasts say what a number of periods is in real time, such as "5 periods = 5 seconds", while you type it and in the results. The length of one period that was found from your dates is shown too.
+- XGBoost comes with every installation. Before, it needed the extra `gpu`; that name still works. The download grows by about 56 MB on Windows, 3 MB on a Mac and 270 MB on Linux, where it brings a library for graphics cards.
+- With Python 3.11, XGBoost could move against a direction that you set for a column when it aimed for the middle, for small errors in percent or for a level. The app now says that this needs Python 3.12 or newer.
+- When PyTorch or the part for AI assistants is missing, the app gives the command that fits how it was installed and keeps the parts you have. Forecasts, unusual rows and the preparation say it before you start, too.
 - If you close a column to assistants or take rows back while one is at work, its messages follow at once.
 - A model file from another project can be added as a version: "Add a model file…" on Deploy, or `ithax-ml model add`. It does not go live by itself, and what only its own project knows is shown as "not known".
 - A version can be taken out of use, with a reason, and put back. Services and streams that use the project stop answering with it within seconds.
@@ -39,6 +44,8 @@ A project made with one version opens in every later one. It may not open in an 
 If your table has a column with row numbers and you removed its repeated rows with "Fix…", look at the Data page once more: they may still be there. Remove them, set test rows aside again and train again.
 
 If your target was cut at a highest or lowest value, or a row can be there twice under different numbers, look at the notes on the Data page and set test rows aside again. If a new note is there, follow it and train again.
+
+If you use Python 3.11 and trained XGBoost with a direction for a column, and it aimed for the middle, for small errors in percent or for a level, train again with Python 3.12 or newer, or aim for the average.
 
 ## 0.2.0b1
 

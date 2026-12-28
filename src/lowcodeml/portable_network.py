@@ -1063,13 +1063,11 @@ def installed() -> str | None:
 
     if importlib.util.find_spec("torch"):
         return None
-    return f"Training a network of your own needs PyTorch, which is not installed. {_how_to_install()}"
+    return f"This needs PyTorch, which is not installed. {_how_to_install()}"
 
 
-def _how_to_install() -> str:
-    if not __package__:  # an export
-        return "Install it with: pip install torch"
-    return 'Install the app once more with it: uv tool install --torch-backend auto "ithax-ml[networks]"'
+def _how_to_install(again: bool = False) -> str:
+    return core.how_to_install("torch", "networks", again)
 
 
 def probe_card() -> str | None:
@@ -1079,7 +1077,7 @@ def probe_card() -> str | None:
     import torch
 
     if not torch.backends.cuda.is_built():
-        return f"This PyTorch was installed without support for graphics cards. {_how_to_install()}"
+        return f"This PyTorch was installed without support for graphics cards. {_how_to_install(again=True)}"
     try:
         if not torch.cuda.is_available():
             return "No usable NVIDIA GPU was found."

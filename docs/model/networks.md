@@ -10,7 +10,7 @@ Only training needs it:
 uv tool install --torch-backend auto "ithax-ml[networks]"
 ```
 
-Name your other extras again, such as `[gpu,mcp,networks]`. `ithax-ml gpu` says whether networks can use your graphics card. To use it, change **Runs on**.
+Close the app first, and name your other extras again, such as `[mcp,networks]`. The page **Build a neural network** shows the command for your computer. `ithax-ml gpu` says whether networks can use your graphics card. To use it, change **Runs on**.
 
 ## Draw it
 

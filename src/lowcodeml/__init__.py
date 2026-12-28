@@ -15,7 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import store_files
+from . import extras, portable, store_files
 from .portable import PipelineError
 from .project import Store
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .writer import Report
 
 __version__ = version("ithax-ml")
+portable.how_to_install = extras.how_to_install
 __all__ = ["PipelineError", "Project", "create", "databases", "open", "practice"]
 
 
@@ -605,6 +606,14 @@ class Project:
         if by not in (None, "assistant"):
             raise PipelineError('by must be "assistant", or left out.', "usage")
         return assistants.log(self.store) if by else self.store.audit_log()
+
+    def delete(self, name: str, *, keep_exports: bool = False, accept_losses: bool = False) -> dict:
+        """Delete the whole project for good. `name` is the name of its folder, to say that you mean this one. Files that
+        Ithax-ML did not make stay, and the folder with them. While a model of it is live, or something else needs the
+        project, that is refused until you `accept_losses`. `keep_exports` leaves the exports folder."""
+        from .removal import delete_project
+
+        return delete_project(self.store, name, keep_exports=keep_exports, accept_losses=accept_losses)
 
     def disk_space(self) -> dict:
         """What the project takes up, and what no table uses any more."""

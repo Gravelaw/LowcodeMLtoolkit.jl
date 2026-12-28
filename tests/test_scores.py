@@ -154,9 +154,8 @@ def test_the_quantile_model_is_as_good_as_that_of_scikit_learn(level):
 )
 def test_a_model_that_learns_for_a_score_does_better_at_it(numbers, model, objective, metric):
     params = {"n_estimators": 60, "learning_rate": 0.1}
-    if model == "xgboost":
-        pytest.importorskip("xgboost")
-        params["max_depth"] = 3
+    if model == "xgboost":  # with 60 trees the two goals are still too close in the version for Python 3.11
+        params |= {"max_depth": 3, "n_estimators": 150}
     goal = {**params, "objective": objective, **({"quantile": 0.9} if objective == "quantile" else {})}
     aimed = numbers.train(model, params=goal, metric=metric)
     if metric not in ("poisson", "tweedie"):  # without these, some answers are below 0 and have no such score
@@ -198,8 +197,6 @@ def test_counts_and_amounts_have_a_linear_model(numbers, family, tmp_path):
     ],
 )
 def test_reasons_add_up_on_the_logarithm(numbers, model, params):
-    if model == "xgboost":
-        pytest.importorskip("xgboost")
     run = numbers.train(model, params=params, metric="poisson")
     why = numbers.explain_row(run, row=3)
     assert why["scale"] == "log"
@@ -211,8 +208,6 @@ def test_reasons_add_up_on_the_logarithm(numbers, model, params):
 
 @pytest.mark.parametrize("model", ["logistic", "random_forest", "svm", "lightgbm", "xgboost"])
 def test_class_weights_find_more_of_a_rare_class(tmp_path, model):
-    if model == "xgboost":
-        pytest.importorskip("xgboost")
     rng = np.random.default_rng(6)
     x = rng.normal(size=700)
     rare = x + rng.normal(size=700) > 2

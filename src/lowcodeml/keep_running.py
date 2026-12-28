@@ -1,19 +1,26 @@
 """Text that keeps a service or stream running: a systemd unit for Linux, and for Windows a task or a WinSW service.
 
-The app only writes the text. To install it needs the rights of an administrator, so a person does that.
+The app only writes the text. To install it needs the rights of an administrator, so a person does that. Afterwards the
+app can find it again, and whatever else answers with a model of a project.
 """
 
 from __future__ import annotations
 
 import contextlib
 import getpass
+import json
 import os
+import re
+import shlex
 import stat
 import subprocess
 import sys
 from functools import partial
 from pathlib import Path
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape
+
+import psutil
 
 from . import registry
 from .portable import PipelineError
@@ -26,6 +33,7 @@ SYSTEMS = {
 }
 ON_WINDOWS = os.name == "nt"
 JOBS = ("service", "stream")
+UNITS = Path("/etc/systemd/system")
 WAIT = 10  # seconds before it is started again
 
 
@@ -232,3 +240,144 @@ def _winsw(name: str, about: str, order: list[str], user: str, folder: Path, wit
         f'services.msc, choose {name}, and enter the user {user} under "Log On". So no password stands in a file. '
         "If Windows refuses the password, for example because you only sign in with a PIN, use the scheduled task.",
     }
+
+
+# ---- finding again what was installed, and what runs
+
+
+def of_project(folder: Path, starts: list[dict]) -> list[dict]:
+    """What of `installed` starts a model of a project, and what else runs with one right now. A service
+    that was installed is named once, with the commands that take it away in `remove`."""
+    out = []
+    for one in starts:
+        if used := _use(one["order"], one["at"], folder):
+            out.append({**used, "name": one["name"], "remove": one["remove"], "pid": None})
+    known, running = {(o["job"], o["model"]) for o in out}, {}
+    for process in psutil.process_iter(["cmdline"]):
+        if not _job(order := process.info["cmdline"] or []):
+            continue
+        at = "/"  # of another user nobody is told the folder, but such a command mostly has whole paths
+        with contextlib.suppress(psutil.Error, OSError):
+            at = process.cwd()
+        used = _use(order, at, folder)
+        if used and (used["job"], used["model"]) not in known:
+            running[process.pid] = {**used, "name": None, "remove": "", "pid": process.pid}
+    for pid, one in running.items():
+        with contextlib.suppress(psutil.Error):
+            if psutil.Process(pid).ppid() in running:  # on Windows a small program starts the real one
+                continue
+            out.append(one)
+    return out
+
+
+def installed() -> list[dict] | None:
+    """Every service and stream that this computer starts by itself, or None when it could not say."""
+    if not ON_WINDOWS:
+        return _units()
+    try:
+        return [*_tasks(), *_services()]
+    except (OSError, subprocess.SubprocessError, ValueError, psutil.Error):
+        return None
+
+
+def _units() -> list[dict]:
+    out, own = [], Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
+    for home, sudo, ask in ((UNITS, "sudo ", "systemctl"), (own, "", "systemctl --user")):
+        for file in sorted(home.glob("*.service")):
+            with contextlib.suppress(OSError, UnicodeDecodeError, ValueError):
+                text = file.read_text(encoding="utf-8")
+                line = re.search(r"^ExecStart=(.*)$", text, re.M)
+                order = (
+                    [w.replace("%%", "%").replace("$$", "$") for w in shlex.split(line[1])] if line else []
+                )
+                if not _job(order):
+                    continue
+                at = re.search(r"^WorkingDirectory=(.*)$", text, re.M)
+                out.append({
+                    "name": file.stem,
+                    "order": order,
+                    "at": at[1].replace("%%", "%") if at else "/",
+                    "remove": f"{sudo}{ask} disable --now {shlex.quote(file.stem)}\n{sudo}rm {shlex.quote(str(file))}\n"
+                    f"{sudo}{ask} daemon-reload",
+                })  # fmt: skip
+    return out
+
+
+def _tasks() -> list[dict]:
+    """As JSON in UTF-8, because what schtasks prints loses letters that the terminal does not know."""
+    ask = (
+        "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+        "$found = @(Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' } | ForEach-Object { $t = $_; "
+        "$t.Actions | Where-Object { $_.Execute } | ForEach-Object { [pscustomobject]@{ name = $t.TaskPath + $t.TaskName; "
+        "program = $_.Execute; words = $_.Arguments; at = $_.WorkingDirectory } } }); "
+        "ConvertTo-Json -Compress -InputObject $found"
+    )
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ask],
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+    out = []
+    for task in json.loads(done.stdout.decode("utf-8-sig") or "[]"):
+        order = [task["program"].strip('"'), *_words(task["words"])]
+        if _job(order):
+            name = task["name"]
+            remove = f'schtasks /End /TN "{name}"\nschtasks /Delete /TN "{name}"'
+            out.append({"name": name, "order": order, "at": task["at"] or "", "remove": remove})
+    return out
+
+
+def _services() -> list[dict]:
+    """Those of WinSW, which keeps the command in a file beside its program."""
+    out = []
+    for service in psutil.win_service_iter():
+        with contextlib.suppress(psutil.Error, OSError, ElementTree.ParseError):
+            file = Path(_words(service.binpath())[0]).with_suffix(".xml")
+            if not file.is_file():
+                continue
+            root, name = ElementTree.parse(file).getroot(), service.name()
+            order = [root.findtext("executable") or "", *_words(root.findtext("arguments"))]
+            if _job(order):
+                # `sc` alone is another command in PowerShell
+                remove = f'sc.exe stop "{name}"\nsc.exe delete "{name}"'
+                out.append({"name": name, "order": order, "at": root.findtext("workingdirectory") or "", "remove": remove})  # fmt: skip
+    return out
+
+
+def _words(line: str | None) -> list[str]:
+    """The words of a command for Windows, as `subprocess.list2cmdline` writes them."""
+    return [quoted or plain for quoted, plain in re.findall(r'"([^"]*)"|(\S+)', line or "")] or [""]
+
+
+def _job(order: list[str]) -> int | None:
+    """Where `serve` or `stream` stands in a command that starts Ithax-ML, or None for any other program."""
+    for i, word in enumerate(order[1:4], 1):
+        if word in ("serve", "stream"):
+            before = order[i - 1].replace("\\", "/").rpartition("/")[2].lower()
+            return (
+                i
+                if re.fullmatch(r"(ithax-ml|lowcodeml)(\.exe|\.cli)?|__main__\.py|cli\.py", before)
+                else None
+            )
+    return None
+
+
+def _use(order: list[str], at: str, folder: Path) -> dict | None:
+    """The job and the model of a command, when it needs this project."""
+    from .cli import build_parser
+
+    try:
+        with contextlib.redirect_stderr(None):
+            args = build_parser().parse_args(order[_job(order) :])
+    except SystemExit:  # of another version of the program
+        return None
+    model, folder = Path(at, args.model), folder.resolve()
+    packaged = model.is_file() or (model / "manifest.json").is_file()
+    kept = Path(at, args.watch) if isinstance(args.watch, str) else None
+    needs = [model if packaged else Path(at, args.project), *([kept] if kept else [])]
+    if packaged and args.watch is True:
+        needs.append(Path(at, args.project))
+    if not any(p.resolve().is_relative_to(folder) for p in needs):
+        return None
+    return {"job": "stream" if args.command == "stream" else "service", "model": args.model}

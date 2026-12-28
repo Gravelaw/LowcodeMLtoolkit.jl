@@ -22,6 +22,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
+from .extras import how_to_install
 from .own_code import home_folder
 from .portable import PipelineError
 from .project import digest, file_lock, read_json, write_json
@@ -123,13 +124,13 @@ def _store():
     try:
         importlib.import_module("keyring")
     except ImportError:
-        return None, 'the package for it is missing. Install it with: uv tool install "ithax-ml[databases]"'
+        return None, f"The package for it is missing. {how_to_install('keyring', 'databases')}"
     for module, cls, called in _STORES.get(sys.platform, _LINUX):
         with contextlib.suppress(Exception):  # each has errors of its own when it is not there
             backend = getattr(importlib.import_module(f"keyring.backends.{module}"), cls)
             if backend.priority > 0:
                 return backend(), called
-    return None, "this computer has no password store that is open"
+    return None, "This computer has no password store that is open."
 
 
 def store_name() -> str | None:
@@ -143,8 +144,8 @@ def keep(connection: dict, password: str) -> None:
     backend, called = _store()
     if backend is None:
         raise PipelineError(
-            f"The password can't be kept: {called}. Choose to be asked each time, or put it into a file and name the "
-            f"file in the variable {FILE}{variable(connection['name'])}.",
+            "The password can't be kept. Choose to be asked each time, or put it into a file and name the file in the "
+            f"variable {FILE}{variable(connection['name'])}. {called}",  # it can end with a command to copy
             "no_store",
         )
     try:

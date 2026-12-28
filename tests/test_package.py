@@ -11,7 +11,7 @@ import pytest
 
 import ithax_ml
 import lowcodeml
-from lowcodeml import assistants, portable, portable_network, testlog, training
+from lowcodeml import assistants, extras, portable, portable_network, testlog, training
 from lowcodeml.cli import main
 
 ROOT = Path(__file__).parent.parent
@@ -47,12 +47,79 @@ def test_the_changelog_has_this_version():
 
 
 def test_the_install_texts_name_extras_that_exist():
-    said = [assistants.MISSING, portable_network._how_to_install()]
+    said = [assistants.missing(), portable_network._how_to_install()]
     said += [f.read_text(encoding="utf-8") for f in (ROOT / "README.md", *(ROOT / "docs").rglob("*.md"))]
     for text in said:
         assert "./LowcodeMLtoolkit.jl" not in text
-        for extras in re.findall(r"ithax-ml\[([\w,]+)\]", text):
-            assert set(extras.split(",")) <= set(PROJECT["optional-dependencies"])
+        for named in re.findall(r"ithax-ml\[([\w,]+)\]", text):
+            assert set(named.split(",")) <= set(PROJECT["optional-dependencies"])
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """An environment that the app seems to run in."""
+    place = tmp_path / "env"
+    place.mkdir()
+    monkeypatch.setattr(sys, "prefix", str(place))
+    monkeypatch.setattr(sys, "executable", "/env/bin/python")
+    return place
+
+
+@pytest.mark.parametrize(
+    "receipt, extra, said",
+    [
+        ('{ name = "ithax-ml" }', "mcp", 'uv tool install "ithax-ml[mcp]"'),
+        ('{ name = "ithax-ml", extras = ["gpu"] }', "mcp", 'uv tool install "ithax-ml[mcp]"'),
+        ('{ name = "ithax-ml", extras = ["mcp"] }', None, 'uv tool install --reinstall "ithax-ml[mcp]"'),
+        (
+            '{ name = "ithax-ml", extras = ["mcp"] }, { name = "xlrd", specifier = ">=2" }',
+            "networks",
+            'uv tool install --torch-backend auto --with "xlrd>=2" "ithax-ml[mcp,networks]"',
+        ),
+        (
+            '{ name = "ithax-ml", extras = ["networks"], specifier = "==0.2.0b1" }',
+            "mcp",
+            'uv tool install --torch-backend auto "ithax-ml[mcp,networks]==0.2.0b1"',
+        ),
+        ('{ name = "ithax-ml", path = "/a/i.whl" }', "mcp", 'uv tool install "/a/i.whl[mcp]"'),
+        (
+            '{ name = "ithax-ml", git = "https://h.org/a.git?rev=main" }',
+            "mcp",
+            'uv tool install "ithax-ml[mcp] @ git+https://h.org/a.git@main"',
+        ),
+    ],
+)
+def test_a_tool_of_uv_keeps_what_it_has(home, receipt, extra, said):
+    (home / "uv-receipt.toml").write_text(f"[tool]\nrequirements = [{receipt}]\n", encoding="utf-8")
+    assert extras.command(extra) == said
+
+
+def test_other_installations_get_their_own_command(home, monkeypatch):
+    find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: name == "pip" or find(name, *a))
+    assert extras.command("mcp") == '/env/bin/python -m pip install "ithax-ml[mcp]"'
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name, *a: None if name == "pip" else find(name, *a)
+    )
+    assert extras.command("mcp") == 'uv pip install --python "/env/bin/python" "ithax-ml[mcp]"'
+    assert "--torch-backend auto" in extras.command("networks")
+    (home.parent / "uv.lock").touch()
+    assert extras.command("networks") == 'uv add "ithax-ml[networks]"'
+    (home.parent / "pyproject.toml").write_text('[project]\nname = "ithax-ml"\n', encoding="utf-8")
+    assert extras.command("networks") == "uv sync --inexact --extra networks"
+
+
+def test_a_pytorch_without_graphics_cards_is_fetched_anew(home):
+    (home / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "ithax-ml", extras = ["networks"] }]\n', encoding="utf-8"
+    )
+    said = portable_network._how_to_install(again=True)
+    assert "uv tool install --reinstall-package torch --torch-backend auto" in said
+
+
+def test_xgboost_comes_with_the_app_and_its_old_extra_still_works():
+    assert any(d.startswith("xgboost") for d in PROJECT["dependencies"])
+    assert PROJECT["optional-dependencies"]["gpu"] == []
 
 
 def test_the_dockerfile_installs_this_version(capsys):
@@ -74,3 +141,19 @@ def test_a_computer_without_openmp_is_told_what_to_install(monkeypatch, system, 
     monkeypatch.setattr(sys, "platform", system)
     with pytest.raises(portable.PipelineError, match=re.escape(fix)):
         portable.lightgbm()
+
+
+def test_xgboost_without_openmp_says_so_too(monkeypatch):
+    class XGBoostError(ValueError):
+        pass
+
+    class Missing:
+        def find_spec(self, name, path=None, target=None):
+            if name == "xgboost":
+                raise XGBoostError("XGBoost Library (libxgboost.dylib) could not be loaded.")
+
+    monkeypatch.delitem(sys.modules, "xgboost", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [Missing(), *sys.meta_path])
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(portable.PipelineError, match=r"XGBoost needs OpenMP.*brew install libomp"):
+        portable.xgboost()

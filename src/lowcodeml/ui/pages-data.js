@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+import { asStored, button, byProject, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, onePeriod, plural, realTime, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -103,7 +103,7 @@ const whoNotice = (app) => app.view.who_is_who?.length > 0 && notice("warn", `Wh
 // ---- how the table is made
 
 /** Which step somebody opened or closed by hand, for as long as the same one is due. */
-const opened = new Map();
+const opened = byProject(new Map());
 
 /**
  * The steps of a table in one row, each with where it stands. Only the one that is still to do is open below, on a line
@@ -142,10 +142,10 @@ function made(app, name, info, things, inShort) {
       count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),
       any && button("Save as a new table or file…", () => saveAsDialog(app, name), "text"),
       h("small", null, any ? "Saved in this project. " : "Changes are saved in this project. ", `${from.inputs || from.copied ? "The rows it was made from stay" : `${from.name} stays`} as ${from.inputs || from.copied ? "they are" : "it is"}. `, button("Where?", where, "text", { "aria-label": `Where is ${name} saved?` }))] },
-    models && { title: "Target and test rows", now: !target ? "not chosen yet" : `${target}, ${mine ? (mine.settings.strategy === "horizon" ? (mine.rows.test ? `last ${plural(mine.settings.horizon, "period")} aside` : "no test") : `${num(mine.rows.test)} aside`) : info.question ? "a question about its test rows" : "no test rows yet"}`, gold: Boolean(info.question) || mine?.warnings.length > 0 || Boolean(asked), body: [
+    models && { title: "Target and test rows", now: !target ? "not chosen yet" : `${target}, ${mine ? (mine.settings.strategy === "horizon" ? (mine.rows.test ? `last ${realTime(mine.settings.horizon, mine.settings.every)} aside` : "no test") : `${num(mine.rows.test)} aside`) : info.question ? "a question about its test rows" : "no test rows yet"}`, gold: Boolean(info.question) || mine?.warnings.length > 0 || Boolean(asked), body: [
       info.question && testRowsQuestion(app, info.question),
       target ? h("p", null, "Predict ", h("b", null, target), app.view.task === "forecasting" ? "" : ` from ${plural(inputsOf(info).length, "column")}`) : h("p", null, "What do you want to predict, and from which columns?"),
-      mine ? h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside${mine.settings.keep ? `, those of ${mine.settings.keep}` : ""}${mine.repeats ? `, with ${plural(mine.repeats, "row")} that your steps left out and that repeat them` : ""}, ${mine.settings.folds} folds, ${mine.settings.strategy} split`) : target && !info.question && h("small", null, "No test rows yet. They keep the final score honest."),
+      mine ? h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${realTime(mine.settings.horizon, mine.settings.every)} aside, one period being ${onePeriod(mine.settings.every)}` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside${mine.settings.keep ? `, those of ${mine.settings.keep}` : ""}${mine.repeats ? `, with ${plural(mine.repeats, "row")} that your steps left out and that repeat them` : ""}, ${mine.settings.folds} folds, ${mine.settings.strategy} split`) : target && !info.question && h("small", null, "No test rows yet. They keep the final score honest."),
       mine?.event && h("small", null, `It happened when ${eventWords(mine.event)}. Other rows count as not yet, until the end of their time.`),
       mine?.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
       mine?.outcome_rows && outcomeShares(mine),
@@ -226,7 +226,7 @@ function outcomeShares({ outcome_rows: outcomes, labels, classes, settings }) {
 }
 
 /** Where somebody was in the rows of a table, and how they are sorted, for a page that is drawn again. */
-const turned = new Map();
+const turned = byProject(new Map());
 const WIDE = 40; // columns of the rows that are drawn at first: hundreds take a second and nobody reads them all
 async function rowsView(app, name) {
   const holder = h("div"), many = 100, imported = app.query.as === "imported", { count } = changesOf(app.view.tables[name]);
@@ -308,9 +308,9 @@ const FINDING = ({ kind }) => FINDINGS[kind] ?? (CARD_WORDS[kind] ? CARD_WORDS[k
 const SHOWN = 300;
 export const QUICK = 2_000_000; // larger tables are only measured and looked through when somebody asks
 // Profiles take time on large tables, so one is kept per table state while the page is open.
-const profiles = new Map(), measuring = new Map(), recounted = new Set();
+const profiles = byProject(new Map()), measuring = byProject(new Map()), recounted = byProject(new Set());
 /** What somebody changed in the list of columns and did not save yet, how it is sorted and what was searched, per table. */
-const lists = new Map();
+const lists = byProject(new Map());
 const listOf = (app, name) => {
   const key = JSON.stringify([app.id, name]);
   if (!lists.has(key)) lists.set(key, { edits: new Map(), open: new Set(), order: {}, find: "", only: false });

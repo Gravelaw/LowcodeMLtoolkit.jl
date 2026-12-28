@@ -732,6 +732,7 @@ IMMEDIATE: dict[str, Callable] = {
     "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,
+    "find_period": forecasting.find_period,
     "time_pattern": forecasting.time_pattern,
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,

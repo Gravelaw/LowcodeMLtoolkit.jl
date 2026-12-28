@@ -718,16 +718,14 @@ dependencies = [
     { name = "statsmodels" },
     { name = "tomli-w" },
     { name = "uvicorn" },
+    { name = "xgboost", version = "3.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "xgboost", version = "3.5.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "xlsxwriter" },
 ]
 
 [package.optional-dependencies]
 databases = [
     { name = "keyring" },
-]
-gpu = [
-    { name = "xgboost", version = "3.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "xgboost", version = "3.5.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 mcp = [
     { name = "mcp" },
@@ -775,7 +773,7 @@ requires-dist = [
     { name = "tomli-w", specifier = ">=1.1" },
     { name = "torch", marker = "extra == 'networks'", specifier = ">=2.6" },
     { name = "uvicorn", specifier = ">=0.32" },
-    { name = "xgboost", marker = "extra == 'gpu'", specifier = ">=3.0" },
+    { name = "xgboost", specifier = ">=3.0" },
     { name = "xlsxwriter", specifier = ">=3.2.5" },
 ]
 provides-extras = ["gpu", "networks", "mcp", "databases", "postgres"]

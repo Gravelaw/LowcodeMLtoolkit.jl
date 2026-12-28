@@ -1,6 +1,5 @@
 """Rows that stand for different numbers of cases, as in a survey: models, scores and ranges count them so."""
 
-import importlib.util
 import json
 import subprocess
 import sys
@@ -156,7 +155,6 @@ def test_a_weight_of_three_is_three_rows(case):
     assert np.abs(one - many).mean() < np.abs(one - plain).mean() / 3
 
 
-@pytest.mark.skipif(not importlib.util.find_spec("xgboost"), reason="needs XGBoost")
 def test_a_weight_of_three_is_three_rows_for_xgboost(monkeypatch):
     import xgboost
 
@@ -197,8 +195,6 @@ def test_no_model_drops_a_weight(tmp_path, name, task):
     """A new kind of model is in this test by itself. One that ignores the weights gives the same answers."""
     if name == "custom_network":
         pytest.importorskip("torch")
-    if name == "xgboost":
-        pytest.importorskip("xgboost")
     target, other = ("number", "chance") if task == "regression" else ("chance", "number")
     p = project(tmp_path, survey_rows().drop(other), task, target, uses={"w": "weight"}, folds=2)
     if name == "custom_network":

@@ -70,10 +70,9 @@ print(run["summary"]["roc_auc"])
 | Install | For |
 | --- | --- |
 | `uv tool install "ithax-ml[mcp]"` | Letting Claude or another assistant that speaks [MCP](https://modelcontextprotocol.io) work with your projects |
-| `uv tool install "ithax-ml[gpu]"` | Training XGBoost, also on an NVIDIA graphics card |
 | `uv tool install --torch-backend auto "ithax-ml[networks]"` | Training neural networks that you draw |
 
-Name several at once, such as `"ithax-ml[gpu,mcp]"`.
+Name several at once, such as `"ithax-ml[mcp,networks]"`. Installing again replaces the choice from before.
 
 **What an AI assistant asks for goes to the company that runs it, rows included.** Connect it only to data that may leave your computer. With "Results only", the setting at the start, it gets totals, averages and middle values, but no names and no rows, once you ticked the columns that name people. Two answers together can still show the number of one person. A table with a column for each person is not protected. An assistant that may also run commands or open files on your computer can go around that setting. [More about assistants](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/assistants.md)
 
