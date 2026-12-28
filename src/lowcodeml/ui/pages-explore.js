@@ -482,11 +482,13 @@ function changeForm({ app, name, columns, was = {}, holder, log }) {
 /** The steps of a column, the lowest first. Numbers have their own order, so it is only asked for words. */
 export function stepOrder(app, name, column, wanted, start) {
   const box = h("div", { class: "form" });
-  let picked = null;
+  let picked = null, drawn = null;
   const fill = async () => {
     const of = column.value, [known, { values }] = await Promise.all([app.act("kinds", { table: name }), app.act("column_values", { table: name, column: of })]).catch(() => [{}, { values: [] }]);
     if (of !== column.value) return; // another column was chosen in the meantime
-    const asked = wanted() && known[column.value] === "text", labels = values.map((v) => String(v.value));
+    const asked = wanted() && known[column.value] === "text", labels = values.map((v) => String(v.value)), now = asked ? `${of}: ${labels.join("\n")}` : null;
+    if (now && now === drawn) return; // a second reply about the same column leaves what was chosen meanwhile
+    drawn = now;
     box.hidden = !asked;
     picked = asked && labels.length <= 20 ? chain("Lowest step", labels, listed(start).map(String), { none: "Choose a step", then: "The next step", hint: "Name every step, from the lowest to the highest. From A to Z is no order." }) : null;
     box.replaceChildren(...(picked ? [picked.node] : asked ? [h("small", null, `${column.value} has too many different values to be steps.`)] : []));

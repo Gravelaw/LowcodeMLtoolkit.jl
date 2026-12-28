@@ -100,6 +100,11 @@ def test_what_the_outcome_is(page, stays):  # noqa: F811
     choose(page, "Outcome", "severity")
     kind.select_option("ordered")
     expect(page.get_by_label("Averages for each", exact=True)).to_be_hidden()
+    # The steps are asked for twice, for the column and for the kind. A late reply leaves what was chosen meanwhile.
+    choose(page, "Lowest step", "mild")
+    kind.dispatch_event("change")
+    page.wait_for_timeout(300)
+    expect(page.get_by_role("combobox", name="Lowest step", exact=True)).to_have_value("mild")
     in_order(page)
     estimate.click()
     expect(page.locator(".says .lead").first).to_contain_text("a higher step of severity")
