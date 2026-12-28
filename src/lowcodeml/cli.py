@@ -977,8 +977,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="undo blanks filled from all rows and let the preparation fill them from training rows",
     )
     group = p.add_argument_group("forecasting projects")
-    group.add_argument("--horizon", type=int, help="how many periods to forecast")
-    group.add_argument("--every", choices=EVERY, help="length of a period (default: found from the dates)")
+    group.add_argument(
+        "--horizon", type=int, help="how many periods to forecast: with --every hour, 24 is one day"
+    )
+    group.add_argument(
+        "--every", choices=EVERY, help="length of a period (default: the usual gap between the dates)"
+    )
     group.add_argument("--combine", choices=COMBINE, help="how to join several rows of one period")
     group.add_argument("--gaps", choices=["missing", "zero"], default="missing", help="periods without rows")
     group.add_argument(
@@ -4209,6 +4213,8 @@ def show_split(split: dict) -> str:
         f"split {split['id'][:8]} of {split['table']}: {rows['test']:,} test rows, locked; {rows['dev']:,} rows to "
         f"learn from in {settings['folds']} folds ({settings['strategy']}, seed {settings['seed']})"
     ]
+    if split.get("ahead"):
+        lines.append(split["ahead"])
     if settings.get("keep"):
         lines.append(f"The test rows are those of {settings['keep']}.")
     if outcomes := split["outcome_rows"]:

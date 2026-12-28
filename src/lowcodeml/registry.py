@@ -53,6 +53,7 @@ from .training import (
     simplest,
     suspect_words,
 )
+from .words import plural
 
 BUNDLE_FORMAT = 1
 GOLDEN_ROWS = 20
@@ -368,7 +369,8 @@ def _card(
             )
         if ahead := manifest["forecast"]:
             facts.append(
-                f"- Forecasts {ahead['horizon']} periods ({ahead['every']}) from the rows it is given"
+                f"- Forecasts {plural(ahead['horizon'], 'period')} = "
+                f"{forecasting.real_time(ahead['horizon'], ahead['every'])} from the rows it is given"
             )
             if plan := [c for c, use in ahead.get("known", {}).items() if use == "ahead"]:
                 facts.append(

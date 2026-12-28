@@ -11,9 +11,11 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from . import portable_forecast as pf
+from .forecasting import real_time
 from .portable import PipelineError
 from .project import read_json
 from .scoring import NOT_KNOWN, Scorer
+from .words import plural
 
 SHARED_BY = 5  # people or rows that must have a label before it is shown
 START = dt.datetime(2024, 1, 1)
@@ -287,7 +289,7 @@ def _words(scorer: Scorer, manifest: dict) -> str:
         ahead = manifest["forecast"]
         text += (
             f" Send the history of {manifest['target']}, one row per {ahead['every']}. The answer is the next "
-            f"{ahead['horizon']} values."
+            f"{plural(ahead['horizon'], 'value')}, for {real_time(ahead['horizon'], ahead['every'])}."
         )
     elif manifest["target"]:
         text += f" It predicts {manifest['target']}."

@@ -332,7 +332,7 @@ def _how_tested(run: dict, split: dict | None, tested: dict | None) -> dict:
         return {"text": f"Learned again from {num(len(run['folds']))} random halves, and compared."}
     settings, rows, opened = split["settings"], split["rows"], len(split["evaluations"])
     if run["task"] == "forecasting":
-        text = f"{plural(len(run['folds']), 'window')} of {plural(settings['horizon'], 'period')} each, always from the past to later."
+        text = f"{plural(len(run['folds']), 'window')} of {forecasting.real_time(settings['horizon'], settings['every'])} each, always from the past to later."
     else:
         ways = {"random": "at random", "stratified": "with equal shares of the target"}
         ways |= {"group": f"with each {settings.get('group')} in one part", "time": "from the past to later"}

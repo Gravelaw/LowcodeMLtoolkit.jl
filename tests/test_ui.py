@@ -20,7 +20,7 @@ from conftest import PATIENCE, people, until
 from playwright.sync_api import Error, expect, sync_playwright
 from test_directions import sales
 from test_fill import filled_study
-from test_forecasting import bursts, shops
+from test_forecasting import REAL_TIMES, bursts, readings, shops
 from test_forecasting import start as start_forecast
 from test_known_ahead import promotions
 from test_late import customers, in_use
@@ -524,6 +524,57 @@ def test_arima_says_what_a_column_does_and_joins_an_average(page, workbench, tmp
     page.get_by_label("Orders (auto, or six numbers").fill("0,1,1,0,1,1")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Average of ARIMA and ridge regression")).to_be_visible()
+    assert not problems
+
+
+def test_every_number_of_periods_says_its_real_time(page, workbench, tmp_path):
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    start_forecast(tmp_path / "projects", readings(), "machine", power="target", at="time")
+    page.goto(workbench)
+    # The same words as in Python, for every length of a period.
+    pairs = [[count, every] for count, every, _ in REAL_TIMES]
+    say = "async (pairs) => { const { realTime } = await import('./core.js'); return pairs.map((p) => realTime(...p)); }"
+    assert page.evaluate(say, pairs) == [said for *_, said in REAL_TIMES]
+
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    every, ahead = page.get_by_label("One period is"), page.get_by_label("Periods to forecast")
+    expect(every.locator("option:checked")).to_have_text("one second, found from the dates")
+    expect(page.get_by_text("60 periods = 60 seconds (1 minute) ahead, a usual length")).to_be_visible()
+    ahead.fill("5")
+    expect(ahead).to_have_accessible_description(
+        "5 periods = 5 seconds ahead. The locked test is the last 5 seconds."
+    )
+    ahead.fill("300")
+    expect(page.get_by_text("300 periods = 300 seconds (5 minutes) ahead.")).to_be_visible()
+    every.select_option("minute")
+    page.get_by_label("Several rows in one period").select_option("mean")
+    ahead.fill("5")
+    expect(page.get_by_text("5 periods = 5 minutes ahead.")).to_be_visible()
+    page.get_by_text("More", exact=True).click()
+    page.get_by_label("How late does your data arrive?").fill("2")
+    expect(page.get_by_text("0: at once. 2 periods = 2 minutes.")).to_be_visible()
+    page.get_by_label("Periods in a season").fill("10, 60")
+    expect(page.get_by_text("10 periods = 10 minutes, 60 periods = 60 minutes (1 hour).")).to_be_visible()
+    page.get_by_label("Lock the last periods as a test").uncheck()
+    expect(page.get_by_text("The locked test is")).to_have_count(0)
+    every.select_option("number")
+    expect(page.get_by_text("'at' holds dates")).to_be_visible()
+    problems.clear()  # the browser notes the refused question by itself
+
+    every.select_option("")
+    page.get_by_label("Several rows in one period").select_option("")
+    page.get_by_label("How late does your data arrive?").fill("0")
+    page.get_by_label("Periods in a season").fill("")
+    page.get_by_label("Lock the last periods as a test").check()
+    page.get_by_role("button", name="Set aside").click()
+    expect(
+        page.get_by_text("5 seconds ahead, tried from 10 starts. One period is one second.")
+    ).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Data").click()
+    expect(page.get_by_text("last 5 seconds aside").first).to_be_visible()
     assert not problems
 
 

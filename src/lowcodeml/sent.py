@@ -168,7 +168,7 @@ SENT: dict[str, dict[str, str]] = {
     "split_data": {
         GATE: "rows.** outcome_rows.** excluded copies",
         ALL: "found.** related.** text notes warnings partners different",
-        SETTING: "settings.** test_size folds",
+        SETTING: "settings.** ahead test_size folds",
     },
     "model_options": {SETTING: "**"},
     "add_metric": {SETTING: "**"},
