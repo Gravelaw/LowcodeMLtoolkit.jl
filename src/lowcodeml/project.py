@@ -231,7 +231,9 @@ def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
     while True:
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR)
-            _lock_byte(handle)
+            if _lock_byte(handle) is False:  # so slow that another program took it for one left behind
+                os.close(handle)
+                continue
             os.lseek(handle, 0, os.SEEK_SET)
             os.write(
                 handle, _HERE
@@ -277,11 +279,13 @@ def _take_over(path: Path) -> int | None:
     """The open lock file of a program that was killed. None while its holder may still be at work."""
     handle, ours = os.open(path, os.O_RDWR), False
     try:
-        free = _lock_byte(handle) if os.read(handle, 4096) == _HERE else None
+        text, age = os.read(handle, 4096), time.time() - os.fstat(handle).st_mtime
+        # Without a text, its program was killed between making the file and writing it, or is about to write.
+        free = _lock_byte(handle) if text == _HERE or (not text and age > 1) else None
         # A holder that has just finished may have removed the file, and another program may have made a new one.
         same = os.path.samestat(os.fstat(handle), os.stat(path))
         ours = bool(free) and same
-        old = same and time.time() - os.fstat(handle).st_mtime > 60
+        old = same and age > 60
     finally:
         if not ours:
             os.close(handle)
