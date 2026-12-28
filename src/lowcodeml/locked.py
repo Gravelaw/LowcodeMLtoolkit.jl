@@ -584,13 +584,18 @@ def _in_copied_columns(
     """In which rows a combined table shows a test row in the columns that it copied from one of several tables, such
     as the other sales of the same shop. And whether that cannot be told for one of them."""
     known, of = store.manifest()["tables"], {}
-    for column, made in (meta["source"].get("made") or {}).items():
-        if not made["how"] and len(made["from"]) == 1 and made["from"][0][1] and column in meta["types"]:
-            table, original = made["from"][0]
-            of.setdefault(table, {})[original] = column
-    if len(of) < 2:
+    sides = _sides(store, meta)
+    for column, place in sides.columns.items():
+        if place and column in meta["types"]:
+            of.setdefault(place[0], {})[place[1]] = column
+    if len(sides.tables) < 2:
         return None, False
     found, unknown, files = [], False, tables.origins(meta)
+    if "made" not in meta["source"]:  # a query can give an answer another name, or calculate with it
+        answers = taken.uses(store, meta, split, {v.target for v in _variants(store, split, True)}).columns
+        text = meta["options"].get("sql")
+        named = taken.new_names(text) if text else set()
+        unknown = any(c not in sides.columns or named is None or c.lower() in named for c in answers)
     for table, columns in of.items():
         if table not in known or not _there(store, before := tables.table_meta(store, table)):
             continue
@@ -629,9 +634,48 @@ def _in_copied_columns(
             unknown = True
             continue
         found.append(_rows_of(one.join(two, on=list(columns.values()), how="semi", nulls_equal=True), ROW))
-        changed = meta["source"].get("inputs", {}).get(table) != tables.fingerprint(store, table)
+        changed = sides.inputs.get(table) != tables.fingerprint(store, table)
         unknown |= changed and not found[-1].len()
     return (pl.concat(found).unique() if found and any(f.len() for f in found) else None), unknown
+
+
+class _Sides(NamedTuple):
+    """From which column of which table each column of a combined table was copied. None for what was worked out."""
+
+    columns: dict[str, list[str] | None]
+    tables: list[str]  # all that were combined, also those of which no column is left
+    inputs: dict[str, str]  # as those tables were then
+
+
+def _sides(store: Store, meta: dict, seen: frozenset[str] = frozenset()) -> _Sides:
+    """The same for a copy of a combined table and for a query of one, by the names of the columns. Without tables for
+    one that has nothing to do with a combined one."""
+    source, known = meta["source"], store.manifest()["tables"]
+    if "sides" in source:
+        return _Sides(**source["sides"])
+    if made := source.get("made"):
+        copied = {c: m["from"][0] for c, m in made.items() if not m["how"] and len(m["from"]) == 1}
+        columns = {c: copied[c] if c in copied and copied[c][1] else None for c in made}
+        return _Sides(columns, sorted({c[0] for c in columns.values() if c}), source.get("inputs", {}))
+    copied, columns, names, inputs = source.get("copied"), {}, set(), {}
+    for table in [copied["table"]] if copied else source.get("inputs", {}):
+        if table in seen or table not in known or meta["options"].get("combine"):
+            continue
+        theirs = tables.table_meta(store, table)
+        behind = _sides(store, theirs, seen | {table})
+        now = core.names_after(copied["steps"] if copied else known[table]["steps"], theirs["types"])
+        here = {now.get(c, c): place for c, place in behind.columns.items()}
+        columns = {**columns, **here, **dict.fromkeys(here.keys() & columns.keys())}
+        names, inputs = names | {*behind.tables}, inputs | behind.inputs
+    return _Sides({c: place for c, place in columns.items() if c in meta["types"]}, sorted(names), inputs)
+
+
+def sides(store: Store, meta: dict) -> dict | None:
+    """What is kept with a copy or a query of a combined table, for when that table is gone or another one."""
+    if not meta["source"].keys() & {"copied", "inputs"} or "made" in meta["source"]:
+        return None
+    found = _sides(store, meta)
+    return found._asdict() if len(found.tables) > 1 else None
 
 
 def _through(store: Store, meta: dict, split: dict) -> tuple[taken.Held, float] | None:

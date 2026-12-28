@@ -391,6 +391,8 @@ def add_table(
         del meta["likely_header"], meta["first_rows"]
         meta.pop("count", None)
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
+        if sides := locked.sides(store, meta):
+            meta["source"]["sides"] = sides
         held = _held(store, name, meta, lf, progress)
         missing_test = _lost(store, name, meta["id"], held)
         if keep_test_rows and missing_test:

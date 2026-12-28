@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import actions, blanks, data, locked, overview, space, store_files, summary
+from lowcodeml import actions, blanks, data, locked, overview, space, store_files, summary, taken
 from lowcodeml.portable import PipelineError
 
 
@@ -1234,6 +1234,67 @@ def test_the_columns_that_a_combination_copied(project, tmp_path):
         rows = data.scoped_scan(p.store, name)[0].select("number", copied).collect()
         assert rows.height > 1000
         assert not {*rows["number"]} & test and not {*rows[copied]} & test, name
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("SELECT a, b AS b, c d, e: f + 1 FROM t AS u", {"d", "e"}),
+        ('SELECT "A B" AS "C D", t.x AS X FROM t', {"c d"}),
+        ("SELECT * EXCLUDE (a) REPLACE (b + 1 AS b) RENAME (c AS d) FROM t", {"b", "d"}),
+        ("WITH w(x, y) AS (SELECT a, b FROM t) SELECT * FROM w", {"x", "y"}),
+        ("SELECT * FROM (SELECT a FROM t) AS s(z)", {"z"}),
+        ("SELECT a, b FROM t UNION ALL SELECT a, b FROM u", set()),
+        ("SELECT * FROM t WHERE a > 1 UNION SELECT * FROM t WHERE b > 1", set()),
+        ("SELECT a, b FROM t UNION ALL BY NAME SELECT b, a FROM t", set()),
+        ("SELECT a, b FROM t UNION ALL SELECT b, a FROM t", None),
+        ("SELECT * FROM t UNION ALL SELECT * FROM u", None),
+        ("SELECT COLUMNS('a(.*)') AS 'b\\1' FROM t", None),
+        ("PIVOT t ON a USING sum(b)", None),
+    ],
+)
+def test_the_names_that_a_query_gives(text, names):
+    assert taken.new_names(text) == names
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_query_or_copy_of_a_joined_table(project, tmp_path, gone):
+    """The test rows that were copied beside other rows come along, also when the joined table is there no more."""
+    p = project
+    p.save_query("SELECT * FROM orders", "same")
+    p.combine("orders", "same", on="customer", repeats="each", save="own")
+    more = orders(0, 1200).rename({"price": "amount"})
+    more.write_csv(tmp_path / "more.csv")
+    p.add(tmp_path / "more.csv")
+    p.combine("orders", "more", on="customer", repeats="each", save="other")
+    for name, copied in (("own", "number_same"), ("other", "number_more")):
+        p.save_copy(name, f"{name} copy")
+        p.save_query(f"SELECT * FROM {name} WHERE size > 50 ORDER BY {copied}", f"{name} part")
+        p.save_query(f'SELECT * FROM "{name} copy"', f"{name} twice")
+    p.save_query("SELECT number, size, churn FROM own", "half")
+    p.save_query("SELECT number_same AS who, churn_same AS answer, size FROM own", "renamed")
+    swapped = "SELECT number, number_same, churn_same AS churn, churn AS churn_same FROM own"
+    p.save_query(swapped, "swapped")
+    p.save_query(swapped.replace(" AS ", " "), "without as")
+    p.save_query("SELECT * REPLACE (churn_same AS churn, churn AS churn_same) FROM own", "replaced")
+    turned = "SELECT number, churn, number_same, churn_same FROM own WHERE size > 50 UNION ALL "
+    turned += "SELECT number_same, churn_same, number, churn FROM own WHERE size <= 50"
+    p.save_query(turned, "turned")
+    if gone:
+        actions.remove_table(p.store, "own")
+        actions.remove_table(p.store, "other")
+    p.split("orders")
+    test = test_rows(p)
+    for name, copied in (("own", "number_same"), ("other", "number_more")):
+        for kind in ("copy", "part", "twice"):
+            rows = data.scoped_scan(p.store, f"{name} {kind}")[0].select("number", copied).collect()
+            assert rows.height > 1000
+            assert not {*rows["number"]} & test and not {*rows[copied]} & test, (name, kind)
+            assert "ask" not in p.store.table_entry(f"{name} {kind}")["locked"], (name, kind)
+    # Only what a query took of one side counts. An answer with a new name cannot be followed, so a person is asked.
+    assert not shown(p, "half") & test and "ask" not in p.store.table_entry("half")["locked"]
+    for name in ("renamed", "swapped", "without as", "replaced", "turned"):
+        assert p.store.table_entry(name)["locked"]["ask"] == ["orders"], name
 
 
 @pytest.mark.parametrize("change", ["target", "blank", "size"])
