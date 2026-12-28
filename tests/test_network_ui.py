@@ -493,3 +493,29 @@ def test_readings_over_time_are_set_in_words(page, workbench, tmp_path):  # noqa
     expect(memory).to_contain_text("LSTM, 64 units")
     expect(page.get_by_text("Changed. Usual: GRU, the usual one")).to_be_visible()
     assert not problems
+
+
+def test_where_pytorch_is_missing_it_is_said_before_the_start(builder, page):  # noqa: F811
+    """On the forms that train a network without a drawing, too."""
+
+    page.set_default_timeout(20_000)
+
+    def without(route):
+        said = route.fetch()
+        info = said.json()
+        info["networks"]["missing"] = info["prep"]["no_network"] = "This needs PyTorch. Run: install it"
+        route.fulfill(response=said, json=info)
+
+    page.route("**/api/app", without)
+    page.goto(page.url.split("#")[0] + "#/demo/explore?table=people&q=unusual")
+    page.reload()
+    notice = page.locator(".notice", has_text="Run: install it")
+    page.get_by_role("combobox", name="Method", exact=True).select_option("distance")
+    expect(notice).to_be_hidden()
+    page.get_by_role("combobox", name="Method", exact=True).select_option("autoencoder")
+    expect(notice).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_text("Preparation", exact=True).click()
+    expect(notice).to_be_hidden()
+    page.get_by_label("Columns to add that sum up the row (autoencoder)").fill("2")
+    expect(notice).to_be_visible()

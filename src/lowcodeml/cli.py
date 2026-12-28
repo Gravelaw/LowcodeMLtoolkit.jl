@@ -1882,7 +1882,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("model")
     p.add_argument("--out", required=True, help="file to write to, such as shop.lcml")
     p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions)
-    p.add_argument("--model", help="the bundle or version, to install what this model needs")
+    p.add_argument("--model", help="no longer needed: the image can run every model")
 
     p = command("serve", "Answer prediction requests over HTTP for one model")
     p.add_argument(
@@ -2715,7 +2715,7 @@ def _run_mcp(args: argparse.Namespace) -> str | None:
     except ModuleNotFoundError as error:
         if (error.name or "").partition(".")[0] != "mcp":
             raise
-        raise PipelineError(assistants.MISSING, "usage") from error
+        raise PipelineError(assistants.missing(), "usage") from error
     serve(args.workspace, args.root, args.read_only, tools)
     return None
 
@@ -2963,9 +2963,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
 
     action = args.action
     if action == "dockerfile":
-        extra = registry.extra_of(_model_path(args.project, args.model)) if args.model else None
-        ours = f"ithax-ml[{extra}]" if extra else "ithax-ml"
-        return DOCKERFILE.replace("ithax-ml==VERSION", f"{ours}=={__version__}"), 0
+        return DOCKERFILE.replace("VERSION", __version__), 0
     if action == "describe":
         from .serve import create_app
 

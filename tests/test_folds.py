@@ -347,7 +347,6 @@ def fake_card(monkeypatch, fits_on_the_card):
 
 
 def test_a_missing_or_full_graphics_card_is_asked_for_once(rows, monkeypatch):
-    pytest.importorskip("xgboost")
     path, df = rows
     params = core.check_model("xgboost", "classification", {**QUICK, "device": "auto"})
     spec = {**one(), "model": "xgboost", "params": params}
@@ -427,7 +426,6 @@ def test_two_fits_never_share_the_graphics_card(split, monkeypatch):
         return found
 
     wanted = {"trials": 14, "models": ["logistic", "xgboost"]}
-    pytest.importorskip("xgboost")
     monkeypatch.setattr(folds, "_workers", lambda *_: 3)
     alone = split.tune(**wanted)
     monkeypatch.setattr(folds, "_Helper", Watched)

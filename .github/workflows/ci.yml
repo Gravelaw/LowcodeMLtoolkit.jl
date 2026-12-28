@@ -90,7 +90,7 @@ jobs:
         with:
           python-version: ${{ matrix.machine.python }}
           enable-cache: true
-      # --locked fails when uv.lock does not match pyproject.toml. The gpu extra is not installed.
+      # --locked fails when uv.lock does not match pyproject.toml.
       - run: uv sync --locked
       # Training a drawn network needs PyTorch. The build without CUDA is a tenth of the size.
       - run: uv pip install "torch>=2.6" --index-url https://download.pytorch.org/whl/cpu

@@ -88,7 +88,7 @@ function rebuilder(app) {
   network.addEventListener("change", () => (sizes.hidden = network.value !== ""));
   app.act("networks", {}).then(({ networks }) => network.append(...networks.filter((n) => !n.damaged).map((n) => h("option", { value: n.name }, n.name))), () => {}); // without the list, the ready-made one is there
   const others = Object.entries(usual).filter(([key]) => !["network", "middle", "layers", "over_time"].includes(key)).map(([key, value]) => [key, choices[key] ? select(choices[key].map((c) => [c, TRAINING_CHOICE[c]]), value) : input(value, { type: "number", min: 0, step: "any", required: true })]);
-  const node = h("div", { class: "form", hidden: true }, field("Network", network), sizes, fold("How it learns", h("div", { class: "two" }, others.map(([key, box]) => field(WORDS[key], box)))));
+  const node = h("div", { class: "form", hidden: true }, app.info.networks.missing && notice("warn", app.info.networks.missing), field("Network", network), sizes, fold("How it learns", h("div", { class: "two" }, others.map(([key, box]) => field(WORDS[key], box)))));
   return { node, params: () => ({ network: network.value, middle: Number(middle.value), layers: layers.value, over_time: series.value, ...Object.fromEntries(others.map(([key, box]) => [key, choices[key] ? box.value : Number(box.value)])) }) };
 }
 
