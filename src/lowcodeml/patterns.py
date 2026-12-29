@@ -998,7 +998,8 @@ def _usual(df: pl.DataFrame, fitted: dict) -> dict:
 
 def _falls(fitted: dict, rows: pl.DataFrame, usual: dict) -> tuple[list[str], np.ndarray, list[list]]:
     """How much the score of each row falls when one column gets its usual value: rows by columns. Also gives the
-    usual values, a list for each column. Among neighbours, usual is what the nearest averages have."""
+    usual values, a list for each column. Among neighbours, usual is what the nearest averages have. Among several
+    kinds of rows, it is what goes best with the other columns of the row."""
     x, _ = core.apply_prep(rows, fitted["prep"])
     model = fitted["model"]
     before = core.predict_patterns(model, x)
@@ -1010,12 +1011,16 @@ def _falls(fitted: dict, rows: pl.DataFrame, usual: dict) -> tuple[list[str], np
             continue
         at, name = slice(place, place + width), state["name"]
         kept = x[:, at].copy()
-        x[:, at] = usual["matrix"][at] if local is None else local[:, at]
+        if model["kind"] == "density":
+            fitting = _fitting(model, x, at, state["kind"] in ("onehot", "bins"))
+        else:
+            fitting = None if local is None else local[:, at]
+        x[:, at] = usual["matrix"][at] if fitting is None else fitting
         falls.append(before - core.predict_patterns(model, x))
         x[:, at] = kept
         names.append(name)
         constant = [usual["values"][name]] * rows.height
-        said.append(constant if local is None else _in_words(state, local[:, at], rows.schema[name]))
+        said.append(constant if fitting is None else _in_words(state, fitting, rows.schema[name]))
         place += width
     return names, np.column_stack(falls), said
 
@@ -1026,6 +1031,27 @@ def _around(model: dict, x: np.ndarray) -> np.ndarray:
     for i in range(0, len(x), 1024):
         near = core._nearest(x[i : i + 1024].astype(np.float64), centers, model["neighbours"])[1]
         out[i : i + 1024] = centers[near].mean(axis=1)
+    return out
+
+
+def _fitting(model: dict, x: np.ndarray, at: slice, labels: bool) -> np.ndarray:
+    """What one column would have in a usual row whose other columns are those of this row. Each kind of row expects
+    its own value; the one that makes the row most usual counts. The middle of all kinds may itself fit none."""
+    own, rest = range(at.start, at.stop), [j for j in range(x.shape[1]) if not at.start <= j < at.stop]
+    x = x.astype(np.float64)
+    tried, best, out = x.copy(), np.full(len(x), np.inf), x[:, at].copy()
+    for center, whiten in zip(model["centers"], model["whiten"], strict=True):
+        links = np.array(whiten) @ np.array(whiten).T
+        pull = np.linalg.solve(links[np.ix_(own, own)], links[np.ix_(own, rest)])
+        for i, j in enumerate(own):  # column by column, so a row gets the same answer alone and in a batch
+            tried[:, j] = center[j]
+            for k, other in enumerate(rest):
+                tried[:, j] -= pull[i, k] * (x[:, other] - center[other])
+        if labels:
+            tried[:, at] = np.eye(len(own))[tried[:, at].argmax(axis=1)]
+        score = core.predict_patterns(model, tried)
+        better = score < best
+        out[better], best[better] = tried[better][:, at], score[better]
     return out
 
 
@@ -1065,8 +1091,8 @@ def reasons(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[list[dict]]:
 
 def reason_columns(fitted: dict, rows: pl.DataFrame, usual: dict, count: int) -> list[pl.Series]:
     """The strongest reasons of every row as text columns. Empty where no column makes the row stand out. With
-    neighbours, a large file gets them for the flagged rows only, because each takes a new search."""
-    if fitted["model"]["kind"] == "neighbours" and rows.height > core.SMALL:
+    neighbours or kinds, a large file gets them for the flagged rows only, because each takes a new search."""
+    if fitted["model"]["kind"] in ("neighbours", "density") and rows.height > core.SMALL:
         flagged = core.predict_pipeline(fitted, rows)[0] >= fitted["spec"]["threshold"]
         at = np.flatnonzero(flagged)
         found = reason_columns(fitted, rows[at], usual, count) if 0 < len(at) <= core.SMALL else []

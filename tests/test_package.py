@@ -1,5 +1,6 @@
 """What people install: the names, the licences, the changelog and the commands in the texts of the app."""
 
+import ast
 import importlib.util
 import re
 import sys
@@ -22,6 +23,14 @@ def test_both_names_are_the_same_program():
     assert ithax_ml.Project is lowcodeml.Project and ithax_ml.open is lowcodeml.open
     assert set(lowcodeml.__all__) <= set(ithax_ml.__all__)
     assert ithax_ml.__version__ == lowcodeml.__version__ == metadata.version("ithax-ml") == PROJECT["version"]
+
+
+def test_no_function_silently_replaces_another():
+    """A second function of the same name in a long file takes the place of the first, and nothing complains."""
+    for file in Path(lowcodeml.__file__).parent.glob("**/*.py"):
+        body = ast.parse(file.read_text(encoding="utf-8")).body
+        names = [n.name for n in body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+        assert len(names) == len(set(names)), file.name
 
 
 def test_records_keep_the_name_that_older_ones_have():

@@ -9359,28 +9359,28 @@ PATTERNS: dict[str, dict] = {
         "measure": "score",
     },
     "ecod": {
-        "label": "PyOD - Extreme in its columns (ECOD)",
+        "label": called("PyOD", "Extreme in its columns (ECOD)"),
         "task": "anomaly",
         "params": {},
         "measure": "score",
         "needs": "pyod",
     },
     "hbos": {
-        "label": "PyOD - Rare values, added up (HBOS)",
+        "label": called("PyOD", "Rare values, added up (HBOS)"),
         "task": "anomaly",
         "params": {"bins": 10},
         "measure": "score",
         "needs": "pyod",
     },
     "gmm": {
-        "label": "PyOD - Fits no kind of usual row (Gaussian mixture)",
+        "label": called("PyOD", "Fits no kind of usual row (Gaussian mixture)"),
         "task": "anomaly",
         "params": {"kinds": None},
         "measure": "score",
         "needs": "pyod",
     },
     "mcd": {
-        "label": "PyOD - Far from the most alike half (MCD)",
+        "label": called("PyOD", "Far from the most alike half (MCD)"),
         "task": "anomaly",
         "params": {},
         "measure": "score",
@@ -9869,7 +9869,7 @@ def _predict_block(model: dict, x: np.ndarray) -> np.ndarray:
         return _tail_scores(model, x)
     if model["kind"] == "bins":
         return _bin_scores(model, x)
-    logs = _log_chances(model, x)
+    logs = _kind_chances(model, x)
     if model["kind"] == "density":
         top = logs.max(axis=1)
         return -(top + np.log(np.exp(logs - top[:, None]).sum(axis=1)))
@@ -9877,7 +9877,7 @@ def _predict_block(model: dict, x: np.ndarray) -> np.ndarray:
     return odds / odds.sum(axis=1, keepdims=True)
 
 
-def _log_chances(model: dict, x: np.ndarray) -> np.ndarray:
+def _kind_chances(model: dict, x: np.ndarray) -> np.ndarray:
     """Logarithm of how likely a row is under each part of a mixture."""
     logs = []
     for weight, center, whiten in zip(model["weights"], model["centers"], model["whiten"], strict=True):

@@ -37,6 +37,7 @@ If the terminal doesn't know `ithax-ml`, run `uv tool update-shell` and open a n
 | `uv tool install "ithax-ml[mcp]"` | [AI assistants](../assistants.md) that work with your projects |
 | `uv tool install "ithax-ml[postgres]"` | Tables from [PostgreSQL or TimescaleDB](../data/databases.md), and passwords in the password store of your system |
 | `uv tool install "ithax-ml[oracle]"`, `"ithax-ml[delta]"` | Tables from [Oracle](../data/databases.md#oracle) and [Delta Lake](../data/databases.md#delta-lake) |
+| `uv tool install "ithax-ml[pyod]"` | [More ways to find unusual rows](../explore/groups.md#more-methods-with-pyod) |
 | `uv tool install --torch-backend auto "ithax-ml[networks]"` | [Neural networks that you draw](../model/networks.md) |
 
 Close the app first. Name several at once, such as `"ithax-ml[mcp,networks]"`: installing again replaces the choice from before. Where a part is missing, the app shows the command for your computer, with the parts you already have.

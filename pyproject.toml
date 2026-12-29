@@ -50,7 +50,11 @@ oracle = ["oracledb>=26.0", "keyring>=25.7"]
 delta = ["duckdb-core-ext-delta>=2.0"]  # for this one, too
 # More ways to look for unusual rows. Only to learn; answers need nothing of it. Without a lowest numba, an old one that
 # no Python since 3.12 can run is taken whenever numba does not know the newest numpy yet.
-pyod = ["pyod>=3.6,<4", "numba>=0.61"]
+pyod = [
+  "pyod>=3.6,<4",
+  "numba>=0.61",
+  "numba<0.63; sys_platform == 'darwin' and platform_machine == 'x86_64'",  # the last one for Macs with Intel
+]
 
 [project.scripts]
 ithax-ml = "lowcodeml.cli:main"

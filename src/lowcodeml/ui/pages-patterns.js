@@ -92,10 +92,10 @@ function inParts(methods) {
 }
 
 /** What somebody looks for, and the method for it. Each line is a trial with planted rows that the others mostly missed. */
-const whichFits = () => fold("Which method fits?", table([{ key: "looked", label: "You look for", wrap: true }, { key: "method", label: "Method", wrap: true }], [
-  { looked: "Impossible values, or values that do not go together", method: "Mahalanobis distance" }, { looked: "Rows between groups", method: "Isolation forest, or LOF from 2,000 rows" }, { looked: "Rows unlike the ones around them", method: "LOF" },
-  { looked: "Values far out on the short side of a long tail", method: "ECOD" }, { looked: "Several rare values in one row, with long tails", method: "HBOS" }, { looked: "Rows that fit none of several kinds", method: "Gaussian mixture" }, { looked: "Many rows that are wrong in the same way", method: "MCD" },
-], { label: "Which method fits?" }), h("small", null, "Not sure? Take the distance first, then a second one, and compare both side by side."));
+const whichFits = () => fold("Which method fits?", facts([
+  ["Impossible values, or values that do not go together", "Mahalanobis distance"], ["Rows between groups", "Isolation forest, or LOF from 2,000 rows"], ["Rows unlike the ones around them", "LOF"],
+  ["Values far out on the short side of a long tail", "ECOD"], ["Several rare values in one row, with long tails", "HBOS"], ["Rows that fit none of several kinds", "Gaussian mixture"], ["Many rows that are wrong in the same way", "MCD"],
+]), h("small", null, "Not sure? Take the distance first, then a second one, and compare both side by side."));
 
 /** The settings of the network that rebuilds rows. A drawn one takes the place of the two sizes. */
 function rebuilder(app) {
@@ -370,7 +370,7 @@ function standsOut(app, run) {
   return part(title, chart({
     title, svg: heatmap(title, { rows: names, columns, values, row_tree: [], column_tree: [] }, { limit, scaleLabel: "fall in score with the usual value", tip: (i, j) => `${id} ${names[i]}\n${columns[j]}\nscore falls by ${num(values[i][j], 3)}` }),
     data: { columns: [{ key: "row", label: id }, ...columns.map((c, j) => ({ key: `c${j}`, label: c, num: true }))], rows: names.map((row, i) => ({ row, ...Object.fromEntries(columns.map((_, j) => [`c${j}`, values[i][j]])) })) },
-    keep: keeper(app, run, title, ""), note: `How much the score of a row falls when the column gets its usual value. ${names.length > 1 ? `The ${names.length} most unusual rows` : "The most unusual row"}, the most unusual first. Orange: the usual value would make the row more unusual.${run.spec.features.length > columns.length ? ` The ${columns.length} columns that count most.` : ""}`,
+    keep: keeper(app, run, title, ""), note: `How much the score of a row falls when the column gets ${run.result.kinds ? "the value that goes best with the rest of the row" : "its usual value"}. ${names.length > 1 ? `The ${names.length} most unusual rows` : "The most unusual row"}, the most unusual first.${values.flat().some((v) => v < 0) ? " Orange: the usual value would make the row more unusual." : ""}${run.spec.features.length > columns.length ? ` The ${columns.length} columns that count most.` : ""}`,
   }));
 }
 
@@ -379,11 +379,11 @@ function kindsShown(app, run) {
   const { found, tried } = run.result.kinds, title = "Kinds of usual rows", number = "How many kinds?", chosen = found.length;
   return [section(title, null, h("p", null, "A row is unusual when it fits none of these."), table([
     { key: "kind", label: "Kind", render: (k) => `Kind ${k.kind}` }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true, render: (k) => pct(k.share) }, { key: "traits", label: "What sets it apart", wrap: true, render: (k) => (k.traits.length ? k.traits.join("; ") : "Close to the average row") },
-  ], found, { label: title })), tried.length > 1 && part(number, chart({
+  ], found, { label: title })), tried.length > 1 && h("div", { class: "pair" }, part(number, chart({
     title: number, svg: curve(number, tried.map((t) => ({ x: t.kinds, y: t.bic, tip: `${plural(t.kinds, "kind")}\n${num(t.bic, 4)}${t.kinds === chosen ? "\nchosen" : ""}` })), { x: "Number of kinds", y: `${metricName("bic")}, lower is better`, xTicks: tried.map((t) => [t.kinds, String(t.kinds)]) }, { xs: padded(tried.map((t) => t.kinds)), ys: padded(tried.map((t) => t.bic), 0.1) }),
     data: { columns: [{ key: "kinds", label: "Kinds", num: true }, { key: "bic", label: metricName("bic"), num: true }, { key: "smallest", label: "Share of the smallest", num: true }], rows: tried },
     keep: keeper(app, run, number, `${plural(chosen, "kind")} chosen.`), note: `${chosen} chosen: the lowest value where each kind has at least 5% of the rows. A smaller one may be the unusual rows themselves.`,
-  }))];
+  })))];
 }
 
 function unusualShown(app, run) {
@@ -407,7 +407,7 @@ function unusualShown(app, run) {
     ], r.top, { label: "Most unusual rows" }), h("p", null, h("small", null, "Choose a row to see why.")), why),
     ...(r.beside ? rebuiltShown(app, run) : []),
     ...(r.kinds ? kindsShown(app, run) : []),
-    r.stands_out?.columns.length > 1 && standsOut(app, run),
+    r.stands_out?.columns.length > 1 && h("div", { class: "pair" }, standsOut(app, run)),
     h("div", { class: "pair" },
       part(spread, chart({ title: spread, legend: legendOf([[`Flagged, from ${num(r.threshold, 3)}`, "--c2"], ["Other rows", "--c1"]]), svg: histogram(spread, r.scores, "Score, higher is more unusual", false, r.threshold), data: { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }], rows: r.scores.counts.map((rows, i) => ({ from: r.scores.edges[i], to: r.scores.edges[i + 1], rows })) }, keep: keeper(app, run, spread, `${num(r.flagged)} rows are flagged.`), note: "Rows far to the right, apart from the others, are the ones to look at first." })),
       part(which, chart({ title: which, svg: bars(which, r.columns.slice(0, 15).map((c) => ({ label: c.column, value: c.contribution })), { format: (v) => num(v, 2) }), data: { columns: [{ key: "column", label: "Column" }, { key: "contribution", label: "Average fall in score", num: true }], rows: r.columns }, keep: keeper(app, run, which, ""), note: `The average fall in score of ${r.flagged > 200 ? "the 200 most unusual" : "the flagged"} rows when the column gets its usual value.` })),

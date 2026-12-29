@@ -113,6 +113,12 @@ def test_a_row_that_fits_none_of_two_kinds(machines):
     assert {t["id"] for t in run["result"]["top"]} >= {5, 6}
     assert [k["rows"] for k in kinds["found"]] == pytest.approx([600, 600], abs=5)
     assert run["spec"]["params"] == {"kinds": 2} and len(kinds["tried"]) == core.MOST_KINDS
+    why = {t["id"]: t["reasons"][0] for t in run["result"]["top"]}
+    # What goes with the other column in this kind, not the middle of the table. The spread of a kind is kept from
+    # getting too thin, which pulls it a little towards the middle.
+    odd, usual = why[5], {"load": -2, "heat": 2}
+    assert odd["usual"] == pytest.approx(usual[odd["column"]], abs=0.5) and odd["contribution"] > 5
+    assert (np.array(run["result"]["stands_out"]["values"]) > -1e-9).all()
     plain = machines.find_unusual("machines", handle="4/1200", features=["load", "heat"])
     assert not {t["id"] for t in plain["result"]["top"]} & {5, 6}
 
