@@ -12,6 +12,7 @@ from pathlib import Path
 import duckdb
 
 from . import data, renames, sql
+from . import portable as core
 from .portable import PipelineError
 from .project import Store
 from .sql import quoted
@@ -174,7 +175,7 @@ def save(
     types, roles = {}, dict(found["roles"])
     source, was = data.table_types(store, table), store.table_entry(table)["roles"]
     for column, origin in found["came_from"].items():
-        if source.get(origin) in ("category", "text"):
+        if source.get(origin) in core.WORD_TYPES:
             types[column] = source[origin]
         if column == origin and was.get(origin) and column not in roles and was[origin] != "id":
             roles[column] = was[origin]

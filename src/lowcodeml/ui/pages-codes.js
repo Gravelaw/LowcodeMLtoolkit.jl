@@ -1,5 +1,5 @@
 // Names for codes: "Phase III" where the table holds 3. Charts and tables say the name, every calculation keeps the code.
-import { button, checkbox, closer, dialog, field, form, h, input, list, namesRows, notice, plural, select, table, tick, toast, upload } from "./core.js";
+import { button, checkbox, closer, dialog, field, form, h, input, list, namesRows, notice, plural, select, table, tick, toast, upload, isType } from "./core.js";
 import { openClean } from "./pages-quality.js";
 
 /** The names of a column, from code to name, or undefined. */
@@ -11,7 +11,7 @@ export const titleOf = (app, name, column) => app.view.codes?.[name]?.[column]?.
 export const saidOf = (app, name, column) => ((title) => title && h("small", { class: "said" }, title))(titleOf(app, name, column));
 
 /** Whether a column can hold codes. `f` are its facts. The server has the last word. */
-export const mayName = (app, name, f) => (namesOf(app, name, f.name) || (f.unique > 1 && f.unique <= 200 && f.type !== "number")) && ["integer", "category", "text"].includes(f.type) && app.view.tables[name].roles[f.name] !== "id" && !namesRows(f.name);
+export const mayName = (app, name, f) => (namesOf(app, name, f.name) || (f.unique > 1 && f.unique <= 200 && !isType(f.type, "decimal"))) && isType(f.type, "whole", "label", "text") && app.view.tables[name].roles[f.name] !== "id" && !namesRows(f.name);
 
 /** "1 First", "1, First", "1 = First" and a tab between them all mean the same. A line that is no code of the list is said. */
 function pasted(text, codes) {

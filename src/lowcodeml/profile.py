@@ -154,7 +154,7 @@ def _maybe_codes(facts: list[dict], roles: dict) -> list[str]:
     return [
         f["name"]
         for f in facts
-        if f["type"] == "integer"
+        if f["type"] in core.WHOLE_TYPES
         and f["kind"] == "number"
         and 3 <= f["unique"] <= min(20, f["count"] / 20)
         and roles.get(f["name"]) in (None, "feature")
@@ -679,7 +679,7 @@ def _shape_warnings(facts: list[dict], roles: dict, total: int) -> list[dict]:
         elif (
             role == "feature"
             and f["unique"] > 0.9 * total
-            and (f["kind"] == "category" or (f["type"] == "integer" and tables.names_rows(f["name"])))
+            and (f["kind"] == "category" or (f["type"] in core.WHOLE_TYPES and tables.names_rows(f["name"])))
         ):
             found.append(
                 {"column": f["name"], "kind": "identifier", "evidence": "Almost every row has its own value."}

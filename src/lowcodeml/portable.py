@@ -33,7 +33,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import polars as pl
@@ -52,22 +52,64 @@ _NULL_SPELLINGS = sorted(
 _BLANKS = pl.lit(
     pl.Series(_NULL_SPELLINGS)
 ).implode()  # made once: a wide table asks for it thousands of times
-TYPES = {
-    "integer": "whole numbers",
-    "number": "decimal numbers",
-    "amount": "numbers written with symbols, such as $1,200.50 or 12%",
-    "amount_comma": "numbers with a decimal comma, such as 1.200,50 or € 12,5",
-    "boolean": "yes or no",
-    "date": "dates written year first, or with month names",
-    "date_dmy": "dates written day first, 31/12/2024",
-    "date_mdy": "dates written month first, 12/31/2024",
-    "datetime": "date and time; time zones are converted to UTC",
-    "category": "labels with a limited set of values",
-    "text": "free text or codes, kept exactly as written",
-}
-NUMERIC_TYPES = {"integer", "number", "amount", "amount_comma"}
 YES, NO = ("true", "t", "yes", "y", "1"), ("false", "f", "no", "n", "0")  # how files write a boolean column
-DATE_TYPES = {"date", "date_dmy", "date_mdy", "datetime"}
+
+
+class Type(NamedTuple):
+    """What the app knows of a column type. Its family says what can be done with it, the rest what it is called in the
+    libraries and how a file writes it."""
+
+    words: str
+    family: str
+    polars: pl.DataType
+    duckdb: str
+    written: str = ""
+
+
+# The one list of types. Code that asks what a type can do asks the sets below it, so a new type needs one line here.
+REGISTER = {
+    "integer": Type("whole numbers", "whole", pl.Int64(), "BIGINT"),
+    "number": Type("decimal numbers", "decimal", pl.Float64(), "DOUBLE"),
+    "amount": Type(
+        "numbers written with symbols, such as $1,200.50 or 12%", "decimal", pl.Float64(), "DOUBLE", "symbols"
+    ),
+    "amount_comma": Type(
+        "numbers with a decimal comma, such as 1.200,50 or € 12,5",
+        "decimal",
+        pl.Float64(),
+        "DOUBLE",
+        "decimal comma",
+    ),
+    "boolean": Type("yes or no", "yes or no", pl.Boolean(), "BOOLEAN"),
+    "date": Type("dates written year first, or with month names", "date", pl.Date(), "DATE"),
+    "date_dmy": Type("dates written day first, 31/12/2024", "date", pl.Date(), "DATE", "day first"),
+    "date_mdy": Type("dates written month first, 12/31/2024", "date", pl.Date(), "DATE", "month first"),
+    "datetime": Type(
+        "date and time; time zones are converted to UTC", "moment", pl.Datetime("us"), "TIMESTAMP"
+    ),
+    "category": Type("labels with a limited set of values", "label", pl.String(), "VARCHAR"),
+    "text": Type("free text or codes, kept exactly as written", "text", pl.String(), "VARCHAR"),
+}
+TYPES = {name: t.words for name, t in REGISTER.items()}
+
+
+def types_of(*families: str) -> frozenset[str]:
+    return frozenset(name for name, t in REGISTER.items() if t.family in families)
+
+
+WHOLE_TYPES = types_of("whole")
+NUMERIC_TYPES = types_of("whole", "decimal")
+SIGNED_TYPES = frozenset(
+    n for n in NUMERIC_TYPES if REGISTER[n].written
+)  # may have a currency or percent sign
+COMMA_TYPES = frozenset(n for n in SIGNED_TYPES if REGISTER[n].written == "decimal comma")
+YES_NO_TYPES = types_of("yes or no")
+MOMENT_TYPES = types_of("moment")  # with a time of day
+DATE_TYPES = types_of("date", "moment")
+LABEL_TYPES = types_of("label")
+TEXT_TYPES = types_of("text")
+WORD_TYPES = types_of("label", "text")  # kept as they were written
+GROUP_TYPES = types_of("label", "yes or no")  # their values make groups
 
 
 class PipelineError(ValueError):
@@ -154,6 +196,11 @@ def _plain_number(value: pl.Expr, comma: bool) -> pl.Expr:
 
 
 SHORT_YEARS = ("%d/%m/%y", "%d-%m-%y", "%d.%m.%y")  # day first
+DATE_FORMS = {
+    "": ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"],
+    "day first": ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", *SHORT_YEARS],
+    "month first": ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d", "%m/%d/%y", "%m-%d-%y"],
+}
 
 
 def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
@@ -188,44 +235,40 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
         raise PipelineError(f"Unknown type '{kind}' for column '{name}'. Use one of: {', '.join(TYPES)}.")
     source = pl.col(name)
     if dtype.is_numeric() and kind in NUMERIC_TYPES:
-        if kind == "integer":
+        if kind in WHOLE_TYPES:
             whole = source.cast(pl.Int64, strict=False)
             return pl.when(whole == source).then(whole).otherwise(None).alias(name)
         out = source.cast(pl.Float64, strict=False)
         return pl.when(out.is_finite()).then(out).otherwise(None).alias(name)
-    if dtype == pl.Boolean and kind == "boolean":
+    if dtype == pl.Boolean and kind in YES_NO_TYPES:
         return source
     if dtype == pl.Date and kind in DATE_TYPES:
-        return (source.cast(pl.Datetime("us")) if kind == "datetime" else source).alias(name)
+        return (source.cast(pl.Datetime("us")) if kind in MOMENT_TYPES else source).alias(name)
     if isinstance(dtype, pl.Datetime) and kind in DATE_TYPES:
         stamp = source
         if dtype.time_zone:
             stamp = stamp.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
         stamp = stamp.dt.cast_time_unit("us")
-        return (stamp if kind == "datetime" else stamp.dt.date()).alias(name)
+        return (stamp if kind in MOMENT_TYPES else stamp.dt.date()).alias(name)
 
     value = clean_text(name)
     if dtype.is_float():  # labels 1, 2, 3 become 1.0, 2.0, 3.0 in files where a blank forced decimals
         whole = (source == source.floor()) & (source.abs() < 2**53)
         value = pl.when(whole).then(source.cast(pl.Int64, strict=False).cast(pl.String)).otherwise(value)
-    if kind == "integer":
+    if kind in WHOLE_TYPES:
         out = value.cast(pl.Int64, strict=False)
     elif kind in NUMERIC_TYPES:
-        if kind != "number":
-            value = _plain_number(value, comma=kind == "amount_comma")
+        if kind in SIGNED_TYPES:
+            value = _plain_number(value, comma=kind in COMMA_TYPES)
         out = value.cast(pl.Float64, strict=False)
         out = pl.when(out.is_finite()).then(out).otherwise(None)
-    elif kind == "boolean":
+    elif kind in YES_NO_TYPES:
         lower = value.str.to_lowercase()
         out = pl.when(lower.is_in(YES)).then(True).when(lower.is_in(NO)).then(False).otherwise(None)
-    elif kind == "date":
-        out = _parse_dates(value, ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"])
-    elif kind == "date_dmy":
-        out = _parse_dates(value, ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", *SHORT_YEARS])
-    elif kind == "date_mdy":
-        out = _parse_dates(value, ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d", "%m/%d/%y", "%m-%d-%y"])
-    elif kind == "datetime":
+    elif kind in MOMENT_TYPES:
         out = _parse_moments(value)
+    elif kind in DATE_TYPES:
+        out = _parse_dates(value, DATE_FORMS[REGISTER[kind].written])
     else:
         out = value
     return out.alias(name)
@@ -283,7 +326,7 @@ def cast_failures(lf: pl.LazyFrame, types: dict[str, str], limit: int = 20) -> d
     checks = {
         c: _had_value(c, schema[c]) & cast_expr(c, k, schema[c]).is_null()
         for c, k in types.items()
-        if k not in ("text", "category")
+        if k not in WORD_TYPES
     }
     if not checks:
         return {}
@@ -334,7 +377,7 @@ def signs_of(lf: pl.LazyFrame, columns: list[str]) -> dict[str, list[str]]:
 def amount_columns(spec: dict) -> list[str]:
     """The inputs that are read as amounts, by their type or by `amount(price)` in a step. Their sign is lost then."""
     inputs = read_inputs(spec)
-    found = {c for c, kind in inputs.items() if kind in ("amount", "amount_comma")}
+    found = {c for c, kind in inputs.items() if kind in SIGNED_TYPES}
     for at, step in enumerate(spec["steps"]):
         if step["op"] == "derive":
             before = names_before(spec["steps"][:at], inputs)
@@ -364,7 +407,7 @@ def describe_columns(typed: pl.LazyFrame, types: dict[str, str]) -> dict[str, di
     columns = [c for c in typed.collect_schema() if c in types]
     if not columns:
         return {}
-    labels = [c for c in columns if types[c] == "category"]
+    labels = [c for c in columns if types[c] in LABEL_TYPES]
     ask = [pl.len().alias("rows"), *(pl.col(c).null_count().alias(f"{i}") for i, c in enumerate(columns))]
     ask += [pl.col(c).drop_nulls().unique().implode().alias(f"{c}|labels") for c in labels]
     seen = typed.select(ask).collect(engine="streaming").row(0, named=True)
@@ -6078,7 +6121,7 @@ def ask_under_way(fitted: dict, since: str, ahead: float | None = None) -> dict:
         raise PipelineError(
             f"'{since}' is what the model learned from. Choose the column with the time each new row has been there."
         )
-    if (kind := spec["inputs"].get(since)) and kind not in ("number", "integer"):
+    if (kind := spec["inputs"].get(since)) and kind not in NUMERIC_TYPES - SIGNED_TYPES:
         raise PipelineError(f"'{since}' is not a number, so it cannot say how long a row has been there.")
     if ahead > longest_watched(fitted):
         raise PipelineError(
@@ -8182,7 +8225,7 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
         columns += _survival_table(fitted, df, values, output)
     elif spec["task"] == "classification":
         label = predicted_labels(values, spec)
-        if spec["target_type"] == "integer":
+        if spec["target_type"] in WHOLE_TYPES:
             label = label.cast(pl.Int64)
         if output in ("label", "both"):
             columns.append(label)
@@ -8435,7 +8478,7 @@ def prepare_for_scoring(
     schema, inputs = lf.collect_schema(), spec["inputs"]
     require_columns(schema, inputs)
     # One pass gives the typed rows and how many values there were. A second look is only needed for the message.
-    checked = [c for c, k in inputs.items() if k not in ("text", "category")]
+    checked = [c for c, k in inputs.items() if k not in WORD_TYPES]
     present = lf.select(_had_value(c, schema[c]).sum().alias(c) for c in checked)
     df, *counts = pl.collect_all(
         [cast_table(lf, inputs), *([present] if checked else [])], engine="streaming"

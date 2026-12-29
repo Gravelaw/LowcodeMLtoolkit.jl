@@ -147,7 +147,9 @@ class Judge:
         schema = lf.collect_schema()
         things = counted.things(self.store, table)
         hidden = {c for c, r in roles.items() if r in ("id", "group")} | counted.who(self.store, table)
-        hidden = (hidden | {*people} | {c for c, t in types.items() if t == "text"}) - things | self.closed
+        hidden = (
+            hidden | {*people} | {c for c, t in types.items() if t in core.TEXT_TYPES}
+        ) - things | self.closed
         shared: set[str] = set()
         rare: set[str] = set()
         if table in self.unsure:
@@ -156,7 +158,7 @@ class Judge:
         coded = codes.codes_of(self.store, table)
         for column, kind in types.items():
             said = coded.get(column)
-            named = kind in ("category", "boolean") or column in things
+            named = kind in core.GROUP_TYPES or column in things
             if column in hidden or column not in schema or not (named or said):
                 continue
             counts = lf.group_by(column).agg(n=size).filter(pl.col(column).is_not_null())
@@ -793,7 +795,7 @@ class Gate:
     def is_label(self, table: str, item: str) -> bool:
         types = self.judge.about(table)["types"]
         kind = types.get(item if item in types else item.rpartition(":")[0])
-        return kind in ("category", "boolean", "text") or codes.is_label(self.judge.store, table, item)
+        return kind in core.GROUP_TYPES | core.TEXT_TYPES or codes.is_label(self.judge.store, table, item)
 
     def _closed(self, asked: Any) -> None:
         """A closed column does not exist for an assistant."""

@@ -1328,7 +1328,9 @@ def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[s
             else []
         )
         ways += [f"ithax-ml types {table} " + " ".join(f"{c}={types[c]}" for c in typed)] if typed else []
-    shown = [c for c, t in types.items() if now_.get(c) == "text" and t in ("category", "boolean")]
+    shown = [
+        c for c, t in types.items() if now_.get(c) in data.core.TEXT_TYPES and t in data.core.GROUP_TYPES
+    ]
     if shown:
         asked.append(
             f"Treat {listed(shown)} as labels? An assistant then sees those values that several rows share. Texts are "

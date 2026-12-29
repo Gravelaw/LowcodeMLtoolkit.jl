@@ -1,6 +1,6 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { blob, button, byProject, checkbox, closer, copyText, dialog, empty, facts, field, fold, form, get, h, input, list, more, namesRows, notice, num, pct, plural, rowsGone, save, section, select, table, tell, tick, toast, upload, when } from "./core.js";
+import { blob, button, checkbox, closer, copyText, dialog, empty, facts, field, fold, form, get, h, input, list, more, namesRows, notice, num, pct, plural, rowsGone, save, section, select, table, tell, tick, toast, upload, when, isType, byProject } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { TRAINING, TRAINING_CHOICE } from "./pages-network.js";
@@ -21,7 +21,7 @@ export function patternForm({ app, name, holder }, task) {
   const groups = task === "clustering", info = app.view.tables[name], q = groups ? "alike" : "unusual";
   const methods = Object.entries(app.info.patterns).filter(([, m]) => m.task === task);
   const once = app.view.once[name], weight = once ?? Object.keys(info.roles).find((c) => info.roles[c] === "weight"), usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== weight || once);
-  const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && (info.roles[c] || (info.types[c] !== "text" && !namesRows(c))));
+  const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && (info.roles[c] || (!isType(info.types[c], "text") && !namesRows(c))));
   const features = columnPicker("Compare rows by", usable, usual), method = select(methods.map(([k, m]) => [k, m.label]), methods[0][0]);
   const number = input("", { type: "number", min: 2, max: 50, placeholder: "Find a good number" });
   const few = input(10, { type: "number", min: 1, required: true, "aria-label": "Rows you can check", style: { width: "5em" } }), many = input(1000, { type: "number", min: 3, required: true, "aria-label": "Out of how many rows", style: { width: "5em" } });

@@ -462,7 +462,7 @@ def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:
         for i, name in enumerate(names):
             numbers.setdefault(_as_read(name), float(i))
     if (
-        spec["target_type"] == "boolean"
+        spec["target_type"] in core.YES_NO_TYPES
     ):  # a table made from another holds true and false, and new files yes and no
         for i, words in enumerate((core.NO, core.YES)):
             for word in words:

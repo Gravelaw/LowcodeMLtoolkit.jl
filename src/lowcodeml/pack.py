@@ -200,7 +200,9 @@ def _run(store: Store, run: dict) -> dict:
 def _with_forest(run: dict) -> bool:
     """Whether a random forest learned from a column of labels. Stacks are never in a pack."""
     spec = run["spec"]
-    return spec.get("model") == "random_forest" and "category" in (spec.get("inputs") or {}).values()
+    return spec.get("model") == "random_forest" and not core.LABEL_TYPES.isdisjoint(
+        (spec.get("inputs") or {}).values()
+    )
 
 
 def _grown_today(store: Store, run: dict) -> bool:

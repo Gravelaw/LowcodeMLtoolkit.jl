@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import portable as core
 from . import store_files
 from .portable import ROW
 from .project import Store
@@ -280,13 +281,15 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
         for c in usable
         if roles.get(c) == "id"
         or (
-            (tables.names_rows(c) or _THINGS.match(c)) and roles.get(c) is None and kinds.get(c) != "category"
+            (tables.names_rows(c) or _THINGS.match(c))
+            and roles.get(c) is None
+            and kinds.get(c) not in core.LABEL_TYPES
         )
     ]
     rest = [c for c in usable if c not in named and roles.get(c) != "ignore"]
     words = [c for c in rest if schema[c] == pl.String]
     # A number can name a school as well. Its size then says nothing, which `_names` checks.
-    numbers = [c for c in rest if kinds.get(c) == "integer" and not _TIMES.search(c)]
+    numbers = [c for c in rest if kinds.get(c) in core.WHOLE_TYPES and not _TIMES.search(c)]
     if (
         numbers
     ):  # years are no names either, whatever the column is called, and neither are 202401 and 20240131

@@ -19,6 +19,7 @@ import duckdb
 import polars as pl
 
 from . import data, in_time, matches, origin, renames, sql
+from . import portable as core
 from .explore import doubts
 from .portable import PipelineError
 from .project import ACTOR, Store
@@ -665,7 +666,7 @@ def _defaults(store: Store, found: dict) -> dict:
     types, roles, codes, titles = {}, {}, {}, {}
     for column, (table, source) in found["came_from"].items():
         kind = data.table_types(store, table).get(source)
-        if kind in ("category", "text"):
+        if kind in core.WORD_TYPES:
             types[column] = kind
         role = store.table_entry(table)["roles"].get(source)
         if role and table == found["main"] and not (role == "id" and found["multiplied"]):

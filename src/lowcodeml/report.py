@@ -751,7 +751,7 @@ def relate(store: Store, table: str, first: str, second: str, **options: Any) ->
 
     options = {k: v for k, v in options.items() if v is not None}
     types = data.table_types(store, table)
-    numbers = all(types.get(c) in ("integer", "number", "amount", "amount_comma") for c in (first, second))
+    numbers = all(types.get(c) in data.core.NUMERIC_TYPES for c in (first, second))
     if not numbers:
         options.pop("method", None)
     action = "relate_numbers" if numbers else "relate_categories"

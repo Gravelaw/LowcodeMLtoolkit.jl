@@ -762,7 +762,7 @@ class _Before:
             if role in ("id", "group", "time") or names_rows(column):
                 facts.pop("labels", None)
             compared[column] = facts
-        amounts = [c for c in compared if types[c] in ("amount", "amount_comma")]
+        amounts = [c for c in compared if types[c] in core.SIGNED_TYPES]
         signs = self.meta.get("signs", {})
         signs |= core.signs_of(source_scan(self.store, self.table), [c for c in amounts if c not in signs])
         for column in amounts:
@@ -953,6 +953,7 @@ def _name_table(
     """Put the finished files in place and the table in the manifest."""
     snapshot, of = meta["id"], prepared_of(store, name)
     (store.path / "data").mkdir(exist_ok=True)
+    store.coming(snapshot)
     fill_folder(work, store.path / "data" / snapshot, "source")
     entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
     old, before = manifest["tables"].get(like or name), manifest["tables"].get(name)
@@ -1162,7 +1163,7 @@ def like_data(names: list[str]) -> list[bool]:
 
 
 def _all_text(types: dict[str, str]) -> bool:
-    return {*types.values()} <= {"text", "category", "boolean"}
+    return {*types.values()} <= core.WORD_TYPES | core.YES_NO_TYPES
 
 
 def _ask_names(header: list) -> PipelineError:
@@ -2641,7 +2642,7 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
         ask += [value.count().alias(f"{i}|any"), pl.col(f"{i}|typed").count().alias(f"{i}|fit")]
         if guess in ("integer", "number"):
             ask.append(value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"))
-        elif guess == "boolean":
+        elif guess in core.YES_NO_TYPES:
             ask.append(_yes_and_no(value).alias(f"{i}|both"))
         elif guess in ("date_dmy", "date_mdy"):
             ask.append(value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short"))
@@ -2848,7 +2849,7 @@ _COUNTS_ROWS = re.compile(
 def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     """Columns that count the rows from 0 or 1. They say where a row stood in the file, which a model can take for a
     pattern when the file is sorted. The name must say so too: a day can count from 1 as well."""
-    maybe = [c for c, kind in types.items() if kind == "integer" and _COUNTS_ROWS.match(c)]
+    maybe = [c for c, kind in types.items() if kind in core.WHOLE_TYPES and _COUNTS_ROWS.match(c)]
     if not maybe:
         return []
     steps = [
@@ -2864,7 +2865,7 @@ def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
 
 def _nones(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     """Labels spelled "none" are read as blanks, though none can be an answer, such as no other illness."""
-    labels = [c for c, kind in types.items() if kind in ("category", "text")]
+    labels = [c for c, kind in types.items() if kind in core.WORD_TYPES]
     if not labels:
         return []
     word = (pl.col(c).cast(pl.String).str.strip_chars().str.to_lowercase() for c in labels)
@@ -2923,7 +2924,7 @@ _ROW_NAMES = re.compile(r"^(row[ _.]?names?|\.\.\.1)$", re.IGNORECASE)
 def row_numbers(store: Store, table: str) -> list[str]:
     """Columns that count the rows of the file, by the names of today."""
     now, meta = names_now(store, table), table_meta(store, table)
-    named = [c for c, kind in meta["types"].items() if kind == "integer" and _ROW_NAMES.match(c)]
+    named = [c for c, kind in meta["types"].items() if kind in core.WHOLE_TYPES and _ROW_NAMES.match(c)]
     return [now.get(c, c) for c in dict.fromkeys([*meta.get("row_numbers", []), *named])]
 
 
@@ -3005,14 +3006,14 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     columns = [*table_types(store, table), *derived_columns(store, table)]
     now = names_now(store, table)
     labels = {
-        now.get(c) for c, kind in store.table_entry(table)["types"].items() if kind == "category"
+        now.get(c) for c, kind in store.table_entry(table)["types"].items() if kind in core.LABEL_TYPES
     }  # somebody said so
     meta = table_meta(store, table)
     few = few_values(store, table)
     out = {c: "names rows" for c in columns if names_rows(c) and c not in labels and c not in few}
     out |= dict.fromkeys(row_numbers(store, table), "row number")
     # A first column without a name holds the row numbers that a program wrote beside its table.
-    if meta["types"].get("column 1") == "integer":
+    if meta["types"].get("column 1") in core.WHOLE_TYPES:
         out[now["column 1"]] = "row number"
     out |= dict.fromkeys(empty_columns(store, table), "empty")
     # "Stack" writes which table a row came from. A file with new rows does not say that.
@@ -3437,7 +3438,7 @@ def set_counted_over(
             raise PipelineError("Choose the column to predict first.", "usage")
         types = types_after(entry["steps"], table_types(store, table))
         for one in filter(None, (over, weight)):
-            if one == count or not all(types.get(c, "number") in ("number", "integer") for c in (one, count)):
+            if one == count or not all(types.get(c, "number") in core.NUMERIC_TYPES for c in (one, count)):
                 raise PipelineError(
                     f"{one} and {count} have to be two different columns with numbers.", "usage"
                 )
@@ -3672,7 +3673,7 @@ def _copy_rows(store: Store, seen: Store, table: str, name: str, progress: Progr
         return file, meta
 
     # Labels stay labels, also when they are written as numbers. The file knows all other types.
-    labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in columns}
+    labels = {c: t for c, t in types.items() if t in core.WORD_TYPES | core.YES_NO_TYPES and c in columns}
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
     defaults["codes"], defaults["titles"] = entry.get("codes", {}), entry.get("titles", {})
     defaults["measures"] = entry.get("measures", {})

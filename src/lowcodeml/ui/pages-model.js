@@ -1,5 +1,5 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
-import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, facts, field, fold, forget, form, get, h, inTen, input, jumps, kept, list, modelPick, more, namesRows, notice, num, openPanel, pct, plural, problem, range, rowsGone, section, select, split, table, tell, tick, toast, url, when } from "./core.js";
+import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, facts, field, fold, forget, form, get, h, inTen, input, jumps, kept, list, modelPick, more, namesRows, notice, num, openPanel, pct, plural, problem, range, rowsGone, section, select, split, table, tell, tick, toast, url, when, isType } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, intervals, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
@@ -154,7 +154,7 @@ export function splitForm(app, name, info, done) {
 /** Offer the two values of the target. Resolves with whether there are two. */
 async function outcomes(app, name, info, box) {
   const target = Object.keys(info.roles).find((c) => info.roles[c] === "target");
-  if (!target || info.types[target] === "number") return false;
+  if (!target || isType(info.types[target], "decimal")) return false;
   const { rows } = await app.act("summarize", { table: name, by: [target], how: "rows", limit: 4 }), values = rows.map((r) => r[target]).filter((v) => v != null);
   if (values.length === 2) { // the one that is taken when nobody chooses, the last in the alphabet, is named instead of explained
     const [other, usual] = values.toSorted((a, b) => (String(a) < String(b) ? -1 : 1)), words = (v) => (v === true ? "yes (true)" : v === false ? "no (false)" : String(v));
@@ -216,7 +216,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   };
   // Columns that may push the answer only one way. They are kept while the model changes, and used where they work.
   const DIRECTED = ["lightgbm", "xgboost", "random_forest"], AVERAGED = ["lightgbm", "xgboost", "auto"], WAYS = [["up", "Only up"], ["down", "Only down"]];
-  const directions = { ...spec?.directions }, wayRows = h("div", { class: "form" }), steady = usable.filter((c) => !["category", "text"].includes(info.types[c]));
+  const directions = { ...spec?.directions }, wayRows = h("div", { class: "form" }), steady = usable.filter((c) => !isType(info.types[c], "label", "text"));
   const drawWays = () => wayRows.replaceChildren(...Object.entries(directions).map(([name, way]) => h("div", { class: "row" }, field(name, select(WAYS, way, (v) => (directions[name] = v))), button("Remove", () => {
     delete directions[name];
     drawWays();
@@ -855,7 +855,7 @@ function keyScores({ metric, groups }) {
 }
 
 /** Columns with a value of their own in almost every row. Scores by such a column would be scores of single rows. */
-const tellsApart = ({ roles, types }, c) => roles[c] === "id" || (!roles[c] && (namesRows(c) || types[c] === "text"));
+const tellsApart = ({ roles, types }, c) => roles[c] === "id" || (!roles[c] && (namesRows(c) || isType(types[c], "text")));
 
 /** What a search found, for models and forecasts. False for a run without a search. */
 export function searchFound(app, run, keep) {

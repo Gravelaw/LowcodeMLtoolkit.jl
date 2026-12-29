@@ -1,5 +1,5 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
-import { aged, button, closer, copyText, del, dialog, get, post, put, size, toast, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, onePeriod, pct, plural, realTime, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
+import { aged, button, closer, copyText, del, dialog, get, post, put, size, toast, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong, isType, onePeriod, realTime } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { countFits, exportRun, goesOn, howItLearned, insteadOf, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { columnPicker } from "./columns.js";
@@ -455,7 +455,7 @@ export function accuracyResult(app, r, model, source) {
 
 export function trendForm({ app, name, columns, holder }) {
   const info = app.view.tables[name], role = (r) => Object.keys(info.roles).find((c) => info.roles[c] === r);
-  const dates = [...new Set([role("time"), ...columns.dates, ...Object.keys(info.types).filter((c) => info.types[c] === "integer")].filter(Boolean))];
+  const dates = [...new Set([role("time"), ...columns.dates, ...Object.keys(info.types).filter((c) => isType(info.types[c], "whole"))].filter(Boolean))];
   if (!dates.length || !columns.numbers.length) return h("p", null, "This needs a column with dates and a column with numbers.");
   const target = role("target"), value = select(columns.numbers, columns.numbers.includes(target) ? target : columns.numbers.find((c) => c !== dates[0])), time = select(dates, dates[0]), group = select([["", "All rows together"], ...columns.labels.filter((c) => c !== dates[0])], role("group") ?? "");
   const every = select(periodChoices(app), ""), combine = select([COMBINE[2], COMBINE[1], COMBINE[3]], (app.view.split?.table === name && app.view.split.settings.combine) || "mean"), gaps = select(GAPS, "missing"), where = input("", { class: "mono", placeholder: 'country == "NO"' });
