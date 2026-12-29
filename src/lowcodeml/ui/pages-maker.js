@@ -121,8 +121,9 @@ export function makerForm({ app, name, columns, holder }) {
       namesIn.replaceChildren(...answer.result.names.map((key) => h("option", { value: key }, key)));
       [lands.value, namesIn.value] = [settings.options.borders, settings.options.names_in];
     }
-    // A chart of many columns says nothing about the ones chosen above, so what fitted them still holds.
-    if (!isMap()) [fitsFor, kindsThatFit] = [chosenColumns(), Object.keys(answer.kinds)];
+    // A chart of many columns says nothing about the ones chosen above, so what fitted them still holds. Labels can
+    // be places: the borders for a map are asked for when it is chosen.
+    if (!isMap()) [fitsFor, kindsThatFit] = [chosenColumns(), [...new Set([...Object.keys(answer.kinds), ...("lollipop" in answer.kinds ? ["map"] : [])])]];
     kind.show({ kind: answer.kind, best: answer.suggested, fits: [...(fitsFor === chosenColumns() ? kindsThatFit : []), ...MAPS] }).catch(() => {});
     fit(answer.kind);
   };
