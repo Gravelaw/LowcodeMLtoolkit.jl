@@ -37,7 +37,7 @@ p.steps(
 )
 ```
 
-The app reads 16:55, 16:55:52 and 4:55 PM as times of day. If 12:30 says how long something took, choose a length of time instead. Charts, models and formulas use hours since midnight, so `left > 22` works.
+The app reads 16:55, 16:55:52 and 4:55 PM as times of day. If 12:30 says how long something took, choose a length of time instead. Charts, models, formulas and the limits of a rule use hours since midnight, so `left > 22` works. When you replace, correct or fill a value, write 16:55.
 
 ## Time zones
 
