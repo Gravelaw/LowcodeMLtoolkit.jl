@@ -68,12 +68,14 @@ ELSEWHERE = {
         *(
             "stats._repeated_check",
             "stats._matched",
+            "stats._levels",
+            "more_groups.side_by_side",
             "stats._every_group_has_both",
-            "stats.factor_matrix",
             "survival._reach",
             "versus._labelled",
         ),
-        *("visits._design", "visits._look", "patterns._label_shares"),
+        *("fills.filled", "visits._design", "visits._look", "patterns._label_shares"),
+        *("standalone._named", "standalone.without_single_labels"),
     },
     "it is kept for a person, and `weak._of_enough` leaves the small groups out for an assistant": {
         "weak.codes"

@@ -167,9 +167,15 @@ def test_rows_of_one_person_count_once(tmp_path):
 
 def test_what_shuffling_is_not_for(tmp_path):
     p = table(tmp_path, SLEEP)
-    for options in ({}, {"method": "rank", "pair": "person"}):
-        with pytest.raises(PipelineError, match="Shuffling is for"):
+    for options in ({"method": "rank", "pair": "person"}, {"control": "1"}):
+        with pytest.raises(PipelineError, match="Shuffling does not go with"):
             p.compare_groups("t", "extra", "group", permutation=True, **options)
+    # Averages can be shuffled too. The usual tests of these rows give 0.079, and 0.0028 for pairs.
+    for options, p_value in (({}, 0.079), ({"pair": "person"}, 0.0028)):
+        r = p.compare_groups("t", "extra", "group", permutation=True, **options)
+        assert ("turned round" if options else "huffled") in r["method"] and r["p"] == pytest.approx(
+            p_value, abs=0.01
+        )
     large = pl.DataFrame({"v": np.arange(6000.0) % 77, "g": ["a", "b"] * 3000})
     q = lc.create(tmp_path / "large")
     large.write_parquet(tmp_path / "large.parquet")

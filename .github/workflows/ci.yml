@@ -75,8 +75,8 @@ jobs:
       group: test-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ matrix.machine.os }}-${{ matrix.machine.python }}-${{ matrix.part }}
       cancel-in-progress: true
     runs-on: ${{ matrix.machine.os }}
-    # On Windows a part takes 17 to 30 minutes, depending on the computer that GitHub gives.
-    timeout-minutes: 45
+    # On Windows a part takes 23 to 48 minutes, depending on the computer that GitHub gives.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

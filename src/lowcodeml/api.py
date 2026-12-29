@@ -690,7 +690,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         """`beside` is the key of an earlier upload, when this file holds the types of that one."""
         store = workspace.store(project)
         if (
-            Path(name).suffix.lower() not in DATA_FILES | MODEL_FILES | {CATALOG}
+            Path(name).suffix.lower() not in DATA_FILES | MODEL_FILES | {CATALOG, ".geojson"}
             or name != Path(name.replace("\\", "/")).name
         ):
             raise PipelineError(

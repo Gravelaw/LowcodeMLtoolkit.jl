@@ -55,6 +55,21 @@
 .plot .empty {
   fill: var(--panel);
 }
+/* The palest colours are close to that of the card, so every place has a line that can be seen. */
+.plot .land {
+  stroke: var(--control);
+  stroke-width: 0.6;
+  stroke-linejoin: round;
+}
+.plot .spot {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+.plot .span {
+  fill: var(--ink);
+  fill-opacity: 0.06;
+}
 .plot .tight {
   font-size: calc(10px * var(--chart-text, 1));
 }
@@ -69,8 +84,29 @@
 .plot .pin text {
   font-size: calc(var(--text-tiny) * var(--chart-text, 1));
 }
+.plot .note rect {
+  stroke: var(--ink);
+}
+.plot .note text {
+  fill: var(--ink);
+}
 .over {
   pointer-events: none;
+}
+.with-numbers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-16);
+  align-items: start;
+}
+@container page (width >= 960px) {
+  .with-numbers {
+    grid-template-columns: minmax(0, 1fr) fit-content(46%);
+  }
+  .with-numbers > :last-child {
+    max-height: 560px;
+    overflow: auto;
+  }
 }
 .over .cross {
   stroke: var(--control);
@@ -277,9 +313,10 @@
   .sideways .plot {
     min-width: 600px;
   }
-  /* A tile of a dashboard draws its chart for its own width, and panels stand below each other. */
+  /* A tile of a dashboard draws its chart for its own width, and panels stand below each other. A map has no axes. */
   .dashboard .sideways .plot,
   .sideways .plot.fits-a-phone,
+  .sideways .plot:has(.land),
   .sideways .plot.of-panels {
     min-width: 0;
   }

@@ -56,6 +56,8 @@ MAY_ASK = {
     "portable.py what becomes of a column after `replace`": {"check_replace", "_replaced"},
     "data.py what becomes of a column after `replace`": {"check_replaced"},
     "reshape.py what the entries of a list are": {"_to_entries"},
+    "over_time.py periods that are numbers": {"time_trend"},
+    "plans.py the time until something happens, a kind of plan": {"plan_rows", "_sentence", "_notes"},
     "across.py what a value of a database becomes": {"_type"},
 }  # fmt: skip
 ALLOWED = {(where.split()[0], function) for where, functions in MAY_ASK.items() for function in functions}

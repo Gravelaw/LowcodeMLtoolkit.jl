@@ -969,11 +969,12 @@ const sizes = new ResizeObserver((seen) => {
  * columns: [{key, label, num, render, wrap, sort, head}]; sort: a key or a function of the row; head: this column names
  * the row, so it is read out with every other cell. Give each table a `label`, its name. `order` remembers
  * {key, down} for a table that is drawn again. With `sorting`, the rows are a part of a larger table that somebody
- * else sorts: every heading calls it with its key, except those with sort: false. The result has again(row), which draws one line anew, and
+ * else sorts: every heading calls it with its key, except those with sort: false. Of a table longer than `few`, the first
+ * rows are drawn, with a button for all of them: thousands of rows slow down a chart beside them. The result has again(row), which draws one line anew, and
  * listed(), the rows in the order they have now. Where a row or a heading has something to use, the table is one stop of
  * the Tab key, with the arrow keys inside; `each` says what its rows are, such as "columns".
  */
-export function table(columns, rows, { picked, label, more, order = {}, sorting, each = "rows" } = {}) {
+export function table(columns, rows, { picked, label, more, order = {}, sorting, few = Infinity, each = "rows" } = {}) {
   const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : [], String(c.label ?? c.key)) }));
   const body = h("tbody"), lines = new Map();
   let listed = rows;
@@ -992,7 +993,13 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
     for (const [row, all] of lines) for (const line of all) line.hidden = Boolean(wanted) && !wanted(row);
   };
   const draw = (list) => {
-    body.replaceChildren(...(listed = list).flatMap(made));
+    listed = list;
+    const rest = list.length > few && h("tr", { class: "more" }, h("td", { colspan: shown.length }, h("small", null, `The first ${num(few)} of ${num(list.length)} rows. `), button("Show all", () => {
+      few = Infinity;
+      draw(listed);
+      box.focus();
+    }, "text")));
+    body.replaceChildren(...list.slice(0, few).flatMap(made), ...(rest ? [rest] : []));
     sift();
   };
   let first = rows;

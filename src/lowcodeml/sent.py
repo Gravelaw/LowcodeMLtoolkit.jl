@@ -122,6 +122,7 @@ SENT: dict[str, dict[str, str]] = {
     "compare_tables": {ALL: "**"},
     "summarize": {GROUPS: f"{SCOPE} rows overall groups total"},
     "chart": {GROUPS: "result.** pairs.**", SETTING: "settings.** rules left_out"},
+    "list_borders": {SETTING: "**"},
     "saved_charts": {SETTING: "**"},
     "save_chart": {SETTING: "**"},
     "list_dashboards": {SETTING: "**"},
@@ -137,10 +138,31 @@ SENT: dict[str, dict[str, str]] = {
         SETTING: "number",
     },
     "describe_groups": {GATE: "columns.** rows.** sentence notes n groups.**"},
-    "compare_groups": {GROUPS: f"{TEST} groups.** pairs.**", SETTING: "number"},
+    "compare_groups": {
+        GROUPS: f"{TEST} groups.** pairs.** averages.** average_before chance orders.**",
+        SETTING: "number limits.** range_level",
+    },
     "compare_visits": {GROUPS: f"{TEST} visits.** averages.** lines.**", SETTING: "number main_visit"},
-    "relate_columns": {GATE: "table.**", ALL: f"{TEST} name", SETTING: "number"},
-    "regression": {ALL: f"{TEST} terms.** adjusted_r_squared r_squared references.**", SETTING: "number"},
+    "compare_shares": {GROUPS: f"{TEST} groups.** pairs.**", SETTING: "number expected"},
+    "compare_ab": {GROUPS: f"{TEST} groups.** visitors.** chance", SETTING: "number planned"},
+    "compare_steps": {GROUPS: f"{TEST} groups.**", SETTING: "number"},
+    "check_agreement": {
+        ALL: f"{TEST} same_share seen chance spread correlation limits.**",
+        SETTING: "number",
+    },
+    "survey_estimates": {GROUPS: f"{TEST} groups.** pairs.** terms.** references.**", SETTING: "number"},
+    "time_trend": {GROUPS: f"{TEST} total_change carry", SETTING: "number season every"},
+    "plan_rows": {SETTING: "**"},
+    "relate_columns": {
+        GATE: "table.**",
+        ALL: f"{TEST} name without_layers layers_differ_p",
+        SETTING: "number",
+    },
+    "regression": {
+        ALL: f"{TEST} averages.** pairs.** terms.** adjusted_r_squared r_squared references.** spread extra_spread alike "
+        "clusters one_effect_p by_step.** sets",
+        SETTING: "number",
+    },
     "time_from_dates": {ALL: "**"},
     "survival_curves": {
         GROUPS: f"{TEST} curves.** pairs.** hazard_ratio.** difference.** usual_watch upto smooth.** at.**",

@@ -32,8 +32,8 @@ def test_what_stands_out_and_where_it_leads(page, workbench, tmp_path):  # noqa:
     first = cards.first.bounding_box()
     assert first["y"] + first["height"] < 844  # seen without scrolling
     questions = page.get_by_role("navigation", name="Ask a question").locator("li")
-    expect(questions).to_have_count(18)
-    # The search above them finds the last two without scrolling.
+    expect(questions).to_have_count(25)
+    # The search above them finds the others without scrolling.
     assert all(questions.nth(i).bounding_box()["y"] < 840 for i in range(16))
 
     page.get_by_label("What do you want to understand?").select_option("churned")
@@ -69,10 +69,16 @@ def test_a_question_is_found_by_the_name_of_its_test(page, workbench, tmp_path):
         ("chi2", "Do two things go together?", 1),
         ("table one", "How do the groups compare at a glance?", 1),
         ("missing data", "Where are the blanks?", 1),
-        ("averages", "How do the groups compare at a glance?", 3),  # and the error bar chart
+        ("averages", "How do the groups compare at a glance?", 4),  # three questions and a chart
         ("kaplan", "How long until it happens?", 2),
         ("trend", "Is there a trend or a season?", None),
         ("violin", "Violin plot", 1),
+        ("choropleth", "Choropleth map", 1),
+        ("sample size", "How many rows do I need?", 1),
+        ("A/B test", "Which version is better?", 1),
+        ("dunnett", "Is a difference real?", 1),
+        ("kappa", "Do raters or instruments agree?", 1),
+        ("mann-kendall", "Does it rise or fall over time?", 1),
         ("pie graphs", "Pie chart", 1),
     ):
         search.fill(typed)
@@ -93,7 +99,7 @@ def test_a_question_is_found_by_the_name_of_its_test(page, workbench, tmp_path):
     page.keyboard.press("ArrowUp")
     expect(search).to_be_focused()
     page.keyboard.press("Escape")
-    expect(found).to_have_count(18)
+    expect(found).to_have_count(25)
     search.fill("t-test")
     expect(found).to_have_count(1)
     search.press("Enter")
@@ -293,6 +299,8 @@ def test_the_record_of_tests(page, workbench, tmp_path):  # noqa: F811
     assert {q["adjustment"] for q in p.test_questions()} == {"fdr"}
     # A closed list takes no new test, and the form says so.
     page.goto(page.url.split("?")[0] + "?table=customers&q=groups")
+    # The page of the last answer has the same words, until the new question is there.
+    expect(page.locator(".lead")).to_have_count(0)
     page.locator(".panel").first.get_by_text("Options", exact=True).click()
     page.get_by_role("combobox", name="Belongs to question").fill("fees")
     page.get_by_role("button", name="Test", exact=True).click()

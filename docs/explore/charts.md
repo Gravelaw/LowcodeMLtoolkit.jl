@@ -8,8 +8,8 @@ On **Explore**, choose **Make a chart** and say what goes across, and if you lik
 | A date and a number | A line chart of the average | Bar chart, error bar chart, calendar heatmap |
 | A date, with a colour | A line for each of the three largest groups | Area chart, slope chart |
 | A number | A histogram | Density plot, ECDF plot, box plot, strip plot |
-| A label | A bar chart | Lollipop chart, pie chart, doughnut chart, treemap |
-| A label and a number | A box plot | Violin plot, ridgeline plot, swarm plot, error bar chart |
+| A label | A bar chart | Lollipop chart, pie chart, doughnut chart, treemap, [choropleth map](maps.md) |
+| A label and a number | A box plot | Violin plot, ridgeline plot, swarm plot, error bar chart, [choropleth map](maps.md) |
 | Two numbers | A scatter plot, or a 2D histogram from 20,000 rows | Regression plot, LOWESS plot, hexbin plot, contour plot, bubble chart |
 | Two labels | A grouped bar chart, or a heatmap | Stacked bar chart, 100% stacked bar chart, treemap, Likert chart |
 
@@ -26,9 +26,22 @@ Know a chart by another program's name? Type it into the search above the pictur
 | Zoom | Drag over an area, or Ctrl and wheel | `+` and `-` |
 | Move | Shift and drag | Shift and arrow keys |
 | See everything again | Double-click | `0` |
+| Read the notes | They stand on the chart | `N` goes from note to note |
 | Hide or show a series | Click its name | Tab to the name, Enter |
 
 **Adjust** changes axes, colours, order, names and titles. **Download** saves an image, a drawing (SVG) or the numbers.
+
+## Notes on a chart
+
+Under **Adjust**, write a note and say where it stands: at a bar, at a point, along a line, or over a stretch such as March to May. A note stays at its value when you zoom, and appears in images, in the report and on dashboards. When new data no longer has its place, the chart says so. A chart can have up to 20 notes.
+
+```python
+p.chart("trips", "start:month", notes=[{"text": "Strike", "x": "2024-03", "x_to": "2024-05"}])
+```
+
+```
+ithax-ml chart trips --across start:month --note "x=2024-03: Strike"
+```
 
 ## One chart for each group
 

@@ -31,7 +31,7 @@ COMMANDS = {
     "Projects": "ui create practice storage save-all space delete log runs saved again code",
     "Data": "add connect refresh pipeline accept-rows query combine reshape types roles names measures steps origin formula rules save clean blanks "
     "fills change compare-tables near split-column profile check contract",
-    "Explore": "overview about stands-out chart dashboard describe test clustermap groups unusual "
+    "Explore": "overview about stands-out chart borders dashboard describe test clustermap groups unusual "
     "unusual-side-by-side make-list lists read-list name-groups pattern watched survival",
     "Train and compare": "outcomes split prepare prepared target train metric network models compare weak slices "
     "errors note evaluate limit gpu",
@@ -49,9 +49,9 @@ METHODS = {
     "Explore": "profile overview overview_since about relate stands_out explain_change summarize one_number "
     "averages histogram boxes density grouped_bars clustermap time_pattern look_again may_explore",
     "Charts and dashboards": "chart save_chart open_chart saved_charts delete_chart dashboard save_dashboard "
-    "dashboards add_to_dashboard delete_dashboard",
-    "Tests": "compare_groups compare_visits regression describe_groups test_log test_again test_questions "
-    "set_question",
+    "dashboards add_to_dashboard delete_dashboard add_borders borders remove_borders",
+    "Tests": "compare_groups compare_shares compare_ab compare_steps compare_visits regression check_agreement "
+    "survey_estimates time_trend plan_rows describe_groups test_log test_again test_questions set_question",
     "Groups and unusual rows": "find_groups find_kind name_groups find_unusual compare_unusual side_by_side "
     "make_list lists read_list",
     "Set aside and prepare": "outcomes split set_aside prep suggest_prep preview_prep prepared save_prepared "

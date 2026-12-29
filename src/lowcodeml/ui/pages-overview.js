@@ -24,13 +24,13 @@ const findBox = (key, words = "Find column", placeholder = words) => {
 /** All questions, by what they are about: [key, words, whether it counts as a test, settings]. */
 export const STATIONS = [
   ["The whole table", [["overview", "What is in it?"], ["blanks", "Where are the blanks?"]]],
-  ["One or two columns", [["chart", "How is a column spread?", false, { kind: "histogram" }], ["chart", "Make a chart"], ["relate", "Do two things go together?", true]]],
-  ["Groups", [["glance", "How do the groups compare at a glance?"], ["groups", "Is a difference real?", true], ["visits", "Do two groups differ over several visits?", true]]],
-  ["Time", [["pattern", "Is there a trend or a season?"], ["standout", "What stands out for this number?"], ["change", "Why did a number change?"], ["howlong", "How long until it happens?", true], ["sooner", "What makes it happen sooner?", true], ["paper", "How long, as a table for a paper?", true]]],
+  ["One or two columns", [["chart", "How is a column spread?", false, { kind: "histogram" }], ["chart", "Make a chart"], ["relate", "Do two things go together?", true], ["share", "Is a share different?", true], ["agree", "Do raters or instruments agree?", true]]],
+  ["Groups", [["glance", "How do the groups compare at a glance?"], ["groups", "Is a difference real?", true], ["versions", "Which version is better?", true], ["plan", "How many rows do I need?"], ["visits", "Do two groups differ over several visits?", true], ["steps", "Does it rise or fall by step?", true], ["survey", "What does a survey say?", true]]],
+  ["Time", [["pattern", "Is there a trend or a season?"], ["rising", "Does it rise or fall over time?", true], ["standout", "What stands out for this number?"], ["change", "Why did a number change?"], ["howlong", "How long until it happens?", true], ["sooner", "What makes it happen sooner?", true], ["paper", "How long, as a table for a paper?", true]]],
   ["Many columns", [["chart", "Which columns move together?", false, { kind: "together" }], ["regression", "What goes with an outcome, all else equal?", true]]],
   ["Rows", [["alike", "Which rows are alike?"], ["unusual", "Which rows are unusual?"]]],
 ];
-const DATED = new Set(["pattern", "change"]);
+const DATED = new Set(["pattern", "rising", "change"]);
 /**
  * What statisticians and other programs call the answer to a question, for the search: by its key, or by its kind of
  * chart. Only methods that the answer uses. Where people look for one that it does without, a pair says what it uses.
@@ -40,9 +40,16 @@ const CALLED = {
   blanks: ["Missing values", "Missing data", "Null values", "NaN"],
   histogram: ["Histogram", "Distribution", "Density plot", "Skewness"],
   chart: ["Plot", "Graph", "Visualization", "Diagram"],
-  relate: ["Correlation", "Pearson correlation", "Spearman correlation", "Kendall correlation", "Chi-squared test", ["Chi-square test", "Chi-squared test"], ["Chi2 test", "Chi-squared test"], ["χ² test", "Chi-squared test"], "Fisher's exact test", "Cramér's V", "Odds ratio", "Contingency table", "Association"],
+  relate: ["Correlation", "Pearson correlation", "Spearman correlation", "Kendall correlation", "Chi-squared test", ["Chi-square test", "Chi-squared test"], ["Chi2 test", "Chi-squared test"], ["χ² test", "Chi-squared test"], "Fisher's exact test", "Partial correlation", "Mantel-Haenszel test", "Breslow-Day test", "Cramér's V", "Odds ratio", "Contingency table", "Association"],
   glance: ["Table 1", ["Table one", "Table 1"], "Averages for each group", "Means for each group", "Baseline characteristics", "Descriptive statistics", "Standardized difference"],
-  groups: ["t-test", "Welch's t-test", ["Student's t-test", "Welch's t-test, in place of Student's"], "Comparison of averages", "Comparison of means", "Paired t-test", "ANOVA", "Wilcoxon signed-rank test", "Kruskal-Wallis test", "Brunner-Munzel test", ["Mann-Whitney U test", "Brunner-Munzel test, in place of Mann-Whitney"], ["Wilcoxon rank-sum test", "Brunner-Munzel test, in place of the rank-sum test"], "Games-Howell test", ["Tukey test", "Games-Howell test, in place of Tukey"], "Permutation test", "Effect size", "Significance test", "p-value", "A/B test"],
+  groups: ["t-test", "Welch's t-test", ["Student's t-test", "Welch's t-test, in place of Student's"], "Comparison of averages", "Comparison of means", "Paired t-test", "ANOVA", "Wilcoxon signed-rank test", "Kruskal-Wallis test", "Brunner-Munzel test", ["Mann-Whitney U test", "Brunner-Munzel test, in place of Mann-Whitney"], ["Wilcoxon rank-sum test", "Brunner-Munzel test, in place of the rank-sum test"], "Games-Howell test", ["Tukey test", "Games-Howell test, in place of Tukey"], "Dunnett test", "ANCOVA", "Analysis of covariance", "Friedman test", "Equivalence test", "TOST", "Bayesian comparison", "Permutation test", "Effect size", "Significance test", "p-value"],
+  share: ["Proportion", "Binomial test", "Wilson range", "Confidence interval of a share", "McNemar test", "Cochran's Q test"],
+  versions: ["A/B test", ["Split test", "A/B test"], "Conversion rate", "Sample ratio mismatch"],
+  plan: ["Sample size", "Power analysis", "Smallest detectable difference"],
+  steps: ["Cochran-Armitage test", "Jonckheere-Terpstra test", "Dose response"],
+  agree: ["Cohen's kappa", "Fleiss' kappa", "Bland-Altman", "Limits of agreement", "Inter-rater reliability"],
+  survey: ["Survey weights", "Weighted mean", "Design effect", "Stratified sample", "Cluster sample"],
+  rising: ["Mann-Kendall test", "Sen's slope", "Trend test"],
   visits: ["MMRM", "Mixed model for repeated measures", "Repeated measures", "Longitudinal data"],
   pattern: ["Trend", "Seasonality", "Time series", "STL decomposition", "Autocorrelation"],
   standout: ["Top groups", "Key figures", "KPI", "Change against last year"],
@@ -51,7 +58,7 @@ const CALLED = {
   sooner: ["Cox regression", "Hazard ratio", "Proportional hazards", "Survival analysis"],
   paper: ["Survival table", "Hazard ratio", "Median survival", "Kaplan-Meier estimate"],
   together: ["Correlation matrix", "Correlation clustermap", "Heatmap"],
-  regression: ["Linear regression", "Logistic regression", "OLS", "Multiple regression", "Odds ratio", "Adjusted effect"],
+  regression: ["Linear regression", "Logistic regression", "OLS", "Multiple regression", "Poisson regression", "Negative binomial regression", "Ordinal regression", ["Ordered logit", "Ordinal regression"], "Huber regression", "Robust regression", "GEE", "Multiple imputation", "Adjusted averages", ["Estimated marginal means", "Adjusted averages"], "Interaction", "Odds ratio", "Adjusted effect"],
   alike: ["Clustering", "Segmentation", "k-means"],
   unusual: ["Anomaly detection", "Outliers", "Isolation forest"],
 };

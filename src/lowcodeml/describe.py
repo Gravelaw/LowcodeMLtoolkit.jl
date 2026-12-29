@@ -373,7 +373,7 @@ def _p_values(store, table, lf, parts, options: dict, scope: dict, figures: str,
     by_rank = figures == "median"
     tested = [p for p in parts if p["kind"] in ("number", "label")]
     df = lf.select(GROUP, *[p["column"] for p in tested]).collect()
-    skipped, apart = [], []
+    skipped, apart, rough = [], [], []
     for part in tested:
         column = part["column"]
         used = df.select(GROUP, column).drop_nulls()
@@ -396,6 +396,8 @@ def _p_values(store, table, lf, parts, options: dict, scope: dict, figures: str,
                 skipped.append(column)
                 continue
             found = stats.label_test(counts.T)
+            if stats.few_expected(counts):
+                rough.append(column)
             variables = {"first": group, "second": column}
         result = {"estimate": None, "interval": None, **found, "n": {"used": used.height}}
         result |= {"scope": dict(scope), "checks": []}
@@ -404,6 +406,10 @@ def _p_values(store, table, lf, parts, options: dict, scope: dict, figures: str,
         if part["p"] is None:
             apart.append(column)
         checks = result["checks"]  # the last test knows how many were run
+    if rough:
+        text = f"{', '.join(rough)}: many combinations expect fewer than 5 rows, so the p-value is rough. "
+        text += "'Do two things go together?' has an exact test."
+        checks = [*checks, stats._check("few rows", False, text)]
     if apart:
         text = f"{', '.join(apart)}: the groups do not overlap, which this test cannot put a number on."
         checks = [*checks, stats._check("no p-value", False, text)]
@@ -470,7 +476,7 @@ def _method(figures: str, difference: bool, tested: bool) -> str:
         )
     if tested:
         text += (
-            f" P-values: {'ranks' if figures == 'median' else 'Welch'} for numbers, chi-squared or Fisher for labels, "
+            f" P-values: {'ranks' if figures == 'median' else 'Welch'} for numbers, chi-squared for labels, "
             "not adjusted for their number. The test log shows adjusted ones."
         )
     return text

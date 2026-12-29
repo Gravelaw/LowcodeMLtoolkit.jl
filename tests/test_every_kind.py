@@ -12,6 +12,7 @@ import numpy as np
 import polars as pl
 import pytest
 from playwright.sync_api import expect
+from test_borders import borders_file
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
@@ -42,6 +43,7 @@ SETTINGS = {
     "pie": {"across": "region"},
     "donut": {"across": "region"},
     "matrix": {"columns": ["amount", "size", "phase"]},
+    "map": {"across": "region", "up": "amount", "summary": "mean"},
 }
 # What a screen reader finds without a name, and what sticks out of a chart.
 FAULTS = """(box) => {
@@ -78,6 +80,7 @@ def charts(tmp_path):
     ).write_parquet(tmp_path / "t.parquet")
     project = lc.create(tmp_path / "projects" / "demo")
     project.add(tmp_path / "t.parquet")
+    project.add_borders(borders_file(tmp_path, places=["north", "south", "east", "west"]))
     return {k: save_chart(project.store, k, "t", SETTINGS[k] | {"kind": k})["id"] for k in KINDS}
 
 

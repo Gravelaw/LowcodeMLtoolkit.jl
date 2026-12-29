@@ -80,10 +80,14 @@ def patients() -> pl.DataFrame:
             add(f"P900{i}", **own, **month)
     for i in range(20):  # others in the same ward, without that value
         add(f"P{i:04}", ward="Hill")
-    return pl.DataFrame(rows, infer_schema_length=None)
+    made = pl.DataFrame(rows, infer_schema_length=None)
+    some = pl.when(pl.int_range(pl.len()) % 3 > 0).then("weight")  # a sixth of it is blank
+    return made.with_columns(some_lab=pl.coalesce("rare_flag", some))
 
 
-REFUSED = re.compile(r"No group here has at least|too few to test|only one value|values for fewer than")
+REFUSED = re.compile(
+    r"No group here has at least|too few to test|only one value|values for fewer than|hold fewer than 5 people"
+)
 P = {"project": "demo"}
 T = {**P, "table": "staff"}
 ENDS = {**T, "time": "time", "event": "ended", "happened": "yes"}
@@ -158,7 +162,9 @@ GROUPED = [
     ("chart", {**T, "across": "diagnosis", "up": "income", "kind": "averages"}),
     ("stands_out", {**T, "value": "income"}),
     ("time_pattern", {**T, "time": "day", "value": "income"}),
+    ("time_trend", {**T, "time": "day", "value": "income"}),
     ("time_pattern", {**T, "time": "day", "value": "rare_lab"}),
+    ("time_trend", {**T, "time": "day", "value": "rare_lab"}),
     ("clustermap", {**T, "by": "ward"}),
     ("clustermap", {**T, "by": "diagnosis"}),
     ("clustermap", T),
@@ -169,18 +175,48 @@ GROUPED = [
     ("add_to_dashboard", {**T, "name": "d", "settings": {"across": "ward", "up": "rare_flag"}}),
     ("read_dashboard", {**P, "name": "d"}),
 ]
+WARDS = ["East", "North", "South", "West", "Hill"]
 TESTED = [
     ("describe_groups", {**T, "columns": ["income", "rare_lab", "rare_flag"], "group": "left"}),
     ("describe_groups", {**T, "columns": ["income", "rare_flag"], "group": "ward", "figures": "both"}),
     ("compare_groups", {**T, "value": "rare_lab", "group": "left"}),
     ("compare_groups", {**T, "value": "rare_flag", "group": "ward"}),
     ("compare_groups", {**T, "value": "income", "group": "left", "method": "rank"}),
+    ("compare_groups", {**T, "value": "rare_flag", "group": "ward", "control": "South"}),
+    ("compare_groups", {**T, "value": "age", "group": "left", "baseline": "rare_lab"}),
+    ("compare_groups", {**T, "value": "rare_flag", "group": "ward", "baseline": "income"}),
     ("relate_columns", {**T, "first": "rare_lab", "second": "age"}),
     ("relate_columns", {**T, "first": "ward", "second": "arm"}),
+    ("relate_columns", {**T, "first": "ward", "second": "arm", "exact": True}),
+    ("relate_columns", {**T, "first": "rare_lab", "second": "age", "factors": ["income", "arm"]}),
+    ("compare_shares", {**T, "outcome": "left", "expected": 0.5}),
+    ("compare_shares", {**T, "outcome": "ward", "label": "North"}),
+    ("compare_shares", {**T, "outcome": "rare_flag"}),
+    ("compare_groups", {**T, "value": "rare_lab", "group": "left", "equal_within": 3}),
+    ("compare_groups", {**T, "value": "income", "group": "left", "chances": True}),
+    ("compare_ab", {**T, "version": "left", "outcome": "rare_lab", "control": "no"}),
+    ("compare_ab", {**T, "version": "left", "outcome": "rare_flag", "control": "no"}),
+    ("compare_ab", {**T, "version": "left", "outcome": "income", "control": "no", "chances": True}),
+    ("compare_steps", {**T, "outcome": "rare_lab", "steps": "ward", "order": WARDS}),
+    ("compare_steps", {**T, "outcome": "left", "steps": "ward", "order": WARDS}),
+    ("compare_steps", {**T, "outcome": "rare_flag", "steps": "ward", "order": WARDS}),
+    ("check_agreement", {**T, "columns": ["rare_lab", "age"]}),
+    ("check_agreement", {**T, "columns": ["left", "rare_flag"], "kind": "labels"}),
+    ("relate_columns", {**T, "first": "left", "second": "arm", "within": "ward"}),
+    ("survey_estimates", {**T, "outcome": "rare_lab", "weight": "age", "by": "ward"}),
+    ("survey_estimates", {**T, "outcome": "rare_flag", "weight": "age", "layers": "ward"}),
+    ("survey_estimates", {**T, "outcome": "income", "weight": "age", "factors": ["rare_lab", "ward"]}),
+    ("regression", {**T, "outcome": "income", "factors": ["some_lab", "ward"], "fill_blanks": True}),
+    ("regression", {**T, "outcome": "ward", "factors": ["rare_lab"], "model": "ordered", "order": WARDS}),
+    ("regression", {**T, "outcome": "rare_lab", "factors": ["age", "ward"], "model": "huber"}),
+    ("regression", {**T, "outcome": "age", "factors": ["ward"], "model": "poisson"}),
     ("regression", {**T, "outcome": "rare_lab", "factors": ["age"]}),
     ("regression", {**T, "outcome": "income", "factors": ["rare_lab"]}),
     ("regression", {**T, "outcome": "income", "factors": ["age", "ward"]}),
     ("regression", {**T, "outcome": "rare_flag", "factors": ["ward"]}),
+    ("regression", {**T, "outcome": "income", "factors": ["ward", "arm"], "averages": "ward"}),
+    ("regression", {**T, "outcome": "income", "factors": ["ward", "arm"], "products": [["ward", "arm"]]}),
+    ("regression", {**T, "outcome": "rare_flag", "factors": ["ward", "arm"], "averages": "arm"}),
     ("survival_curves", ENDS),
     ("survival_curves", {**ENDS, "time": "rare_lab"}),
     ("survival_curves", {**ENDS, "group": "ward"}),
