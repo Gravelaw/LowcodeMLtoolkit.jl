@@ -588,7 +588,7 @@ def test_the_code_builds_the_same_network(torch, drawn, name):
 
 def test_a_run_keeps_its_drawing_and_works_everywhere(torch, drawn, tmp_path):
     run = drawn.train("custom_network", params={"network": "first", "dense_1.units": 12, "max_epochs": 15})
-    assert run["label"] == "Network first, version 1"
+    assert run["label"] == "PyTorch - Network first, version 1"
     assert run["network"]["name"] == "first@1"
     assert next(la for la in run["network"]["layers"] if la["node"] == "dense_1")["out"] == "12"
     assert len(run["learning"]["training"]) >= run["learning"]["best"]

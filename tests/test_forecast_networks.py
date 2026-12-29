@@ -92,7 +92,7 @@ def test_a_drawing_reads_the_table_of_the_forecast(shops, torch):
     names = [c["name"] for c in seen["columns"]]
     assert seen["ready"] and "value 1 back" in names and "promo in the forecast period" in names
     run = shops.train("custom_network", params={"network": "mine", "max_epochs": 40})
-    assert run["label"] == "Network mine, version 1"
+    assert run["label"] == "PyTorch - Network mine, version 1"
     assert run["summary"]["mae"]["mean"] < 0.8 * run["baseline"]["mae"]["mean"]
     assert list(run["spec"]["networks"]) == ["mine@1"] and run["network"]["weights"] > 100
     found = shops.tune("custom_network", trials=3, params={"network": "mine", "max_epochs": 5})

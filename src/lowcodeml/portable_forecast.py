@@ -77,20 +77,26 @@ FORECASTERS: dict[str, dict] = {
     "baseline": {"label": "Repeat the last season", "params": {}},
     "last_value": {"label": "Repeat the last value", "params": {}},
     "season_average": {"label": "Average of the last seasons", "params": {"seasons": 4, "periods": 0}},
-    "ets": {"label": "Exponential smoothing", "params": {"trend": "auto", "season": "auto"}},
+    "ets": {
+        "label": core.called(core.OWN, "Exponential smoothing"),
+        "params": {"trend": "auto", "season": "auto"},
+    },
     "arima": {
-        "label": "ARIMA (past values and errors)",
+        "label": core.called(core.OWN, "ARIMA (past values and errors)"),
         "params": {"orders": "auto", "season": "auto"},
     },
-    "related": {"label": "Related series (VAR)", "params": {"lags": 0}},
-    "ridge": {"label": "Ridge regression on past values", "params": {"lags": 0, "alpha": 1.0}},
+    "related": {"label": core.called(core.OWN, "Related series (VAR)"), "params": {"lags": 0}},
+    "ridge": {
+        "label": core.called("scikit-learn", "Ridge regression on past values"),
+        "params": {"lags": 0, "alpha": 1.0},
+    },
     "lightgbm": {
-        "label": "Boosted trees on past values (LightGBM)",
+        "label": core.called("LightGBM", "Gradient-boosted trees on past values"),
         "params": _boosted("lightgbm"),
         "choices": _TREES,
     },
     "xgboost": {
-        "label": "Boosted trees on past values (XGBoost, can use an NVIDIA GPU)",
+        "label": core.called("XGBoost", "Gradient-boosted trees on past values (can use an NVIDIA GPU)"),
         "params": _boosted("xgboost"),
         "choices": {**_TREES, "device": core.MODELS["xgboost"]["choices"]["device"]},
     },
@@ -101,7 +107,7 @@ FORECASTERS: dict[str, dict] = {
         "extra": "catboost",
     },
     "neural_network": {
-        "label": "Neural network on past values",
+        "label": core.called(core.OWN, "Neural network on past values"),
         "params": {
             "lags": 0,
             "objective": "absolute",
@@ -115,7 +121,7 @@ FORECASTERS: dict[str, dict] = {
         "choices": _TREES,
     },
     "past_network": {
-        "label": "Neural network on the whole past (PyTorch)",
+        "label": core.called("PyTorch", "Neural network on the whole past"),
         "params": {
             "lags": 0,
             "objective": "absolute",
@@ -137,7 +143,7 @@ FORECASTERS: dict[str, dict] = {
         },
     },
     "pretrained": {
-        "label": "Pretrained model (Chronos-3 Synth, tiny)",
+        "label": core.called("Chronos", "Pretrained model (Chronos-3 Synth, tiny)"),
         "params": {"lags": 0, "objective": "absolute", "quantile": 0.5},
         "choices": {"objective": ["absolute", "quantile"]},
     },
