@@ -66,7 +66,7 @@ const airy = (values, zero) => {
 const smallest = (values) => values.reduce((a, b) => Math.min(a, b), Infinity);
 
 /** Whole bars cut into shares, one per row. rows: [{label, total, parts: [{label, value, tone}]}]. */
-export const shares = (title, rows) => plot("Shares of 100%", title, (view) => {
+export const shares = (title, rows) => plot("100% stacked bar chart", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, left = Math.min(200, 16 + longest(rows.map((r) => r.label), 26) * LETTER) * t, step = 46 * t, targets = [];
   const marks = rows.map((r, i) => {
     const y = i * step + 4, there = r.parts.filter((p) => p.value > 0 && seen(view, p.tone)), places = stacked(there.map((p) => (p.value / r.total) * (wide - left - 8)), left);
@@ -82,7 +82,7 @@ export const shares = (title, rows) => plot("Shares of 100%", title, (view) => {
 
 export const ORDERS = { down: (a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity), up: (a, b) => (a.value ?? Infinity) - (b.value ?? Infinity), name: (a, b) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true }) };
 /** Horizontal bars. rows: [{label, value, tip, tone}]. Negative values go left of zero. */
-export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot("Bars", title, (view) => {
+export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot("Bar chart", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, toneOf = (r) => r.tone ?? (r.value < 0 ? "--c2" : "--c1");
   let list = rows.filter((r) => seen(view, toneOf(r)));
   if (ORDERS[view.order]) list = [...list].sort(ORDERS[view.order]);
@@ -116,8 +116,8 @@ export function scatterPlot(title, points, labels, { diagonal, zero, logX, trend
   const spread = (key) => padded(key === "y" ? [...points.map((p) => p.y), ...(zero ? [0] : []), ...levels.flatMap((v) => [v.y, v.low, v.high])] : points.map((p) => p[key]));
   const both = diagonal ? padded(points.flatMap((p) => [p.x, p.y])) : null, xs = both ?? spread("x"), ys = both ?? spread("y");
   const least = { x: labels.dates ? 0 : smallest(points.map((p) => p.x)), y: smallest(points.map((p) => p.y)) };
-  return plot("Points", title, (view) => {
-    const { x, y, box, height, parts, within } = frame(view, xs, ys, 330, labels, { least }), size = view.size ?? 1;
+  return plot("Scatter plot", title, (view) => {
+    const { x, y, box, height, parts, within, most } = frame(view, xs, ys, 330, labels, { least }), size = view.size ?? 1;
     const drawn = (view.points ?? points).filter((p) => seen(view, p.tone ?? "--c1") && within(x(p.x), y(p.y))), few = drawn.length <= 60;
     const line = (x1, y1, x2, y2) => s("path", { class: "ref", d: `M${x(x1)},${y(y1)}L${x(x2)},${y(y2)}` });
     // On logarithmic axes a straight reference would need many steps; it is only offered on plain ones.
@@ -138,7 +138,7 @@ export function scatterPlot(title, points, labels, { diagonal, zero, logX, trend
 
 const hollow = (cx, cy, r, tone) => s("circle", { cx, cy, r, style: { fill: "var(--bg)", stroke: ink(tone) }, "stroke-width": 2 });
 /** One line through ordered labels, such as months. points: [{label, value, tip, open, low, high}], with low and high the ends of a range around the value, `open` when a period is not complete. `range` fixes the vertical axis, `zero` starts it at zero. */
-export const line = (title, points, labels, range, { zero = false } = {}) => plot("Line with points", title, (view) => {
+export const line = (title, points, labels, range, { zero = false } = {}) => plot("Line chart", title, (view) => {
   const valuesIn = ([a, b]) => points.filter((p, i) => p.value != null && i >= a && i <= b).flatMap((p) => [p.value, p.low, p.high].filter((v) => v != null)), values = valuesIn([0, points.length]);
   const standing = view.form === "bars", grounded = standing || zero, half = standing ? 0.5 : 0, xs = [-half, Math.max(points.length - 1, 1) + half];
   const { x, y, box, height, parts, within } = frame(view, xs, range ?? airy(values, grounded), 300, labels, { names: points.map((p) => p.label), least: { y: smallest(values) }, yOf: range ? null : (part) => (valuesIn(part).length ? airy(valuesIn(part), grounded) : null) });
@@ -170,7 +170,7 @@ export const line = (title, points, labels, range, { zero = false } = {}) => plo
 });
 
 /** A curve through numeric points. For ROC and calibration: from 0 to 1 with a dashed diagonal. With `ends` = {xs, ys}: those axes, no diagonal. */
-export const curve = (title, points, labels, ends) => plot("Curve", title, (view) => {
+export const curve = (title, points, labels, ends) => plot("Line chart", title, (view) => {
   const least = ends ? { x: smallest(points.map((p) => p.x)), y: smallest(points.map((p) => p.y)) } : {};
   const { x, y, box, height, parts, within } = frame(view, ends?.xs ?? [0, 1], ends?.ys ?? [0, 1], 320, labels, { least }), size = view.size ?? 1;
   const dots = view.dots ?? points.length <= 20;
@@ -194,7 +194,7 @@ const together = (x, head, rows) => {
   return { x, y: Math.min(...known.map((r) => r.y)), dots: known.map((r) => ({ y: r.y, tone: r.one.tone })), tip: [head, ...words].join("\n"), keys, row: 0 };
 };
 /** Several lines over the same axis. `labels.head(x)` names a place, such as "Round 3". `said` of a point is its value in words, or "" when the name says it. series: [{name, tone, points: [{x, y, said}], loose}], where `loose` leaves the points without a line. `at` = {x, text} marks one place. Points with `low` and `high` get a band, a series with `fill` a pale area below it, and `marks` are values that stand as short strokes on the axis. `zero` starts the vertical axis at zero, `half` marks 50. */
-export const lines = (title, series, labels, at, { zero = false, half = false } = {}) => plot("Lines", title, (view) => {
+export const lines = (title, series, labels, at, { zero = false, half = false } = {}) => plot("Line chart", title, (view) => {
   const shown = series.filter((one) => seen(view, one.tone)), all = (shown.length ? shown : series).flatMap((one) => one.points);
   const xs = [smallest(all.map((p) => p.x)), -smallest(all.map((p) => -p.x))], reachOf = (some) => (zero ? [0, -smallest(some.map((p) => -(p.high ?? p.y))) * 1.04 || 1] : padded(some.flatMap((p) => [p.low ?? p.y, p.high ?? p.y])));
   const { x, y, box, height, parts, within, t } = frame(view, xs, reachOf(all), 320, labels, { least: { x: xs[0], y: smallest(all.map((p) => p.y)) }, yOf: ([a, b]) => reachOf(all.filter((p) => p.x >= a && p.x <= b)) });
@@ -353,7 +353,7 @@ function runs(points, low, high, share) {
  * lines: [{name, tone, points: [[place, value]], dashed, open: places that are not complete}]; bands: [{points: [[place, low, high]], name, tone}], both only if there are several; marks: places of
  * dashed vertical lines, as [place, text]. A place is a position in `times`.
  */
-export const timeline = (title, { times, lines, bands = [], marks = [] }, labels, { zero = false } = {}) => plot("Line over time", title, (view) => {
+export const timeline = (title, { times, lines, bands = [], marks = [] }, labels, { zero = false } = {}) => plot("Line chart", title, (view) => {
   const shown = lines.filter((l) => seen(view, l.tone)), ranges = bands.filter((b) => seen(view, b.tone ?? "--c1"));
   const valuesIn = ([a, b]) => [...shown.flatMap((l) => l.points.filter((p) => p[0] >= a && p[0] <= b).map((p) => p[1])), ...ranges.flatMap((r) => r.points.filter((p) => p[0] >= a && p[0] <= b).flatMap((p) => [p[1], p[2]]))].filter((v) => v != null);
   const all = valuesIn([0, times.length]);
@@ -479,7 +479,7 @@ export const heatmap = (title, { rows, columns, values, row_tree: rowTree, colum
 });
 
 /** One line of dots per column, a dot per row of data. lanes: [{label, points: [{x, tone, tip}]}] */
-export const swarm = (title, lanes, label, { zero = true } = {}) => plot("Points beside each other", title, (view) => {
+export const swarm = (title, lanes, label, { zero = true } = {}) => plot("Swarm plot", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, step = Math.max(32 * t, view.tall ? (view.tall - 46 * t) / lanes.length : 0), height = lanes.length * step + 46 * t, left = (16 + longest(lanes.map((l) => l.label), 24) * LETTER) * t, size = view.size ?? 1;
   const whole = padded([...(zero ? [0] : []), ...lanes.flatMap((l) => l.points.map((p) => p.x))]), bottom = height - 42 * t, box = [left, 0, wide - 12, bottom], targets = [];
   const x = Object.assign(axis(...(view.x ?? whole), left, wide - 12), { whole, kind: "number", words: view.xLabel ?? label });
@@ -508,7 +508,7 @@ export const swarm = (title, lanes, label, { zero = true } = {}) => plot("Points
  * The outlines of two or three groups in the same classes. groups: [{name, tone, rows, counts}]. The height is the share
  * of each group, or with `counted` its number of rows. Like `histogram` it can be given finer classes after a zoom.
  */
-export const outlines = (title, given, name, { counted = false } = {}) => plot("Outlines of the values", title, (view) => {
+export const outlines = (title, given, name, { counted = false } = {}) => plot("Histogram", title, (view) => {
   const { edges, groups } = view.points ?? given, whole = [given.edges[0], given.edges.at(-1)], ends = binEnds(edges), size = view.size ?? 1;
   const seenGroups = groups.map((g, i) => ({ ...g, dash: DASHES[i] })).filter((g) => seen(view, g.tone)), high = (g, i) => (counted ? g.counts[i] : (100 * g.counts[i]) / g.rows);
   const highest = ([a, b]) => Math.max(0, ...seenGroups.flatMap((g) => g.counts.map((_, i) => (edges[i + 1] > a && edges[i] < b ? high(g, i) : 0)))) * 1.04 || 1;
@@ -572,7 +572,7 @@ export const boxPlot = (title, groups, label, { by = "" } = {}) => plot("Box plo
  * One bar per pair of two labels. groups: [{name, values, rows, total}], with a value for each of `series` = [{name, tone}].
  * `form`: "beside", "stacked" or "share", where each bar is 100%. `by` names the groups, beside the axis.
  */
-export const grouped = (title, groups, series, { by, measure, form = "beside" }) => plot({ stacked: "Stacked bars", share: "Shares of 100%" }[form] ?? "Bars beside each other", title, (view) => {
+export const grouped = (title, groups, series, { by, measure, form = "beside" }) => plot({ stacked: "Stacked bar chart", share: "100% stacked bar chart" }[form] ?? "Grouped bar chart", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, beside = form === "beside", share = form === "share", kept = series.map((one, k) => ({ ...one, k })).filter((one) => seen(view, one.tone));
   const sum = (g) => kept.reduce((all, one) => all + (g.values[one.k] ?? 0), 0);
   const list = ORDERS[view.order] ? groups.map((g) => ({ ...g, label: g.name, value: share ? (g.values[0] ?? 0) / g.total : beside ? Math.max(...kept.map((one) => g.values[one.k] ?? -Infinity)) : sum(g) })).sort(ORDERS[view.order]) : groups;
@@ -616,7 +616,7 @@ export const grouped = (title, groups, series, { by, measure, form = "beside" })
  * Where most rows lie: a grid whose fields are stronger for more rows. given: {x_edges, y_edges, cells: [[i, j, n]], most}.
  * The strength follows the logarithm. After a zoom the chart can be given a finer grid of that part.
  */
-export const densityGrid = (title, given, labels) => plot("Density grid", title, (view) => {
+export const densityGrid = (title, given, labels) => plot(given.field ? "Hexbin plot" : "2D histogram", title, (view) => {
   const { x_edges: across, y_edges: up, cells: fields, field } = view.points ?? given, t = view.text ?? 1, most = given.fullest ?? Math.max(...fields.map((f) => f[2]), 1), strength = (n) => 0.12 + (0.88 * Math.log(n)) / (Math.log(most) || 1);
   const made = frame(view, [given.x_edges[0], given.x_edges.at(-1)], [given.y_edges[0], given.y_edges.at(-1)], 400, labels), { x, y, box, parts, within } = made;
   const spans = field ? null : [binEnds(across), binEnds(up)].map((all) => all.map((ends) => [...new Set(ends)].map((v) => num(v)).join(" to "))), targets = [], shadeOf = (n) => shade(strength(n));
@@ -678,7 +678,7 @@ function side(xs, wide) {
  * points: [value]}]. `form`: "violin" mirrors the shape, "ridges" lets it stand on a line and reach into the lane above,
  * "strip" shakes the rows a little, "swarm" sets them side by side.
  */
-export const lanes = (title, groups, label, { by = "", form = "violin" } = {}) => plot(form === "ridges" ? "Ridges" : form === "violin" ? "Violins" : "Rows in strips", title, (view) => {
+export const lanes = (title, groups, label, { by = "", form = "violin" } = {}) => plot({ ridges: "Ridgeline plot", violin: "Violin plot", swarm: "Swarm plot" }[form] ?? "Strip plot", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, size = view.size ?? 1, ridges = form === "ridges", head = (by ? 20 : 4) * t + (ridges ? 26 * t : 0), alone = groups.length === 1 ? 2.5 : 1;
   const list = ORDERS[view.order] ? groups.map((g) => ({ ...g, label: g.name, value: g.median })).sort(ORDERS[view.order]) : groups;
   const left = lanePlaces(view, 1, [by, ...groups.map(named)], { line: 0, foot: 0, letters: 32 }).left, right = wide - 16, targets = [];
@@ -719,8 +719,8 @@ export const lanes = (title, groups, label, { by = "", form = "violin" } = {}) =
 });
 
 /** Lines around the fullest places of two numbers. given: {rings: [{share, lines: [[[x, y]]]}], top, x_ends, y_ends}, the innermost ring first. */
-export const contourLines = (title, given, labels) => plot("Contour lines", title, (view) => {
-  const { x, y, box, height, parts, within, t } = frame(view, given.x_ends, given.y_ends, 400, labels), size = view.size ?? 1, targets = [];
+export const contourLines = (title, given, labels) => plot("Contour plot", title, (view) => {
+  const { x, y, box, height, parts, most, within, t } = frame(view, given.x_ends, given.y_ends, 400, labels), size = view.size ?? 1, targets = [];
   const [tx, ty] = given.top, add = (px, py, tip) => within(px, py) && targets.push({ x: px, y: py, tip, tone: "--c1", row: 0 });
   add(x(tx), y(ty), `the fullest place\n${labels.x} about ${num(tx)}\n${labels.y} about ${num(ty)}`);
   const rings = given.rings.toReversed().map((ring) => {

@@ -63,7 +63,7 @@ export function placesMap(title, r, { say = num, brief = short, measure, by }) {
   const places = r.places.map((p, col) => ({ ...p, col, row: 0, rings: p.at.flatMap((i) => rings[i]) }));
   names.forEach((name, i) => taken.has(i) || places.push({ name: name || "No name", value: null, col: i, row: 1, rings: rings[i] }));
   for (const p of places) Object.assign(p, { box: extent(p.rings), heart: heart(p.rings) });
-  return plot("Map", title, (view) => {
+  return plot("Choropleth map", title, (view) => {
     const t = view.text ?? 1, wide = view.wide ?? 640, foot = FOOT * t, tall = view.tall ? view.tall - foot : Math.max(LEAST, Math.min(USUAL, ((wide - 8) * high) / width)), box = [4, 4, wide - 4, tall];
     // Both ways keep one scale, so that no place is stretched. The part that was asked for stands in the middle.
     const [x0, x1] = view.x ?? [0, width], [y0, y1] = view.y ?? [0, high], unit = Math.max((x1 - x0) / (box[2] - box[0]), (y1 - y0) / (box[3] - box[1]));

@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 from playwright.sync_api import expect
 from test_borders import borders_file
-from test_ui import page, workbench  # noqa: F401
+from test_ui import page, take_kind, workbench  # noqa: F401
 
 import lowcodeml as lc
 from lowcodeml import holds, report, report_page
@@ -243,8 +243,9 @@ def test_the_page_says_what_the_file_holds_before_it_is_saved(page, workbench, s
     page.goto(workbench)
     expect(page.get_by_role("link", name="staff").first).to_be_visible()
     page.goto(f"{home}/explore?table=staff&q=chart")
-    for name, choice in (("Across", "income"), ("Up", "age"), ("Kind of chart", "scatter")):
+    for name, choice in (("Across", "income"), ("Up", "age")):
         page.locator(f'label.field:has(> span:text-is("{name}")) > select').select_option(choice)
+    take_kind(page, "scatter")
     expect(page.get_by_role("figure", name="age against income")).to_be_visible()
     expect(page.get_by_text("600 of 600 points drawn")).to_be_visible()
     page.wait_for_load_state("networkidle")  # the drawing before it had the same name
@@ -291,6 +292,8 @@ KINDS_TO_KEEP = [
     {"across": "branch", "colour": "shift", "up": "income", "summary": "mean", "kind": "gaps"},
     {"across": "branch", "up": "income", "summary": "sum", "kind": "treemap"},
     {"across": "branch", "up": "income", "summary": "mean", "kind": "map"},
+    {"across": "branch", "up": "income", "summary": "sum", "kind": "pie"},
+    {"across": "branch", "kind": "donut"},
     {"across": "shift", "up": "income", "summary": "mean", "kind": "bars", "panels": "branch"},
     {"across": "shift", "up": "income", "kind": "box", "panels": "branch"},
 ]

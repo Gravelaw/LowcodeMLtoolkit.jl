@@ -99,7 +99,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `links.py` | how strongly two columns go together, on one scale for numbers and labels |
 | `samples.py` | rows picked at random from a large table, without test rows, and more rows of a rare outcome |
 | `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
-| `amounts.py` | areas, slopes, two dots with their distance, answers around a middle, bubbles, calendar, treemap, every pair of numbers; drawn by `ui/charts-amounts.js` |
+| `amounts.py` | areas, slopes, dumbbells, answers around a middle, bubbles, calendar, treemap, pie, scatter matrix; drawn by `ui/charts-amounts.js` |
 | `borders.py`, `ui/charts-map.js`, `ui/pages-borders.js` | files with borders that a person brings, matching their names, and one colour for each place |
 | `chartnotes.py`, `ui/chart-notes.js` | notes on charts: checking them, and where they stand |
 | `ui/charts-panels.js` | the same chart for each group, side by side with the same axes; the counting is in `chartmaker.py` |
@@ -164,6 +164,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/pages-codes.js` | the dialogs that give codes a name; `codes.py` has the one function that puts names into rows, and all calculations keep the code |
 | `measures.py` | several measures in one column: when to ask, the facts of each measure and results entered twice; the page is in `ui/pages-overview.js` |
 | `locked.py` | finds test rows of a split in other tables by their values; `data.scoped_file` is the one place that leaves them out, or hides the target when they cannot be found |
+| `ui/kind-tiles.js`, `ui/kind-pictures.js` | the field "Kind of chart": small pictures with names and a tooltip each; the drawings |
 | `ui/pages-maker.js` | the chart builder on Explore: its form and the saved charts |
 | `ui/pages-boards.js` | dashboards on Explore: filters, the charts and their menus |
 | `ui/pages-tests.js` | agreement, surveys and a trend over time, on Explore |

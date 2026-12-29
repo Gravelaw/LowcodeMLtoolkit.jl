@@ -73,6 +73,8 @@ ASKED = {
     "lean": {"across": "arm", "colour": "phase"},
     "heatmap": {"across": "phase", "colour": "arm"},
     "treemap": {"across": "phase", "colour": "arm"},
+    "pie": {"across": "phase"},
+    "donut": {"across": "phase"},
     "histogram": {"across": "age", "colour": "phase"},
     "curve": {"across": "age", "colour": "phase"},
     "cumulative": {"across": "age", "colour": "phase"},

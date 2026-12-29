@@ -17,6 +17,12 @@
 .plot .value {
   fill: var(--ink);
 }
+/* The total in the middle of a doughnut chart. */
+.plot .total {
+  fill: var(--ink);
+  font-size: calc(var(--text-title-small) * var(--chart-text, 1));
+  font-weight: 700;
+}
 .plot .halo {
   stroke: var(--bg);
   stroke-width: 4;
@@ -309,6 +315,7 @@
   }
   /* A tile of a dashboard draws its chart for its own width, and panels stand below each other. A map has no axes. */
   .dashboard .sideways .plot,
+  .sideways .plot.fits-a-phone,
   .sideways .plot:has(.land),
   .sideways .plot.of-panels {
     min-width: 0;

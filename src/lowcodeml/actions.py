@@ -668,6 +668,7 @@ IMMEDIATE: dict[str, Callable] = {
     "borders": borders.borders,
     "add_borders": borders.from_upload,
     "remove_borders": borders.remove_borders,
+    "chart_kinds": lambda store: chartmaker.chart_kinds(),
     "find_kind": lambda store, text: chartmaker.find_kind(text),
     "saved_charts": chartmaker.saved_charts,
     "save_chart": chartmaker.save_chart,

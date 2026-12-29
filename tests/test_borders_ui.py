@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 from test_borders import borders_file, patients
 from test_charts import show, strict  # noqa: F401  fixtures
-from test_ui import page, workbench  # noqa: F401  fixtures
+from test_ui import page, take_kind, workbench  # noqa: F401  fixtures
 
 import lowcodeml as lc
 from lowcodeml.report import entries
@@ -22,7 +22,7 @@ def atlas(page, workbench, tmp_path):  # noqa: F811
     p.add(tmp_path / "patients.parquet", "patients")
     page.goto(workbench)
     page.goto(f"{workbench.split('#')[0]}#/atlas/explore?table=patients&q=chart")
-    expect(field(page, "Kind of chart")).to_be_visible()
+    expect(page.get_by_role("button", name=re.compile("^Kind of chart: "))).to_be_visible()
     return p, borders_file(tmp_path)
 
 
@@ -59,7 +59,7 @@ def drawn(page):  # noqa: F811
 
 def test_a_map_from_the_file_to_the_dashboard(page, atlas):  # noqa: F811
     p, file = atlas
-    field(page, "Kind of chart").select_option("map")
+    take_kind(page, "map")
     expect(page.get_by_role("heading", name="A map needs borders")).to_be_visible()
     page.get_by_role("button", name="Add borders").last.click()
     field(page, "File").set_input_files(file)

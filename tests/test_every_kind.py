@@ -40,6 +40,8 @@ SETTINGS = {
     "bubbles": NUMBERS | {"also": "phase", "colour": "region"},
     "calendar": {"across": "at"},
     "treemap": {"across": "region", "colour": "shop"},
+    "pie": {"across": "region"},
+    "donut": {"across": "region"},
     "matrix": {"columns": ["amount", "size", "phase"]},
     "map": {"across": "region", "up": "amount", "summary": "mean"},
 }

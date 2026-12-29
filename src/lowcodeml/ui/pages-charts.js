@@ -3,7 +3,7 @@
 // are those that draw the same chart again, so a saved chart and a chart on a dashboard need nothing else.
 import { button, field, fold, h, input, notice, num, pct, plural, section, table } from "./core.js";
 import { DASHES, bars, boxPlot, chart, contourLines, curve, densityGrid, grouped, heatmap, histogram, intervals, lanes, legendOf, line, lines, outlines, padded, scatterPlot, timeline } from "./charts.js";
-import { areas, bubbleChart, calendar, dots, leaning, matrix, slopes, treemap } from "./charts-amounts.js";
+import { areas, bubbleChart, calendar, dots, leaning, matrix, pie, slopes, treemap } from "./charts-amounts.js";
 import { placesMap, stepsOf } from "./charts-map.js";
 import { panels } from "./charts-panels.js";
 import { openClean } from "./pages-quality.js";
@@ -212,16 +212,16 @@ function density(app, name, r, s) {
 }
 
 function together(app, name, r, s) {
-  const title = "Columns that move together";
+  const title = "Correlation clustermap";
   const strength = r.method === "strength", pair = (i, j) => `${r.rows[i]}\n${r.columns[j]}\n${r.values[i][j] == null ? "not defined" : num(r.values[i][j], 2)}`;
   const svg = heatmap(title, r, { limit: 1, lowest: strength ? 0 : -1, tip: pair, scaleLabel: strength ? "strength of the link" : "correlation" });
   const text = strength ? "0 means no link, 1 means that one column gives away the other." : "Blue: both rise together. Orange: one falls as the other rises.", best = r.pairs.find((p) => p.value != null);
   const link = best && testLink(app, name, "relate", best.first, best.second, "Test the strongest pair");
-  return shown(app, name, r, s, title, { svg, action: link, more: [text, "Columns that are alike sit side by side. This is not a test."], data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: strength ? "strength" : "correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs } });
+  return shown(app, name, r, s, title, { svg, action: link, more: [text, "Columns that move together sit side by side. This is not a test."], data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: strength ? "strength" : "correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs } });
 }
 
 function groupMap(app, name, r, s) {
-  const title = `Groups of ${r.by} compared`;
+  const title = `Group clustermap of ${r.by}`;
   const largest = Math.max(...r.values.flat().map((v) => Math.abs(v ?? 0)), 0.1);
   const svg = heatmap(title, r, { limit: largest, scaleLabel: "standard deviations from the average", pick: (i) => pick([r.by, r.rows[i]]), tip: (i, j) => `${r.by} = ${r.rows[i]} (${plural(r.sizes[i], "row")})\naverage ${r.columns[j]}: ${num(r.averages[i][j])}\n${r.values[i][j] == null ? "no values" : `${num(r.values[i][j], 2)} standard deviations from the average`}` });
   const data = { columns: [{ key: "group", label: r.by }, { key: "size", label: "rows", num: true, sort: true }, ...r.columns.map((c, j) => ({ key: `c${j}`, label: `average ${c}`, num: true, sort: true }))], rows: r.rows.map((group, i) => ({ group, size: r.sizes[i], ...Object.fromEntries(r.columns.map((_, j) => [`c${j}`, r.averages[i][j]])) })) };
@@ -278,8 +278,15 @@ function fields(app, name, r, s) {
   return shown(app, name, r, s, title, { data: tableOf(r, figure), svg: treemap(title, { ...r, fields: own }, { by: byWords(r.by), split: r.split && byWords(r.split), rows: r.how === "rows" }), legend: r.groups.length > 0 && legendOf(r.groups.map((g, k) => [k < 3 ? `${byWords(r.by)} = ${g}` : g, TOPS[k]])) });
 }
 
+/** A few shares of a circle, and the way to the chart in which small differences show. */
+function slices(app, name, r, s) {
+  const figure = figureOf(r, s), by = byWords(r.by), title = `${figure} by ${by}`, { across, up, summary, where } = s;
+  const action = h("a", { href: app.address("explore", { table: name, q: "chart", kind: "bars", across, up, summary, where }) }, "Show as a bar chart");
+  return shown(app, name, r, s, title, { action, data: tableOf(r, figure), svg: pie(title, { ...r, fields: r.fields.map((f) => ({ ...f, pick: f.more ? undefined : pick([r.by, f.name]) })) }, { by, measure: figure, rows: r.how === "rows", ring: s.kind === "donut" }) });
+}
+
 function everyPair(app, name, r, s) {
-  const title = `Every pair of ${r.columns.slice(0, -1).join(", ")} and ${r.columns.at(-1)}`, best = r.pairs.filter((p) => p.value != null).sort((a, b) => Math.abs(b.value) - Math.abs(a.value))[0];
+  const title = `Scatter matrix of ${r.columns.slice(0, -1).join(", ")} and ${r.columns.at(-1)}`, best = r.pairs.filter((p) => p.value != null).sort((a, b) => Math.abs(b.value) - Math.abs(a.value))[0];
   const action = best && h("a", { href: app.address("explore", { table: name, q: "chart", kind: "scatter", across: best.first, up: best.second }) }, `Open ${best.first} and ${best.second}`);
   return shown(app, name, r, s, title, { action, data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: "rank correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs }, svg: matrix(title, r) });
 }
@@ -293,10 +300,18 @@ function places(app, name, r, s) {
     more: [`Borders: ${r.borders}, matched by ${r.names_in}.`, r.turns && "Values below and above zero have a colour of their own, pale near zero.", r.limits.length > 0 && !r.turns && (r.classes === "width" ? "Each colour is as wide as the others." : "Each colour has about as many places as the others.")] });
 }
 
-const DRAW = { map: places, line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, distance: missed, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, matrix: everyPair };
+const DRAW = { map: places, line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, distance: missed, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, pie: slices, donut: slices, matrix: everyPair };
 
-/** A chart of any kind, or the same chart for each group. `drawn` = {kind, result, settings}. */
-export function drawChart(app, name, { kind, result: r, settings: s }) {
+/**
+ * A chart of any kind, or the same chart for each group. `drawn` = {kind, title, result, settings}. The heading says what
+ * is in it, and the usual name of the chart stands below, so that it is found again under the name that was chosen.
+ */
+export function drawChart(app, name, drawn) {
+  const shown = drawing(app, name, drawn), [box] = shown;
+  if (drawn.title && !box.querySelector("h2").textContent.startsWith(drawn.title)) box.querySelector(".lead").before(h("p", { class: "called" }, h("small", null, drawn.title)));
+  return shown;
+}
+function drawing(app, name, { kind, result: r, settings: s }) {
   if (!r.panels) return DRAW[kind](app, name, r, s);
   const bare = Object.assign(Object.create(app), { bare: true }), whole = DRAW[kind](bare, name, r, s), column = r.panels_of;
   // The colours belong to the same groups in every panel, also in one where another group is larger.

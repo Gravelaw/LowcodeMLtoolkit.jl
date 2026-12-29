@@ -403,6 +403,7 @@ ACTIONS: dict[str, str] = {
     "borders": "list_borders",
     "add_borders": PERSON,
     "remove_borders": PERSON,
+    "chart_kinds": DRAWS,
     "find_kind": DRAWS,
     "saved_charts": "saved_charts",
     "save_chart": "save_chart",

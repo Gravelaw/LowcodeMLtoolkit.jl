@@ -13,11 +13,12 @@ import { versusPart } from "./pages-versus.js";
 const AT_FIRST = 5, COLUMNS = 40, FIRST = 20000, PICKED = 200000;
 /** The overview that is being made for a table, so that coming back to the page does not start another one. */
 const going = new Map();
-/** The box Find column of each table. The page may be drawn again while somebody types, so the box itself is kept. */
+/** The search boxes of each table. The page may be drawn again while somebody types, so the box itself is kept. */
 const boxes = byProject(new Map());
-const findBox = (key) => {
-  if (!boxes.has(key)) boxes.set(key, input("", { type: "search", placeholder: "Find column", "aria-label": "Find column" }));
-  return boxes.get(key);
+const findBox = (key, words = "Find column", placeholder = words) => {
+  const own = `${words} ${key}`;
+  if (!boxes.has(own)) boxes.set(own, input("", { type: "search", placeholder, "aria-label": words, autocomplete: "off" }));
+  return boxes.get(own);
 };
 
 /** All questions, by what they are about: [key, words, whether it counts as a test, settings]. */
@@ -30,14 +31,96 @@ export const STATIONS = [
   ["Rows", [["alike", "Which rows are alike?"], ["unusual", "Which rows are unusual?"]]],
 ];
 const DATED = new Set(["pattern", "rising", "change"]);
+/**
+ * What statisticians and other programs call the answer to a question, for the search: by its key, or by its kind of
+ * chart. Only methods that the answer uses. Where people look for one that it does without, a pair says what it uses.
+ */
+const CALLED = {
+  overview: ["Exploratory data analysis (EDA)", "Data profile", "Summary statistics", "Data quality report"],
+  blanks: ["Missing values", "Missing data", "Null values", "NaN"],
+  histogram: ["Histogram", "Distribution", "Density plot", "Skewness"],
+  chart: ["Plot", "Graph", "Visualization", "Diagram"],
+  relate: ["Correlation", "Pearson correlation", "Spearman correlation", "Kendall correlation", "Chi-squared test", ["Chi-square test", "Chi-squared test"], ["Chi2 test", "Chi-squared test"], ["χ² test", "Chi-squared test"], "Fisher's exact test", "Partial correlation", "Mantel-Haenszel test", "Breslow-Day test", "Cramér's V", "Odds ratio", "Contingency table", "Association"],
+  glance: ["Table 1", ["Table one", "Table 1"], "Averages for each group", "Means for each group", "Baseline characteristics", "Descriptive statistics", "Standardized difference"],
+  groups: ["t-test", "Welch's t-test", ["Student's t-test", "Welch's t-test, in place of Student's"], "Comparison of averages", "Comparison of means", "Paired t-test", "ANOVA", "Wilcoxon signed-rank test", "Kruskal-Wallis test", "Brunner-Munzel test", ["Mann-Whitney U test", "Brunner-Munzel test, in place of Mann-Whitney"], ["Wilcoxon rank-sum test", "Brunner-Munzel test, in place of the rank-sum test"], "Games-Howell test", ["Tukey test", "Games-Howell test, in place of Tukey"], "Dunnett test", "ANCOVA", "Analysis of covariance", "Friedman test", "Equivalence test", "TOST", "Bayesian comparison", "Permutation test", "Effect size", "Significance test", "p-value"],
+  share: ["Proportion", "Binomial test", "Wilson range", "Confidence interval of a share", "McNemar test", "Cochran's Q test"],
+  versions: ["A/B test", ["Split test", "A/B test"], "Conversion rate", "Sample ratio mismatch"],
+  plan: ["Sample size", "Power analysis", "Smallest detectable difference"],
+  steps: ["Cochran-Armitage test", "Jonckheere-Terpstra test", "Dose response"],
+  agree: ["Cohen's kappa", "Fleiss' kappa", "Bland-Altman", "Limits of agreement", "Inter-rater reliability"],
+  survey: ["Survey weights", "Weighted mean", "Design effect", "Stratified sample", "Cluster sample"],
+  rising: ["Mann-Kendall test", "Sen's slope", "Trend test"],
+  visits: ["MMRM", "Mixed model for repeated measures", "Repeated measures", "Longitudinal data"],
+  pattern: ["Trend", "Seasonality", "Time series", "STL decomposition", "Autocorrelation"],
+  standout: ["Top groups", "Key figures", "KPI", "Change against last year"],
+  change: ["Decomposition of a change", "Mix and rate", "Root cause", "Drivers"],
+  howlong: ["Kaplan-Meier curve", "Survival analysis", "Log-rank test", "Time to event", "Churn"],
+  sooner: ["Cox regression", "Hazard ratio", "Proportional hazards", "Survival analysis"],
+  paper: ["Survival table", "Hazard ratio", "Median survival", "Kaplan-Meier estimate"],
+  together: ["Correlation matrix", "Correlation clustermap", "Heatmap"],
+  regression: ["Linear regression", "Logistic regression", "OLS", "Multiple regression", "Poisson regression", "Negative binomial regression", "Ordinal regression", ["Ordered logit", "Ordinal regression"], "Huber regression", "Robust regression", "GEE", "Multiple imputation", "Adjusted averages", ["Estimated marginal means", "Adjusted averages"], "Interaction", "Odds ratio", "Adjusted effect"],
+  alike: ["Clustering", "Segmentation", "k-means"],
+  unusual: ["Anomaly detection", "Outliers", "Isolation forest"],
+};
+const bare = (text) => text.normalize("NFD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+/** What was typed, and the same without a plural s. */
+const forms = (typed) => (typed.length > 3 && /[^s]s$/.test(typed) ? [typed, typed.slice(0, -1)] : [typed]);
+/** Whether a word of the text begins what was typed, however its parts are joined: "t test" is in "Welch's t-test", not in "exact test". */
+const holds = (text, typed) => [...text.matchAll(/(?<![\p{L}\p{N}’'])[\p{L}\p{N}]/gu)].some(({ index }) => forms(typed).some((form) => bare(text.slice(index)).startsWith(form)));
+/** Whether a question is meant by these words: "" when its own words say so, a usual name when that does, else null. */
+function meant(asked, [key, words, , settings]) {
+  const text = bare(asked), names = (CALLED[settings?.kind ?? key] ?? []).map((one) => (Array.isArray(one) ? one : [one, one]));
+  if (holds(words, text)) return "";
+  const hit = names.find(([name]) => forms(text).some((form) => bare(name).startsWith(form))) ?? names.find(([name]) => holds(name, text));
+  if (hit) return hit[1];
+  const all = asked.split(/\s+/).map(bare).filter(Boolean);
+  return all.length > 1 && all.every((word) => holds(words, word)) ? "" : null;
+}
 
 function questionList(app, name, dates) {
-  const one = ([key, words, tested, settings]) => h("li", null,
-    key === "overview" ? h("a", { href: app.address("explore", { table: name }), "aria-current": "page" }, words) : key === "blanks" ? h("a", { href: app.address("data", { table: name, view: "clean", show: "blanks" }) }, words) : h("a", { href: app.address("explore", { table: name, q: key, ...settings }) }, words),
+  const one = ([key, words, tested, settings], called) => h("li", null,
+    key === "overview" ? h("a", { href: app.address("explore", { table: name }), "aria-current": "page" }, words) : key === "blanks" ? h("a", { href: app.address("data", { table: name, view: "clean", show: "blanks" }) }, words) : h("a", { href: app.address("explore", { table: name, q: key, ...settings }) }, words, called && [" ", h("small", null, called)]),
     tested && h("small", { title: "Its p-value is written to the test log" }, "test"), DATED.has(key) && !dates.length && h("small", null, "needs a date column"));
   // On a small screen the list would push the findings out of sight, so there it opens on a tap.
   const count = STATIONS.reduce((n, [, all]) => n + all.length, 0);
-  const folded = h("details", { open: room(800).matches }, h("summary", null, "Ask a question ", h("small", null, `${count} to choose from`)), STATIONS.map(([station, all]) => [h("h2", null, station), h("ul", null, all.map(one))]));
+  const search = findBox(JSON.stringify([app.id, name]), "Search the questions", "Search: t-test, trend, histogram"), said = h("p", { class: "unseen", role: "status" }), list = h("div", { class: "questions" });
+  const group = (title, lines) => lines.length > 0 && [h("h2", null, title), h("ul", null, lines)];
+  let mine = 0;
+  const find = async () => {
+    const now = ++mine, asked = search.value.trim(), hits = STATIONS.map(([station, all]) => [station, all.map((q) => [q, asked ? meant(asked, q) : ""]).filter(([, called]) => called !== null).map(([q, called]) => one(q, called))]);
+    const found = hits.reduce((n, [, all]) => n + all.length, 0), show = (...more) => list.replaceChildren(...[...hits.map(([title, lines]) => group(title, lines)), ...more].flat().filter(Boolean));
+    show();
+    said.textContent = "";
+    if (!asked) return;
+    // A kind of chart is found by its name, too, and opens at once.
+    const charts = bare(asked).length > 2 ? await app.act("find_kind", { text: asked }).catch(() => []) : [];
+    if (now !== mine) return;
+    // One that holds only some of the words is a guess, for when there is nothing better.
+    const drawn = charts.filter((c) => c.drawn && (c.whole || !found)), out = found || drawn.length ? [] : charts.slice(0, 1);
+    show(group("Kinds of chart", drawn.map((c) => h("li", null, h("a", { href: app.address("explore", { table: name, q: "chart", kind: c.kind }) }, c.title)))), out.map((c) => h("p", null, `${c.title}: ${c.why}`)), !found && !charts.length && h("p", null, "No question goes by these words."));
+    said.textContent = [`${plural(found, "question")}${drawn.length ? ` and ${plural(drawn.length, "kind")} of chart` : ""} found.`, ...out.map((c) => `${c.title}: ${c.why}`)].join(" ");
+  };
+  search.oninput = find;
+  const links = () => [...list.querySelectorAll("a")];
+  search.onkeydown = (e) => {
+    if (e.key === "Enter" && search.value.trim()) links()[0]?.click();
+    else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      links()[0]?.focus();
+    } else if (e.key === "Escape" && search.value) {
+      e.preventDefault();
+      search.value = "";
+      find();
+    }
+  };
+  list.addEventListener("keydown", (e) => {
+    const way = { ArrowDown: 1, ArrowUp: -1 }[e.key], at = links().indexOf(e.target);
+    if (!way || at < 0) return;
+    e.preventDefault();
+    (links()[at + way] ?? (way < 0 ? search : e.target)).focus();
+  });
+  find();
+  const folded = h("details", { open: room(800).matches }, h("summary", null, "Ask a question ", h("small", null, `${count} to choose from`)), h("div", { class: "find-question" }, search), said, list);
   room(800, folded, (wide) => (folded.open = wide));
   return h("nav", { class: "stations", "aria-label": "Ask a question" }, folded);
 }

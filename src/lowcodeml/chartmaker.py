@@ -15,7 +15,7 @@ import polars as pl
 
 from . import amounts, borders, chartnotes, charts, cluster, codes, explore, shapes
 from . import data as tables
-from .chartkinds import DATE, KINDS, LABEL, NUMBER, find_kind, fitting
+from .chartkinds import DATE, KINDS, LABEL, NUMBER, chart_kinds, find_kind, fitting
 from .portable import ROW, PipelineError, rename_in_formula
 from .project import Store, file_lock, now, read_json, write_json
 from .stats import show
@@ -94,7 +94,7 @@ OPTIONS: dict[str, tuple[str, ...]] = {
     "ridges": ("smoothing", "order", "groups"),
 } | {kind: ("order", "groups") for kind in ORDERED if kind not in ("averages", "lean")}
 
-__all__ = ["chart", "delete_chart", "find_kind", "open_chart", "save_chart", "saved_charts"]
+__all__ = ["chart", "chart_kinds", "delete_chart", "find_kind", "open_chart", "save_chart", "saved_charts"]
 
 
 def _holds(lf: pl.LazyFrame, schema: pl.Schema, column: str) -> str:
@@ -694,6 +694,8 @@ def _draw(
         return borders.places_map(store, table, across, **figure, **options)
     if kind == "treemap":
         return amounts.treemap(store, table, across, colour, **figure)
+    if kind in ("pie", "donut"):
+        return amounts.pie(store, table, across, ring=kind == "donut", **figure)
     if kind == "bubbles":
         return amounts.bubbles(store, table, across, up, also, colour=colour, where=where)
     if kind == "matrix":

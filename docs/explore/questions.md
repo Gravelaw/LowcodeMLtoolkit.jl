@@ -1,6 +1,6 @@
 # Ask questions about a table
 
-Open **Explore**. It starts with an overview, and lists the other questions on the left.
+Open **Explore**. It starts with an overview, and lists the other questions on the left. The search above them also knows the names of tests and charts, such as t-test, chi-squared or Kaplan-Meier.
 
 If you only want to understand data, make a project with `ix.create("study")`, and you never meet a model.
 
@@ -55,7 +55,7 @@ ithax-ml about customers age support_calls
 
 ## See everything at once
 
-A clustermap puts similar rows and columns side by side. Choose it under **Kind of chart**.
+A clustermap puts similar rows and columns side by side. Choose **Correlation clustermap** under **Kind of chart**.
 
 ```python
 p.clustermap("passengers")  # which numbers move together

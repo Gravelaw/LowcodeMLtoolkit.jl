@@ -494,6 +494,194 @@ fieldset {
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
+/* The kinds of chart: the button shows the chosen one, and opens all of them as small pictures (kind-tiles.js). */
+.kind-picture {
+  flex: none;
+  width: 42px;
+  height: 28px;
+}
+.kind-picture path {
+  fill: var(--c1);
+}
+.kind-picture .m {
+  fill-opacity: 0.14;
+}
+.kind-picture .l {
+  fill-opacity: 0.42;
+}
+.kind-picture .b {
+  fill: var(--c2);
+}
+.kind-picture .t {
+  fill: none;
+  stroke: var(--control);
+}
+.kind-picture .s {
+  fill: none;
+  stroke: var(--c1);
+  stroke-width: 1.5;
+}
+.kind-now {
+  display: flex;
+}
+.kind-now + b {
+  flex: 1;
+}
+/* The sheet scrolls and the card beside it doesn't, so the menu that holds both has no look of its own. */
+.kind-menu {
+  position: fixed;
+  inset: auto;
+  width: min(660px, calc(100vw - 24px));
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  background: none;
+  border: 0;
+  color: var(--ink);
+}
+.kind-sheet,
+.kind-card {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+  box-shadow: var(--shadow-float);
+}
+.kind-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: var(--high);
+}
+.kind-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  padding: var(--space-12);
+}
+.kind-head input {
+  flex: 1 1 200px;
+  width: 0;
+}
+.kind-list {
+  display: grid;
+  gap: var(--space-8);
+  align-content: start;
+  padding: 0 var(--space-12) var(--space-12);
+  overflow: auto;
+}
+.kind-list h2 {
+  color: var(--soft);
+  font-size: var(--text-small);
+  font-weight: 400;
+}
+.kind-list ul {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-8);
+  padding: 0;
+  list-style: none;
+}
+.kind-list li {
+  display: grid;
+}
+.kind-tile {
+  display: grid;
+  gap: var(--space-4);
+  align-content: start;
+  justify-items: center;
+  padding: var(--space-10) var(--space-6);
+  border-color: var(--line);
+  font-weight: 400;
+  line-height: 1.25;
+  text-align: center;
+}
+.kind-tile .kind-picture {
+  width: 72px;
+  height: 48px;
+}
+.kind-tile:hover,
+.kind-tile.at {
+  background: var(--panel);
+}
+.kind-tile[aria-current] {
+  background: var(--tint);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  font-weight: 600;
+}
+.kind-tile small {
+  font-weight: 400;
+}
+.kind-card,
+.kind-about {
+  display: grid;
+  gap: var(--space-8);
+  align-content: start;
+}
+.kind-card {
+  position: absolute;
+  left: calc(100% + var(--space-12));
+  width: 300px;
+  padding: var(--space-14) var(--space-16);
+  border-color: var(--control);
+}
+.kind-card small,
+.kind-about small {
+  display: block;
+}
+/* No room beside the pictures: the card is the foot of the sheet, always as high, so that nothing moves. */
+.kind-menu.under .kind-sheet {
+  max-height: calc(var(--high) - 150px);
+}
+.kind-menu.under .kind-card {
+  top: calc(100% + var(--space-6));
+  left: 0;
+  grid-template-columns: 200px minmax(0, 1fr);
+  width: 100%;
+}
+.kind-menu.under .kind-card > :last-child {
+  grid-column: 2;
+}
+/* On a phone: a line for each kind, with a button that explains it. */
+.kind-menu.by-line .kind-sheet {
+  max-height: var(--high);
+}
+.by-line .kind-list ul {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.by-line .kind-list li {
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: var(--space-4);
+}
+.by-line .kind-tile {
+  display: flex;
+  gap: var(--space-12);
+  align-items: center;
+  justify-content: flex-start;
+  min-height: 46px;
+  padding: var(--space-6) var(--space-10);
+  border-color: transparent;
+  text-align: left;
+}
+.by-line .kind-tile[aria-current] {
+  border-color: var(--accent);
+}
+.by-line .kind-tile .kind-picture {
+  width: 42px;
+  height: 28px;
+}
+.by-line .icon-only {
+  width: 44px;
+  min-height: 44px;
+  border-color: transparent;
+  color: var(--accent);
+}
+.kind-about {
+  grid-column: 1 / -1;
+  padding: var(--space-12) var(--space-14);
+  background: var(--panel);
+  border-radius: var(--radius-8);
+}
 .beside {
   display: flex;
   gap: var(--space-10);
@@ -2071,6 +2259,9 @@ form > [role="alert"]:empty,
   border: 1px solid var(--line);
   border-radius: var(--radius-12);
 }
+.find-question {
+  padding-top: var(--space-6);
+}
 .stations h2 {
   margin-top: var(--space-8);
   color: var(--soft);
@@ -3535,6 +3726,7 @@ dialog.large {
   }
   .pick:has(:checked),
   .option-card[aria-current],
+  .kind-tile[aria-current],
   .side[aria-current],
   .tabs a[aria-current],
   .files [aria-current] {
@@ -3582,6 +3774,7 @@ dialog.large {
   dialog[open],
   .menu:popover-open,
   .options:popover-open,
+  .kind-menu:popover-open,
   #lost:popover-open,
   .toast {
     animation: rise 0.16s ease-out;

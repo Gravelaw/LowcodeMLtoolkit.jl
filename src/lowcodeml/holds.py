@@ -939,7 +939,7 @@ def _columns(df: pl.DataFrame) -> list[list]:
 _OF_A_NUMBER = {"box", "steps", "violin", "ridges", "strip", "swarm"}
 _BY_COLOUR = {
     *("line", "bars", "beside", "stacked", "share", "heatmap", "averages", "groups"),
-    *("area", "slope", "gaps", "lollipop", "lean", "calendar", "treemap", "map"),
+    *("area", "slope", "gaps", "lollipop", "lean", "calendar", "treemap", "pie", "donut", "map"),
     *_OF_A_NUMBER,
 }
 
