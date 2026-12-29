@@ -7,6 +7,7 @@ A project made with one version opens in every later one. It may not open in an 
 ## 0.2.0b3 (soon)
 
 - **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
+- **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
 
 ## 0.2.0b2
 

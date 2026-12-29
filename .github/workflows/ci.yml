@@ -107,7 +107,7 @@ jobs:
           LOWCODEML_NEED_TORCH: "1"
           ITHAX_TEST_STORAGE: ${{ matrix.machine.storage }}
 
-  # Reading from real databases. Everywhere else a stand-in answers (tests/standin.py).
+  # Reading from real databases. Everywhere else stand-ins answer (tests/standin*).
   databases:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -115,7 +115,7 @@ jobs:
       group: databases-${{ github.event_name == 'push' && github.sha || github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: timescale/timescaledb:latest-pg16@sha256:753531ae62fe50d3c9c0820b495521fac46652da6b6f21de634ab081114a8f7b # TimescaleDB 2.32.3
@@ -129,6 +129,12 @@ jobs:
           CLICKHOUSE_PASSWORD: test
           CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
         ports: ["8123:8123"] # its image has no shell for a health check, so a step below waits for it
+      oracle:
+        image: gvenzl/oracle-free:slim@sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844 # Oracle Database 23ai Free
+        env:
+          ORACLE_PASSWORD: test
+        ports: ["1521:1521"]
+        options: --health-cmd healthcheck.sh --health-interval 10s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,10 +144,18 @@ jobs:
           python-version: "3.13"
           enable-cache: true
       - run: uv sync --locked
+      # Not among the services, because those can't be given a command. The token is made up for this run.
+      - name: Start InfluxDB
+        run: |
+          docker run -d -p 127.0.0.1:8181:8181 influxdb:3-core@sha256:99894fb21b9e988f24194a33801e375d94cd1c2fd9611ec248e76493eaed028f \
+            influxdb3 serve --node-id one --object-store memory
+          token=$(curl -s --retry 30 --retry-delay 1 --retry-all-errors -X POST http://127.0.0.1:8181/api/v3/configure/token/admin | jq -r .token)
+          echo "LOWCODEML_TEST_INFLUXDB=influxdb://:$token@127.0.0.1:8181/ithax_test" >> "$GITHUB_ENV"
       - name: Wait for ClickHouse
         run: curl --silent --show-error --fail --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:8123/ping
-      - run: uv run --no-sync pytest tests/test_databases.py
+      - run: uv run --no-sync pytest tests/test_databases.py tests/test_across.py tests/test_more_sources.py
         env:
+          LOWCODEML_TEST_ORACLE: oracle://system:test@127.0.0.1:1521/FREEPDB1
           LOWCODEML_NEED_DATABASES: "1"
           LOWCODEML_TEST_POSTGRES: postgresql://postgres:test@127.0.0.1:5432/postgres
           LOWCODEML_TEST_CLICKHOUSE: http://default:test@127.0.0.1:8123/default

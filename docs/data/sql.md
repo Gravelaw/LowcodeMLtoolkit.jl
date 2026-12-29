@@ -44,7 +44,7 @@ GROUP BY p.segment
 Nothing is read while you type, only when you press **Run**. The first time, the app asks whether this project may read the table.
 
 - **Only what is needed travels:** the columns you name and the rows your conditions let through. **What the databases sent** shows it for each table.
-- **A large table is a question.** Above 10 million rows or 2 GB the query stops before it reads. Add a condition, or choose **Read all the same**.
+- **A large table is a question.** Above 10 million rows or 2 GB the query stops before it reads. A table of InfluxDB always needs a condition, because its size isn't known. Add one, or choose **Read all the same**.
 - **The same question again** uses the rows that are here already. **Ask the databases again** gets the rows of now.
 - **Days and hours are those in UTC,** because databases send their times that way. Beside a column of the project that has a time zone, write `timezone('UTC', o.created)` for a time from the database.
 - **Test rows stay hidden** in the database table too, if you set some aside in a copy of it. The app finds them by the key of the table.

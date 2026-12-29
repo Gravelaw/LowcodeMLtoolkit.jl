@@ -471,6 +471,12 @@ def build_parser() -> argparse.ArgumentParser:
         help='only rows of a period: "day=24 months" or day=2024-01-01..2024-12-31',
     )
     group.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
+    group.add_argument(
+        "--version",
+        type=int,
+        metavar="N",
+        help="an older version of a Delta Lake table (default: the newest)",
+    )
 
     p = command(
         "refresh",
@@ -588,14 +594,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--remove", action="store_true", help="take the schedule out of the system again")
     tell_option(p)
 
-    p = sub.add_parser("connect", help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse)")
+    p = sub.add_parser(
+        "connect",
+        help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse, InfluxDB, Oracle, Delta Lake)",
+    )
     actions = p.add_subparsers(dest="action", required=True, metavar="action")
     p = command("add", "Keep a connection for all projects; asks for what is missing", actions, project=False)
     p.add_argument("name", help="what you want to call it, such as shop")
     p.add_argument("--kind", choices=KINDS, help="which database it is")
     p.add_argument("--address", help="name of the server, such as db.example.org")
     p.add_argument("--port", type=int, help="its port (default: the usual one of the database)")
-    p.add_argument("--database", help="name of the database on the server")
+    p.add_argument("--database", help="name of the database on the server, for Oracle that of the service")
+    p.add_argument("--folder", help="for Delta Lake: the folder with the tables")
     p.add_argument("--user", help="account to read with, best one that may only read")
     p.add_argument(
         "--encryption",
@@ -605,7 +615,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--certificate", metavar="FILE", help="the certificate file of the server's owner")
     p.add_argument("--certificate-name", metavar="NAME", help="the name on it, when you reach it by another")
-    p.add_argument("--proxy", metavar="URL", help="web proxy, for ClickHouse: http://proxy.example.org:8080")
+    p.add_argument(
+        "--proxy", metavar="URL", help="web proxy, for ClickHouse and InfluxDB: http://proxy.example.org:8080"
+    )
     p.add_argument("--ask", action="store_true", help="ask for the password each time instead of keeping it")
     p = command("list", "The connections of this computer", actions, project=False)
     p = command("message", "A text that asks the owner of a database for access", actions, project=False)
@@ -3689,6 +3701,8 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     of_table = {"where": args.where or None, "since": args.since, "large": args.large or None}
     of_table["columns"] = "all" if args.columns == "all" else _names(args.columns or "") or None
     of_table = {k: v for k, v in of_table.items() if v}
+    if args.version is not None:
+        of_table["version"] = args.version
 
     def add(source: str, name: str | None = None) -> dict:
         from . import remote
@@ -3752,7 +3766,7 @@ def _password(connection: str) -> None:
         if error.code != "password_needed" or not sys.stdin.isatty():
             raise
         print(error, file=sys.stderr)
-        connections.give_password(connection, getpass.getpass("Password: "))
+        connections.give_password(connection, getpass.getpass(f"{KINDS[known['kind']]['secret']}: "))
 
 
 def _run_refresh_all(project: Project, args: argparse.Namespace) -> dict | list[dict]:
@@ -4002,7 +4016,10 @@ def _run_connect(args: argparse.Namespace) -> Any:
         return remote.forget(args.name)
     if args.action == "password":
         connection = connections.get(args.name)
-        connections.give_password(args.name, getpass.getpass(f"Password of {connection.get('user')}: "))
+        if not (secret := KINDS[connection["kind"]]["secret"]):
+            raise PipelineError(f"{args.name} is a folder and needs no password.", "usage")
+        whom = f" of {connection['user']}" if connection.get("user") else ""
+        connections.give_password(args.name, getpass.getpass(f"{secret}{whom}: "))
         return remote.test(args.name)
     if args.action == "columns":
         if not (found := remote.named(args.table)):
@@ -4019,15 +4036,43 @@ def _run_connect(args: argparse.Namespace) -> Any:
     return found
 
 
+def _ask_server(args: argparse.Namespace, wanted: dict, ask: Callable) -> None:
+    from . import connections
+
+    ask("address", "Address of the server")
+    if "://" in (wanted["address"] or ""):
+        found = connections.parse_address(wanted["address"])
+        if found.pop("password", None):
+            print("The password in this address was left out. Type it below.", file=sys.stderr)
+        wanted |= {k: v for k, v in found.items() if not (k == "port" and args.port)}
+    kind = KINDS.get(wanted["kind"], {})
+    ask("port", "Port", str(kind.get("port", "")))
+    ask("database", "Name of the service" if wanted["kind"] == "oracle" else "Name of the database")
+    if kind.get("secret") != "Token":
+        ask("user", "User")
+
+
 def _add_connection(args: argparse.Namespace) -> dict:
     """What is not on the command line is asked, the password always, because a command line can be read by others."""
     from . import connections, passwords, remote
 
-    fields = ("kind", "address", "port", "database", "user", "encryption", "certificate", "certificate_name")
+    fields = (
+        "kind",
+        "address",
+        "port",
+        "database",
+        "folder",
+        "user",
+        "encryption",
+        "certificate",
+        "certificate_name",
+    )
     wanted: dict = {k: getattr(args, k) for k in (*fields, "proxy")} | {"name": args.name}
     wanted["keep"] = "ask" if args.ask else "store"
     if args.certificate:
         wanted["certificate"] = str(Path(args.certificate).absolute())
+    if args.folder:
+        wanted |= {"folder": str(Path(args.folder).expanduser().absolute()), "kind": args.kind or "delta"}
     person = sys.stdin.isatty()
 
     def ask(field: str, question: str, usual: str = "") -> None:
@@ -4036,16 +4081,11 @@ def _add_connection(args: argparse.Namespace) -> dict:
             wanted[field] = sys.stdin.readline().strip() or usual
 
     ask("kind", f"Kind of database ({', '.join(KINDS)})", "postgresql")
-    ask("address", "Address of the server")
-    if "://" in (wanted["address"] or ""):
-        found = connections.parse_address(wanted["address"])
-        if found.pop("password", None):
-            print("The password in this address was left out. Type it below.", file=sys.stderr)
-        wanted |= {k: v for k, v in found.items() if not (k == "port" and args.port)}
-    port = KINDS.get(wanted["kind"], {}).get("port", "")
-    ask("port", "Port", str(port))
-    ask("database", "Name of the database")
-    ask("user", "User")
+    kind = KINDS.get(wanted["kind"], {})
+    if "folder" in kind.get("fields", ()):
+        ask("folder", "Folder with the tables")
+    else:
+        _ask_server(args, wanted, ask)
     connection = connections.checked(wanted)
     try:
         password = passwords.find(connection, note=False)[0]  # from a file or a variable
@@ -4055,11 +4095,11 @@ def _add_connection(args: argparse.Namespace) -> dict:
             raise
         if not person:
             raise PipelineError(
-                f"Nobody is here to type the password. Put it into a file, and name the file in the variable "
+                f"Nobody is here to type the {kind['secret'].lower()}. Put it into a file, and name the file in the variable "
                 f"{passwords.FILE}{passwords.variable(args.name)}.",
                 "password_needed",
             ) from None
-        given = password = getpass.getpass("Password: ")
+        given = password = getpass.getpass(f"{kind.get('secret', 'Password')}: ")
     tested = remote.test(connection, password)
     if tested["admin"]:
         print(f"warning: {tested['warns'][0]}", file=sys.stderr)
@@ -5098,6 +5138,9 @@ def show_remote(result: dict) -> str:
             words = [c["type"], c.get("about"), c.get("note"), "looks personal" if c["personal"] else None]
             words += [] if c["usable"] else ["can't be copied"]
             lines.append(f"  {c['name']}: {', '.join(filter(None, words))}")
+        for one in result.get("history", [])[:20]:
+            words = [f"version {one['version']}", (one["time"] or "")[:16].replace("T", " "), one["what"]]
+            lines.append(f"  {', '.join(filter(None, words))}")
         return "\n".join([f"{name}:{result['table']['schema']}.{result['table']['name']}", *lines])
     for t in result["tables"]:
         rows = "rows not known" if t.get("rows") is None else f"about {t['rows']:,} rows"
@@ -5511,6 +5554,8 @@ def show_line(item: Any) -> str:
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
     if "encryption" in item and "label" in item:  # a connection
         kept_ = "" if item["password"] else ", asks for the password"
+        if item.get("folder"):
+            return f"{item['name']}: {item['label']}: {item['folder']}"
         return f"{item['name']}: {item['label']}, {item.get('database') or 'any database'} on {item['address']}{kept_}"
     if "why" in item and "kind" in item:
         return f"{item['title']} ({item['kind']}): {item['why']}"

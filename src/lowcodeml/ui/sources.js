@@ -8,7 +8,7 @@ function line(s) {
   const share = s.of ? Math.min(1, s.rows / s.of) : null;
   const words = [`${plural(s.rows, "row")}${s.of > s.rows ? ` of about ${about(s.of)}` : ""}`, s.columns.length < s.all_columns ? `${num(s.columns.length)} of ${plural(s.all_columns, "column")}` : plural(s.all_columns, "column"), size(s.bytes)];
   return h("li", null,
-    h("div", { class: "sent-head" }, h("b", null, s.connection), h("span", null, s.table), h("small", null, s.reused ? `kept since ${when(s.time)}` : `read in ${s.seconds < 0.1 ? "under 0.1" : num(s.seconds)} s`)),
+    h("div", { class: "sent-head" }, h("b", null, s.connection), h("span", null, s.version == null ? s.table : `${s.table}, version ${s.version}`), h("small", null, s.reused ? `kept since ${when(s.time)}` : `read in ${s.seconds < 0.1 ? "under 0.1" : num(s.seconds)} s`)),
     share !== null && h("div", { class: "sent-bar", "aria-hidden": "true" }, h("i", { style: { width: `${Math.max(100 * share, 0.5)}%` } })),
     h("div", null, words.join(", ")),
     s.sent && h("small", null, `Only rows where ${s.sent}.`),
