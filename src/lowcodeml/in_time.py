@@ -284,6 +284,7 @@ class InTime:
                 f"{said}. To say what came first, all have to be dates, or numbers that count up."
             )
         self.dates = kinds == {"date"}
+        self.zoned = all(c in side.zoned for side, c in columns)
         self.day_here, self.day_there = (self.dates and side.only_days(c) for side, c in columns[:2])
         self.by_day = (
             self.day_here
@@ -406,29 +407,46 @@ class InTime:
 
     # -- pieces of the query. `first` and `joined` are the names of the two sides
 
-    def _moment(self, value: str) -> str:
+    def _clock(self, value: str) -> str:
+        """What a clock there showed, which says the day. In autumn it shows an hour twice."""
         return f"CAST({value} AS TIMESTAMP)" if self.dates else value
+
+    def _moment(self, value: str) -> str:
+        """What can be put in order, and how far apart two are."""
+        return f"timezone('UTC', {value})" if self.zoned else self._clock(value)
+
+    def _in_order(self, value: str) -> str:
+        """The moment of a row of the other table, still in a form of which `_then` can tell the day."""
+        return value if self.recipe["dated"] in self.link.other.zoned else self._clock(value)
 
     def _span(self, seconds: float) -> str:
         return f"to_microseconds({round(seconds * 1e6)})" if self.dates else repr(seconds)
 
     def _now(self, first: str) -> str:
-        now = self._moment(f"{first}.{quoted(self.recipe['known_by'])}")
-        return f"date_trunc('day', {now})" if self.by_day and not self.day_here else now
+        now = f"{first}.{quoted(self.recipe['known_by'])}"
+        if not self.by_day:
+            return self._moment(now)
+        return self._clock(now) if self.day_here else f"date_trunc('day', {self._clock(now)})"
 
     def _then(self, value: str) -> str:
         """The moment of the other table, as a day if days are compared."""
-        then = self._moment(value)
-        return f"date_trunc('day', {then})" if self.by_day and not self.day_there else then
+        if not self.by_day:
+            return self._moment(value)
+        return self._clock(value) if self.day_there else f"date_trunc('day', {self._clock(value)})"
 
     def _known(self, value: str) -> str:
         """The moment from which a row of the other table counts."""
         if self.how in ("nearest", "period"):
             return self._then(value)
-        known = self._moment(value) + (f" + {self._span(self.delay)}" if self.delay else "")
-        if self.by_day:
-            known = f"date_trunc('day', {known})" + ("" if self.recipe["same_day"] else " + INTERVAL 1 DAY")
-        return known
+        later = f" + {self._span(self.delay)}" if self.delay else ""
+        if not self.by_day:
+            return self._moment(value) + later
+        known = self._clock(value) + later
+        if (
+            self.delay % 86400 and not self.day_there
+        ):  # hours pass while the clock is changed, and days are counted
+            known = self._clock(f"{self._in_order(value)}{later}")
+        return f"date_trunc('day', {known})" + ("" if self.recipe["same_day"] else " + INTERVAL 1 DAY")
 
     def candidates(self, source: str) -> str:
         """The rows of the other table that can be found, one for each moment."""
@@ -448,7 +466,7 @@ class InTime:
                 )
             else:
                 lines.append(f"{quoted(c)} AS v{i}")
-        by, order = ", ".join(keys), f"{self._moment(dated)}"
+        by, order = ", ".join(keys), self._in_order(dated)
         there = " AND ".join(f"{k} IS NOT NULL" for k in [*keys, dated])
         window = f"\n  WINDOW earlier AS (PARTITION BY {by} ORDER BY {order}, {NR} ROWS UNBOUNDED PRECEDING)"
         return (
@@ -459,8 +477,8 @@ class InTime:
         )
 
     def _then_end(self) -> str:
-        until = self._moment(quoted(self.recipe["until"]))
-        return f"date_trunc('day', {until})" if self.by_day else until
+        until = quoted(self.recipe["until"])
+        return f"date_trunc('day', {self._clock(until)})" if self.by_day else self._moment(until)
 
     @staticmethod
     def _after(joined: str) -> str:
@@ -614,7 +632,7 @@ class InTime:
         used = {c: None for _, c, _ in added if c is not None}
         if any(place(how) for *_, how in added):
             used[self.recipe["dated"]] = None
-        order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}"] if _with_moments(added) else []
+        order = [f"{self._in_order(quoted(self.recipe['dated']))} AS {THEN}"] if _with_moments(added) else []
         order += [NR] if ordered(added) else []
         # Strictly before is the same as a microsecond later and not after. A window that ends with the row itself takes
         # a third less time than one that ends before it.
@@ -651,7 +669,7 @@ class InTime:
         )
         now, then = self._now(first), self._then(f"o.{dated}")
         more = "" if self.back is None else f", unnest([0, 1]) AS {quoted('__s')}"
-        more += f", {self._moment(dated)} AS {THEN}" if _with_moments(added) else ""
+        more += f", {self._in_order(dated)} AS {THEN}" if _with_moments(added) else ""
         when = [keys, f"{now} {'>' if self.strict else '>='} {self._known(f'o.{dated}')}"]
         if self.back is not None:
             when.append(f"{self._bucket(now)} = {self._bucket(then)} + o.{quoted('__s')}")
@@ -709,7 +727,7 @@ class InTime:
 
     def gaps(self, table, column: str, keys: list[str], only: str | None = None) -> dict | None:
         """How far apart the moments of one match usually are. Nothing says that they come regularly."""
-        moment = self._moment(quoted(column))
+        moment = self._clock(quoted(column)) if self.by_day else self._moment(quoted(column))
         value = f"epoch({moment})" if self.dates else moment
         where = " AND ".join(
             f"{x} IS NOT NULL" for x in [*keys, quoted(column), *([quoted(only)] if only else [])]
@@ -858,7 +876,7 @@ class InTime:
         columns = [c for c in columns if c != self.recipe["dated"]]
         if not columns:
             return None
-        keys, dated = link.keys(1), self._moment(quoted(self.recipe["dated"]))
+        keys, dated = link.keys(1), self._in_order(quoted(self.recipe["dated"]))
         ks = [f"k{i}" for i in range(len(keys))]
         lines = [f"{k} AS {n}" for k, n in zip(keys, ks, strict=True)] + [f"{dated} AS __at"]
         lines += [f"{quoted(c)} AS v{i}" for i, c in enumerate(columns)]

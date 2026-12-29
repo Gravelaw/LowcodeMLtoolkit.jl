@@ -1,13 +1,28 @@
 """Time zones, times of day and lengths of time: moments stay exact, and days are the days of the zone."""
 
 import datetime as dt
+import itertools
+import subprocess
+import sys
 
 import numpy as np
 import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import clean, combine, data, queries, related, reshape, rules, sql, store_files, versus
+from lowcodeml import (
+    clean,
+    combine,
+    data,
+    queries,
+    related,
+    reshape,
+    rules,
+    sql,
+    store_files,
+    training,
+    versus,
+)
 from lowcodeml import portable as core
 from lowcodeml.actions import run_action
 
@@ -530,3 +545,213 @@ def test_a_condition_of_a_join_does_not_mix_times_with_and_without_a_zone(two_cl
     for time in ("a.seen > b.seen", "b.z > 1 AND coalesce(b.seen, a.seen) = a.seen"):
         with pytest.raises(core.PipelineError, match="times without a time zone"):
             two_clocks.query(f"SELECT * FROM a LEFT JOIN b ON a.id = b.id AND {time}")
+
+
+WEEKS = [dt.datetime(2024, 3, 28, tzinfo=dt.UTC), dt.datetime(2024, 10, 24, tzinfo=dt.UTC)]
+MINUTE, HOUR, DAY = dt.timedelta(minutes=1), dt.timedelta(hours=1), dt.timedelta(days=1)
+
+
+def two_tables(folder, start, n=260):
+    """Shuffled rows of a few people at every quarter of an hour in the week in which the clocks change, and most of
+    them in the hours around it. The moments are read in the zone of Berlin."""
+    rng = np.random.default_rng(start.month)
+    change = start + 3 * DAY
+    p = lc.create(folder / "p", task="regression")
+    made = {}
+    for name, when, value in (("v", "seen", "x"), ("w", "at", "y")):
+        near, far = (
+            change + 15 * MINUTE * rng.integers(-16, 24, n),
+            start + 15 * MINUTE * rng.integers(0, 672, n),
+        )
+        at = [a if some else b for a, b, some in zip(near, far, rng.random(n) < 0.6, strict=True)]
+        rows = [(int(who), t, i) for i, (who, t) in enumerate(zip(rng.integers(0, 4, n), at, strict=True))]
+        made[name] = rows
+        pl.DataFrame(
+            {
+                "who": [r[0] for r in rows],
+                when: [f"{t:%Y-%m-%dT%H:%M:%SZ}" for _, t, _ in rows],
+                value: range(n),
+            }
+        ).write_csv(folder / f"{name}.csv")
+        p.add(folder / f"{name}.csv", name)
+        p.types(name, **{when: BERLIN})
+    return p, made
+
+
+def before(rows, who, now, back=None, delay=None):
+    """The rows of somebody that count at a moment, in the order in which they came."""
+    ready = [
+        r for r in rows if r[0] == who and (r[1] + delay <= now if delay else r[1] < now)
+        and (back is None or (now - r[1] < back if delay else now - r[1] <= back))
+    ]  # fmt: skip
+    return sorted(ready, key=lambda r: r[1:])
+
+
+@pytest.mark.parametrize("start", WEEKS, ids=["spring", "autumn"])
+@pytest.mark.parametrize("again", [True, False], ids=["its own rows", "another table"])
+@pytest.mark.parametrize(
+    ("back", "delay"), [(None, None), ("2 hours", None), (None, "40 minutes"), ("5 hours", "1 hour")]
+)
+def test_the_time_before_a_row_is_counted_in_moments_when_the_clocks_change(
+    tmp_path, start, again, back, delay
+):
+    p, made = two_tables(tmp_path, start)
+    other, when, value = ("v", "seen", "x") if again else ("w", "at", "y")
+    spans = {"2 hours": 2 * HOUR, "5 hours": 5 * HOUR, "40 minutes": 40 * MINUTE, "1 hour": HOUR, None: None}
+    wanted = {value: ["last", "first", "highest", "average", "rows_back", "slope"], when: ["days_since"]}
+    options = {"known_by": "seen", "dated": when, "measures": wanted, "rows_back": 2}
+    p.combine("v", other, on="who", repeats="summary", back=back, delay=delay, save="made", **options)
+    found = p.frame("made")
+    since = next(c for c in found.columns if c.startswith("days_since"))
+    slope = f"slope_{value}"
+    for (who, now, _), row in zip(made["v"], found.iter_rows(named=True), strict=True):
+        rows = before(made[other], who, now, spans[back], spans[delay])
+        values = [r[2] for r in rows]
+        assert row[f"last_{value}"] == (values[-1] if rows else None)
+        assert row[f"first_{value}"] == (values[0] if rows else None)
+        assert row[f"highest_{value}"] == max(values, default=None)
+        assert row[f"average_{value}"] == (pytest.approx(np.mean(values)) if rows else None)
+        assert row[f"{value}_back_2"] == (values[-2] if len(rows) > 1 else None)
+        assert row[since] == (pytest.approx((now - rows[-1][1]) / DAY) if rows else None)
+        days = [(r[1] - start) / DAY for r in rows]
+        expected = pytest.approx(np.polyfit(days, values, 1)[0], rel=1e-6) if len(set(days)) > 1 else None
+        assert row[slope] == expected
+
+
+@pytest.mark.parametrize("start", WEEKS, ids=["spring", "autumn"])
+def test_the_last_and_the_nearest_row_are_found_by_the_moment_when_the_clocks_change(tmp_path, start):
+    p, made = two_tables(tmp_path, start)
+    p.combine(
+        "v", "w", on="who", known_by="seen", dated="at", repeats="latest", delay="20 minutes", save="last"
+    )
+    p.combine("v", "w", on="who", known_by="seen", dated="at", repeats="nearest", save="near")
+    rows = zip(made["v"], p.frame("last").rows(named=True), p.frame("near").rows(named=True), strict=True)
+    for (who, now, _), last, near in rows:
+        ready = before(made["w"], who, now, delay=20 * MINUTE)
+        assert last["y"] == (ready[-1][2] if ready else None)
+        assert last["hours_since_w"] == (pytest.approx((now - ready[-1][1]) / HOUR) if ready else None)
+        apart = min(abs(now - at) for other, at, _ in made["w"] if other == who)
+        assert abs(near["hours_since_w"]) == pytest.approx(apart / HOUR)
+
+
+def test_days_are_those_of_the_zone_beside_a_date_without_a_time(tmp_path):
+    """A sample of 23:30 in Berlin is known on the next day there, in both weeks, although UTC has another day."""
+    pl.DataFrame(
+        {"who": [1, 1], "at": ["2024-03-30T22:30:00Z", "2024-10-26T21:30:00Z"], "y": [1, 2]}
+    ).write_csv(tmp_path / "w.csv")
+    days = ["2024-03-30", "2024-03-31", "2024-04-01", "2024-10-26", "2024-10-27", "2024-10-28"]
+    pl.DataFrame({"who": [1] * 6, "day": days}).write_csv(tmp_path / "v.csv")
+    p = lc.create(tmp_path / "p")
+    for name in "vw":
+        p.add(tmp_path / f"{name}.csv", name)
+    p.types("w", at=BERLIN)
+    same = {"on": "who", "known_by": "day", "dated": "at"}
+    p.combine("v", "w", repeats="summary", measures={"y": ["last"], "at": ["days_since"]}, save="sum", **same)
+    assert p.frame("sum")["last_y"].to_list() == [None, 1, 1, 1, 2, 2]
+    assert p.frame("sum")["days_since_last"].to_list() == [None, 1, 2, 210, 1, 2]
+    p.combine("v", "w", repeats="latest", delay="1 day", save="later", **same)
+    assert p.frame("later")["y"].to_list() == [None, None, 1, 1, 1, 2]
+    # 26 hours after 22:30 it is only 23:30 on the next day, because that night has an hour more.
+    pl.DataFrame({"who": [1], "at": ["2024-10-26T20:30:00Z"], "y": [3]}).write_csv(tmp_path / "u.csv")
+    p.add(tmp_path / "u.csv", "u")
+    p.types("u", at=BERLIN)
+    p.combine("v", "u", repeats="latest", delay="26 hours", same_day=True, save="soon", **same)
+    assert p.frame("soon")["y"].to_list() == [None, None, None, None, 3, 3]
+
+
+@pytest.mark.parametrize("start", WEEKS, ids=["spring", "autumn"])
+def test_new_rows_find_their_earlier_ones_by_the_moment_when_the_clocks_change(tmp_path, start):
+    p, made = two_tables(tmp_path, start)
+    p.combine(
+        "v", "v", on="who", known_by="seen", measures={"x": ["last"], "seen": ["days_since"]}, save="made"
+    )
+    p.steps("made", [{"op": "derive", "name": "z", "formula": "who * 3 + 1"}])
+    p.roles("made", z="target", x="ignore", who="ignore", seen="ignore")
+    p.split("made", test_size=0)
+    run = p.train("linear")
+    p.predict(run, {"v": tmp_path / "v.csv"}, tmp_path / "from_v.csv")
+    known = [before(made["v"], who, now) for who, now, _ in made["v"]]
+    seen = [now for _, now, _ in made["v"]]
+    by_hand = p.frame("made").with_columns(
+        pl.Series("number_of_earlier_v", [len(k) for k in known]),
+        pl.Series("last_x", [k[-1][2] if k else None for k in known]),
+        pl.Series(
+            "days_since_last",
+            [(now - k[-1][1]) / DAY if k else None for now, k in zip(seen, known, strict=True)],
+        ),
+    )
+    by_hand.drop("z", "__row").write_csv(tmp_path / "by_hand.csv")
+    p.predict(run, tmp_path / "by_hand.csv", tmp_path / "from_hand.csv")
+    answers = [pl.read_csv(tmp_path / f"from_{f}.csv")[:, -1].to_list() for f in ("v", "hand")]
+    assert answers[0] == pytest.approx(answers[1])
+
+
+@pytest.mark.parametrize(("earlier", "test_size"), [(290, 0.2), (60, 0.2), (140, 0.2), (80, 0)])
+def test_rows_set_aside_by_time_come_after_all_others_when_the_clocks_change(tmp_path, earlier, test_size):
+    """A cut into parts of the same size would fall into the hour that comes twice."""
+    rng, night = np.random.default_rng(earlier), dt.datetime(2024, 10, 27, tzinfo=dt.UTC)
+    minutes = [
+        *rng.integers(-6000, 0, earlier),
+        *rng.integers(0, 120, 60),
+        *rng.integers(120, 9000, 340 - earlier),
+    ]
+    at = [night + int(m) * MINUTE for m in rng.permutation(minutes)]
+    x = rng.random(400)
+    pl.DataFrame({"at": [f"{t:%Y-%m-%dT%H:%M:%SZ}" for t in at], "x": x, "y": x + rng.random(400)}).write_csv(
+        tmp_path / "t.csv"
+    )
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", at=BERLIN)
+    p.roles("t", y="target", at="time")
+    split = p.split("t", test_size=test_size, folds=3)
+    assert split["settings"]["zone"] == "Europe/Berlin"
+    home = p.store.path / "splits" / split["id"]
+    dev = store_files.read(home / "dev", exact=True)
+    parts = [dev.filter(pl.col(core.FOLD) == f)["at"] for f in range(4)]
+    parts += [store_files.read(home / "test", exact=True)["at"]] if test_size else []
+    assert all(a.max() < b.min() for a, b in itertools.pairwise(parts))
+    shown = pl.Series("at", at).dt.convert_time_zone("Europe/Berlin").dt.replace_time_zone(None)
+    without = {k: v for k, v in split["settings"].items() if k != "zone"}
+    clock = core.assign_folds(pl.DataFrame({"at": shown, "y": x}), without, "y")
+    in_turn = np.where(clock == core.TEST, 9, clock)[np.argsort(at)]
+    assert (np.diff(in_turn) < 0).any()  # what the clocks showed would have mixed them
+    # The rows to learn from are split again in the same way, and an exported run finds the same parts.
+    spec = {"split": split["settings"], "seed": 1, "model": "lightgbm", "task": "regression", "target": "y"}
+    for learn, check in core.inner_folds(core.widened(dev), spec, None, 3):
+        assert dev.filter(pl.Series(learn))["at"].max() < dev.filter(pl.Series(check))["at"].min()
+    if earlier == 290:
+        p.export(p.train("linear"), tmp_path / "out")
+        script = next((tmp_path / "out").rglob("run.py"))
+        done = subprocess.run(
+            [sys.executable, script.name], cwd=script.parent, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_split_by_a_zone_without_such_an_hour_is_the_usual_one(tmp_path):
+    p, made = {}, []
+    lines = [f"2024-07-{1 + i % 28:02}T{i % 24:02}:30:00Z,{i % 7}" for i in range(200)]
+    (tmp_path / "t.csv").write_text("at,y\n" + "\n".join(lines) + "\n")
+    for kind in ("datetime", BERLIN):
+        p = lc.create(tmp_path / str(len(made)), task="regression")
+        p.add(tmp_path / "t.csv", "t")
+        p.types("t", at=kind)
+        p.roles("t", y="target", at="time")
+        split = p.split("t")
+        assert "zone" not in split["settings"]
+        made.append(store_files.read(p.store.path / "splits" / split["id"] / "dev")[core.FOLD].to_list())
+    assert made[0] == made[1]
+
+
+def test_a_forecast_in_a_zone_can_be_set_aside_again(tmp_path):
+    start = dt.datetime(2024, 10, 1, tzinfo=dt.UTC)
+    lines = [f"{start + h * HOUR:%Y-%m-%dT%H:%M:%SZ},{h % 24}" for h in range(24 * 40)]
+    (tmp_path / "t.csv").write_text("at,y\n" + "\n".join(lines) + "\n")
+    p = lc.create(tmp_path / "p", task="forecasting")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", at=BERLIN)
+    p.roles("t", y="target", at="time")
+    split = p.split("t", every="hour", horizon=24, folds=3)
+    again = training.make_split(p.store, "t", **training.split_options(split))
+    assert again["settings"] == split["settings"] and again["settings"]["zone"] == "Europe/Berlin"
