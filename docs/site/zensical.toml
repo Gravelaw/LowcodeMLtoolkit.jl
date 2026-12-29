@@ -49,8 +49,12 @@ nav = [
   { "Explore" = [
     "explore/questions.md",
     "explore/charts.md",
+    "explore/maps.md",
     "explore/dashboards.md",
     "explore/tests.md",
+    "explore/ab-tests.md",
+    "explore/regression.md",
+    "explore/special-tests.md",
     "explore/groups.md",
     "explore/report.md",
   ] },

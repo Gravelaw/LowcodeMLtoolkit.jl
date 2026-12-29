@@ -1,4 +1,5 @@
 // The base of every chart: scales, and a drawing that can be made again for another view.
+import { noted } from "./chart-notes.js";
 import { num, s } from "./core.js";
 
 /** The colour of a series. Readers can choose another one: it is then set on the chart as --mine-c1 and so on. */
@@ -175,6 +176,7 @@ export const idOf = (t) => t.id ?? t.tip;
  * `line` of a target with a box: [top, bottom] of the upright line that shows it instead of the box;
  * `near` on a target without a box: a single dot that lies on a lane with a box of its own;
  * axes: {x, y} for those that can be zoomed; box: where the data is; tones: [[name, tone]] when there is no legend;
+ * `path` of a target: the outline that lights up. `lost` and `noted` are added here: see chart-notes.js.
  * pick: "x" when only the horizontal place of the pointer counts; can: which settings make sense.
  */
 /** `kind` names the picture for somebody who cannot see it. `start` is how the reader finds the chart, such as {logX: true}. */
@@ -188,8 +190,10 @@ export function plot(kind, title, make, start = {}) {
       const [x, y] = centre(t);
       return label({ x, y, tip: t.tip, keys: t.keys }, { wide, height: made.height, text: view.text, taken });
     });
+    const notes = noted(view, made, { wide, taken });
+    Object.assign(made, { lost: notes.lost, noted: notes.seen });
     into.setAttribute("viewBox", `0 0 ${wide} ${Math.ceil(made.height)}`);
-    into.replaceChildren(s("g", null, made.marks), s("g", null, pins));
+    into.replaceChildren(s("g", null, made.marks), s("g", null, notes.marks), s("g", null, pins));
     return made;
   };
   svg.plot = { kind, title, start, view: { ...start }, draw, made: draw({ ...start }) };

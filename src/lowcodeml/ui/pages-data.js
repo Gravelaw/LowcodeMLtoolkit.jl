@@ -200,15 +200,16 @@ export function removeTable(app, name) {
   const { box, close } = dialog(`Remove ${name}?`, form("Remove table", async () => {
     await app.act("remove_table", { table: name });
     lists.delete(JSON.stringify([app.id, name]));
+    if (app.id !== project) return close();
+    const { page, query } = app;
+    const shown = query.table ?? aside?.table ?? Object.keys(tables)[0];
+    // The page shows another table, where changes may not be saved yet. They can be as soon as the question is gone.
+    const other = page === "data" && !["sql", "combine", "space"].includes(query.view) && shown !== name && aside?.table !== name;
+    if (other) await app.menu();
     close();
     if (app.id !== project) return;
     toast(`${name} is removed. Its files still take up disk space.`, false, app.address("data", { view: "space" }));
-    const { page, query } = app;
-    const shown = query.table ?? aside?.table ?? Object.keys(tables)[0];
-    const other = page === "data" && !["sql", "combine", "space"].includes(query.view) && shown !== name && aside?.table !== name;
-    if (other) await app.menu(); // the page shows another table, where changes may not be saved yet
-    else if (query.table === name || query.from === name) await app.go(page === "explore" ? "explore" : "data");
-    else await app.reload();
+    if (!other) await (query.table === name || query.from === name ? app.go(page === "explore" ? "explore" : "data") : app.reload());
     if (document.activeElement === document.body) document.querySelector("#main h1")?.focus({ preventScroll: true }); // the button that was used is gone
   }, h("p", null, `Its ${plural(tables[name].rows, "row")} disappear from the project, with its column types, uses and steps. ${tables[name].source.inputs ? "The tables it was made from stay. To get it back, make it again." : "Your original file is not touched. To get the table back, add the file again."}`),
   effects.length > 0 && notice("warn", "This table is in use.", list(effects)),

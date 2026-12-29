@@ -2725,13 +2725,13 @@ def test_the_button_of_the_left_panel_is_always_in_reach(page, workbench, csv, t
     question = page.get_by_role("button", name="Question: Why did a number change?")
     question.press("Enter")
     cards = page.get_by_role("group", name="Question", exact=True).get_by_role("button")
-    expect(cards.nth(7)).to_be_focused()
+    expect(cards.nth(10)).to_be_focused()
     page.keyboard.press("ArrowUp")
-    expect(cards.nth(5)).to_be_focused()
+    expect(cards.nth(8)).to_be_focused()
     page.keyboard.press("Escape")
     expect(question).to_be_focused()
     question.press("Enter")
-    expect(cards.nth(7)).to_be_focused()
+    expect(cards.nth(10)).to_be_focused()
     page.keyboard.press("Home")
     page.keyboard.press("Enter")
     expect(page.get_by_role("button", name="Question: Make a chart")).to_be_visible()
@@ -3193,8 +3193,12 @@ def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp
         page.locator(".savebar").get_by_role("button", name="Save"),
     )
 
-    # Another table is removed from the menu: the change can still be saved.
+    # Another table is removed from the menu: the change can still be saved, as soon as the question is gone.
     use.select_option("ignore")
+    # From here on the page is slow to load again.
+    page.evaluate("""() => { const quick = window.fetch; window.fetch = async (at, how) => {
+        if (!how?.method || how.method === "GET") await new Promise((go) => setTimeout(go, 800));
+        return quick(at, how); }; }""")
     page.get_by_role("button", name="Remove the table two").click(force=True)
     page.get_by_role("button", name="Remove table", exact=True).click()
     expect(page.get_by_role("dialog")).to_have_count(0)
@@ -3203,12 +3207,9 @@ def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp
     assert p.store.table_entry("one")["roles"] == {"a": "ignore"}
 
     # Another window changes the project: the change stays on the page and can be saved after a look.
-    # The page is slow to load again, and Save works as soon as the message is there.
+    # Save works as soon as the message is there.
     use.select_option("id")
     p.roles("one", b="ignore")
-    page.evaluate("""() => { const quick = window.fetch; window.fetch = async (at, how) => {
-        if (!how?.method || how.method === "GET") await new Promise((go) => setTimeout(go, 800));
-        return quick(at, how); }; }""")
     save.click()
     expect(page.locator("#toasts")).to_contain_text("Your changes are still here")
     expect(use).to_have_value("id")
@@ -4999,7 +5000,7 @@ def test_compare_several_groups_by_rank(page, workbench, tmp_path):
         return panel.locator("label").filter(has=named).locator("select")
 
     shuffle = panel.get_by_label("p-value from")
-    expect(shuffle).to_be_hidden()
+    expect(shuffle.locator("option")).to_have_text(["The t distribution", "Shuffled groups"])
     choice("Compare").select_option("rank")
     expect(shuffle).to_be_visible()
     expect(panel.get_by_label("Smallest difference that matters")).to_be_hidden()

@@ -61,12 +61,16 @@ def logged(test: Callable) -> Callable:
 
     @functools.wraps(test)
     def run(store: Store, *args, **options):
+        from .stats import without_amounts  # it uses this file
+
         given = signature.bind(store, *args, **options)
         given.apply_defaults()
         settings = {k: v for k, v in list(given.arguments.items())[1:]}
+        within = _asked.get() is not None  # another test asked for this one and needs its numbers
         token = _asked.set({"test": test.__name__, "settings": settings})
         try:
-            return test(store, *args, **options)
+            result = test(store, *args, **options)
+            return result if within else without_amounts(store, result)
         finally:
             _asked.reset(token)
 
@@ -114,7 +118,10 @@ def _earlier(store: Store, log: list[dict], entry: dict) -> dict | None:
 
     def asked(e: dict) -> str:
         names = _new_names(store, e)
-        settings = {k: v for k, v in _by_new_names(e["asked"], names)["settings"].items() if k != "family"}
+        settings = _by_new_names(e["asked"], names)["settings"].items()
+        # A setting that came later says nothing while it stands at its usual value.
+        usual = _usual(e["asked"]["test"])
+        settings = {k: v for k, v in settings if k != "family" and not (k in usual and v == usual[k])}
         return json.dumps([e["asked"]["test"], settings, e["table"], _named_values(e, names)], sort_keys=True)
 
     if not entry.get("asked"):
@@ -140,7 +147,15 @@ def _earlier(store: Store, log: list[dict], entry: dict) -> dict | None:
     ]
     was += [f"{before['rows']:,} rows"]
     text = f"Test {number} asked the same and gave other numbers: {', '.join(was)}."
+    if before["method"] != entry["method"]:
+        text += f" It used another method: {before['method']}."
     return out | {"text": f"{text} {why}, so this counts as a new test." if why else text}
+
+
+def _usual(test: str) -> dict:
+    """The settings of a test that nobody chose."""
+    found = inspect.signature(_TESTS[test]).parameters if test in _TESTS else {}
+    return {k: v.default for k, v in found.items() if v.default is not inspect.Parameter.empty}
 
 
 def record(store: Store, table: str, result: dict, variables: dict, family: str) -> dict:
@@ -158,8 +173,9 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
     if n["used"] != scope["total"]:
         scope["note"] += f"; {n['used']:,} rows used"
     roles = store.table_entry(table)["roles"] if table in store.manifest()["tables"] else {}
-    if weight := next((c for c, r in roles.items() if r == "weight"), None):
-        text = f"Each row counts once here. The weights in {weight} are only used by models, so this tells about the rows of the table and not about what they stand for."
+    weight = next((c for c, r in roles.items() if r == "weight"), None)
+    if weight and result.get("weight") != weight:
+        text = f"Each row counts once here. The weights in {weight} are used by models and by the survey question, so this tells about the rows of the table and not about what they stand for."
         result["checks"].append(_check("weights not used", False, text))
     path, waiting = store.path / "tests.jsonl", _WAITING.get()
     with file_lock(store.path / ".tests.lock"):
@@ -269,11 +285,24 @@ def test_log(store: Store, family: str | None = None) -> list[dict]:
             count = entry["factor_p_values"]
             entry["note"] = f"{count} factor p-value(s), which are not part of the adjustment."
         elif entry["p"] is None:
-            entry["note"] = "No p-value, because the values do not vary."
+            entry["note"] = _without_p(entry)
     return listed
 
 
 test_log.__test__ = False  # not a pytest test
+
+
+def _without_p(entry: dict) -> str:
+    """Why an entry has no p-value."""
+    if entry["variables"].get("chances"):
+        return "An answer in chances has no p-value."
+    if entry["variables"].get("planned"):
+        return "Looked at before the planned number was reached, so there is no p-value."
+    if "kappa" in entry["method"] or " of a survey" in entry["method"]:
+        return "An estimate with a range and no comparison, so there is no p-value."
+    if entry["method"].endswith("no test"):
+        return "Only shown and not compared, so there is no p-value."
+    return "No p-value, because the values do not vary."
 
 
 # ---- named questions
@@ -392,11 +421,26 @@ _COLUMNS = {
     "second",
     "outcome",
     "factors",
+    "steps",
     "cluster",
     "references",
 }
 _COLUMNS |= {"time", "event", "within", "columns", "visit_column", "segments", "patient", "arm", "baseline"}
-_COLUMNS |= {"entry", "adjust"}
+_COLUMNS |= {
+    "entry",
+    "adjust",
+    "person",
+    "moment",
+    "products",
+    "averages",
+    "version",
+    "steps",
+    "exposure",
+    "weight",
+    "layers",
+    "units",
+    "by",
+}
 
 
 def _named(value, names: dict[str, str]):
@@ -427,7 +471,7 @@ def _by_new_names(asked: dict, names: dict[str, str]) -> dict:
 
 def test_again(store: Store, number: int) -> dict:
     """Do a test of the log again with the same settings. `earlier` in the answer compares the two."""
-    from . import describe, explore, stats, survival, visits  # noqa: F401  they hold the tests
+    from . import ab_tests, describe, explore, share_tests, stats, survival, visits  # noqa: F401  they hold the tests
 
     entry = logged_test(store, number)
     return _TESTS[entry["asked"]["test"]](store, **entry["asked"]["settings"])

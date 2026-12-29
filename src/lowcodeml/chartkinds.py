@@ -166,6 +166,12 @@ KINDS: dict[str, Kind] = {
         "Do three numbers go together?", "three numbers", "Two or three numbers",
         "", "bubble size scatter with size",
     ),
+    # Places
+    "map": Kind(
+        "Choropleth map", "Countries, regions or districts, coloured by a figure.",
+        "Where is it high, and where is it low?", "a label with places, and a file with their borders", "Places",
+        "filled map, heat map of places", "map choropleth px.choropleth geoshape mark_geoshape geoplot scatter_geo",
+    ),
     # Over time
     "line": Kind(
         "Line chart", "A line from one moment to the next.",
@@ -238,7 +244,7 @@ LEFT_OUT: dict[str, tuple[str, str, str]] = {
     "Sunburst or icicle": ("sunburst icicle px.sunburst px.icicle", "its rings cannot be compared", "treemap"),
     "Gauge": ("gauge indicator speedometer", "it takes much room for one number", "bars"),
     "Funnel area": ("funnel_area px.funnel_area", "its areas are hard to compare", "bars"),
-    "Map": ("map mapbox scatter_map choropleth scatter_geo density_map geoshape", "it needs a network", "bars"),
+    "Street map": ("mapbox tiles scatter_map scatter_mapbox density_map density_mapbox", "its pictures come from a network", "map"),
     "Streamgraph": ("streamgraph stream graph", "it has no base line", "line"),
     "Ternary and physics": ("ternary smith carpet quiver streamline", "it is made for physics", "scatter"),
     "Network graph": ("network graph node link force directed", "it cannot be read when it is large", "together"),

@@ -91,11 +91,13 @@ def beside(entry: dict, code: Any) -> str:
     return f"{said} ({_text(code)})" if said is not None else _text(code)
 
 
-def as_labels(df: pl.DataFrame, known: dict[str, dict], columns: list[str], most: int = 30) -> pl.DataFrame:
-    """The rows with codes as text where somebody said that they are no amounts, for a test that compares labels."""
+def as_labels(lf: pl.LazyFrame, known: dict[str, dict], columns: Iterable[str], most: int = 30) -> list[str]:
+    """The columns with codes of which somebody said that they are no amounts, for a test that compares labels."""
+    schema = lf.collect_schema()
     said = [c for c in columns if known.get(c, {}).get("said") and known[c]["kind"] not in NUMBERS]
-    few = [c for c in said if df[c].dtype.is_integer() and df[c].n_unique() <= most]
-    return df.with_columns(pl.col(few).cast(pl.String)) if few else df
+    said = [c for c in said if schema[c].is_integer()]
+    many = lf.select(pl.col(said).n_unique()).collect().row(0) if said else ()
+    return [c for c, k in zip(said, many, strict=True) if k <= most]
 
 
 def compared_with(entry: dict | None, labels: list[str]) -> str | None:

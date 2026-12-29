@@ -154,3 +154,27 @@ def within_pairs(differences: np.ndarray, alpha: float) -> dict:
     if limit >= 0:
         out["interval"] = [float(middles[limit]), float(middles[-1 - limit])]
     return out | {"estimate": float(np.median(middles)), "typical": True}
+
+
+def in_rows(values: np.ndarray, alpha: float) -> dict:
+    """The Friedman test: rows are people, columns the moments or conditions at which each was measured. Kendall's W says
+    how much the people agree on the order, from 0 to 1. The pairs are Wilcoxon signed-rank tests, and both p-values and
+    ranges allow for all of them (Bonferroni)."""
+    n, k = values.shape
+    ranks = scipy.stats.rankdata(values, axis=1)
+    spread = n * k * (k + 1) ** 2 / 4
+    noise = (ranks**2).sum() - spread  # smaller with ties
+    between = (ranks.sum(axis=0) ** 2).sum() / n - spread
+    statistic = float((k - 1) * n * between / noise) if noise > 1e-12 else 0.0
+    pairs = []
+    for i, j in combinations(range(k), 2):
+        found = within_pairs(values[:, i] - values[:, j], alpha / math.comb(k, 2))
+        p = min(1.0, found["p"] * math.comb(k, 2))
+        pairs.append({"places": (i, j), "estimate": found["estimate"], "interval": found["interval"], "p": p})
+    return {
+        "statistic": statistic,
+        "df": k - 1,
+        "p": float(scipy.stats.chi2.sf(statistic, k - 1)),
+        "agreement": statistic / (n * (k - 1)),
+        "pairs": pairs,
+    }

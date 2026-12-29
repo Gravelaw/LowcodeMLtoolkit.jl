@@ -9,8 +9,8 @@ import { testRowsNext } from "./strip.js";
 import { fill, searchForm, trialChoice, withAuto } from "./tuning.js";
 import { GOAL, allScores, chooseBy, metricName, scoreText, simplest } from "./scores.js";
 
-const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
-const GAPS = [["missing", "Unknown"], ["zero", "Zero: nothing happened"]];
+export const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
+export const GAPS = [["missing", "Unknown"], ["zero", "Zero: nothing happened"]];
 const AUTO = [["auto", "Find out"], ["yes", "Yes"], ["no", "No"]];
 const LEARNERS = new Set(["ridge", "lightgbm", "xgboost", "neural_network", "past_network"]);
 const periodWords = (every, n = 2) => (every === "number" ? (n === 1 ? "step" : "steps") : /^\d/.test(every) ? `periods of ${every}` : n === 1 ? every : `${every}s`);
@@ -20,7 +20,7 @@ const KNOWN = { ahead: "Known in advance", until_now: "Known only afterwards", f
 /** Which columns a forecast may use, in a sentence for each way. */
 const knownWords = (known, events = 0) => [...Object.entries(KNOWN).map(([use, words]) => [words, Object.keys(known).filter((c) => known[c] === use)]).filter(([, names]) => names.length).map(([words, names]) => `${words}: ${names.join(", ")}.`), events > 0 && `${plural(events, "date")} of holidays and events.`].filter(Boolean).join(" ") + (Object.keys(known).length || events ? " " : "");
 const wholeOrNull = (box) => (box.value.trim() === "" ? null : Number(box.value));
-const periodChoices = (app) => [["", "Find it from the dates"], ...Object.keys(app.info.periods).map((p) => [p, p === "number" ? "one step (whole numbers)" : onePeriod(p)])];
+export const periodChoices = (app) => [["", "Find it from the dates"], ...Object.keys(app.info.periods).map((p) => [p, p === "number" ? "one step (whole numbers)" : onePeriod(p)])];
 /** The first line of that list: what the dates say, once it is known. */
 const sayFound = (every, found) => (every.options[0].textContent = found ? `${onePeriod(found)}, found from the dates` : "Find it from the dates");
 
@@ -473,7 +473,7 @@ export function trendForm({ app, name, columns, holder }) {
       }, (longer) => {
         every.value = longer;
         return draw();
-      });
+      }, { group: group.value });
     } catch (error) {
       if (typed) {
         clearTimeout(late);
@@ -503,7 +503,7 @@ function weekChart(r, about, keep) {
   return h("div", { class: "form" }, h("h3", null, title), chart({ title, keep: (extra) => keep(title)({ ...extra, text: `${r.sentence} ${words}` }), svg: bars(title, r.second.effects.map((e) => ({ label: e.place, value: e.effect })), { format: (v) => `${v > 0 ? "+" : ""}${num(v, 3)}` }), data: { columns: [{ key: "place", label: "Day" }, T("effect", "Above or below the trend")], rows: r.second.effects }, note: `Average distance from the trend. ${words}` }));
 }
 
-function patternResult(app, name, r, pick, lengthen) {
+function patternResult(app, name, r, pick, lengthen, asked = {}) {
   const about = `${r.value}${r.series ? `, ${r.series}` : ""}`, [times, at] = axis(r.points), unit = periodWords(r.every);
   const keep = (title) => (extra) => app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, method: "STL decomposition", ...extra });
   const points = (key) => r.points.map((p) => [at(p), p[key]]), over = { x: eachIs(r.every) || r.time };
@@ -512,7 +512,7 @@ function patternResult(app, name, r, pick, lengthen) {
   const seasonWords = r.season_shown ? `The season explains ${pct(r.strength.season, 0)} of what the trend leaves open.` : "Differences of this size can come from chance.";
   const strong = r.autocorrelation.filter((a) => Math.abs(a.value) > r.chance_limit).length;
   return [
-    section(main, r.names.length > 0 && seriesList(r, pick, [["", "All together"]]), h("p", { class: "lead" }, r.sentence), r.longer && h("p", null, button(`Use periods of ${/^\d/.test(r.longer) ? "" : "one "}${r.longer}`, () => lengthen(r.longer), "main")), r.notes.length > 0 && notice("warn", r.notes.join(" ")),
+    section(main, r.names.length > 0 && seriesList(r, pick, [["", "All together"]]), h("p", { class: "lead" }, r.sentence), r.longer && h("p", null, button(`Use periods of ${/^\d/.test(r.longer) ? "" : "one "}${r.longer}`, () => lengthen(r.longer), "main")), r.notes.length > 0 && notice("warn", r.notes.join(" ")), trend && (!r.names.length || r.series) && h("p", null, h("a", { href: app.address("explore", { table: name, q: "rising", a: r.value, time: r.time, every: r.every, combine: r.combine, ...(r.series ? { group: asked.group, series: r.series } : {}) }) }, "Is this trend more than chance?")),
       chart({ title: main, legend: legendOf([[said, "--ink"], ...(trend ? [["Trend", "--c1"]] : [])]), svg: timeline(main, { times, lines: [{ name: r.measure, tone: "--ink", points: points("value") }, ...(trend ? [{ name: "trend", tone: "--c1", points: points("trend") }] : [])] }, { ...over, y: said }), keep: keep(main), data: { columns: [{ key: "time", label: r.time }, T("value", said), ...(trend ? [T("trend", "Trend"), r.season_shown && T("season", "Season"), T("rest", "Left over")].filter(Boolean) : [])], rows: trend ? r.points : r.points.filter((p) => p.value != null) }, note: `${r.scope.note[0].toUpperCase()}${r.scope.note.slice(1)}. ${num(r.periods)} ${unit}.` })),
     trend && h("div", { class: "pair" },
       r.effects.length > 0 && h("div", { class: "form" }, h("h3", null, r.season_shown ? season : "No season is shown to repeat"), (r.season_shown ? (one) => one : (one) => fold("Averages per part of the season", one))(chart({ title: season, tableFirst: false, keep: (extra) => keep(season)({ ...extra, text: `${r.sentence} ${seasonWords}` }), svg: r.effects.length > 24 ? timeline(season, { times: r.effects.map((e) => e.place), lines: [{ name: "effect", tone: "--c1", points: r.effects.map((e, i) => [i, e.effect]) }] }, { x: "", y: "Above or below the trend" }) : bars(season, r.effects.map((e) => ({ label: e.place, value: e.effect })), { format: (v) => `${v > 0 ? "+" : ""}${num(v, 3)}` }), data: { columns: [{ key: "place", label: "Part of the season" }, T("effect", "Above or below the trend")], rows: r.effects }, note: `Average distance from the trend. ${seasonWords}` }))),

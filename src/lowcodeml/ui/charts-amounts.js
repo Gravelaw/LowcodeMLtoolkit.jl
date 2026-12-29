@@ -1,7 +1,7 @@
 // What the charts of amounts.py look like: areas, slopes, dots with their distance, answers around a middle, bubbles,
 // a calendar, a treemap, a pie and every pair of a few numbers. Each works as those in charts.js do.
 import { num, pct, s } from "./core.js";
-import { frame, inside, ORDERS, references, seen } from "./charts.js";
+import { frame, inside, ORDERS, seen } from "./charts.js";
 import { LETTER, THIN, bubble, clip, laneName, lanePlaces, nameBelow, namesAre, numbersBelow, plate, plateWide, shade, stacked, steps, stripe } from "./chart-parts.js";
 import { axis, color, ink, padded, plot, short, ticks } from "./chart-plot.js";
 
@@ -22,7 +22,7 @@ export const areas = (title, { places, series, share }, labels) => plot("Area ch
   const own = series.filter((one) => seen(view, one.tone)), rest = own.filter((one) => one.tone === "--c-rest"), kept = [...own.filter((one) => one.tone !== "--c-rest").sort((a, b) => calm(a) - calm(b)), ...rest];
   const totals = places.map((_, i) => kept.reduce((all, one) => all + one.values[i], 0)), part = (one, i) => (share ? (totals[i] ? one.values[i] / totals[i] : 0) : one.values[i]);
   const highest = ([a, b]) => { let most = 0; for (let i = Math.max(0, Math.floor(a)); i <= Math.min(places.length - 1, Math.ceil(b)); i++) most = Math.max(most, totals[i]); return share ? [0, 100] : [0, most * 1.04 || 1]; };
-  const { x, y, box, height, parts, most } = frame(view, [0, Math.max(places.length - 1, 1)], highest([0, places.length]), 300, labels, { names: places, yOf: highest });
+  const { x, y, box, height, parts } = frame(view, [0, Math.max(places.length - 1, 1)], highest([0, places.length]), 300, labels, { names: places, yOf: highest });
   const at = (v) => y(share ? 100 * v : v), first = Math.max(0, Math.floor(x.low)), last = Math.min(places.length - 1, Math.ceil(x.high)), every = Array.from({ length: last - first + 1 }, (_, k) => first + k);
   let under = new Map(every.map((i) => [i, 0]));
   const dots = new Map(every.map((i) => [i, []])), wide = places.length === 1 ? 24 : 0; // one period alone still needs a visible area
@@ -39,7 +39,7 @@ export const areas = (title, { places, series, share }, labels) => plot("Area ch
     height, box, axes: { x, y }, pick: "x", fills: true, can: { tall: true }, tones: [["Area", "--c1"]],
     targets: every.filter((i) => x(i) >= box[0] - 1 && x(i) <= box[2] + 1).map((i, col) => ({ x: x(i), y: at(under.get(i)), dots: dots.get(i), row: 0, col, id: places[i], keys: [null, ...(kept.length > 1 ? [null] : []), ...order.map((one) => ({ tone: one.tone }))],
       tip: [places[i], kept.length > 1 && `all together: ${num(totals[i])}`, ...order.map((one) => said(one, i))].filter(Boolean).join("\n") })),
-    marks: [parts, inside(box, layers), most],
+    marks: [parts, inside(box, layers)],
   };
 });
 
@@ -101,7 +101,7 @@ export const dots = (title, groups, ends, { by, measure }) => plot(groups[0]?.va
   return {
     height, box, targets, axes: { x }, tones: [["Dots", "--c1"]], can: { values: true, order: groups.length > 1, size: true, tall: true, least },
     marks: [numbersBelow(view, x, head, bottom), !two && x.low <= 0 && x.high >= 0 && s("path", { class: "axis", d: `M${x(0)},${head}V${bottom}` }),
-      namesAre(view, by), marks, references(view, { x }, box), nameBelow(x.words, box[0], right, height - 6)],
+      namesAre(view, by), marks, nameBelow(x.words, box[0], right, height - 6)],
   };
 });
 
@@ -161,7 +161,7 @@ export const bubbleChart = (title, points, labels) => plot("Bubble chart", title
     }
     return bubble(cx, cy, r, p.tone);
   });
-  return { height, box, axes: { x, y }, targets: targets.sort((a, b) => a.x - b.x).map((one, col) => ({ ...one, col })), tones: [["Bubbles", "--c1"]], can: { size: true, tall: true }, marks: [parts, inside(box, circles), names, most] };
+  return { height, box, axes: { x, y }, targets: targets.sort((a, b) => a.x - b.x).map((one, col) => ({ ...one, col })), tones: [["Bubbles", "--c1"]], can: { size: true, tall: true }, marks: [parts, inside(box, circles), names] };
 });
 
 const DAY = 864e5, MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];

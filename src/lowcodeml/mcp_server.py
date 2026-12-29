@@ -341,6 +341,8 @@ _CHART_CUT = (
     "result.groups.*.shape",
     "result.groups.*.marks",
     "result.rings.*.lines",
+    "result.outlines",
+    "result.places.*.at",
 )
 
 
@@ -443,7 +445,10 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "describe_groups": lambda r: prune(r, "parts"),
     "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
     "compare_visits": lambda r: prune(r, "visit_covariance", "log_likelihood"),
-    "regression": lambda r: prune(r, "quantile_plot", "residuals"),
+    "regression": lambda r: prune(r, "quantile_plot", "residuals", "least_rows", "least_of", "blanks"),
+    "check_agreement": lambda r: prune(r, "points", "table", "raters"),
+    "time_trend": lambda r: prune(r, "points"),
+    "relate_numbers": lambda r: prune(r, "points"),
     "test_log": lambda r: prune(r, "*.asked", "*.versions", "*.fingerprint"),
     "test_again": lambda r: prune(r, *_TEST_CUT),
     "survival_curves": lambda r: prune(
@@ -2980,22 +2985,36 @@ def _questions(app: Server) -> None:
             dict[str, Any] | None,
             Field(
                 description="Settings of a kind: order, groups, smoothing; parts=share for area, "
-                "middle=<answer> for lean, week=sunday for calendar"
+                "middle=<answer> for lean, week=sunday for calendar, borders=<name from list_borders> for map"
+            ),
+        ] = None,
+        notes: Annotated[
+            list[dict[str, Any]] | None,
+            Field(
+                description='Texts at places of the axes: {"text": "Strike", "x": "2024-03"}. x and y is a point, '
+                "x to x_to a stretch, mark the name of a bar or a place"
             ),
         ] = None,
         where: Where = None,
         saved: Annotated[str | None, Field(description="Name of a saved chart to draw instead")] = None,
     ) -> dict:
         """The numbers and a sentence of the chart that fits these columns, or of a saved chart."""
+        from .chartmaker import with_unused
+
         if saved:
-            return app.act(project, "open_chart", chart=saved)
+            return with_unused(app.act(project, "open_chart", chart=saved))
         if not table:
             raise PipelineError("Name a table, or a saved chart.", "usage")
         asked = {"across": across, "up": up, "colour": colour, "summary": summary, "kind": kind}
         asked |= {"also": also, "panels": panels, "options": options}
-        from .chartmaker import with_unused
-
+        asked |= {"notes": notes}
         return with_unused(app.act(project, "chart", table=table, **asked, where=where))
+
+    @app.tool("List the borders for maps", reads=True)
+    def list_borders(project: Project) -> list[dict]:
+        """Files with borders that the user added for charts of the kind map, and the columns of names in each. Adding
+        one is up to the user, under Explore in the workbench."""
+        return app.act(project, "borders")
 
     @app.tool("List the saved charts", reads=True)
     def saved_charts(project: Project) -> dict:
@@ -3188,26 +3207,49 @@ def _questions(app: Server) -> None:
             Field(description="rank suits skewed numbers. Left out: rank for steps in an order, else mean"),
         ] = None,
         permutation: Annotated[
-            bool, Field(description="With rank: shuffle the groups, fairer below 10 rows per group")
+            bool, Field(description="Shuffle the groups for the p-value, fairer below 10 rows per group")
         ] = False,
         one_row: Annotated[
             Literal["first", "last", "average"] | None,
             Field(description="With rank: what stands for a person with several rows, if asked for"),
         ] = None,
+        control: Annotated[
+            str | None,
+            Field(description="Compare every group with this one only (Dunnett). Ask the user which it is"),
+        ] = None,
+        baseline: Annotated[
+            str | None, Field(description="Column with the value from before, which is then held equal")
+        ] = None,
         smallest_effect: Annotated[
             float | None, Field(description="Smallest difference that would matter, in units of value")
         ] = None,
+        equal_within: Annotated[
+            float | list[float] | None,
+            Field(
+                description="Is the difference of two averages small enough to ignore? The largest one that does not "
+                "matter, or two limits around 0. Ask the user, never choose it"
+            ),
+        ] = None,
+        chances: Annotated[
+            bool, Field(description="The chance that one of two averages is larger, instead of a p-value")
+        ] = False,
         where: Where = None,
         family: Family = "",
     ) -> dict:
-        """Test if a number differs between groups, with effect size, interval and checks. It is logged."""
+        """Test if a number differs between groups, with effect size, interval and checks. The same subjects in
+        three or more groups need pair and method rank. "Not different" never means equal: for that use
+        equal_within. It is logged."""
         options = {
             "groups": groups,
             "pair": pair,
             "method": method,
             "permutation": permutation,
             "one_row": one_row,
+            "control": control,
+            "baseline": baseline,
             "smallest_effect": smallest_effect,
+            "equal_within": equal_within,
+            "chances": chances,
         }
         return app.act(
             project,
@@ -3249,6 +3291,213 @@ def _questions(app: Server) -> None:
             project, "compare_visits", table=table, **columns, **options, where=where, family=family
         )
 
+    @app.tool("Compare two versions (A/B test)")
+    def compare_ab(
+        project: Project,
+        table: Table,
+        version: Annotated[str, Field(description="Column that says which version somebody saw")],
+        outcome: Annotated[str, Field(description="A number, or answers such as yes and no")],
+        control: Annotated[str | None, Field(description="The version that was there before")] = None,
+        versions: Annotated[
+            list[str] | None, Field(description="The two to compare, if there are more")
+        ] = None,
+        label: Annotated[str | None, Field(description="The answer whose share is meant")] = None,
+        planned: Annotated[
+            int | None,
+            Field(description="Visitors per version decided beforehand. Ask the user, and never make one up"),
+        ] = None,
+        control_share: Annotated[
+            float, Field(description="The part of the visitors that the control should get")
+        ] = 0.5,
+        smallest_effect: Annotated[
+            float | None,
+            Field(description="Smallest difference that would matter; for a share 0.02 is 2 points"),
+        ] = None,
+        chances: Annotated[
+            bool, Field(description="The chance that one version is better, instead of a p-value")
+        ] = False,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Which of two versions does better, with one row per visitor. It first checks if the visitors were shared out
+        as planned, and gives no verdict before the planned number is reached. It is logged."""
+        options = {"control": control, "versions": versions, "label": label, "planned": planned}
+        options |= {"control_share": control_share, "smallest_effect": smallest_effect, "chances": chances}
+        columns = {"version": version, "outcome": outcome}
+        return app.act(project, "compare_ab", table=table, **columns, **options, where=where, family=family)
+
+    @app.tool("Plan a test", reads=True)
+    def plan_rows(
+        project: Project,
+        kind: Annotated[
+            Literal["average", "share", "time"],
+            Field(description="What is compared between two groups; time is until something happens"),
+        ],
+        smallest: Annotated[
+            float | None,
+            Field(
+                description="Smallest difference that matters; for a share 0.05 is 5 points. Ask the user for it"
+            ),
+        ] = None,
+        rows: Annotated[
+            int | None, Field(description="Instead of smallest: the rows per group that there are")
+        ] = None,
+        spread: Annotated[
+            float | None, Field(description="For averages: the standard deviation, from describe_groups")
+        ] = None,
+        base: Annotated[
+            float | None,
+            Field(
+                description="For share and time: the share in the first group, or to whom it happens, 0 to 1"
+            ),
+        ] = None,
+        power: Annotated[float, Field(description="How often such a difference should be found")] = 0.8,
+    ) -> dict:
+        """How many rows per group a test of two groups needs, or what so many rows can show. Never give the difference
+        that was found: that only repeats the p-value."""
+        options = {"kind": kind, "smallest": smallest, "rows": rows, "spread": spread, "base": base}
+        return app.act(project, "plan_rows", **options, power=power)
+
+    @app.tool("Test a share")
+    def compare_shares(
+        project: Project,
+        table: Table,
+        outcome: Annotated[str, Field(description="Column with the answers, such as yes and no")],
+        label: Annotated[str | None, Field(description="The answer whose share is meant")] = None,
+        expected: Annotated[
+            float | None, Field(description="Compare with this share, from 0 to 1. Ask the user for it")
+        ] = None,
+        person: Annotated[
+            str | list[str] | None, Field(description="With moment: the column that says who answered")
+        ] = None,
+        moment: Annotated[
+            str | None, Field(description="Column with the moments, such as before and after")
+        ] = None,
+        moments: Annotated[list[str] | None, Field(description="Only these moments, in this order")] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """How large a share is, with its range; whether it differs from an expected share; or whether it changed in
+        the same people (McNemar, Cochran), with one row per person and moment. It is logged. For shares of
+        different people use relate_columns."""
+        options = {
+            "label": label,
+            "expected": expected,
+            "person": person,
+            "moment": moment,
+            "moments": moments,
+        }
+        return app.act(
+            project, "compare_shares", table=table, outcome=outcome, **options, where=where, family=family
+        )
+
+    @app.tool("Test a trend from step to step")
+    def compare_steps(
+        project: Project,
+        table: Table,
+        outcome: Annotated[str, Field(description="A number, or a column with answers such as yes and no")],
+        steps: Annotated[str, Field(description="Column with the steps: numbers such as doses, or words")],
+        label: Annotated[str | None, Field(description="The answer whose share is meant")] = None,
+        order: Annotated[
+            list[str] | None,
+            Field(description="Every step, the lowest first. For words; ask the user and never guess it"),
+        ] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Whether an outcome rises or falls with 3 to 20 steps in an order, such as doses or grades: shares by
+        Cochran-Armitage, numbers by Jonckheere-Terpstra. It is logged. For groups without an order use compare_groups or
+        relate_columns."""
+        options = {"steps": steps, "label": label, "order": order, "where": where, "family": family}
+        return app.act(project, "compare_steps", table=table, outcome=outcome, **options)
+
+    @app.tool("Test whether raters or instruments agree")
+    def check_agreement(
+        project: Project,
+        table: Table,
+        columns: Annotated[list[str], Field(description="One column for each rater or instrument, 2 to 10")],
+        kind: Annotated[
+            Literal["labels", "numbers"] | None,
+            Field(description="How to read the columns. Left out, columns of numbers are numbers"),
+        ] = None,
+        weights: Annotated[
+            Literal["linear", "squared"] | None,
+            Field(
+                description="Two raters and labels in an order: labels further apart count as a larger difference"
+            ),
+        ] = None,
+        order: Annotated[
+            list[str] | None,
+            Field(
+                description="With weights and words: every label, the lowest first. Ask the user and never guess it"
+            ),
+        ] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Whether columns say the same about the same row: kappa for labels (Cohen for two raters, Fleiss for more),
+        Bland-Altman limits for two columns of numbers. It is logged. A high correlation is not agreement."""
+        options = {"kind": kind, "weights": weights, "order": order, "where": where, "family": family}
+        return app.act(project, "check_agreement", table=table, columns=columns, **options)
+
+    @app.tool("Estimate from a survey with weights")
+    def survey_estimates(
+        project: Project,
+        table: Table,
+        outcome: Annotated[str, Field(description="A number, or a column with answers such as yes and no")],
+        weight: Annotated[
+            str | None,
+            Field(description="How many each row stands for. Left out: the column with the role weight"),
+        ] = None,
+        layers: Annotated[
+            str | None, Field(description="Layers (strata) in which the sample was drawn")
+        ] = None,
+        units: Annotated[
+            str | None, Field(description="First units drawn, such as villages. Left out: rows")
+        ] = None,
+        label: Annotated[str | None, Field(description="The answer whose share is meant")] = None,
+        by: Annotated[str | None, Field(description="Groups to compare")] = None,
+        factors: Annotated[list[str] | None, Field(description="For a regression, instead of by")] = None,
+        references: Annotated[
+            dict[str, str] | None, Field(description="{factor: label} the other labels are compared with")
+        ] = None,
+        join_single: Annotated[
+            bool, Field(description="Join layers with a single unit. Only if the user says so")
+        ] = False,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """What a sample says about everybody it stands for: an average or a share, by group, or a regression, with
+        weights, layers and first units (linearised errors). It is logged. Ask how the sample was drawn."""
+        options = {"weight": weight, "layers": layers, "units": units, "label": label, "by": by}
+        options |= {"factors": factors, "references": references, "join_single": join_single}
+        return app.act(
+            project, "survey_estimates", table=table, outcome=outcome, **options, where=where, family=family
+        )
+
+    @app.tool("Test a trend over time")
+    def time_trend(
+        project: Project,
+        table: Table,
+        value: str,
+        time: Annotated[str, Field(description="Date column")],
+        every: Annotated[str | None, Field(description=f"Length of a period: {', '.join(EVERY)}")] = None,
+        combine: Annotated[
+            Literal["sum", "mean", "last"], Field(description="How to join rows of a period: sum for amounts")
+        ] = "mean",
+        gaps: Literal["missing", "zero"] = "missing",
+        group: Annotated[str | None, Field(description="Column that names the series")] = None,
+        series: Annotated[str | None, Field(description="The one series to look at, with group")] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Whether a number rises or falls over time more than chance gives (Mann-Kendall with Sen's slope, repaired for
+        neighbours that are alike, the season taken out). It is logged. To describe a series use time_pattern."""
+        options = {"every": every, "combine": combine, "gaps": gaps, "group": group, "series": series}
+        return app.act(
+            project, "time_trend", table=table, value=value, time=time, **options, where=where, family=family
+        )
+
     @app.tool("Test two columns together")
     def relate_columns(
         project: Project,
@@ -3261,13 +3510,34 @@ def _questions(app: Server) -> None:
                 description="For two numbers: pearson for a straight line (standard), others for any trend"
             ),
         ] = None,
+        factors: Annotated[
+            list[str] | None, Field(description="For two numbers: up to 10 columns to hold equal")
+        ] = None,
+        exact: Annotated[
+            bool, Field(description="For labels: Fisher's exact test, if asked for or when rows are few")
+        ] = False,
+        within: Annotated[
+            str | None,
+            Field(
+                description="For two columns with two labels each: compare them inside each layer of this column, such as the "
+                "site (Mantel-Haenszel)"
+            ),
+        ] = None,
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """Do two columns go together? A correlation for two numbers, a chi-squared test for labels. It is
-        logged. For a number and a label use compare_groups."""
-        options = {"method": method, "where": where, "family": family}
-        return report.relate(app.store(project), table, first, second, **options)
+        logged. For a number and a label use compare_groups. For answers of the same people twice use
+        compare_shares."""
+        options = {
+            "method": method,
+            "factors": factors,
+            "exact": exact or None,
+            "within": within,
+            "where": where,
+            "family": family,
+        }
+        return prune(report.relate(app.store(project), table, first, second, **options), "layers")
 
     @app.tool("Fit a regression")
     def regression(
@@ -3286,12 +3556,58 @@ def _questions(app: Server) -> None:
                 "if there is one, or the most common label"
             ),
         ] = None,
+        products: Annotated[
+            list[list[str]] | None,
+            Field(description="Pairs of factors, if the effect of one may depend on the other"),
+        ] = None,
+        averages: Annotated[
+            str | None,
+            Field(
+                description="A factor with labels: also give the average outcome of each, others held equal"
+            ),
+        ] = None,
+        weights: Annotated[
+            Literal["equal", "data"],
+            Field(
+                description="In averages the labels of other factors count the same, or as often as in the rows"
+            ),
+        ] = "equal",
+        model: Annotated[
+            Literal["poisson", "negative_binomial", "ordered", "huber"] | None,
+            Field(
+                description="Left out: linear, or logistic for yes/no. Counts: poisson first, negative_binomial if the spread "
+                "check says so. ordered: 3 to 10 steps. huber: rows far from the line count less"
+            ),
+        ] = None,
+        exposure: Annotated[
+            str | None,
+            Field(description="For counts: column with what each is out of, such as days or people"),
+        ] = None,
+        order: Annotated[
+            list[str] | None,
+            Field(description="For ordered: every step, the lowest first. Ask the user and never guess it"),
+        ] = None,
+        alike: Annotated[
+            bool,
+            Field(
+                description="With cluster: rows of a cluster resemble each other in the calculation too (GEE)"
+            ),
+        ] = False,
+        fill_blanks: Annotated[
+            bool,
+            Field(
+                description="Keep rows whose factors have blanks: fill them 20 times (multiple imputation)"
+            ),
+        ] = False,
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """The effect of each factor with the others held equal, with intervals. Logistic for yes/no. It is
         logged. To predict new rows use train_model."""
         options = {"cluster": cluster, "references": references, "where": where, "family": family}
+        options |= {"products": products, "averages": averages, "weights": weights}
+        options |= {"model": model, "exposure": exposure, "order": order, "alike": alike}
+        options |= {"fill_blanks": fill_blanks}
         return app.act(project, "regression", table=table, outcome=outcome, factors=factors, **options)
 
     @app.tool("Work out a time from dates")

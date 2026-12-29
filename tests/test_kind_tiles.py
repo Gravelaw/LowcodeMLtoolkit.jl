@@ -169,3 +169,5 @@ def test_the_pictures_fit_every_window(page, maker, theme):  # noqa: F811
         assert not bad, [(v["id"], v["nodes"][0]["html"][:200], v["nodes"][0]["failureSummary"]) for v in bad]
         page.keyboard.press("Escape")
         page.goto(f"{page.url.split('#')[0]}#/")
+        # Until the other page is there, this one still stands with its list open, and the next click would close it.
+        expect(field).to_have_count(0)

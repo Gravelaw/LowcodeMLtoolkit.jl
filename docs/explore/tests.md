@@ -6,28 +6,46 @@ On **Explore**, choose a question such as **Is a difference real?**. Each answer
 | --- | --- | --- |
 | Do two groups differ? | `p.compare_groups("passengers", "Fare", "Survived")` | Welch's t-test |
 | Do several groups differ? | `p.compare_groups("passengers", "Fare", "Pclass")` | Welch's ANOVA, Games-Howell pairs |
+| Do several groups differ from one control? | add `control="placebo"` | Dunnett's comparisons, with the own spread of each group |
+| Do groups differ, given the value from before? | add `baseline="pressure_before"` | analysis of covariance (ANCOVA) with HC3 errors |
 | Same people measured twice? | add `pair="person"` | paired t-test |
+| Same people measured three times or more? | add `pair="person", method="rank"` | Friedman, with Wilcoxon pairs |
 | Skewed values, or a few very large ones? | add `method="rank"` | Brunner-Munzel; Wilcoxon for pairs; Kruskal-Wallis for several groups |
-| Fewer than 10 rows in a group, not pairs? | add `method="rank", permutation=True` | the same, by shuffling |
-| Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared, or Fisher for small 2 by 2 tables |
+| Fewer than 10 rows in a group? | add `permutation=True` | the same, by shuffling the groups |
+| Is a difference small enough to ignore? | add `equal_within=5` | two one-sided t-tests (TOST) |
+| How sure is it that one average is larger? | add `chances=True` | Bayes' rule with weak assumptions |
+| Does it rise or fall by step? | `p.compare_steps("stays", "healed", "dose")` | Cochran-Armitage for a share, Jonckheere-Terpstra for a number |
+| Is a share different? Which version is better? How many rows do I need? | see [Shares and A/B tests](ab-tests.md) | Wilson, McNemar, chi-squared |
+| Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared. Add `exact=True` for Fisher's exact test |
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
-| Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic |
-| Rows in clusters, such as wards? | add `cluster="ward"` to `regression` | cluster-robust errors |
+| The same, others held equal? | add `factors=["Pclass", "Sex"]` | partial correlation (Pearson) |
+| What goes with an outcome, others held equal? | see [Regression](regression.md) | linear, logistic, counts, steps, robust |
+| Do raters agree? What does a survey say? Is there a trend over time? | see [Raters, surveys and trends](special-tests.md) | kappa, Bland-Altman, weighted estimates, Mann-Kendall |
 | Do two arms differ over several visits? | `p.compare_visits("trial", "pressure", "patient", "arm", "week", baseline="before")` | mixed model for repeated measures |
 | How long until something happens? | see [Time until something happens](../model/survival.md) | Kaplan-Meier, log-rank, Cox |
 
 ```
 ithax-ml test groups passengers Fare Pclass --rank
-ithax-ml test columns passengers Age Fare --method spearman
-ithax-ml test regression passengers Survived Age Sex Pclass
+ithax-ml test groups trial pressure arm --control placebo
+ithax-ml test columns passengers Age Fare --equal Pclass,Sex
+ithax-ml test steps stays severity dose --order low,middle,high
 ```
+
+## Compare groups
+
+- **One control group.** When only the comparisons with one group matter, name it. There are fewer comparisons, so smaller differences show. The app never guesses which group it is.
+- **A value from before.** The answer compares people who started alike, which is more exact than comparing the change. Use a value from before the groups began to differ. A check warns you when one difference doesn't fit all.
+- **Small enough to ignore.** "Not different" doesn't mean "equal". Give the largest difference that doesn't matter to you, in the unit of the column. The answer is yes only when the whole 90% range lies inside it.
+- **How sure is it?** You get a chance and how much larger, but no p-value, so nobody picks the nicer of the two.
+- **From step to step.** The order of the steps finds a steady trend with fewer rows. For words the app asks for the order, unless you gave it on the Data page.
 
 ## Before you believe a result
 
 - **Say what size matters.** With `smallest_effect=5`, a comparison of averages says whether the difference is large enough, too small to matter, or undecided.
 - **One row per person.** If people have several rows, a comparison of averages counts each row and only warns you: its p-value can be far too small. Use a table with one row per person, or `regression` with `cluster`. A comparison by rank gives no p-value until you say which row counts: `one_row="first"`, `"last"` or `"average"`. For both, say which column names the person: `ithax-ml roles trial patient=group`.
 - **A group in which nobody, or everybody, has the outcome** stops a logistic regression. Join it with another label or leave its rows out.
-- **Read the checks.** The app never changes the method silently. The one exception is Fisher's test for small tables, and the result names it.
+- **Read the checks.** The app never changes the method silently. With few rows, for example, chi-squared stays and a check proposes the exact test.
+- **Held equal is not a cause.** A partial correlation, or a regression, can't hold equal what your table doesn't have.
 
 ## Many tests
 

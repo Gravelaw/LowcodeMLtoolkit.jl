@@ -21,6 +21,12 @@ A project made with one version opens in every later one. It may not open in an 
 - **Distances** between two places in formulas, with `distance_km`.
 - **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
 - **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
+- **More questions on Explore:** is a share different, which of two versions is better (A/B test), how many rows do I need, does it rise or fall from step to step, do raters agree, and what does a survey say about everybody.
+- **"Do groups differ?"** can compare all groups with one control, hold a value from before equal, compare the same people three times or more, and say whether a difference is small enough to ignore.
+- **Regressions** also take counts, steps in an order, amounts with a few rows far from the rest, and rows that resemble each other. They give the average of each group with the others held equal, and can fill blanks 20 times.
+- **"Do two things go together?"** can hold up to 10 other columns equal, compare inside each site, and use the exact test. "Is there a trend or a season?" can test the trend.
+- **Maps** on your own file of borders. Nothing is loaded from the internet.
+- **Notes on a chart,** at a bar, a point, a line or a stretch. They replace the line at a value of your own, and appear in images, reports and dashboards.
 - **Charts go by their usual names,** such as clustermap, scatter plot or violin plot. "Kind of chart" shows them as small pictures. Each explains what it shows, which question it answers and what it needs.
 - **New charts:** pie and doughnut, with the five largest shares and all others together.
 - **Search the questions on Explore,** by their words or by the name of a test or chart, such as t-test, chi-squared or Kaplan-Meier.
@@ -31,11 +37,14 @@ A project made with one version opens in every later one. It may not open in an 
 
 - Tables matched by time compared what the clock showed, not the moment, if their dates have a time zone. In the night when the clocks go back, a row could get a value from up to an hour later, and lengths of time over a change of the clocks were an hour off.
 - Setting the last rows aside by such a date had the same fault: if the cut between two parts fell into that hour, a few rows to learn from could be up to an hour later than the first test rows. Now the whole hour stays in one part.
+- After you removed another table, the first press on "Save" could say that the project was changed somewhere else.
 
 **Do again**
 
 - If you combined tables by dates with a time zone in 0.2.0b2, combine them again and train again what learned from them. Dates without a time zone were right.
 - If you set rows aside by such a date, and the table has rows from the night when the clocks go back, set them aside again and train again.
+- **Tests of two labels with two values each, and few rows:** until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you. Choose the exact test if you want it.
+- **Regressions with a label that has a single row, or lies in one cluster only:** its p-value could be far too small. Such labels are now left out and named.
 
 ## 0.2.0b2
 
