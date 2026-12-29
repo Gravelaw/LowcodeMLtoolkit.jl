@@ -145,6 +145,9 @@ def test_the_same_person_twice_is_answered_and_merged(page, workbench, staff, tm
     pl.DataFrame(rows).write_csv(tmp_path / "people.csv")
     staff.add(tmp_path / "people.csv")
     page.goto(workbench.split("#")[0] + "#/trial/data?table=people&view=clean")
+    expect(
+        page.get_by_role("heading", name="Clean people")
+    ).to_be_visible()  # until then it is the page of staff
     page.get_by_role("button", name="Find nearly the same records…").click()
     expect(page.get_by_role("heading", name="Nearly the same records in people")).to_be_visible()
     expect(page.get_by_text(re.compile("Twins and other members"))).to_be_visible()
