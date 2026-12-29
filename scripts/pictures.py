@@ -56,7 +56,7 @@ def walk(page: Page, address: str, theme: str) -> None:
     page.get_by_role("link", name="0001").first.wait_for()
     page.locator("main select").first.wait_for()
     page.locator("button", has_text="Logistic regression").first.click()
-    page.locator("button.option-card", has_text="LightGBM").first.click()
+    page.locator("button.option-card", has_text="LightGBM - Gradient-boosted trees").first.click()
     page.get_by_role("button", name="Train", exact=True).click()
     page.get_by_role("link", name="0002").first.wait_for()
     page.goto(place + "model?run=0001")

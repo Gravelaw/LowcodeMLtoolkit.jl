@@ -49,9 +49,9 @@ Open **Explore**. Under **Worth a look** the app lists what stands out, in words
 
 ## 5. Train two models
 
-Open **Model**. **Logistic regression** is already chosen: it is simple and fast, and a good first model. Press **Train**.
+Open **Model**. **Ithax-ML - Logistic regression** is already chosen: it is simple and fast, and a good first model. Press **Train**.
 
-Then press the field under **Model**, choose **LightGBM**, and press **Train** again. It builds many small decision trees, and is often stronger on large tables.
+Then press the field under **Model**, choose **LightGBM - Gradient-boosted trees**, and press **Train** again. It builds many small decision trees, and is often stronger on large tables.
 
 ## 6. Compare them
 
@@ -99,8 +99,8 @@ ithax-ml evaluate 1
 `compare` answers in one line for each run:
 
 ```
-0001  Logistic regression                  log_loss 0.3422 ± 0.018
-0002  LightGBM (gradient-boosted trees)    log_loss 0.3567 ± 0.012  difference +0.01449, better in 1 of 5, within noise
+0001  Ithax-ML - Logistic regression       log_loss 0.3422 ± 0.018
+0002  LightGBM - Gradient-boosted trees    log_loss 0.3567 ± 0.012  difference +0.01449, better in 1 of 5, within noise
 ```
 
 Every command takes `--help`, and with `--json` it prints the full result for a script. If you did the steps in the browser first, use another folder: a project remembers its split and its runs, whichever way you made them.

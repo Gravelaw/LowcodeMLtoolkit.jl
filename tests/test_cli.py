@@ -53,7 +53,7 @@ def test_a_whole_project_from_the_command_line(tmp_path, csv, monkeypatch, capsy
     ):
         assert main(words) == 0, capsys.readouterr().err
     printed = capsys.readouterr().out
-    assert "0001  Logistic regression" in printed
+    assert "0001  Ithax-ML - Logistic regression" in printed
     assert "better in" in printed
 
 

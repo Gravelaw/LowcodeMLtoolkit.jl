@@ -23,6 +23,7 @@ from . import (
     card,
     forecasting,
     insight,
+    model_names,
     originals,
     own_code,
     patterns,
@@ -776,10 +777,8 @@ def list_models(store: Store) -> list[dict]:
                 {
                     "version": int(folder.name),
                     "production": int(folder.name) == pointer["production"],
-                    **{
-                        k: manifest[k]
-                        for k in ("label", "task", "created", "metric", "validation", "test", "inputs")
-                    },
+                    **{k: manifest[k] for k in ("task", "created", "metric", "validation", "test", "inputs")},
+                    "label": model_names.today(manifest["label"]),
                     "run": manifest["run"] if here else None,
                     "added": about.get("added"),
                     "withdrawn": about.get("withdrawn"),
