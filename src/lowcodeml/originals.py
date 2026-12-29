@@ -85,8 +85,8 @@ def _checked(store: Store, meta: dict, spec: dict) -> dict:
         spare = _spare(recipe, made, answers)
         ignored = _ignored(recipe, meta["options"], made, set(needed))
         by_hand = "combine" not in meta["options"]
-        if by_hand and meta["options"].get("reshape", {}).get("way") != "rows":
-            # What the app writes itself is known: `combine` and one row per column look at one row at a time.
+        if by_hand and meta["options"].get("reshape", {}).get("way") not in ("rows", "entries"):
+            # What the app writes itself is known: `combine` and one row per column or entry look at one row at a time.
             recipe |= _read(store, recipe, versions[recipe["first"]], list(needed))
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
             found = _try(

@@ -36,7 +36,11 @@ def fixes_of(store: Store, table: str, which: list[int] | None = None) -> dict:
     steps = store.table_entry(table)["steps"]
     if not steps:
         raise PipelineError(f"{table} has no fixes and no new columns yet.")
-    which = sorted(set(which)) if which else [n for n, s in enumerate(steps, 1) if s["op"] != "python"]
+    which = (
+        sorted(set(which))
+        if which
+        else [n for n, s in enumerate(steps, 1) if s["op"] not in ("python", "cell") and not s.get("alone")]
+    )
     if wrong := [n for n in which if not isinstance(n, int) or not 1 <= n <= len(steps)]:
         raise PipelineError(f"{table} has no fix {wrong[0]}. It has {len(steps)}.", "not_found")
     chosen = [library.plain_step(steps[n - 1]) for n in which]
@@ -353,7 +357,9 @@ def use_fixes(
             )
     if len({names[c] for c in made}) < len(made):
         raise PipelineError("Two new columns cannot have the same name.", "usage")
-    new = [{**s, "saved": stamp(found)} for s in renamed(steps, names)]
+    there = {*have, *names.values()}  # an order can name columns that this table does not have
+    new = [_order_of(s, there) for s in renamed(steps, names)]
+    new = [{**s, "saved": stamp(found)} for s in new if s]
     after = [*left[:at], *new, *left[at:]]
     tables.check_steps(after, store.table_entry(table)["roles"], store.manifest()["task"], kept=old)
     if save:
@@ -370,6 +376,15 @@ def use_fixes(
         "looked_at": rows.height,
         "names": names,
     }
+
+
+def _order_of(step: dict, there: set[str]) -> dict | None:
+    """A step that orders columns, with those that are there. None when none of them is."""
+    if step["op"] != "columns":
+        return step
+    named = {k: [c for c in step.get(k, []) if c in there] for k in ("order", "leave_out")}
+    named = {k: v for k, v in named.items() if v}
+    return {"op": step["op"], **named} if named else None
 
 
 def _only_renames(steps: list[dict], column: str) -> bool:

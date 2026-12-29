@@ -41,6 +41,10 @@ _CLIP = re.compile(r"clip-\w+-\d+")  # a drawing gets new names for its parts ev
 
 def step_words(step: dict) -> str:
     """A table step in words, with its values. Like `describeStep` in ui/pages-clean.js."""
+    return _words_of(step) + (f", only where {step['only_where']}" if step.get("only_where") else "")
+
+
+def _words_of(step: dict) -> str:
     listed, op = ", ".join(step.get("columns", [])), step["op"]
     if op == "derive" and (said := step.get("watched", {})).get("start"):
         return f"new column {step['name']}: {said['unit']} from {said['start']} to {said['end']}, or until {said['until']}"
@@ -48,10 +52,15 @@ def step_words(step: dict) -> str:
         return f"new column {step['name']} = {step['formula']}"
     if op == "filter":
         return f"keep rows where {step['formula']}"
+    if op == "replace" and step.get("alone"):
+        return f"{step['column']}: one value for rows that are the same, by the answers of a person"
     if op == "replace":
         pairs = [f'"{a}" with "{b}"' for a, b in step["values"].items()]
         more = f" and {len(pairs) - 3} more" if len(pairs) > 3 else ""
-        return f"in {listed or step['column']}, replace {', '.join(pairs[:3])}{more}"
+        what = {"part": "the letters ", "pattern": "the pattern "}.get(step.get("match"), "")
+        said = [", capitals or not" if step.get("any_case") else ""]
+        said += [{"number": ", as numbers with decimals", "text": ", as text"}.get(step.get("type"), "")]
+        return f"in {listed or step['column']}, replace {what}{', '.join(pairs[:3])}{more}{''.join(said)}"
     if op == "fill" and step.get("how"):
         ways = {
             "forward": "the last known value",
@@ -75,14 +84,34 @@ def step_words(step: dict) -> str:
         return f"make blank in {listed}: {', '.join(what)}"
     if op == "tidy":
         case = {"lower": "small letters", "upper": "large letters", "title": "first letter large"}
-        return f"tidy the text in {listed}" + (f" ({case[step['case']]})" if step.get("case") in case else "")
+        said = [case[step["case"]]] if step.get("case") in case else []
+        said += ["without accents"] if step.get("accents") else []
+        return f"tidy the text in {listed}" + (f" ({', '.join(said)})" if said else "")
+    if op == "letters":
+        return f"repair broken letters in {listed}"
     if op == "rename":
         pairs = [f"{a} to {b}" for a, b in step["names"].items()]
         return f"rename {', '.join(pairs[:3])}" + (f" and {len(pairs) - 3} more" if len(pairs) > 3 else "")
     if op == "drop_missing":
         return f"remove rows with a blank in {listed}"
     if op == "dedupe":
-        return "remove repeated rows" + (f" (same {listed})" if listed else "")
+        ways = {"last": ", keep the last one", "none": ", keep none of them"}
+        ways |= {k: f", keep the one with the {k} {step.get('by')}" for k in ("highest", "lowest")}
+        same = f" (same {listed})" if listed else ""
+        took = [f"{c} ({how})" for c, how in step.get("take", {}).items()]
+        more = f", and take from the others: {', '.join(took[:5])}" if took else ""
+        more += f" and {len(took) - 5} more" if len(took) > 5 else ""
+        return f"remove repeated rows{same}{ways.get(step.get('keep'), '')}{more}"
+    if op == "columns":
+        out = step.get("leave_out", [])
+        more = f" and {len(out) - 5} more" if len(out) > 5 else ""
+        return f"leave out {', '.join(out[:5])}{more}" if out else "order the columns"
+    if op == "cell":
+        old, new = ("blank" if step.get(k) is None else step[k] for k in ("old", "new"))
+        return (
+            f"correct {step['column']} from {old} to {new} where {step['id']} is {step['is']}, because: "
+            f"{step['reason']}"
+        )
     return f"run {step.get('function')}() from steps.py"
 
 
@@ -112,8 +141,8 @@ def step_told(step: dict, store: Store | None = None) -> str:
     if not _is_careful(store):
         return step_said(step)
     out = {**step, **{k: "…" for k in ("value", "below", "above") if k in step}}
-    if "formula" in step:
-        out["formula"] = told(step["formula"], store)
+    out |= {k: "…" for k in ("is", "old", "new", "reason") if k in step or step["op"] == "cell"}
+    out |= {k: told(step[k], store) for k in ("formula", "only_where") if k in step}
     if step.get("values"):
         out["values"] = {"…": "…"} if isinstance(step["values"], dict) else ["…"]
     if "until" in step.get("watched", {}):
