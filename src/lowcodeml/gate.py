@@ -27,6 +27,7 @@ import tomli_w
 
 from . import (
     behind,
+    borders,
     by_place,
     codes,
     corrections,
@@ -315,6 +316,8 @@ class Judge:
             for file in (store.path / folder).rglob("*.json") if (store.path / folder).is_dir() else ():
                 names.add(file.parent.name if folder == "networks" else file.stem)
                 names.update(_named(file, ("name",)))
+        for one in borders.borders(store):
+            names.update((one["name"], one["file"], *one["names"]))
         for one in library.saved():  # kept for all projects
             names.update((one["name"], *one.get("columns", ())))
         return {n for n in names if n}.difference(self.closed, *self.places.values())
@@ -385,12 +388,25 @@ _OF_STEP = {
 _OWN_ANSWER = {
     *("month_filters", "time_from_dates", "suggest_cleaning", "suggest_fills", "similar_spellings"),
     "split_column",
-    *("describe_groups", "compare_groups", "compare_visits", "relate_columns", "regression"),
+    *(
+        "describe_groups",
+        "compare_groups",
+        "compare_visits",
+        "compare_shares",
+        "compare_ab",
+        "compare_steps",
+        "check_agreement",
+        "survey_estimates",
+        "time_trend",
+        "relate_columns",
+        "regression",
+    ),
     *("survival_curves", "survival_table", "survival_factors"),
 }
 _WRITTEN = {"formula", "where", "filter", "code", "sql", "only_where"}
 _TYPED = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
 _FILTERED = re.compile(r"(?<= rows, where ).*?(?=; groups of fewer than |$)", re.S)
+_GONE_NOTE = re.compile(r"The note “.*?” stands at .*?, which is not in this chart\.", re.S)
 _READING_STEPS = {"filter", "dedupe", "drop_missing", "rename"}
 _GROUPING = ("by", "split", "group", "segments", "series", "within", "colour")
 _SINGLE = {"examples", "examples_are", "preview", "top_rows", "first_row", "last_row"}
@@ -425,12 +441,16 @@ _ABOUT_COLUMNS = {
 # Settings that hold a column of which figures are made. A column that names people can only be counted.
 _FIGURES_OF = {
     **dict.fromkeys(("chart",), ("up", "across", "colour", "panels")),
-    **dict.fromkeys(("averages", "grouped_bars", "summarize", "compare_groups", "time_pattern"), ("value",)),
+    **dict.fromkeys(("averages", "grouped_bars", "summarize", "time_pattern"), ("value",)),
+    "compare_groups": ("value", "baseline"),
     "explain_change": ("value",),
     "value_spread": ("column",),
-    "compare_visits": ("outcome",),
+    **dict.fromkeys(("compare_visits", "compare_shares", "compare_ab", "compare_steps"), ("outcome",)),
     **dict.fromkeys(("survival_curves", "survival_table", "survival_factors"), ("time",)),
-    "regression": ("outcome",),
+    "regression": ("outcome", "exposure"),
+    "check_agreement": ("columns",),
+    "survey_estimates": ("outcome", "weight"),
+    "time_trend": ("value",),
 }
 # Answers with one entry for each column or input, and the key that names it.
 _REPORTS = ("add_to_report", "read_report", "update_report", "save_report", "test_again")
@@ -456,6 +476,7 @@ PLAIN = {
     "list_files",
     "create_project",
     "practice_project",
+    "plan_rows",  # it works with the numbers it is given, and reads no table
     "set_project_task",
     "cancel_job",
     "finish_job",
@@ -613,15 +634,11 @@ class Gate:
             return
         counts = "unique" in (asked.get("summary"), asked.get("how"))
         for key in _FIGURES_OF[tool]:
-            column = asked.get(key)
-            if (
-                isinstance(column, str)
-                and column in self._people[table]
-                and not (counts and key in ("up", "value"))
-            ):
-                raise refusal(
-                    f"'{column}' says who a row is about, so its values are not sent. Count them instead."
-                )
+            for column in _listed(asked.get(key)):
+                if column in self._people[table] and not (counts and key in ("up", "value")):
+                    raise refusal(
+                        f"'{column}' says who a row is about, so its values are not sent. Count them instead."
+                    )
 
     def _no_codes(self, table: str, step: Any) -> None:
         """Refuse a look at what is worked out from a column that names people: `badge + 0` is a badge."""
@@ -1115,6 +1132,8 @@ class Gate:
             if node.get("op") in core.STEPS and "before" not in node:
                 return self._step(node)
             return {k: self._without_typed(v, tool, str(k)) for k, v in node.items()}
+        if key == "notes" and isinstance(node, list) and any(isinstance(n, dict) for n in node):
+            return [n if _in_words(n) <= self.said else self._note(n) for n in node]
         if isinstance(node, list | tuple):
             out = [self._without_typed(v, tool, key) for v in node]
             for i, (old, new) in enumerate(zip(node, out, strict=True)):
@@ -1134,9 +1153,16 @@ class Gate:
         ):  # two spellings of a name that a person took for one
             self.held += 1
             return re.sub(r"(^|; )[^;]* counts as .*", r"\1some names count as others", node, flags=re.S)
+        if isinstance(node, str) and "The note “" in node and not {*_words(node)} <= self.said:
+            return _GONE_NOTE.sub("The place of a note is not in this chart.", node)
         if isinstance(node, str) and " rows, where " in node:  # the note of a chart says its filter
             return _FILTERED.sub(lambda found: self._masked(found[0]), node)
         return node
+
+    def _note(self, _note: Any) -> dict:
+        """A note that a person wrote on a chart can name anybody, and so can its place. Only that it is there."""
+        self.held += 1
+        return {"text": "…"}
 
     def _step(self, step: dict) -> dict:
         """The kind of a fix and its columns."""
@@ -3005,6 +3031,10 @@ OF_VALUES = {
     *("describe_groups", "compare_groups", "relate_columns", "regression", "survival_curves"),
     *("survival_factors", "clustermap", "time_pattern", "month_filters", "suggest_fills", "suggest_cleaning"),
     *("about_column", "stands_out", "compare_tables"),
+    "compare_shares",
+    "compare_ab",
+    "compare_steps",
+    *("check_agreement", "survey_estimates", "time_trend"),
     *("overview", "compare_visits", "check_rules", "similar_spellings", "survival_table", "time_from_dates"),
     *("preview_table_step", "find_groups", "find_unusual", "split_data", "forecast", "check_drift"),
 }

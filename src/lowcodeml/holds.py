@@ -33,9 +33,14 @@ GROUPS_LEFT = "“hidden” stands for groups with fewer than {} {}, and for oth
 _COUNTS = {
     **dict.fromkeys(("summarize", "line", "bars", "beside", "stacked", "share", "heatmap"), ("n", "rows")),
     **dict.fromkeys(("histogram", "box", "steps", "boxes", "averages", "density", "hexagons"), ("rows",)),
+    "map": ("rows",),
     **{
         "groups": ("size",),
         "compare_groups": ("n",),
+        "compare_shares": ("n", "count"),
+        "compare_ab": ("n", "count"),
+        "compare_steps": ("n", "count"),
+        "survey_estimates": ("n",),
         "survival_curves": ("rows",),
         "survival_table": ("rows",),
     },
@@ -43,7 +48,7 @@ _COUNTS = {
     "gaps": ("n0", "n1"),
     "lollipop": ("n0",),
 }
-_SEVERAL = {"explain_change", "gaps"}  # a line stands for two groups
+_SEVERAL = {"explain_change", "gaps", "compare_shares", "compare_ab"}  # a line stands for two groups
 # Answers whose lines are about columns, terms or runs. There is no group of rows behind a single line.
 _NO_GROUPS = {
     *("relate_numbers", "relate_columns", "regression", "survival_factors", "together", "clustermap"),
@@ -302,6 +307,11 @@ def _look(finding: dict, part: dict) -> dict:
         return {**out, "shape": "overview"}
     if action == "relate_categories" and "row" in keys and "c0" in keys:
         return {**out, "shape": "cross"}
+    if action in (
+        "relate_numbers",
+        "relate_columns",
+    ):  # one line of figures, and a picture with a point for each row
+        return {**out, "single": max(_marks(part) - 1, 0)}
     if action in _NO_GROUPS or any(keys <= own and len(keys) > 1 for own in _OF_SCORES):
         return out
     counts = [k for k in _COUNTS.get(action, ()) if k in keys]
@@ -781,6 +791,10 @@ def facts(store: Store, finding: dict) -> dict | None:
 _COUNTED = {
     *("relate_columns", "relate_numbers", "relate_categories", "regression", "survival_factors"),
     *("survival_curves", "survival_table", "describe_groups", "compare_visits", "explain_change"),
+    "compare_shares",
+    "compare_ab",
+    "compare_steps",
+    *("check_agreement", "survey_estimates", "time_trend"),
 }
 _OF_RUNS = {"compare_runs", "compare", "importance", "summary"}
 
@@ -788,9 +802,24 @@ _OF_RUNS = {"compare_runs", "compare", "importance", "summary"}
 def _cells(action: str, params: dict, schema: pl.Schema) -> list[str]:
     """What a result is split by, where its own lines are no groups that `_grouped_by` knows."""
     if action in ("relate_columns", "relate_categories"):
-        return [c for c in (params["first"], params["second"]) if not schema[c].is_numeric()]
+        inside = [params["within"]] if params.get("within") else []
+        return [
+            c for c in (params["first"], params["second"]) if inside or not schema[c].is_numeric()
+        ] + inside
+    if action == "check_agreement":
+        labels = params.get("kind") == "labels" or params.get("weights")
+        return [c for c in params["columns"] if labels or not schema[c].is_numeric()]
+    if action == "survey_estimates":
+        whose = [] if schema[params["outcome"]].is_numeric() else [params["outcome"]]
+        return [*([params["by"]] if params.get("by") else []), *whose]
     if action == "compare_visits":
         return [params["arm"], params["visit"]]
+    if action == "compare_ab":
+        return [params["version"], *([] if schema[params["outcome"]].is_numeric() else [params["outcome"]])]
+    if action == "compare_steps":
+        return [params["steps"], *([] if schema[params["outcome"]].is_numeric() else [params["outcome"]])]
+    if action == "compare_shares":
+        return [params["outcome"], *([params["moment"]] if params.get("moment") else [])]
     return list(params["segments"]) if action == "explain_change" else []
 
 
@@ -811,7 +840,9 @@ def _behind(
     sizes = [counted.size(people, known).alias(f"n{i}") for i, known in enumerate(each)]
     out = {"count": min(min(s.select(sizes).collect().row(0)) for s in sets)}
     labels = [pl.col(c) for c in params.get("factors") or [] if not schema[c].is_numeric()]  # each on its own
-    if splits := [[c] for c in labels] or ([items] if items else []):
+    splits = [[c] for c in labels]
+    splits += [two for two in params.get("products") or [] if not any(schema[c].is_numeric() for c in two)]
+    if splits := splits or ([items] if items else []):
         found = [
             s.group_by(by).agg(sizes).select(f"n{i}" for i in range(len(sizes)))
             for s in sets
@@ -825,7 +856,21 @@ def _behind(
 def _all_known(params: dict, settings: dict, schema: pl.Schema) -> pl.Expr:
     """The rows with a value in every column that a result is about."""
     one = [
-        *(params.get(k) for k in ("value", "first", "second", "outcome", "time", "event", "patient")),
+        *(
+            params.get(k)
+            for k in (
+                "value",
+                "first",
+                "second",
+                "outcome",
+                "time",
+                "event",
+                "patient",
+                "moment",
+                "baseline",
+                "version",
+            )
+        ),
         *(settings.get(k) for k in ("up", "size")),
         *(params.get("factors") or []),
     ]
@@ -894,7 +939,7 @@ def _columns(df: pl.DataFrame) -> list[list]:
 _OF_A_NUMBER = {"box", "steps", "violin", "ridges", "strip", "swarm"}
 _BY_COLOUR = {
     *("line", "bars", "beside", "stacked", "share", "heatmap", "averages", "groups"),
-    *("area", "slope", "gaps", "lollipop", "lean", "calendar", "treemap", "pie", "donut"),
+    *("area", "slope", "gaps", "lollipop", "lean", "calendar", "treemap", "pie", "donut", "map"),
     *_OF_A_NUMBER,
 }
 

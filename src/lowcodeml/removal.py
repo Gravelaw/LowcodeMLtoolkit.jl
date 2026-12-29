@@ -41,6 +41,7 @@ FILES = {
 # Each folder, with the names that the app gives to what lies right inside.
 FOLDERS = {
     ".tmp": r".*",
+    "borders": r".*-[0-9a-f]+\.(geojson|json)",
     "dashboards": r".*-[0-9a-f]{6}\.json",
     "data": ID,
     "exports": r".*",

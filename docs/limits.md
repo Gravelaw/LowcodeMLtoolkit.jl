@@ -30,6 +30,7 @@ What Ithax-ML can't do, or shouldn't be used for.
 ## What no tool can check for you
 
 - What your own Python function did to the column you predict. If it replaced that column, test rows are not found in a file that holds only the columns the function read.
+- Whether rows were added twice under two new numbers, while the second number is an input. Then the rows differ for the model, and nothing is said.
 - Whether the rows you learned from resemble the rows you will predict.
 - Whether a column was really known at the time. The app asks, and believes your answer.
 - Whether a pattern is a cause. Models and tests show what goes together.

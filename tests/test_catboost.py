@@ -79,6 +79,8 @@ def test_the_number_of_threads_changes_nothing(trained, target):
     learn = np.arange(df.height) % 4 != 0
     one, four = (core.fit_pipeline(df, {**spec, "threads": n}, learn)["model"] for n in (1, 4))
     assert one == four
+    words = [w["hash"] for w in json.loads(one["text"])["features_info"]["cat_features_hash"]]
+    assert words and words == sorted(words)  # CatBoost writes them in the order in which its threads came
 
 
 def test_a_row_gets_the_same_answer_alone(trained):

@@ -120,6 +120,11 @@ function boardOf(app, name) {
   // The charts of this page answer to the filters. Everything else about them is as on "Make a chart".
   const own = Object.create(app);
   own.board = null;
+  own.noted = (settings, notes) => {
+    const one = state.charts.find((c) => c.drawn?.settings === settings);
+    one.settings = { ...one.settings, notes: notes.length ? notes : undefined };
+    keepCharts();
+  };
   const choose = (pick) => {
     for (const [column, value] of Object.entries(pick)) {
       const old = filters.find((f) => f.column === column);

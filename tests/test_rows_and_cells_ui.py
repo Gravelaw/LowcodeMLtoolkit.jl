@@ -97,6 +97,16 @@ def test_columns_are_moved_by_keyboard_and_mouse_and_left_out(page, staff):  # n
     assert names(staff) == ["code", "town", "person"]
 
 
+def test_a_line_in_the_order_of_columns_is_as_wide_as_the_list(page, staff):  # noqa: F811
+    page.get_by_role("button", name="Order or leave out columns…").click()
+    expect(page.locator(".sortable li")).to_have_count(4)
+    page.set_viewport_size({"width": 800, "height": 1000})  # the settings take the whole width
+    page.wait_for_function("document.querySelector('.sortable').clientWidth > 600")
+    wide = "(list) => [list.clientWidth, list.querySelector('li').offsetWidth]"
+    whole, line = page.locator(".sortable").evaluate(wide)
+    assert line == whole
+
+
 def test_the_highest_of_the_repeated_rows_stays(page, staff):  # noqa: F811
     start(page, "Remove repeated rows", "person")
     page.get_by_label("Which row stays").select_option("highest")

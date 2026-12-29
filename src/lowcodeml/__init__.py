@@ -733,10 +733,27 @@ class Project:
         colour: str | None = None,
         **more: Any,
     ) -> dict:
-        """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options (see the guide)."""
+        """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options, notes (see the guide)."""
         from .chartmaker import chart, with_unused
 
         return with_unused(chart(self.store, table, across, up, colour, **more))
+
+    def add_borders(self, file: str | Path, name: str | None = None) -> dict:
+        """Keep a GeoJSON file with borders in the project, for charts of the kind map."""
+        from .borders import add_borders
+
+        return add_borders(self.store, file, name)
+
+    def borders(self) -> list[dict]:
+        """The borders in this project, with the columns of names in each."""
+        from .borders import borders
+
+        return borders(self.store)
+
+    def remove_borders(self, name: str) -> dict:
+        from .borders import remove_borders
+
+        return remove_borders(self.store, name)
 
     def find_kind(self, text: str) -> list[dict]:
         """Kinds of chart by their name here, in Plotly, in Seaborn or in Altair."""
@@ -758,9 +775,9 @@ class Project:
 
     def open_chart(self, name: str) -> dict:
         """A saved chart, drawn from its table as it is now."""
-        from .chartmaker import open_chart
+        from .chartmaker import open_chart, with_unused
 
-        return open_chart(self.store, name)
+        return with_unused(open_chart(self.store, name))
 
     def delete_chart(self, name: str) -> dict:
         """Delete a saved chart. The tables stay as they are."""
@@ -858,17 +875,84 @@ class Project:
 
         return compare_visits(self.store, table, outcome, patient, arm, visit, **options)
 
+    def compare_ab(self, table: str, version: str, outcome: str, **options: Any) -> dict:
+        """An A/B test: which of two versions does better in a number or an answer? It first looks at the shares of the
+        visitors and at the planned number. Options: control, versions, label, planned (per version), control_share,
+        smallest_effect, chances, where, family."""
+        from .ab_tests import compare_ab
+
+        return compare_ab(self.store, table, version, outcome, **options)
+
+    @staticmethod
+    def plan_rows(kind: str = "average", **options: Any) -> dict:
+        """How many rows per group does a test need (`smallest`), or what can so many show (`rows`)? `kind` is average
+        (with `spread`), share or time (with `base`). Other options: power and alpha."""
+        from .plans import plan_rows
+
+        return plan_rows(kind=kind, **options)
+
+    def compare_shares(self, table: str, outcome: str, **options: Any) -> dict:
+        """How large is a share, and is it different? With `expected` (0.3 for 30%) it is compared with that share, and
+        with `person` and `moment` the answers of the same people at two or more moments are compared. Options: label,
+        expected, person, moment, moments, where, family."""
+        from .share_tests import compare_shares
+
+        return compare_shares(self.store, table, outcome, **options)
+
+    def compare_steps(self, table: str, outcome: str, steps: str, **options: Any) -> dict:
+        """Does the outcome rise or fall with the steps of a column, such as doses? A number is compared by ranks
+        (Jonckheere-Terpstra), and an answer such as yes by its share (Cochran-Armitage). Options: label, order (the steps,
+        the lowest first, needed for words), where, family."""
+        from .trends import compare_steps
+
+        return compare_steps(self.store, table, outcome, steps, **options)
+
+    def survey_estimates(self, table: str, outcome: str, **options: Any) -> dict:
+        """What a sample says about everybody it stands for: an average, or the share of an answer. Options: weight (how
+        many each row stands for), layers and units (how the sample was drawn), label, by (groups to compare) or factors (a
+        regression), references, join_single, where, family."""
+        from .surveys import survey_estimates
+
+        return survey_estimates(self.store, table, outcome, **options)
+
+    def check_agreement(self, table: str, columns: list[str], **options: Any) -> dict:
+        """Do raters or instruments, one column each, agree? Labels get kappa (Cohen for two, Fleiss for more) and two
+        columns of numbers the limits of Bland and Altman. Options: kind ("labels" or "numbers"), weights ("linear" or
+        "squared", for labels in an order), order (the lowest first), where, family."""
+        from .agreement import check_agreement
+
+        return check_agreement(self.store, table, columns, **options)
+
+    def time_trend(self, table: str, value: str, time: str, **options: Any) -> dict:
+        """Does a number rise or fall over time, more than chance gives (Mann-Kendall, with Sen's slope)? Options: every,
+        combine, gaps, group and series, as in time_pattern, where, family."""
+        from .over_time import time_trend
+
+        return time_trend(self.store, table, value, time, **options)
+
     def relate(self, table: str, first: str, second: str, **options: Any) -> dict:
-        """Test two columns together: a correlation for numbers, a chi-squared test for labels."""
+        """Test two columns together: a correlation for numbers, a chi-squared test for labels. Options: method and
+        factors (held equal) for numbers, exact or within (layers, such as sites) for labels, where, family."""
         from . import stats
 
         schema = self.frame(table).schema
         numbers = [schema[c].is_numeric() for c in (first, second) if c in schema]
-        test = stats.relate_numbers if numbers == [True, True] else stats.relate_categories
+        both = numbers == [True, True]
+        wrong = [k for k in (["exact", "within"] if both else ["method", "factors"]) if options.pop(k, None)]
+        if wrong and both:
+            text = f"The {'exact test is' if wrong[0] == 'exact' else 'layers are'} for labels, and these are two numbers. Leave it out, or set their type to category."
+            raise PipelineError(text)
+        if wrong:
+            text = "A correlation needs two numbers. To hold columns equal for labels, use a regression."
+            raise PipelineError(text)
+        test = stats.relate_numbers if both else stats.relate_categories
         return test(self.store, table, first, second, **options)
 
     def regression(self, table: str, outcome: str, factors: list[str], **options: Any) -> dict:
-        """The effect of each factor with the others held equal. Options: cluster, references, where, family."""
+        """What goes with an outcome, the other factors held equal? Options: cluster, references, products, averages,
+        weights, where, family, and model: "poisson" or "negative_binomial" for counts (exposure: what a count is out of),
+        "ordered" for 3 to 10 steps (order: the lowest first), "huber" to let far rows count less. alike=True lets the
+        rows of a cluster resemble each other in the calculation (GEE)."""
         from .stats import regression
 
         return regression(self.store, table, outcome, factors, **options)

@@ -140,7 +140,16 @@ def _script() -> str:
 _SHAPES = {"svg", "g", "rect", "circle", "path", "text", "title", "clipPath"}
 _LOOKS = {
     *("id", "clip-path", "d", "x", "y", "cx", "cy", "r", "rx", "width", "height", "viewBox", "transform"),
-    *("fill", "stroke", "fill-opacity", "stroke-width", "stroke-dasharray", "stroke-linejoin", "paint-order"),
+    *(
+        "fill",
+        "stroke",
+        "fill-opacity",
+        "stroke-width",
+        "stroke-dasharray",
+        "stroke-linejoin",
+        "fill-rule",
+        "paint-order",
+    ),
     *("text-anchor", "font-size", "font-weight", "font-family"),
 }
 _ELSEWHERE = re.compile(r"url\((?![\"']?#)", re.IGNORECASE)

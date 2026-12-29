@@ -10,12 +10,13 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
-from . import codes, counted, ranks, renames
+from . import codes, counted, ranks, renames, shares
 from . import data as tables
 from . import portable as core
 from .explore import doubts, filtered
@@ -60,20 +61,30 @@ def _rows(
     groups: Sequence[str] = (),
     counts: Sequence[str] = (),
     carry: Sequence[str] = (),
+    factors: Sequence[str] = (),
+    crossed: bool = False,
 ):
     """The complete rows to test, how many were left out and why. `only` keeps some labels of one column, and
     `groups` are the columns whose groups are compared, also when they hold numbers, and `counts` those of which only
-    rows are counted. `carry` are columns that come along and may be blank."""
+    rows are counted. `carry` are columns that come along and may be blank. `factors` are those whose codes become text
+    where somebody said that they are no amounts. `crossed`: the first two columns are looked
+    at together."""
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
     unknown = [c for c in columns if c not in schema]
     if unknown:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
+    coded = codes.as_labels(lf, codes.codes_of(store, table), [f for f in factors if f in schema])
+    lf, counts = lf.with_columns(pl.col(coded).cast(pl.String)), [*counts, *coded]
+    if counted.least(store) is not None:
+        whole = lf = lf.with_row_index(_PLACE)
+        carry = [*carry, _PLACE]
     if only:
         column, labels = only
         lf = lf.filter(_label(column, schema[column]).is_in(labels))
         scope["groups"] = f"{column}: {', '.join(labels)}"
     lf = _of_enough(store, table, lf, columns, groups, counts)
+    _enough_on_each_side(store, table, lf, columns, groups, crossed)
     roles = store.table_entry(table)["roles"]
     id_column = next((c for c, r in roles.items() if r == "id" and c in schema), None)
     checks = []
@@ -108,7 +119,9 @@ def _rows(
     if text := doubts(lf, columns):
         checks.append(_check("codes and spellings", False, text))
     columns = list(dict.fromkeys(columns))
-    df = lf.select(list(dict.fromkeys([*columns, *(c for c in carry if c in schema)]))).collect()
+    df = lf.select(
+        list(dict.fromkeys([*columns, *(c for c in carry if c in schema or c == _PLACE)]))
+    ).collect()
     used = df.drop_nulls(columns)
     missing = {c: int(df[c].null_count()) for c in columns if df[c].null_count()}
     n = {
@@ -123,7 +136,157 @@ def _rows(
         checks.append(_check("missing data", False, text))
     if used.height < 3:
         raise PipelineError(f"Only {used.height} complete rows are left, too few to test.", "empty")
+    if _PLACE in used.columns:
+        blank = [df.filter(pl.col(c).is_null())[_PLACE] for c in columns]
+        n["__few"] = few_gone(store, table, whole, used[_PLACE], columns, blank)
+        used = used.drop(_PLACE)
     return used, n, checks, scope
+
+
+_PLACE = "__place of a row"
+
+
+def two_valued(lf: pl.LazyFrame, columns: Sequence[str]) -> list[str]:
+    """The columns of numbers that hold only two different ones, such as 0 and 1. Their average is a share, so they
+    are labels in all but their type."""
+    schema = lf.collect_schema()
+    numbers = [c for c in dict.fromkeys(columns) if schema[c].is_numeric() or schema[c] == pl.Boolean]
+    if not numbers:
+        return []
+    found = lf.select(pl.col(c).drop_nulls().n_unique() for c in numbers).collect().row(0)
+    return [c for c, k in zip(numbers, found, strict=True) if k == 2]
+
+
+def _enough_on_each_side(store: Store, table: str, lf, columns, groups, crossed: bool) -> None:
+    """An assistant gets no figure of a yes/no column, also one stored as 0 and 1, that tells of a few people: in 100
+    rows an average of 0.03 is three of them. In each group enough people have either value."""
+    fewest = counted.least(store)
+    if fewest is None:
+        return
+    complete = lf.drop_nulls(columns)
+    sides = [c for c in two_valued(complete, columns) if c not in groups]
+    who = [c for c in counted.people(store, table) if c in lf.collect_schema()]
+    cells = [[c, *groups] for c in sides]
+    if crossed and set(columns[:2]) <= set(sides):
+        cells.append(list(columns[:2]))
+    if cells and any(
+        found["n"].min() < fewest
+        for found in pl.collect_all(complete.group_by(keys).agg(n=counted.size(who)) for keys in cells)
+    ):
+        raise not_sent(fewest)
+
+
+def not_sent(fewest: int) -> PipelineError:
+    return PipelineError(
+        f"Fewer than {fewest} people in one of the groups have the outcome, or do not have it, so this answer is not sent. "
+        "A person can see it on Explore.",
+        "not_sent",
+    )
+
+
+def few_gone(
+    store: Store,
+    table: str,
+    whole: pl.LazyFrame,
+    kept: pl.Series,
+    columns: Sequence[str] = (),
+    others: Sequence[pl.Series] = (),
+) -> dict | None:
+    """For an assistant: whether a few people are left out of a test, all together, for a blank in one column, or for
+    another reason (`others`, the places of those rows). Any number of rows or people in the answer would then tell of
+    them, beside that of the whole table. If so, the whole numbers that must not be told apart from: all rows, and all
+    people, and how many rows those few have."""
+    who = [c for c in counted.people(store, table) if c in whole.collect_schema()]
+    gone = [~pl.col(_PLACE).is_in(kept.implode()), *(pl.col(c).is_null() for c in columns)]
+    gone += [pl.col(_PLACE).is_in(rows.implode()) for rows in others]
+    sizes = pl.concat([whole.filter(rows).select(pl.len(), n=counted.size(who)) for rows in gone]).collect()
+    few = sizes.filter(pl.col("n").is_between(1, counted.least(store) - 1))
+    if few.is_empty():
+        return None
+    totals = whole.select(pl.len(), *(pl.col(c).n_unique().alias(c) for c in who)).collect().row(0)
+    return {"totals": totals, "rows": int(few["len"].max())}
+
+
+# What says how many rows, people or units there are.
+_AMOUNTS = {
+    "n",
+    "count",
+    "counts",
+    "rows",
+    "used",
+    "supplied",
+    "excluded",
+    "complete",
+    "df",
+    "patients",
+    "clusters",
+    "total",
+    "watched",
+}
+# A number of rows or people in a sentence, such as "23 of 300 rows" or "277 rows".
+_OF_ROWS = re.compile(
+    r"(?<![\w.,])(\d[\d,]*)(?= (?:of (?:the )?[\d,]+ )?(?:complete |different |separate )?"
+    r"(?:rows?|people|subjects|patients|pairs|answers|clusters)\b)"
+)
+
+
+def without_amounts(store: Store, result: dict) -> dict:
+    """What an assistant gets of a test. When a few people were left out, no number says how many rows or people are
+    in the answer: beside those of the whole table, it would tell how many are missing."""
+    marks, used = [], set()
+
+    def take(node: Any) -> None:  # an answer can hold those of other tests
+        if isinstance(node, dict):
+            if mark := node.pop("__few", None):
+                marks.append(mark)
+                used.update(v for k in ("used", "supplied") if isinstance(v := node.get(k), int))
+            for v in node.values():
+                take(v)
+        elif isinstance(node, list | tuple):
+            for v in node:
+                take(v)
+
+    take(result)
+    fewest = counted.least(store)
+    if not marks or fewest is None:
+        return result
+    near = {v for v in used if v < max(max(m["totals"]) for m in marks)}
+    for mark in marks:
+        for total in mark["totals"]:
+            near |= set(range(max(total - max(mark["rows"], fewest - 1), 1), total))
+
+    whole = {t for m in marks for t in m["totals"]}
+
+    def words(text: str) -> str:
+        text = re.sub(r"; [\d,]+ rows used", "", text)
+        text = _OF_ROWS.sub(lambda m: m[0] if int(m[1].replace(",", "")) in whole else "some", text)
+        text = text.replace("the some ", "the ")
+
+        def one(found: re.Match) -> str:
+            if int(found[2].replace(",", "")) not in near:
+                return found[0]
+            return f"{found[1]}the" if found[1] else "some"
+
+        return re.sub(r"(\bof )?(?<![\w.,])(\d[\d,]*)(?![\w%]|[.,]\d)", one, text)
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            # "rows" is a number of them, or the lines of a table.
+            lines = {k for k, v in node.items() if k == "rows" and isinstance(v, list)}
+            return {k: walk(v) for k, v in node.items() if k in lines or (k not in _AMOUNTS and k != "code")}
+        if isinstance(node, list | tuple):
+            return [walk(v) for v in node]
+        return words(node) if isinstance(node, str) else node
+
+    out = walk(result) | {k: result[k] for k in ("code",) if k in result}
+    return out | ({"n": {}, "not_sent": counts_held(fewest)} if "n" in result else {})
+
+
+def counts_held(fewest: int) -> str:
+    return (
+        f"How many rows and people are in this answer is left out: fewer than {fewest} people are not in it, and the numbers would "
+        "tell how many. A person can see them on Explore."
+    )
 
 
 def _numeric(df: pl.DataFrame, column: str) -> np.ndarray:
@@ -243,7 +406,7 @@ def _describe(values: np.ndarray) -> dict:
     return {
         "n": len(values),
         "mean": float(values.mean()),
-        "sd": float(values.std(ddof=1)),
+        "sd": float(values.std(ddof=1)) if len(values) > 1 else None,
         **_range_of_mean(values),
         "median": float(np.median(values)),
     }
@@ -276,7 +439,10 @@ def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[d
             _check(
                 "skew",
                 False,
-                f"The values are strongly skewed in {' and '.join(skewed)}. {advice}",
+                f"The values are strongly skewed in {' and '.join(skewed)}. {advice}"
+                # Tried on made-up values: 86 to 95 of 100 ranges held the true share.
+                + (" The range of omega squared is then a little too narrow." if len(groups) > 2 else "")
+                + (" The range of Cohen's dz is then too narrow." if len(groups) == 1 else ""),
             )
         )
     flat = [g for g, v in groups.items() if v.std() == 0]
@@ -366,6 +532,13 @@ def _verdict(interval: list[float] | None, smallest: float | None) -> str | None
     return f"Inconclusive: the range includes differences both smaller and larger than {smallest:g}."
 
 
+def above_zero(smallest: float | None) -> None:
+    if smallest is not None and not smallest > 0:
+        raise PipelineError(
+            "The smallest difference that matters is a number above 0. It counts in both directions."
+        )
+
+
 def _pair_verdicts(pairs: list[dict], smallest: float | None) -> str | None:
     """The same comparison for every pair of three or more groups."""
     if smallest is None:
@@ -448,37 +621,66 @@ def compare_groups(
     method: str | None = None,
     permutation: bool = False,
     one_row: str | None = None,
+    control: str | None = None,
+    baseline: str | None = None,
     smallest_effect: float | None = None,
+    equal_within: float | list[float] | None = None,
+    chances: bool = False,
     where: str | None = None,
     family: str = "",
 ) -> dict:
     """Is a number different between groups? `method="rank"` compares ranks instead of means. Left
     out, it follows what the number means: ranks for steps in an order, averages for everything else.
 
-    `pair` links two measurements of one case: a column, or several that name the case together.
+    `pair` links two measurements of one case: a column, or several that name the case together. With three or more
+    groups the same cases are compared by rank (Friedman). `control` names the one group that all others are compared
+    with (Dunnett). `baseline` is a column with the value from before, which is then held equal.
 
-    With `permutation` the p-values and ranges of the rank test come from shuffling the names of the groups, which is
-    fairer below 10 rows per group. `one_row` (first, last or average) says what stands for each person when a column
+    With `permutation` the p-values and ranges come from shuffling the names of the groups, which is fairer below 10
+    rows per group. `equal_within` asks another question of two groups: is the difference of the averages small enough
+    to ignore? It is the largest difference that does not matter, in the unit of the column, or two limits around 0.
+    `chances` answers with the chance that one average is larger instead of a p-value. `one_row` (first, last or average) says what stands for each person when a column
     with the role group shows that several rows belong together.
     """
     known = codes.codes_of(store, table)
     meant = known.get(value, {}) if known.get(value, {}).get("said") else {}
+    about_averages = control or baseline or chances or equal_within is not None
     if method is None:
-        method = "rank" if meant.get("kind") == "steps" else "mean"
+        method = "rank" if meant.get("kind") == "steps" and not about_averages else "mean"
     if method not in ("mean", "rank"):
         raise PipelineError("method must be mean or rank.")
+    above_zero(smallest_effect)
     if one_row not in (None, *ONE_ROW):
         raise PipelineError("one_row must be first, last or average.")
-    if (permutation or one_row) and (pair or method != "rank"):
-        what = "Shuffling" if permutation else "One row for each"
-        raise PipelineError(f"{what} is for the comparison by rank, between different subjects.")
+    if one_row and (pair or method != "rank"):
+        raise PipelineError("One row for each is for the comparison by rank, between different subjects.")
     pair = core.as_names(pair)
+    if permutation and (control or baseline or (pair and method == "rank")):
+        raise PipelineError(
+            "Shuffling does not go with a control group, a value from before, or pairs by rank, whose p-value is exact "
+            "with few rows anyway."
+        )
+    other = "Small enough to ignore" if equal_within is not None else "The chance that one is larger"
+    if equal_within is not None or chances:
+        if method != "mean" or control or baseline or permutation or (chances and equal_within is not None):
+            raise PipelineError(f"{other} is asked of two averages, without other options.")
+        if equal_within is not None and smallest_effect is not None:
+            raise PipelineError(
+                "Give the largest difference to ignore, or the smallest that matters, not both."
+            )
+    for name, given in (("A control group", control), ("A value from before", baseline)):
+        if given and (pair or method != "mean" or (control and baseline)):
+            raise PipelineError(f"{name} is for averages of different subjects, one of the two at a time.")
     person = _person(store, table, (value, group), where) if method == "rank" and not pair else None
     if one_row and not person:
         raise PipelineError(
             "No column of this table has the role group, so there is nothing to take one row of."
         )
-    columns = [value, group, *pair, *([person] if person else [])]
+    columns = [value, group, *pair, *([person] if person else []), *([baseline] if baseline else [])]
+    if len(set(columns)) < len(columns):
+        raise PipelineError(
+            "Choose a different column for each: the number, the groups and what else you gave."
+        )
     chosen = [str(g) for g in codes.codes_for(known.get(group), groups)] if groups else None
     only = (group, chosen) if chosen else None
     df, n, checks, scope = _rows(
@@ -511,19 +713,43 @@ def compare_groups(
     data = _groups(df, value, group, chosen)
     names = list(data)
     said = codes.say(known, group, names)
-    if pair:
-        if len(names) != 2:
-            raise PipelineError("A paired test compares exactly two groups.")
+    if (equal_within is not None or chances) and len(names) != 2:
+        raise PipelineError(f"{other} is asked of two groups. Name two of the {len(names)} in {group}.")
+    if pair and len(names) > 2:
+        if method != "rank":
+            raise PipelineError(
+                "The same subjects in three or more groups are compared by rank: choose 'Typical values, by rank' "
+                "(method rank), or name two groups."
+            )
+        from . import more_groups
+
+        wide, lost = more_groups.side_by_side(df, value, group, pair, names)
+        _enough_whole(store, len(wide))
+        data = dict(zip(said, wide.T, strict=True))
+        n |= {"people": len(wide), "used": wide.size, "without_partner": n["used"] - wide.size}
+        detail = f"{len(wide):,} have a value in every group; {lost:,} lack one and are left out."
+        if few_left_out(store, lost):
+            detail = "A few lack a value in one of the groups and are left out."
+        checks.append(_check("complete", lost == 0, detail))
+        who = "subjects" if few_left_out(store, lost) else f"{len(wide):,} subjects"
+        result, shape = more_groups.over_moments(wide, said, group, who), _shape_checks(data, method)
+    elif pair:
         a, b, lost = _matched(df, value, group, pair, names)
+        _enough_whole(store, len(a))
         data = dict(zip(said, (a, b), strict=True))
         n |= {"pairs": len(a), "used": 2 * len(a), "without_partner": n["used"] - 2 * len(a)}
         detail = f"{len(a):,} complete pairs; {lost:,} without a partner are left out."
+        if few_left_out(store, lost):
+            detail = "A few without a partner are left out."
         checks.append(_check("pairs", lost == 0, detail))
-        result = _paired(a, b, said, method)
+        result = _decided(data, equal_within, chances, permutation, paired=True) or _paired(
+            a, b, said, method
+        )
         # The method works on the differences, so their shape is what matters.
         shape = _shape_checks({"differences within pairs": a - b}, method)
         if result.get("unchanged"):
-            text = f"{result['unchanged']:,} pairs show no difference and are left out, as this test does."
+            many = "A few" if few_left_out(store, result["unchanged"]) else f"{result['unchanged']:,}"
+            text = f"{many} pairs show no difference and are left out, as this test does."
             shape.append(_check("pairs without a difference", True, text))
         if method == "rank" and not result["typical"] and len(a) > ranks.MOST_PAIRS:
             text = f"With more than {ranks.MOST_PAIRS:,} pairs only the middle difference is given, without a range."
@@ -534,14 +760,37 @@ def compare_groups(
         if method == "rank":
             result = _by_rank(data, permutation)
             shape += _rank_checks(data, result, permutation)
+        elif control:
+            from . import more_groups
+
+            result = more_groups.with_control(
+                data, codes.say(known, group, [_as_code(known, group, control)])[0]
+            )
+        elif baseline:
+            from . import more_groups
+
+            sides_of = codes.say(known, group, df[group].cast(pl.String).to_list())
+            before = _numeric(df, baseline)
+            result, more = more_groups.held_before(
+                _numeric(df, value), before, np.array(sides_of), said, value, baseline
+            )
+            shape += more
         else:
-            result = _two_groups(data) if len(names) == 2 else _many_groups(data)
+            result = _decided(data, equal_within, chances, permutation, paired=False) or (
+                _two_groups(data) if len(names) == 2 else _many_groups(data)
+            )
     if smallest_effect is not None and method == "rank":
         verdict = "The smallest difference that matters is about averages, so it does not apply to ranks."
     elif "pairs" in result:
         verdict = _pair_verdicts(result["pairs"], smallest_effect)
     else:
         verdict = _verdict(result["interval"], smallest_effect)
+    if "orders" in result:
+        from . import verdicts
+
+        shape = [c for c in shape if c["check"] != "group size"] + verdicts.order_checks(result)
+        if permutation and not pair and method == "mean":
+            shape += verdicts.spread_checks(data)
     if not pair:
         checks += _repeated_check(store, table, [value, group], where)
     sides = _sides(value, group, _as_stored(names, stored))
@@ -553,6 +802,18 @@ def compare_groups(
             "for i, n in enumerate(names))\n"
             "wide = wide.filter((pl.col('side 0').list.len() == 1) & (pl.col('side 1').list.len() == 1))\n"
             "a, b = (wide[f'side {i}'].list.first().to_numpy() for i in (0, 1))\n"
+        )
+        if len(names) > 2:
+            sides = (
+                f"df = df.with_columns(pl.col({group!r}).cast(pl.String))\n"
+                f"wide = df.pivot({group!r}, index={pair!r}, values={value!r}).select({_as_stored(names, stored)!r})\n"
+                "wide = wide.drop_nulls().cast(pl.Float64).to_numpy()\n"
+            )
+    if baseline:
+        sides = "import numpy as np\n\n" + sides
+        sides += (
+            f"earlier = [df.filter(group == name)[{baseline!r}].cast(pl.Float64).to_numpy() "
+            f"for name in {_as_stored(names, stored)!r}]\n"
         )
     if any(c["detail"].startswith(f"{value} is ") for c in checks if c["check"] == "codes and spellings"):
         shape = [c for c in shape if c["check"] != "skew"]  # the code is what makes the values look skewed
@@ -567,6 +828,8 @@ def compare_groups(
             f"df = df.with_columns(pl.col({value!r}).cast(pl.String).replace_strict({places!r}))\n" + sides
         )
     result["code"] = _load(store, table, columns, where) + "\n" + sides + result["code"]
+    if "assumptions" in result:
+        checks.append(_check("what was assumed", True, result["assumptions"]))
     if repeated and not one_row:
         _without_p(
             result,
@@ -581,17 +844,40 @@ def compare_groups(
         "verdict": verdict,
         "scope": scope,
     }
+    if baseline:
+        for line, v in zip(result["groups"], _groups(df, baseline, group, names).values(), strict=True):
+            line["before"] = float(v.mean())
     if all(name in ("yes", "no") or not any(c.isalpha() for c in name) for name in said):
         # 'yes' or '1' says nothing on its own: "Survived = 1" does.
         for name in said:
             result["sentence"] = result["sentence"].replace(f"'{name}'", f"{group} = {name}")
-    if method == "rank":
+    if method == "rank" and not (pair and len(names) > 2):
         from .charts import boxes_of
 
         result["boxes"] = boxes_of(data)
     variables = {"value": value, "group": group, "groups": chosen, "pair": ", ".join(pair), "where": where}
-    variables |= {"permutation": permutation, "one_row": one_row}
-    return record(store, table, result, variables, family)
+    variables |= {"permutation": permutation, "one_row": one_row, "control": control, "baseline": baseline}
+    variables |= {"equal_within": equal_within, "chances": chances}
+    result = record(store, table, result, variables, family)
+    return without_counts(store, result) if pair and few_left_out(store, lost) else result
+
+
+def _decided(
+    data: dict[str, np.ndarray], limits, chances: bool, shuffle: bool, *, paired: bool
+) -> dict | None:
+    """The answer to another question than the usual one, if that was asked."""
+    from . import verdicts
+
+    if shuffle:
+        return verdicts.shuffled(data, paired)
+    if limits is not None:
+        return verdicts.small_enough(*data.values(), list(data), limits, paired)
+    return verdicts.how_sure(*data.values(), list(data), paired) if chances else None
+
+
+def _as_code(known: dict[str, dict], column: str, label: str) -> str:
+    """The code behind a label that a person or an assistant gave, by name or by code."""
+    return str(codes.codes_for(known.get(column), [label])[0])
 
 
 def _places(column: pl.Series, meant: dict) -> dict[str, int] | None:
@@ -764,6 +1050,35 @@ def _without_p(result: dict, why: str) -> None:
     result["sentence"] = f"{text}: {why}. Choose which row of each to use, in the options."
 
 
+def _enough_whole(store: Store, cases: int) -> None:
+    """An assistant gets no answer about a few people: the groups were large enough, but few are in all of them."""
+    if (least := counted.least(store)) and cases < least:
+        raise PipelineError(
+            f"Values for fewer than {least} subjects are complete, so the answer is not sent. A person can see it on "
+            "Explore.",
+            "not_sent",
+        )
+
+
+def few_left_out(store: Store, people: int) -> bool:
+    """Whether so few people are left out of a test that an assistant isn't told how many."""
+    fewest = counted.least(store)
+    return fewest is not None and 0 < people < fewest
+
+
+def without_counts(store: Store, result: dict) -> dict:
+    """An answer without the numbers that say, beside those of the whole table, how many people were left out."""
+    result["n"] = {}
+    result["not_sent"] = counts_held(counted.least(store))
+    result["scope"].pop("used", None)
+    result["scope"]["note"] = re.sub(r"; [\d,]+ rows used", "", result["scope"]["note"])
+    result["groups"] = [
+        {k: v for k, v in g.items() if k not in ("n", "count")} for g in result.get("groups", [])
+    ]
+    result.pop("changes", None)
+    return result
+
+
 def _matched(df: pl.DataFrame, value: str, group: str, pair: list[str], names: list[str]):
     """The two values of every complete pair, and how many pair keys have only one side."""
     wide = df.with_columns(pl.col(group).cast(pl.String)).group_by(pair, maintain_order=True)
@@ -781,7 +1096,7 @@ def _matched(df: pl.DataFrame, value: str, group: str, pair: list[str], names: l
     matched = both.filter((pl.col("n0") == 1) & (pl.col("n1") == 1))
     lost = both.height - matched.height
     if matched.height < 3:
-        raise PipelineError(f"Only {matched.height} complete pairs were found using '{', '.join(pair)}'.")
+        raise PipelineError(f"Fewer than 3 complete pairs were found using '{', '.join(pair)}'.")
     a, b = (matched[g].list.first().to_numpy() for g in names)
     return a, b, lost
 
@@ -794,7 +1109,9 @@ def _paired(a: np.ndarray, b: np.ndarray, names: list[str], method: str) -> dict
         "differences": _describe(differences),  # draw this against zero, not the two group averages
     }
     if differences.std() > 0:
-        base["effect"]["value"] = float(differences.mean() / differences.std(ddof=1))
+        size = float(differences.mean() / differences.std(ddof=1))
+        span = shares.paired_size_range(size * math.sqrt(len(a)), len(a), 1 - LEVEL)
+        base["effect"] |= {"value": size, "interval": span}
     if method == "rank":
         found = ranks.within_pairs(differences, 1 - LEVEL)
         middle, p, span = found["estimate"], found["p"], ""
@@ -880,7 +1197,7 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
         "effect": {
             "name": "Omega squared (share of variation between groups)",
             "value": omega,
-            "interval": None,
+            "interval": shares.variation_range(values, p, 1 - LEVEL),
         },
         "pairs": table,
         "quantile_plot": _quantile_plot(np.concatenate([v - v.mean() for v in values])),
@@ -932,9 +1249,27 @@ def cramers_v(chi2: float, observed: np.ndarray) -> float | None:
 
 @logged
 def relate_categories(
-    store: Store, table: str, first: str, second: str, *, where: str | None = None, family: str = ""
+    store: Store,
+    table: str,
+    first: str,
+    second: str,
+    *,
+    exact: bool = False,
+    within: str | None = None,
+    where: str | None = None,
+    family: str = "",
 ) -> dict:
-    """Do two sets of labels go together?"""
+    """Do two sets of labels go together? The chi-squared test, or with `exact` Fisher's test, which also holds when
+    there are few rows. `within` names a column with layers, such as sites: two columns with two values each are then
+    compared inside every layer, and joined to one odds ratio (Mantel-Haenszel)."""
+    if within:
+        from .layers import relate_within
+
+        if exact:
+            raise PipelineError("The exact test does not take layers. Choose one of the two.")
+        result = relate_within(store, table, first, second, within, where)
+        variables = {"first": first, "second": second, "within": within, "where": where}
+        return record(store, table, result, variables, family)
     try:
         df, n, checks, scope = _rows(store, table, [first, second], where, counts=[first, second])
     except PipelineError as error:
@@ -965,7 +1300,7 @@ def relate_categories(
     effect = {
         "name": "Cramér's V (bias-corrected, 0 to 1)",
         "value": cramers_v(chi2, observed),
-        "interval": None,
+        "interval": shares.strength_range(chi2, observed, 1 - LEVEL),
     }
     sparse = float((expected < 5).mean())
     result = {
@@ -973,35 +1308,34 @@ def relate_categories(
         "estimand": "Whether the share of each label is the same in every row group",
         "estimate": None,
         "interval": None,
-        **label_test(observed),
+        **label_test(observed, exact),
         "effect": effect,
     }
     if observed.shape == (2, 2):
-        from statsmodels.stats.contingency_tables import Table2x2
-        from statsmodels.stats.proportion import confint_proportions_2indep
-
-        (a, b), (c, d) = observed
-        difference = float(b / (a + b) - d / (c + d))
-        low, high = confint_proportions_2indep(b, a + b, d, c + d, method="newcomb", compare="diff")
+        (a, b), (c, d) = (map(int, row) for row in observed)
+        span = shares.difference(b, a + b, d, c + d, 1 - LEVEL)
         result |= {
             "estimand": f"Share of '{columns[1]}' in '{rows[0]}' minus the share in '{rows[1]}'",
-            "estimate": difference,
-            "interval": [float(low), float(high)],
+            "estimate": b / (a + b) - d / (c + d),
+            "interval": shares.agree(span, 0.0, result["p"], 1 - LEVEL) if exact else span,
             "null_value": 0.0,
+            "effect": _odds(observed[:, ::-1], exact, result["p"]),
         }
-        if (observed > 0).all():
-            odds = Table2x2(observed[:, ::-1])
-            low, high = odds.oddsratio_confint()
-            result["effect"] = {
-                "name": "Odds ratio",
-                "value": float(odds.oddsratio),
-                "interval": [float(low), float(high)],
-            }
-    fisher = result["method"].startswith("Fisher")
-    advice = "so Fisher's exact test was used" if fisher else "up to 20% is usual"
-    detail = f"{sparse:.0%} of cells expect fewer than 5 rows{',' if fisher else ';'} {advice}."
-    checks.append(_check("expected counts", fisher or sparse <= 0.2, detail))
-    call = "fisher_exact({})" if fisher else "chi2_contingency({}, correction=False)"
+        if not observed.all():
+            text = "One combination has no rows. For the odds ratio half a row was added to each of the four."
+            checks.append(_check("empty combination", True, text))
+    if exact:
+        text = f"{sparse:.0%} of cells expect fewer than 5 rows, which is no problem for the exact test."
+        if observed.shape != (2, 2):
+            text += f" Its p-value comes from {shares.SHUFFLED_TABLES:,} tables with shuffled labels."
+    else:
+        text = f"{sparse:.0%} of cells expect fewer than 5 rows; up to 20% is usual."
+        if sparse > 0.2:
+            text += " The p-value is rough then. Choose the exact test, which holds with few rows, too."
+    checks.append(_check("expected counts", exact or sparse <= 0.2, text))
+    call = "stats.chi2_contingency({}, correction=False)"
+    if exact:
+        call = "stats.fisher_exact({})" if observed.shape == (2, 2) else "shares.shuffled_tables({})"
     call = call.format(f"table.drop({first!r}).to_numpy()")
     residual = (observed - expected) / np.sqrt(
         expected * (1 - expected.sum(1, keepdims=True) / total) * (1 - expected.sum(0, keepdims=True) / total)
@@ -1018,19 +1352,43 @@ def relate_categories(
         },
         "sentence": _category_sentence(result, rows, columns),
         "code": _load(store, table, [first, second], where)
-        + f"\ntable = df.group_by({first!r}, {second!r}).len().pivot({second!r}, index={first!r}, values='len').fill_null(0)\nprint(stats.{call})\n",
+        + f"\ntable = df.group_by({first!r}, {second!r}).len().pivot({second!r}, index={first!r}, values='len').fill_null(0)\n"
+        + ("from lowcodeml import shares\n\n" if call.startswith("shares") else "")
+        + f"print({call})\n",
     }
-    return record(store, table, result, {"first": first, "second": second, "where": where}, family)
+    variables = {"first": first, "second": second, "exact": exact, "where": where}
+    return record(store, table, result, variables, family)
 
 
-def label_test(observed: np.ndarray) -> dict:
-    """Whether two sets of labels go together: chi-squared, or Fisher's exact test for a 2 by 2 table with a cell that
-    expects fewer than 5 rows."""
-    chi2, p, df, expected = scipy.stats.chi2_contingency(observed, correction=False)
-    if observed.shape == (2, 2) and (expected < 5).any():
-        p = scipy.stats.fisher_exact(observed).pvalue
-        return {"method": "Fisher's exact test", "statistic": None, "df": None, "p": float(p)}
-    return {"method": "Pearson chi-squared test", "statistic": float(chi2), "df": int(df), "p": float(p)}
+def _odds(observed: np.ndarray, exact: bool, p: float) -> dict:
+    """The odds ratio of a table of two by two, with a range of the same kind as the test."""
+    if exact and observed.all():
+        value, interval = shares.exact_odds(observed, 1 - LEVEL)
+    else:
+        counts = observed + (0 if observed.all() else 0.5)
+        value = counts[0, 0] * counts[1, 1] / (counts[0, 1] * counts[1, 0])
+        reach = float(scipy.stats.norm.ppf((1 + LEVEL) / 2)) * math.sqrt((1 / counts).sum())
+        interval = [value * math.exp(-reach), value * math.exp(reach)]
+    interval = shares.agree(interval, 1.0, p, 1 - LEVEL)
+    return {"name": "Odds ratio", "value": float(value), "interval": interval}
+
+
+def label_test(observed: np.ndarray, exact: bool = False) -> dict:
+    """Whether two sets of labels go together: chi-squared, or Fisher's exact test when somebody chose it."""
+    if not exact:
+        chi2, p, df, _ = scipy.stats.chi2_contingency(observed, correction=False)
+        return {"method": "Pearson chi-squared test", "statistic": float(chi2), "df": int(df), "p": float(p)}
+    if observed.shape == (2, 2):
+        method, p = "Fisher's exact test", scipy.stats.fisher_exact(observed).pvalue
+    else:
+        method = "Fisher's exact test (Freeman-Halton), with shuffled labels"
+        p = shares.shuffled_tables(observed)
+    return {"method": method, "statistic": None, "df": None, "p": float(p)}
+
+
+def few_expected(observed: np.ndarray) -> bool:
+    """Whether more than a fifth of the cells expect fewer than 5 rows, so that chi-squared is rough."""
+    return float((scipy.stats.contingency.expected_freq(observed) < 5).mean()) > 0.2
 
 
 def _category_sentence(result: dict, rows: list[str], columns: list[str]) -> str:
@@ -1053,23 +1411,47 @@ def relate_numbers(
     second: str,
     *,
     method: str = "pearson",
+    factors: list[str] | None = None,
     where: str | None = None,
     family: str = "",
 ) -> dict:
-    """Do two numbers move together? pearson: straight line; spearman and kendall: any steady rise or fall."""
-    df, n, checks, scope = _rows(store, table, [first, second], where)
-    checks += _repeated_check(store, table, [first, second], where)
+    """Do two numbers move together? pearson: straight line; spearman and kendall: any steady rise or fall.
+
+    With `factors` held equal (a partial correlation), the question is whether what they leave unexplained of the two
+    numbers moves together.
+    """
+    if method not in ("pearson", "spearman", "kendall"):
+        raise PipelineError("method must be pearson, spearman or kendall.")
+    factors = list(dict.fromkeys(factors or []))
+    if factors and method != "pearson":
+        raise PipelineError(
+            "With others held equal, choose Pearson. Ranks keep a part of what the others explain, so they find links "
+            "that are not there. If a few very large values trouble you, make columns with the logarithms first."
+        )
+    if len(factors) > MOST_HELD:
+        raise PipelineError(f"Hold at most {MOST_HELD} columns equal.")
+    if {first, second} & set(factors):
+        raise PipelineError("A column cannot be compared and held equal at the same time.")
+    df, n, checks, scope = _rows(store, table, [first, second, *factors], where, crossed=True)
+    checks += _code_checks(df, factors)
+    checks += _repeated_check(store, table, [first, second, *factors], where)
     a, b = _numeric(df, first), _numeric(df, second)
     if a.std() == 0 or b.std() == 0:
         raise PipelineError("One of the columns never changes, so a correlation is not defined.")
-    if method not in ("pearson", "spearman", "kendall"):
-        raise PipelineError("method must be pearson, spearman or kendall.")
+    held = 0
+    if factors:
+        a, b, held = _left_over(df, a, b, factors, codes.codes_of(store, table))
+        others = "Other columns that matter may be missing, so this is not proof of a direct link."
+        checks.append(_check("held equal", True, others))
     result = {
         "pearson": scipy.stats.pearsonr,
         "spearman": scipy.stats.spearmanr,
         "kendall": scipy.stats.kendalltau,
     }[method](a, b)
-    r, p, count = float(result.statistic), float(result.pvalue), len(a)
+    r, p, count = float(result.statistic), float(result.pvalue), len(a) - held
+    if factors:  # each column held equal costs a degree of freedom
+        t = r * math.sqrt((count - 2) / max(1 - r * r, 1e-300))
+        p = float(2 * scipy.stats.t.sf(abs(t), count - 2))
     interval = None
     if count > 4 and abs(r) < 1:
         spread = {
@@ -1079,7 +1461,9 @@ def relate_numbers(
         }[method]
         middle, margin = math.atanh(r), 1.959964 * math.sqrt(spread)
         interval = [math.tanh(middle - margin), math.tanh(middle + margin)]
-    if method == "pearson":
+        if method != "pearson":  # their p-values come from another formula than their ranges
+            interval = shares.agree(interval, 0.0, p, 1 - LEVEL)
+    if method == "pearson" and not factors:
         gap = abs(float(scipy.stats.spearmanr(a, b).statistic)) - abs(r)
         checks.append(
             _check(
@@ -1090,22 +1474,26 @@ def relate_numbers(
                 else "Ranks agree much better than values: the relation is curved or has outliers. Look at the plot.",
             )
         )
+    equal = f" with {', '.join(factors)} held equal" if factors else ""
     shown = f"95% range {interval[0]:.2f} to {interval[1]:.2f}, " if interval else ""
     if interval[0] <= 0 <= interval[1] if interval else p >= 1 - LEVEL:
         doubt = "the range includes zero" if interval else "the test does not rule out chance"
-        sentence = f"No clear link: the correlation is {r:.2f} ({shown}{_p_text(p)}), and {doubt}."
+        sentence = f"No clear link{equal}: the correlation is {r:.2f} ({shown}{_p_text(p)}), and {doubt}."
     else:
         direction = "rise together" if r > 0 else "move in opposite directions"
-        sentence = (
-            f"They {direction}: {r:.2f} ({shown}{_p_text(p)}). This does not show that one causes the other."
-        )
+        sentence = f"They {direction}{equal}: {r:.2f} ({shown}{_p_text(p)}). This does not show that one causes the other."
+    drawn = np.arange(len(a))
+    if len(a) > DRAWN_POINTS:
+        drawn = np.sort(np.random.default_rng(0).choice(len(a), DRAWN_POINTS, replace=False))
+    whole = {"pearson": "pearsonr", "spearman": "spearmanr", "kendall": "kendalltau"}[method]
     out = {
-        "question": f"Do {first} and {second} move together?",
+        "question": f"Do {first} and {second} move together{equal}?",
         "method": {
             "pearson": "Pearson correlation",
             "spearman": "Spearman rank correlation",
             "kendall": "Kendall's tau-b",
-        }[method],
+        }[method]
+        + (f", partial: what {', '.join(factors)} leave unexplained of each" if factors else ""),
         "estimand": "Correlation, from -1 to 1",
         "estimate": r,
         "interval": interval,
@@ -1113,17 +1501,74 @@ def relate_numbers(
         "statistic": None,
         "df": count - 2 if method == "pearson" else None,
         "p": p,
-        "effect": {"name": "Shared variation (r squared)", "value": r * r, "interval": None}
+        "effect": {
+            "name": "Shared variation (r squared)",
+            "value": r * r,
+            "interval": _squared(interval) if interval else None,
+        }
         if method == "pearson"
         else None,
         "n": n,
         "checks": checks,
         "scope": scope,
         "sentence": sentence,
-        "code": _load(store, table, [first, second], where)
-        + f"\nprint(stats.{ {'pearson': 'pearsonr', 'spearman': 'spearmanr', 'kendall': 'kendalltau'}[method] }(df[{first!r}].cast(pl.Float64), df[{second!r}].cast(pl.Float64)))\n",
+        "code": _load(store, table, [first, second, *factors], where)
+        + (
+            _partial_code(first, second, factors, held)
+            if factors
+            else f"\nprint(stats.{whole}(df[{first!r}].cast(pl.Float64), df[{second!r}].cast(pl.Float64)))\n"
+        ),
+        # For the picture: some rows of a large table, always the same ones.
+        "points": {"x": a[drawn].tolist(), "y": b[drawn].tolist(), "of": len(a)},
     }
-    return record(store, table, out, {"first": first, "second": second, "where": where}, family)
+    variables = {"first": first, "second": second, "factors": factors, "where": where}
+    return record(store, table, out, variables, family)
+
+
+MOST_HELD = 10  # columns held equal
+DRAWN_POINTS = 2_000
+
+
+def _squared(interval: list[float]) -> list[float]:
+    low, high = sorted(v * v for v in interval)
+    return [0.0 if interval[0] <= 0 <= interval[1] else low, high]
+
+
+def _left_over(
+    df: pl.DataFrame, a: np.ndarray, b: np.ndarray, factors: list[str], known: dict
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """What the factors leave unexplained of two numbers, and how many terms the factors take."""
+    _, x, _ = factor_matrix(df, factors, None, known)
+    x = np.column_stack([np.ones(len(a)), x - x.mean(0)])
+    held = int(np.linalg.matrix_rank(x)) - 1
+    if len(a) < held + 10:
+        raise PipelineError(
+            f"{len(a)} rows are too few to hold {', '.join(factors)} equal. It takes at least {held + 10}."
+        )
+    left = []
+    for v in (a, b):
+        rest = v - x @ np.linalg.lstsq(x, v, rcond=None)[0]
+        if rest.std() < 1e-9 * v.std():
+            raise PipelineError(
+                "The columns held equal explain one of the two numbers completely, so nothing is left to compare. "
+                "Remove one of them.",
+                "collinear",
+            )
+        left.append(rest)
+    return left[0], left[1], held
+
+
+def _partial_code(first: str, second: str, factors: list[str], held: int) -> str:
+    return (
+        f"\nimport numpy as np\n\nx = df.select({factors!r}).to_dummies("
+        f"[c for c in {factors!r} if not df[c].dtype.is_numeric()], drop_first=True)\n"
+        "x = np.column_stack([np.ones(df.height), *(c.cast(pl.Float64).to_numpy() for c in x)])\n"
+        f"y = df.select(pl.col({[first, second]!r}).cast(pl.Float64)).to_numpy()\n"
+        "left = y - x @ np.linalg.lstsq(x, y, rcond=None)[0]\n"
+        "r = np.corrcoef(left.T)[0, 1]\n"
+        f"df_left = len(y) - 2 - {held}\n"
+        "print(r, 'p', 2 * stats.t.sf(abs(r) * (df_left / (1 - r**2)) ** 0.5, df_left))\n"
+    )
 
 
 def factor_matrix(
@@ -1148,12 +1593,7 @@ def factor_matrix(
             terms.append(f)
             matrix.append(core._as_float(column))
             continue
-        levels = (
-            column.cast(pl.String)
-            .value_counts(name="__rows")
-            .sort(["__rows", f], descending=[True, False])[f]
-            .to_list()
-        )
+        levels = _levels(column)
         if len(levels) > 30:
             raise PipelineError(f"'{f}' has {len(levels)} labels; use at most 30.")
         if len(levels) < 2:
@@ -1170,6 +1610,20 @@ def factor_matrix(
     return terms, np.column_stack(matrix), compared
 
 
+def _levels(column: pl.Series) -> list[str]:
+    """The labels of a factor, the most common first."""
+    counts = column.cast(pl.String).value_counts(name="__rows")
+    return counts.sort(["__rows", column.name], descending=[True, False])[column.name].to_list()
+
+
+def one_or_more(df: pl.DataFrame, outcome: str) -> list[str]:
+    """The values of an outcome as text, or words where there is only one."""
+    values = sorted(df[outcome].cast(pl.String).unique().to_list())
+    if len(values) < 2:
+        raise PipelineError(f"{outcome} has the same value in all of these rows, so nothing can go with it.")
+    return values
+
+
 @logged
 def regression(
     store: Store,
@@ -1179,6 +1633,14 @@ def regression(
     *,
     cluster: str | list[str] | None = None,
     references: dict[str, str] | None = None,
+    products: list[list[str]] | None = None,
+    averages: str | None = None,
+    weights: str = "equal",
+    model: str | None = None,
+    exposure: str | None = None,
+    order: list[str] | None = None,
+    alike: bool = False,
+    fill_blanks: bool = False,
     where: str | None = None,
     family: str = "",
 ) -> dict:
@@ -1187,30 +1649,68 @@ def regression(
     Every label is compared with one label of its factor. `references` names it, {factor: label}. Otherwise it is
     the one that was chosen for the column, or placebo, control, none or no, if there is one, and the most common label if not. Rows that share their value in
     `cluster`, a column or several together, may be alike.
+
+    `products`, pairs of factors, let the effect of one depend on the other. `averages` names a factor with labels:
+    the answer then has the average outcome of each label with the others held equal, and every pair of them (Tukey).
+    With `weights="equal"` each label of the other factors counts the same, with "data" as often as it is in the rows.
+
+    `model` asks for another kind: "poisson" or "negative_binomial" for counts, with `exposure` for the time or the
+    number of people behind each count, "ordered" for 3 to 10 steps (`order` names them, the lowest first), or "huber",
+    in which rows far from the line count less. `alike` lets the rows of a cluster resemble each other in the
+    calculation itself (GEE), and not only in its errors.
+
+    `fill_blanks` keeps rows whose factors have blanks: they are filled 20 times from the other columns, and the ranges
+    allow for how much the fills differ (multiple imputation).
     """
     import statsmodels.api as sm
 
+    from . import kinds, standalone
+
     if not factors or outcome in factors:
         raise PipelineError("Choose at least one factor, different from the outcome.")
+    products = _products(products, factors)
+    if fill_blanks:
+        if cluster or products or averages or model or exposure or order or alike:
+            raise PipelineError(
+                "Blanks are filled for a plain regression only: without rows that are alike, products, averages or another kind "
+                "of outcome."
+            )
+        from . import fills
+
+        result, _ = fills.regression(store, table, outcome, factors, references, where)
+        variables = {"outcome": outcome, "factors": factors, "fill_blanks": True, "where": where}
+        return record(store, table, result, variables, family)
+    if weights not in ("equal", "data"):
+        raise PipelineError("weights must be equal or data.")
+    if averages and averages not in factors:
+        raise PipelineError(f"'{averages}' is not one of the factors, so it has no averages here.")
     cluster = core.as_names(cluster)
-    names = [outcome, *factors, *cluster]
+    kinds.allowed(model, exposure, order, alike, cluster, averages, [outcome, *factors])
+    names = [outcome, *factors, *cluster, *([exposure] if exposure else [])]
     known = codes.codes_of(store, table)
-    df, n, checks, scope = _rows(store, table, names, where, independent=not cluster)
-    df = codes.as_labels(df, known, factors)
+    ids = kinds.id_column(store, table) if model == "huber" else None
+    df, n, checks, scope = _rows(
+        store, table, names, where, independent=not cluster, carry=[ids] if ids else [], factors=factors
+    )
     checks += _code_checks(df, factors)
     if not cluster:
         checks += _repeated_check(store, table, [outcome, *factors], where)
+    apart = standalone.leave_out(store, df, factors, references, known, cluster, products)
+    df, checks = apart.df, checks + apart.checks
+    n |= {"used": df.height, "excluded": n["excluded"] + apart.rows}
+    if apart.rows and counted.least(store) is not None:
+        n["__few"] = {"totals": [n["supplied"] + n["not_chosen"]], "rows": n["excluded"] + n["not_chosen"]}
     stored = df.schema
     if stored[outcome] == pl.Boolean:
         df = df.with_columns(words(df[outcome]))
-    values = sorted(df[outcome].cast(pl.String).unique().to_list())
-    yes_no = len(values) == 2
+    values = one_or_more(df, outcome)
+    yes_no = len(values) == 2 and model is None
     if yes_no and values[0] == _said_yes(store, table, outcome):
         values.reverse()
     y = (
         (df[outcome].cast(pl.String) == values[1]).cast(pl.Float64).to_numpy()
         if yes_no
-        else _numeric(df, outcome)
+        else kinds.outcome_of(store, table, df, outcome, model, order, known, where)
     )
     terms, x, compared = factor_matrix(df, factors, references, known)
     terms, x = ["(intercept)", *terms], np.column_stack([np.ones(df.height), x])
@@ -1220,30 +1720,52 @@ def regression(
             "Some factors repeat each other exactly, so their effects cannot be separated. Remove one.",
             "collinear",
         )
+    design = None
+    if products or averages:
+        design, terms, more = _design(store, table, df, factors, x, terms, compared, products, known, where)
+        checks += more
+        x = design.x[:, design.kept]
+        if averages and design.mains[averages] is None:
+            raise PipelineError(
+                f"'{averages}' is a number, so it has no groups to give an average of. If its numbers are labels, set its "
+                "type to category on the Data page."
+            )
     if len(y) <= x.shape[1] + 1:
         raise PipelineError(f"{len(y)} rows are too few for {x.shape[1]} terms.")
+    if yes_no or len(values) == 2 or model in kinds.COUNTS:
+        kinds.enough_of_each(
+            store, table, names, where, outcome, values[1] if len(values) == 2 else None, factors, products
+        )
     if yes_no:
         _every_group_has_both(
-            df, factors, y, codes.say(known, outcome, values), compared, known, counted.least(store) is None
+            df,
+            factors,
+            y,
+            codes.say(known, outcome, values),
+            compared,
+            known,
+            counted.least(store) is None,
+            products,
         )
-    covariance = (
-        {
-            "cov_type": "cluster",
-            "cov_kwds": {"groups": np.unique(core.alike(df, cluster).to_numpy(), return_inverse=True)[1]},
-        }
-        if cluster
-        else {}
-    )
-    if cluster:
-        count = core.alike(df, cluster).n_unique()
+    sides = np.unique(core.alike(df, cluster).to_numpy(), return_inverse=True)[1] if cluster else None
+    covariance = {"cov_type": "cluster", "cov_kwds": {"groups": sides}} if cluster else {}
+    if cluster and not alike:
+        count = int(sides.max()) + 1
         checks.append(
             _check("clusters", count >= 30, f"{count} clusters; below about 30 the intervals are too narrow.")
         )
-    if yes_no:
+    other = None
+    if model or alike:
+        other = kinds.fitted(store, table, df, y, x, terms, sides, outcome, factors, model, exposure, alike, yes_no, products, known)  # fmt: skip
+        fit, extra = other.fit, other.extra
+        terms = other.terms
+        checks += other.checks
+    elif yes_no:
         fit, extra = _logistic(sm, y, x, terms, covariance, values, checks)
     else:
         fit = sm.OLS(y, x).fit(**(covariance or {"cov_type": "HC3"}), use_t=True)
         extra = _linear_extras(fit, x, terms, checks)
+        checks += kinds.looks_like_counts(y, np.asarray(fit.fittedvalues), outcome)
     bounds, table_rows = fit.conf_int(), []
     for i, term in enumerate(terms):
         row = {
@@ -1253,16 +1775,31 @@ def regression(
             "interval": bounds[i].tolist(),
             "p": _finite(fit.pvalues[i]),
         }
-        if yes_no:
-            row |= {"odds_ratio": float(np.exp(fit.params[i])), "odds_interval": np.exp(bounds[i]).tolist()}
+        if ratio := "odds" if yes_no else other and other.ratio:
+            with np.errstate(over="ignore"):
+                row |= {
+                    f"{ratio}_ratio": float(np.exp(fit.params[i])),
+                    f"{ratio}_interval": np.exp(bounds[i]).tolist(),
+                }
+        if other and other.beside:
+            row["usual"] = other.beside[i]
         table_rows.append(row)
+    if averages:
+        middles, pairs, more = _adjusted_averages(
+            design, averages, fit, "odds" if yes_no else other and other.ratio, weights, known
+        )
+        checks += more
     answer = _as_stored(values[1:], stored[outcome])[0] if yes_no else None
     spread = "clustered" if cluster else "maximum likelihood" if yes_no else "robust (HC3)"
     result = {
         "question": f"How does each factor go with {outcome}, holding the others equal?",
-        "method": f"{'Logistic' if yes_no else 'Linear'} regression, {spread} standard errors",
+        "method": other.method
+        if other
+        else f"{'Logistic' if yes_no else 'Linear'} regression, {spread} standard errors",
         "estimand": f"Change in the log-odds of '{codes.say(known, outcome, values)[1]}'"
         if yes_no
+        else other.estimand
+        if other
         else f"Change in the mean of {outcome} per unit of each factor",
         "estimate": None,
         "interval": None,
@@ -1272,23 +1809,198 @@ def regression(
         "n": n,
         "scope": scope,
         "checks": checks,
-        "sentence": "Each row shows one factor with the others held equal."
+        "sentence": ("" if not averages else _average_words(middles, averages, outcome, yes_no and values[1]))
+        + (other.sentence if other else "")
+        + "Each row shows one factor with the others held equal."
         + (
             f" Compared with: {', '.join(f'{f} = {v}' for f, v in codes.say_labels(known, compared).items())}."
             if compared
             else ""
         )
         + " These are associations, not proof of cause.",
-        "code": _regression_code(store, table, stored, outcome, factors, cluster, where, compared, answer),
+        "code": _regression_code(
+            store,
+            table,
+            stored,
+            outcome,
+            factors,
+            cluster,
+            where,
+            compared,
+            answer,
+            products,
+            averages,
+            weights,
+            model=model,
+            exposure=exposure,
+            steps=other.steps if other else None,
+            alike=alike,
+            left_out=apart.code,
+        ),
+        **(
+            {"averages": middles, "pairs": pairs, "average_of": averages, "weights": weights}
+            if averages
+            else {}
+        ),
+        **({"products": products} if products else {}),
         **extra,
     }
     return record(
         store,
         table,
         result,
-        {"outcome": outcome, "factors": factors, "cluster": ", ".join(cluster), "where": where},
+        {
+            "outcome": outcome,
+            "factors": factors,
+            "products": [" x ".join(p) for p in products] or None,
+            "averages": averages,
+            "weights": weights if averages and weights != "equal" else None,
+            "cluster": ", ".join(cluster),
+            "model": model,
+            "exposure": exposure,
+            "order": order,
+            "alike": alike or None,
+            "where": where,
+        },
         family,
     )
+
+
+MOST_PRODUCTS = 5
+
+
+def _products(products: list[list[str]] | None, factors: list[str]) -> list[list[str]]:
+    out: list[list[str]] = []
+    for one in products or []:
+        if len(one) != 2 or one[0] == one[1]:
+            raise PipelineError("A product takes two different factors, such as arm and sex.")
+        if missing := [f for f in one if f not in factors]:
+            raise PipelineError(f"'{missing[0]}' is in a product, so choose it as a factor, too.")
+        if not any(set(one) == set(other) for other in out):
+            out.append(list(one))
+    if len(out) > MOST_PRODUCTS:
+        raise PipelineError(f"Use at most {MOST_PRODUCTS} products. Each makes the others harder to read.")
+    return out
+
+
+def _design(
+    store: Store,
+    table: str,
+    df: pl.DataFrame,
+    factors: list[str],
+    x: np.ndarray,
+    terms: list[str],
+    compared: dict[str, str],
+    products: list[list[str]],
+    known: dict[str, dict],
+    where: str | None,
+) -> tuple:
+    """The columns of a regression with products, the names of those that the rows can tell apart, and checks."""
+    from . import adjusted
+
+    mains: dict[str, list[str] | None] = {
+        f: [v for v in _levels(df[f]) if v != compared[f]] if f in compared else None for f in factors
+    }
+    design = adjusted.Design(mains, compared, x, [(a, b) for a, b in products])
+    names, checks = list(terms), []
+    for a, b in products:
+        names += [f"{one} x {two}" for one in terms[design.places[a]] for two in terms[design.places[b]]]
+        both = [f for f in (a, b) if mains[f] is not None]
+        if len(both) == 2:
+            pairs = df.group_by(both).len()
+            if not _enough_together(store, table, both, where):
+                raise PipelineError(
+                    f"Some combinations of {a} and {b} hold fewer than {counted.least(store)} people, so their product "
+                    "is not sent. A person can see it on Explore.",
+                    "not_sent",
+                )
+            if empty := len(design.levels(a)) * len(design.levels(b)) - pairs.height:
+                text = (
+                    f"{empty} combination(s) of {a} and {b} have no rows, so nothing can be said about them."
+                )
+                checks.append(_check("empty combinations", False, text))
+            if (few := int(pairs["len"].min())) < 5:
+                text = f"A combination of {a} and {b} has only {few} row(s), so its numbers are rough."
+                checks.append(_check("rows per combination", False, text))
+        for f, other in ((a, b), (b, a)):
+            at = (
+                f"{other} = {codes.say(known, other, [compared[other]])[0]}"
+                if other in compared
+                else f"{other} = 0"
+            )
+            checks.append(_check(f"how to read {f}", True, f"The row of {f} alone holds where {at}."))
+    return design, [names[i] for i in design.kept], checks
+
+
+def _enough_together(store: Store, table: str, both: list[str], where: str | None) -> bool:
+    """Whether every combination of two factors holds enough people for whoever asks."""
+    if counted.least(store) is None:
+        return True
+    lf = filtered(store, table, where)[0].drop_nulls(both)
+    rows, kept = (
+        some.select(pl.len()).collect().item() for some in (lf, counted.enough(store, table, lf, both))
+    )
+    return rows == kept
+
+
+def _adjusted_averages(
+    design, factor: str, fit, ratio: str | None, weights: str, known: dict[str, dict]
+) -> tuple:
+    """The averages of a factor's labels, and their pairs. `ratio` is odds for a chance and rate for counts. In a product with another factor that has labels, once for
+    each of those, because one average over them would hide what the product is for."""
+    from . import adjusted, families
+
+    partner = next(
+        (
+            b if a == factor else a
+            for a, b in design.products
+            if factor in (a, b) and design.mains[b if a == factor else a] is not None
+        ),
+        None,
+    )
+    back = {"odds": scipy.special.expit, "rate": np.exp, None: float}[ratio]
+    df = math.inf if ratio == "odds" and not isinstance(fit, families.Fit) else float(fit.df_resid)
+    middles, pairs, checks = [], [], []
+    for level in design.levels(partner) if partner else [None]:
+        within = {partner: level} if partner else {}
+        some, both = adjusted.averages(
+            design, factor, fit.params, fit.cov_params(), df, 1 - LEVEL, weights=weights, within=within
+        )
+        place = f"{partner} = {codes.say(known, partner, [level])[0]}" if partner else None
+        for one in some:
+            one["group"] = codes.say(known, factor, [one["group"]])[0]
+            if ratio and one["estimate"] is not None:  # from log-odds to chances, or to counts
+                one["estimate"] = float(back(one["estimate"]))
+                one["interval"] = [float(back(v)) for v in one["interval"]]
+            middles.append(one | {"within": place})
+        for one in both:
+            one |= {k: codes.say(known, factor, [one[k]])[0] for k in ("first", "second")}
+            if ratio:
+                one[f"{ratio}_ratio"] = math.exp(one.pop("difference"))
+                one["interval"] = [math.exp(v) for v in one["interval"]]
+            pairs.append(one | {"within": place})
+    others = [f for f, labels in design.mains.items() if labels is not None and f not in (factor, partner)]
+    if gone := sum(one["estimate"] is None for one in middles):
+        text = f"{gone} average(s) are missing, because they need a combination with too few rows."
+        checks.append(_check("averages without rows", False, text))
+    if others:
+        how = "counts the same" if weights == "equal" else "counts as often as it is in the rows"
+        checks.append(_check("averages", True, f"In the averages each label of {', '.join(others)} {how}."))
+    return middles, pairs, checks
+
+
+def _average_words(middles: list[dict], factor: str, outcome: str, yes: str | None) -> str:
+    there = [one for one in middles if one["estimate"] is not None]
+    if len(there) < 2:
+        return ""
+    high, low = (pick(there, key=lambda one: one["estimate"]) for pick in (max, min))
+
+    def said(one: dict) -> str:
+        value = f"{one['estimate']:.1%}" if yes else show(one["estimate"])
+        return f"{value} for {factor} = {one['group']}" + (f" where {one['within']}" if one["within"] else "")
+
+    what = f"the chance of '{yes}'" if yes else f"the average {outcome}"
+    return f"With the others held equal, {what} runs from {said(low)} to {said(high)}. "
 
 
 _REFERENCES = ("placebo", "control", "none", "no")
@@ -1315,6 +2027,23 @@ def _said_yes(store: Store, table: str, outcome: str) -> str | None:
     return split["classes"][1] if mine else None
 
 
+def labels_and_pairs(df: pl.DataFrame, factors: list[str], products, known: dict):
+    """Each factor with labels, then each product of two of them: its name, the label of every row, and a function that
+    says such a label in words."""
+    named = [f for f in factors if not core._is_numeric(df[f].dtype) or df[f].dtype == pl.Boolean]
+    for f in named:
+        yield f, df[f].cast(pl.String), lambda v, f=f: f"{f} = {codes.say(known, f, [v])[0]}"
+    for a, b in products or ():
+        if a in named and b in named:
+            both = df.select(pl.concat_str(pl.col(a, b).cast(pl.String), separator="\x1f")).to_series()
+
+            def say(v: str, a=a, b=b) -> str:
+                one, two = v.split("\x1f")
+                return f"{a} = {codes.say(known, a, [one])[0]} and {b} = {codes.say(known, b, [two])[0]}"
+
+            yield f"{a} with {b}", both, say
+
+
 def _every_group_has_both(
     df: pl.DataFrame,
     factors: list[str],
@@ -1323,14 +2052,13 @@ def _every_group_has_both(
     compared: dict[str, str],
     known: dict | None,
     named: bool,
+    products: Sequence[list[str]] = (),
 ) -> None:
     """In a group with one outcome only, the odds are 0 or endless. The calculation then stops anywhere, and gives a
     number such as 0.000000000006 with a range from 0 to infinity. An assistant isn't told which group it is (`named`),
     because that says the outcome of everybody in it."""
-    for f in factors:
-        if core._is_numeric(df[f].dtype) and df[f].dtype != pl.Boolean:
-            continue
-        seen = pl.DataFrame({"label": df[f].cast(pl.String), "y": y}).group_by("label")
+    for f, label_of, say in labels_and_pairs(df, factors, products, known or {}):
+        seen = pl.DataFrame({"label": label_of, "y": y}).group_by("label")
         seen = seen.agg(pl.col("y").sum().alias("yes"), pl.len().alias("rows")).sort("rows", "label")
         alone = seen.filter((pl.col("yes") == 0) | (pl.col("yes") == pl.col("rows")))
         if alone.is_empty():
@@ -1345,7 +2073,7 @@ def _every_group_has_both(
         others = f" The same goes for {alone.height - 1} more." if alone.height > 1 else ""
         base = " All others are compared with it." if compared.get(f) == label else ""
         raise PipelineError(
-            f"{'All' if yes else 'None'} of the {rows:,} row(s) with {f} = {codes.say(known or {}, f, [label])[0]} "
+            f"{'All' if yes else 'None'} of the {rows:,} row(s) with {say(label)} "
             f"{'have' if yes else 'has'} the outcome '{said[1]}', so there is no odds ratio for this group.{base}{others} "
             "Join it with another label, or leave its rows out.",
             "separation",
@@ -1444,13 +2172,22 @@ def _regression_code(
     where: str | None,
     references: dict[str, str],
     answer: str | None,
+    products: Sequence[list[str]] = (),
+    averages: str | None = None,
+    weights: str = "equal",
+    *,
+    model: str | None = None,
+    exposure: str | None = None,
+    steps: list[str] | None = None,
+    alike: bool = False,
+    left_out: Sequence[str] = (),
 ) -> str:
     """`answer` is the one whose chance is modelled, when the outcome has two."""
 
     def quoted(name: str) -> str:
         return f"Q({name!r})"
 
-    lines = []
+    lines = list(left_out)
     for c in factors:
         if schema[c].is_temporal():  # the app counts in days
             lines.append(f"df = df.with_columns(pl.col({c!r}).cast(pl.Datetime('us')).dt.epoch('s') / 86400)")
@@ -1462,6 +2199,8 @@ def _regression_code(
         f"C({quoted(f)}, Treatment(reference={references[f]!r}))" if f in references else quoted(f)
         for f in factors
     ]
+    of = dict(zip(factors, terms, strict=True))
+    terms += [f"{of[a]}:{of[b]}" for a, b in products]
     left = quoted(outcome)
     if answer is not None:
         word = f"pl.col({outcome!r}).cast(pl.String)"
@@ -1470,8 +2209,41 @@ def _regression_code(
     if cluster:
         lines.append(f"clusters = {same_code(cluster)}.rank('dense').to_numpy()")
         fit = f'fit(cov_type="cluster", cov_kwds={{"groups": clusters}}, use_t={answer is None})'
-    names = list(dict.fromkeys([outcome, *factors]))
-    head = _load(store, table, [outcome, *factors, *cluster], where)
+    if steps:
+        places = {name: i for i, name in enumerate(steps)}
+        lines.append(
+            f"df = df.with_columns(pl.col({outcome!r}).cast(pl.String).replace_strict({places!r}, return_dtype=pl.Int64))"
+        )
+    more = [exposure] if exposure else []
+    names = list(dict.fromkeys([outcome, *factors, *more]))
+    head = _load(store, table, list(dict.fromkeys([outcome, *factors, *cluster, *more])), where)
+    if model or alike:
+        from . import kinds
+
+        return (
+            head.replace(
+                "from scipy import stats\n",
+                "import pandas as pd\nimport patsy\n\nfrom lowcodeml import families\n",
+            )
+            + "\n".join([*lines, f"data = pd.DataFrame(df.select({names!r}).to_dict(as_series=False))", ""])
+            + kinds.code(
+                f"{left} ~ " + " + ".join(terms), model, exposure, bool(cluster), alike, answer is not None
+            )
+            + (
+                _averages_code(
+                    averages,
+                    factors,
+                    references,
+                    weights,
+                    answer,
+                    products,
+                    own=True,
+                    counts=model in ("poisson", "negative_binomial"),
+                )
+                if averages
+                else ""
+            )
+        )
     head = head.replace(
         "from scipy import stats\n", "import pandas as pd\nimport statsmodels.formula.api as smf\n"
     )
@@ -1480,7 +2252,42 @@ def _regression_code(
         + "\n".join([*lines, f"data = pd.DataFrame(df.select({names!r}).to_dict(as_series=False))", ""])
         + f"formula = {f'{left} ~ ' + ' + '.join(terms)!r}\n"
         + f"model = smf.{'ols' if answer is None else 'logit'}(formula, data).{fit}\nprint(model.summary())\n"
+        + (_averages_code(averages, factors, references, weights, answer, products) if averages else "")
     )
+
+
+def _averages_code(
+    factor: str,
+    factors: list[str],
+    references: dict[str, str],
+    weights: str,
+    answer: str | None,
+    products: Sequence[list[str]],
+    own: bool = False,
+    counts: bool = False,
+) -> str:
+    """The averages again, from what the model says of made-up rows with every combination."""
+    labels = [f for f in factors if f in references]
+    numbers = [f for f in factors if f not in references]
+    with_it = [f for pair in products if factor in pair for f in pair if f != factor and f in references]
+    by = [*with_it[:1], factor]
+    out = "\n# The averages with the others held equal\nfrom itertools import product\n\n"
+    out += f"labels = {labels!r}\n"
+    if weights == "equal":
+        out += "rows = pd.DataFrame(product(*(data[c].unique() for c in labels)), columns=labels)\n"
+    else:
+        out += f"rows = pd.concat([data[labels].assign(**{{{factor!r}: g}}) for g in data[{factor!r}].unique()])\n"
+    if with_it:
+        out += f"rows = rows.merge(data[{by!r}].drop_duplicates())  # only combinations that some row has\n"
+    if numbers:
+        out += f"for c in {numbers!r}:\n    rows[c] = data[c].mean()\n"
+    if own:
+        out += "rows['average'] = np.asarray(patsy.dmatrix(x.design_info, rows)) @ fit.params\n"
+    else:
+        out += f"rows['average'] = model.predict(rows{', which=' + repr('linear') if answer is not None else ''})\n"
+    turn = "np.exp(means)" if counts else "1 / (1 + np.exp(-means))" if answer is not None else "means"
+    out = ("import numpy as np\n" if answer is not None or own else "") + out
+    return out + f"means = rows.groupby({by!r})['average'].mean()\nprint({turn})\n"
 
 
 __all__ = [

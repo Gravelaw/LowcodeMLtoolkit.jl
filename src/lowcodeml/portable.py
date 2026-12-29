@@ -6536,6 +6536,10 @@ def _fit_catboost(
         booster.save_model(str(path), format="json", pool=table())
         model = json.loads(path.read_text(encoding="utf-8"))
     kept = {part: model[part] for part in _CAT_PARTS if part in model}  # without times and names of folders
+    if words := kept["features_info"].get(
+        "cat_features_hash"
+    ):  # with several threads their order is left to chance
+        words.sort(key=lambda one: (one["hash"], one["value"]))
     if level:
         kept["scale_and_bias"][1][0] += level
     text = json.dumps(kept, sort_keys=True, separators=(",", ":"))

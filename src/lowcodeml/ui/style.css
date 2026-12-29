@@ -413,6 +413,7 @@ fieldset {
   list-style: none;
 }
 .sortable li {
+  max-width: none;
   padding: var(--space-2) var(--space-8);
   border-top: 2px solid transparent;
   cursor: grab;

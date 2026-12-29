@@ -5,6 +5,7 @@ import json
 import random
 import re
 
+import numpy as np
 import polars as pl
 import pytest
 from test_mcp import NO, YES, connect, server
@@ -15,7 +16,7 @@ from lowcodeml import advice, assistants, corrections, counted, doors, library, 
 from lowcodeml.cli import main
 from lowcodeml.gate import ALLOW
 from lowcodeml.portable import PipelineError
-from lowcodeml.project import Store
+from lowcodeml.project import ACTOR, Store
 
 pytestmark = pytest.mark.anyio
 
@@ -140,6 +141,7 @@ RIGHT = [
     ("saved_charts", P),
     ("add_to_dashboard", {**T, "name": "d1", "settings": CITY}),
     ("list_dashboards", P),
+    ("list_borders", P),
     ("read_dashboard", {**P, "name": "d1"}),
     ("value_spread", {**T, "column": "income"}),
     ("value_spread", {**T, "column": "income", "by": "city", "kind": "boxes"}),
@@ -153,6 +155,7 @@ RIGHT = [
     ("describe_groups", {**T, "columns": ["income", "city", "left"], "group": "left"}),
     ("describe_groups", {**T, "columns": ["note", "patient", "email"]}),
     ("compare_groups", {**T, "value": "income", "group": "city"}),
+    ("compare_groups", {**T, "value": "income", "group": "city", "baseline": "age"}),
     ("name_codes", {**T, "names": {"city": {"Oslo": "Capital"}}}),
     ("name_codes", {**T, "names": {"city": None}}),
     ("about_column", {**T, "column": "income"}),
@@ -165,7 +168,26 @@ RIGHT = [
     ("compare_tables", {**P, "table": "most", "other": "staff", "by": ["id"]}),
     ("relate_columns", {**T, "first": "age", "second": "income"}),
     ("relate_columns", {**T, "first": "city", "second": "left"}),
+    ("relate_columns", {**T, "first": "city", "second": "left", "exact": True}),
+    ("relate_columns", {**T, "first": "age", "second": "income", "factors": ["left"]}),
+    ("compare_shares", {**T, "outcome": "left", "expected": 0.4}),
+    ("compare_groups", {**T, "value": "income", "group": "left", "equal_within": 5000}),
+    ("compare_ab", {**T, "version": "left", "outcome": "income", "control": "no"}),
+    ("compare_steps", {**T, "outcome": "income", "steps": "city", "order": ["Lima", "Oslo", "Rome"]}),
+    ("check_agreement", {**T, "columns": ["age", "income"]}),
+    ("survey_estimates", {**T, "outcome": "income", "weight": "age", "by": "city"}),
+    ("plan_rows", {**P, "kind": "share", "base": 0.1, "smallest": 0.02}),
     ("regression", {**T, "outcome": "income", "factors": ["age", "city"]}),
+    (
+        "regression",
+        {
+            **T,
+            "outcome": "left",
+            "factors": ["age", "city"],
+            "products": [["age", "city"]],
+            "averages": "city",
+        },
+    ),
     ("survival_curves", {**T, "time": "days", "event": "left", "group": "city"}),
     ("survival_factors", {**T, "time": "days", "event": "left", "factors": ["age", "city"]}),
     ("survival_table", {**T, "time": "days", "event": "left", "group": "city"}),
@@ -177,6 +199,7 @@ RIGHT = [
     ("set_question", {**P, "name": "pay", "closed": True}),
     ("clustermap", T),
     ("time_pattern", {**T, "time": "start", "value": "income"}),
+    ("time_trend", {**T, "time": "start", "value": "income"}),
     ("find_groups", T),
     ("name_groups", {**P, "run": "1", "names": {"1": "young"}}),
     ("save_result", {**P, "run": "1", "table": "grouped"}),
@@ -473,6 +496,7 @@ async def test_no_answer_holds_a_planted_text(answers):
             "name_outcomes",
             "train_again",
             "compare_versions",
+            "compare_steps",  # two cities are left without the rare one, and it needs three
             "compare_tables",
             "suggest_names",
         ),
@@ -1085,6 +1109,8 @@ ORDINARY = [
     ("value_spread", {**T, "column": "income", "by": "arm", "kind": "boxes"}),
     ("value_spread", {**T, "column": "income", "by": "arm"}),
     ("compare_groups", {**T, "value": "income", "group": "arm"}),
+    ("compare_groups", {**T, "value": "weight", "group": "arm", "baseline": "income"}),
+    ("regression", {**T, "outcome": "income", "factors": ["arm", "dose"], "averages": "arm"}),
     ("describe_groups", {**T, "columns": ["income", "weight"], "group": "city"}),
     ("relate_columns", {**T, "first": "arm", "second": "dose"}),
     ("survival_curves", {**LEFT, "group": "arm"}),
@@ -1528,11 +1554,21 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     p.steps("staff", typed)
     p.save_for_all("fixes", "mine", table="staff")
     p.save_query("SELECT * FROM staff WHERE start > '2019-03-09'", "later")
-    p.save_chart("c", p.chart("staff", "city", "income", where="start > '2019-03-10' and income != 8420274"))
+    notes = [{"text": "Zanzibar sold", "x": 8420277.5}, {"text": "Income 8420278", "mark": "Zanzibar"}]
+    p.save_chart(
+        "c",
+        p.chart("staff", "city", "income", where="start > '2019-03-10' and income != 8420274", notes=notes),
+    )
     p.add_to_report(
         "By city", "summarize", table="staff", by=["city"], value="income", where="start > '2019-03-11'"
     )
-    mean = {"kind": "averages", "across": "city", "up": "income", "where": "income != 8420275"}
+    mean = {
+        "kind": "averages",
+        "across": "city",
+        "up": "income",
+        "where": "income != 8420275",
+        "notes": notes,
+    }
     p.save_dashboard(
         "d", [{"table": "staff", "settings": mean}], [{"column": "income", "from": 1, "to": 8420276.5}]
     )
@@ -1561,6 +1597,8 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     assert "fill blanks in income with …" in found[0][2] and "fill blanks in income with …" in found[5][2]
     chart, board = json.loads(found[-1][2]), json.loads(found[-2][2])["charts"][0]
     assert chart["settings"]["where"].count("…") == 2 and chart["result"], "it is drawn all the same"
+    assert chart["settings"]["notes"] == [{"text": "…"}] * 2
+    assert "The place of a note is not in this chart." in " ".join(chart["result"]["notes"])
     assert board["numbers"] and "Rome" in board["sentence"]
     # A person still reads what they typed.
     assert "8420271.13" in json.dumps(p.origin("staff", "income"), ensure_ascii=False)
@@ -2168,6 +2206,147 @@ async def test_the_practice_project_needs_no_answer(tmp_path):
     look = [("summarize", {**P, "table": "orders", "by": ["product"], "value": "amount", "how": "mean"})]
     [(_, error, text)] = await ask(server(tmp_path), look, answered=False)
     assert not error, text
+
+
+async def test_who_was_left_out_of_a_test_cannot_be_counted_back(tmp_path):
+    """300 people, of whom three have no arm, two no visits, and three a language of their own. The number of the others
+    would say so, as the size of a group, as degrees of freedom or in a sentence."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    chance, n = random.Random(2), 300
+    first = [round(chance.gauss(50, 9), 1) for _ in range(n)]
+    pl.DataFrame(
+        {
+            "patient": [f"P{i:04}" for i in range(n)],
+            "arm": [None if i in (5, 50, 91) else ("old", "new", "mid")[i % 3] for i in range(n)],
+            "language": ["L" if i in (7, 8, 9) else "MN"[i % 2] for i in range(n)],
+            "tongue": ["L" if i in (7, 8, 9) else "MN"[(i + (i % 11 == 0)) % 2] for i in range(n)],
+            "first": first,
+            "second": [
+                None if i in (11, 12) else round(v + chance.gauss(0, 1), 1) for i, v in enumerate(first)
+            ],
+            "visits": [None if i in (3, 4) else chance.randint(0, 9) for i in range(n)],
+            "x": [None if 20 <= i < 60 else round(chance.gauss(10, 2), 2) for i in range(n)],
+            "w": [round(chance.uniform(1, 3), 2) for _ in range(n)],
+            "often": ["yes" if i % 7 == 0 else "no" for i in range(n)],
+            "seldom": ["yes" if i in (0, 3, 6, 9, 12, 1, 4) else "no" for i in range(n)],
+        }
+    ).write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "work" / "demo")
+    p.add(tmp_path / "staff.csv", "staff")
+    calls = [
+        ("check_agreement", {**T, "columns": ["first", "second"]}),
+        ("check_agreement", {**T, "columns": ["language", "tongue"]}),
+        ("survey_estimates", {**T, "outcome": "first", "weight": "w", "by": "arm"}),
+        ("regression", {**T, "outcome": "first", "factors": ["arm"], "averages": "arm"}),
+        ("regression", {**T, "outcome": "visits", "factors": ["x", "language"], "fill_blanks": True}),
+        ("compare_groups", {**T, "value": "first", "group": "arm"}),
+        ("compare_steps", {**T, "outcome": "first", "steps": "arm", "order": ["old", "mid", "new"]}),
+        ("relate_columns", {**T, "first": "arm", "second": "often"}),
+        ("relate_columns", {**T, "first": "first", "second": "visits"}),
+        ("regression", {**T, "outcome": "seldom", "factors": ["arm"], "averages": "arm"}),
+        ("regression", {**T, "outcome": "seldom", "factors": ["arm"]}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert [error for _, error, _ in found] == [False] * 9 + [True] * 2
+    assert all("Fewer than 5 people" in text for _, _, text in found[9:])
+    for tool, _, text in found[:9]:
+        assert not re.search(r"(?<![\w.,])29[2-9](?!\d|[.,]\d|%)", text), (tool, text)
+        assert not re.search(
+            r'"(n|count|rows|used|excluded|supplied|df|language|visits|arm|second)": ?[1-4](?![\d.])', text
+        ), (tool, text)
+
+
+def test_yes_and_no_as_numbers_and_rows_without_weight_tell_of_nobody(tmp_path):
+    n, rng = 300, np.random.default_rng(5)
+    few = [1] * 3 + [0] * (n - 3)
+    frame = pl.DataFrame(
+        {
+            "score": rng.normal(size=n),
+            "few": few,
+            "half": rng.integers(0, 2, n),
+            "arm": ["a", "b"] * 150,
+            "ward": ["R"] * 3 + list(rng.choice(["x", "z"], n - 3)),
+            "level": [None if i % 15 == 4 else float(v) for i, v in enumerate(rng.normal(size=n))],
+            "age": rng.normal(50, 9, n),
+            "stands_for": [0.0] * 4 + list(rng.gamma(4, size=n - 4)),
+        }
+    )
+    frame.write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.parquet", "t")
+    counted.as_it_looks(p.store)
+    who = ACTOR.set("an assistant")
+    try:
+        for ask in (
+            lambda: p.regression("t", "half", ["few", "age"]),
+            lambda: p.regression("t", "few", ["age"], model="huber"),
+            lambda: p.compare_groups("t", "few", "arm"),
+            lambda: p.survey_estimates("t", "score", factors=["few"], weight="age"),
+        ):
+            with pytest.raises(PipelineError, match="Fewer than 5 people"):
+                ask()
+        assert p.compare_groups("t", "half", "arm")["n"]["used"] == n
+        for found in (
+            p.regression("t", "score", ["ward", "level"], fill_blanks=True),
+            p.survey_estimates("t", "score", weight="stands_for", by="arm"),
+        ):
+            told = {k: v for k, v in found.items() if k != "code"}
+            assert found["n"] == {} and "df" not in str(told)
+            assert not re.search(r"\b(14[6-9]|29[5-9])\b", str(told["checks"]) + found["sentence"])
+        # A test inside another keeps what the outer one needs.
+        assert p.survival_table("t", "age", "half", "arm")["rows"]
+    finally:
+        ACTOR.reset(who)
+
+
+def test_no_answer_of_a_test_gives_a_few_people_away_by_itself(tmp_path):
+    n, rng = 300, np.random.default_rng(6)
+    gaps = [None if i % 15 == 4 else float(v) for i, v in enumerate(rng.normal(size=n))]
+    arm = np.array(["a", "b", "c"])[np.arange(n) % 3]
+    frame = pl.DataFrame(
+        {
+            "score": rng.normal(size=n),
+            "visits_made": rng.poisson(3.5, n),
+            "arm": arm,
+            "side": [None] * 3 + list(rng.choice(["u", "v"], n - 3)),
+            "level": gaps,
+            "months": [None] * 3 + list(rng.exponential(10, n - 3).round(1) + 0.1),
+            "ended": rng.choice(["yes", "no"], n),
+        }
+    )
+    frame.write_parquet(tmp_path / "t.parquet")
+    several = pl.DataFrame(
+        {
+            "patient": np.repeat(np.arange(300), 3),
+            "score": [None] * 6 + list(rng.normal(size=894)),
+            "level": [None if i % 9 == 4 else float(v) for i, v in enumerate(rng.normal(size=900))],
+        }
+    )
+    several.write_parquet(tmp_path / "s.parquet")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.parquet", "t")
+    p.add(tmp_path / "s.parquet", "s")
+    counted.as_it_looks(p.store)
+    who = ACTOR.set("an assistant")
+    try:
+        # Ordinary counts: a few people with a zero are no reason to refuse.
+        assert p.regression("t", "visits_made", ["arm"], model="poisson")["n"]["used"] == n
+        table = p.survival_table("t", "months", "ended", "arm", happened="yes", adjust=["level"])
+        assert [row["group"] for row in table["rows"]] == ["a", "b", "c"] and "rows" not in table["rows"][0]
+        answers = [
+            table,
+            p.survival_curves("t", "months", "ended", happened="yes", group="arm"),
+            p.regression("t", "score", ["side", "level"]),
+            p.regression("s", "score", ["level"], fill_blanks=True),
+        ]
+    finally:
+        ACTOR.reset(who)
+    for found in answers:
+        told = json.dumps({k: v for k, v in found.items() if k != "code"}, default=str)
+        assert found["n"] == {} and "fewer than 5 people are not in it" in found["not_sent"]
+        assert '"watched"' not in told
+        assert not re.search(r"(?<![\d.])(9[7-9]|23|27[67]|29[5-9]|89[4-9])(?![\d.])", told), told
 
 
 async def test_databases_and_pipelines_tell_nothing_about_one_person(tmp_path, monkeypatch):

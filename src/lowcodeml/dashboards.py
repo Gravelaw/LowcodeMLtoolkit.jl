@@ -18,7 +18,7 @@ from typing import Any
 
 import polars as pl
 
-from . import chartmaker, charts, codes, counted, explore
+from . import borders, chartmaker, chartnotes, charts, codes, counted, explore
 from . import data as tables
 from .chartkinds import DATE, LABEL, NUMBER
 from .portable import ROW, PipelineError
@@ -519,6 +519,8 @@ def _draw(
     split = store.manifest().get("active_split")
     whose = [counted.least(store), counted.people(store, table)] if counted.least(store) else None
     shown = [str(store.path), table, print_, split, settings, where, codes.codes_of(store, table), whose]
+    if settings.get("kind") == "map":
+        shown.append([b["added"] for b in borders.borders(store)])
     key = digest(shown, 24)
     out["rows_of"] = scope["total"]
     if whose:  # a kept answer was counted when it was made: the same rows for the same kind of reader
@@ -556,7 +558,9 @@ def told(r: dict, rows: int = 20) -> dict:
     """The result of a chart to read: its sentence, its notes and its first numbers."""
     one: dict = {"sentence": r["sentence"]} if "sentence" in r else {}
     one["notes"] = [r["scope"]["note"], *([r["doubt"]] if r.get("doubt") else []), *r["notes"]]
-    if isinstance(r.get("rows"), list) and r["rows"] and isinstance(r["rows"][0], dict):
+    if "outlines" in r:
+        one["numbers"] = [{k: p[k] for k in ("name", "value", "rows")} for p in r["places"][:rows]]
+    elif isinstance(r.get("rows"), list) and r["rows"] and isinstance(r["rows"][0], dict):
         one["numbers"] = r["rows"][:rows]
     elif isinstance(r.get("groups"), list):
         keys = ("name", "rows", "low", "q1", "median", "q3", "mean", "high")
@@ -587,6 +591,7 @@ def in_words(shown: dict, rows: int = 20, how: bool = False) -> dict:
                     "filtered": used,
                     "result": r,
                 }
+            one["notes"] += chartnotes.lost(c["settings"].get("notes") or [], r)
         one["notes"] += [c["before"]] if c.get("before") else []
         one["notes"] += [f"Not filtered by {', '.join(c['not_filtered'])}."] if c.get("not_filtered") else []
         one["notes"] += ["Very few rows, so these figures say little."] if c.get("very_few") else []
