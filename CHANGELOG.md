@@ -9,6 +9,7 @@ A project made with one version opens in every later one. It may not open in an 
 - Charts go by their usual names, such as clustermap, scatter plot or violin plot. "Kind of chart" shows them as small pictures, and each explains what it shows, which question it answers and what it needs. The name also stands above the drawn chart.
 - New charts: pie and doughnut, with the five largest shares and all others together.
 - A search above the questions on Explore finds them by their words, or by the name of a test or chart, such as t-test, chi-squared or Kaplan-Meier.
+- The reasons for an answer (SHAP values) are steadier for models where they are estimated: support vector machines, neural networks, stacks and some others. In trials on five tables, single values were off by 40 to 60% less. A chart of them takes about twice as long. Earlier runs and registered models keep the reasons they had; train again to get the new ones.
 
 ## 0.2.0b2 (soon)
 
