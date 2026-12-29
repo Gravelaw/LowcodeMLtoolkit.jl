@@ -525,7 +525,7 @@ def as_kept(df: pl.DataFrame, types: dict[str, str], before: pl.DataFrame | None
             made = there(pl.col(column), zone)
         elif kind in CLOCK_TYPES and dtype == pl.Float64:
             made = clock(column, dtype)
-            made = pl.when(made.cast(pl.Int64) / 3.6e12 == pl.col(column)).then(made)
+            made = pl.when(hours_of(made) == pl.col(column)).then(made)
         elif kind in EXACT_TYPES and dtype is not None and dtype.is_float():
             made = _exact(column, kind, dtype)
         else:
@@ -603,7 +603,7 @@ def widened(lf: Any, clocks: bool = True) -> Any:
         elif isinstance(dtype, pl.Datetime) and dtype.time_zone:
             change.append(pl.col(column).dt.replace_time_zone(None))
         elif dtype == pl.Time and clocks:
-            change.append(pl.col(column).cast(pl.Int64) / 3.6e12)
+            change.append(hours_of(pl.col(column)))
     return lf.with_columns(change) if change else lf
 
 
@@ -668,20 +668,27 @@ def as_clocks(df: pl.DataFrame, types: dict[str, str]) -> pl.DataFrame:
     return df.with_columns(clock(c, df.schema[c]).alias(c) for c in hours) if hours else df
 
 
+def hours_of(clock: pl.Expr) -> pl.Expr:
+    """A time of day in hours. Polars divides a column by multiplying with 1 / number, but a single value by a true
+    division, and the two differ in the last digit for a third of all minutes. Written as a multiplication, one value is
+    the same as in its column."""
+    return clock.cast(pl.Int64) * (1 / 3.6e12)
+
+
 def _length(name: str, unit: float, dtype: pl.DataType) -> pl.Expr:
     """How long something took, as a number of these units: from 36:15, 1:30:05 or 2 days 01:30:00, or a number as it is."""
     source = pl.col(name)
     if isinstance(dtype, pl.Duration):
-        return source.dt.total_microseconds() / unit
+        return source.dt.total_microseconds() * (1 / unit)
     if dtype.is_numeric():
         value = source.cast(pl.Float64, strict=False)
         return pl.when(value.is_finite()).then(value)
     value = clean_text(name)
-    days = value.str.extract(r"^(-?\d+) days?(?: |$)").cast(pl.Float64, strict=False) * 86400e6 / unit
+    days = value.str.extract(r"^(-?\d+) days?(?: |$)").cast(pl.Float64, strict=False) * 86400e6 * (1 / unit)
     clocks = value.str.replace(r"^-?\d+ days?(?: |$)", "")
     parts = clocks.str.extract_groups(r"^([+-]?)(\d+):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$")
     hours, minutes, seconds = (parts.struct.field(str(i)).cast(pl.Float64, strict=False) for i in (2, 3, 4))
-    clock = (hours * 3600 + minutes * 60 + seconds.fill_null(0)) * 1e6 / unit
+    clock = (hours * 3600 + minutes * 60 + seconds.fill_null(0)) * 1e6 * (1 / unit)
     sign = pl.when(parts.struct.field("1") == "-").then(-1.0).otherwise(1.0)
     number = value.cast(pl.Float64, strict=False)
     whole = pl.when(clocks == "").then(days).otherwise(days + clock * sign)
@@ -703,7 +710,7 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType, *, exact: bool = False) 
         return (value if exact else value.dt.replace_time_zone(None)).alias(name)
     if kind in CLOCK_TYPES:
         value = clock(name, dtype)
-        return (value if exact else value.cast(pl.Int64) / 3.6e12).alias(name)
+        return (value if exact else hours_of(value)).alias(name)
     if kind in LENGTHS:
         return _length(name, LENGTHS[kind], dtype).alias(name)
     if kind in SIZES:
@@ -1998,7 +2005,7 @@ def _exactly(value: Any, dtype: pl.DataType, column: str) -> pl.Expr:
     if dtype.is_integer() and isinstance(value, str) and re.fullmatch(r"-?\d+", value):
         value = int(value)
     if dtype.is_float() and is_clock(value):
-        value = pl.select(pl.lit(value).alias("at")).select(clock("at", pl.String()).cast(pl.Int64) / 3.6e12)
+        value = pl.select(pl.lit(value).alias("at")).select(hours_of(clock("at", pl.String())))
         value = value.item()
     return _typed(value, dtype, column)
 
@@ -2262,7 +2269,7 @@ def _new_values(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
     """What `fill`, `blank`, `tidy` or `letters` makes of one column."""
     column, op = pl.col(name), step["op"]
     if op == "fill":
-        return pl.coalesce(column, _typed(step["value"], dtype, name)).alias(name)
+        return pl.coalesce(column, _exactly(step["value"], dtype, name)).alias(name)
     if op == "tidy":
         if dtype != pl.String:
             raise PipelineError(f"'{name}' does not hold text, so there is nothing to tidy.")
@@ -2278,15 +2285,15 @@ def _new_values(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
         if dtype != pl.String:
             raise PipelineError(f"'{name}' does not hold text, so no letter in it can be broken.")
         return column.map_batches(all_mended, return_dtype=pl.String).alias(name)
-    tests = [column == _typed(v, dtype, name) for v in step.get("values", [])]
+    tests = [column == _exactly(v, dtype, name) for v in step.get("values", [])]
     if (step.get("below") is not None or step.get("above") is not None) and dtype in (pl.String, pl.Boolean):
         raise PipelineError(f"'{name}' does not hold numbers or dates, so it has no lowest or highest value.")
     # A limit may have decimals where the column has none.
     limit = pl.Float64() if dtype.is_integer() else dtype
     if step.get("below") is not None:
-        tests.append(column < _typed(step["below"], limit, name))
+        tests.append(column < _exactly(step["below"], limit, name))
     if step.get("above") is not None:
-        tests.append(column > _typed(step["above"], limit, name))
+        tests.append(column > _exactly(step["above"], limit, name))
     return pl.when(pl.any_horizontal(tests)).then(None).otherwise(column).alias(name)
 
 

@@ -567,13 +567,15 @@ def find_values(store: Store, table: str, values: list) -> dict:
     """The columns that hold any of these values, compared as the step `blank` does it. For numbers and dates also the
     range of all other values: a code such as 99 lies far outside it (`apart`), a real age of 99 does not."""
     lf, note = _rows(store, table)
-    schema = lf.collect_schema()
+    schema, types = lf.collect_schema(), tables.table_types(store, table)
     names, wanted, hits = [c for c in schema if c != ROW], [], {}
     for i, name in enumerate(names):
         tests = []
         for value in values:
+            if core.is_clock(value) and types.get(name) in core.NUMERIC_TYPES - core.CLOCK_TYPES:
+                continue  # 9:30 is not the number 9.5
             with contextlib.suppress(PipelineError):  # a word cannot be in a column of numbers
-                tests.append((pl.col(name) == core._typed(value, schema[name], name)).fill_null(False))
+                tests.append((pl.col(name) == core._exactly(value, schema[name], name)).fill_null(False))
         if schema[name] == pl.Boolean or not tests:
             continue
         hit = pl.any_horizontal(tests)
@@ -1315,7 +1317,7 @@ def preview_step(
     if step["op"] == "columns":
         return _columns_after(store, table, lf, before_it, step) | {"note": note}
     tables.check_merges(store, table, [step], before_it)
-    if step["op"] == "cell":
+    if step["op"] in ("cell", "fill", "blank"):
         tables.check_cells(store, table, [*before_it, step], before_it)
     names = [c for c in lf.collect_schema() if c != ROW]
     reads = core.step_columns(step) if step.get("op") in core.STEPS else set()

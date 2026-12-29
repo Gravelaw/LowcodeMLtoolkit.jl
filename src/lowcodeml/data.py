@@ -4010,9 +4010,19 @@ def check_merges(store: Store, table: str, steps: list[dict], saved: list[dict])
 
 def check_cells(store: Store, table: str, steps: list[dict], kept: list[dict]) -> None:
     """Refuse a new correction that finds no row, several, or another value there. Locked test rows cannot be corrected,
-    and nothing says that a row is one of them."""
+    and nothing says that a row is one of them. Blanks and fills are refused a time of day in a column of usual numbers."""
     for at, step in enumerate(steps):
-        if step.get("op") != "cell" or step in kept:
+        if step in kept:
+            continue
+        if step.get("op") in ("fill", "blank"):
+            wanted = [step.get("value"), *(step.get("values") or []), step.get("below"), step.get("above")]
+            try:
+                _check_clocks(
+                    dict.fromkeys(core.changes(step), wanted), _types_before(store, table, steps[:at])
+                )
+            except PipelineError as error:
+                raise PipelineError(f"Step {at + 1}: {error}", error.code, error.details) from error
+        if step.get("op") != "cell":
             continue
         rows = rows_at(store, table, at, steps)[0]
         if absent := [c for c in (step["id"], step["column"]) if c not in rows.collect_schema()]:

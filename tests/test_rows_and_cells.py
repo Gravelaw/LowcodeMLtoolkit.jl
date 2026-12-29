@@ -635,6 +635,56 @@ def test_times_of_day_are_replaced_as_the_clock_shows_them(visits):
         visits.steps("visits", [step | {"type": "text"}])
 
 
+def test_every_time_of_day_is_found_whether_one_row_or_many(tmp_path):
+    """One value divided by a number and a whole column divided by it differed in the last digit for a third of all
+    minutes. Such times stayed as they were, without a word."""
+    times = [f"{h:02}:{m:02}:00" for h in range(24) for m in range(60)]
+    times += [f"{h:02}:{m:02}:{s:02}" for h in range(0, 24, 5) for m in range(0, 60, 7) for s in (1, 29, 59)]
+    lines = [f"r{i},{t},{t[:5]}" for i, t in enumerate(times)]
+    (tmp_path / "t.csv").write_text("id,at,took\n" + "\n".join(lines) + "\n", "utf-8")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t", types={"at": "time", "took": "duration_h"})
+    p.steps("t", [{"op": "replace", "column": "at", "values": dict.fromkeys(times, "00:05")}])
+    assert set(map(str, p.frame("t", exact=True)["at"])) == {"00:05:00"}
+
+    p.steps("t", [])
+    p.steps("t", [{"op": "blank", "columns": ["at"], "values": times[:1440]}])
+    assert p.frame("t")["at"].null_count() == 1440
+    p.steps("t", [])
+    p.steps("t", [{"op": "blank", "columns": ["at"], "below": "00:10", "above": "00:19"}])
+    assert [str(v) for v in p.frame("t", exact=True)["at"][:1440].drop_nulls()] == times[10:20]
+
+    p.steps("t", [])
+    rows = core.widened(p.frame("t", exact=True).select("id", "at", "took").with_row_index(core.ROW))
+    for i, time in enumerate(times):
+        step = {"op": "cell", "id": "id", "is": f"r{i}", "column": "at", "old": time, "new": "00:05"}
+        assert core.cell_at(rows, step)[1] is None, time
+        # As a name of the row, and lengths of time as JSON brings them back.
+        length = json.loads(json.dumps(rows["took"][i]))
+        named = {"id": "at", "is": time, "column": "took", "old": length, "new": 1}
+        assert core.cell_at(rows, named)[1] is None, time
+    assert clean.find_cell(p.store, "t", "id", "r5", "at")["value"] == "00:05:00"
+
+    # One row alone gets the same number as in its column, so a model sees new rows as it saw the old ones.
+    for kind, column in (("time", "at"), ("duration_h", "took")):
+        text = pl.DataFrame({"v": times if column == "at" else [t[:5] for t in times]})
+        whole = text.select(core.cast_expr("v", kind, pl.String()))["v"]
+        alone = [text[i].select(core.cast_expr("v", kind, pl.String())).item() for i in range(len(times))]
+        assert whole.to_list() == alone
+
+
+def test_blanks_take_times_of_day(visits):
+    visits.steps("visits", [{"op": "blank", "columns": ["at"], "values": ["17:15"]}])
+    assert exact(visits, "at") == ["08:30:00", None, "09:00:00", None, "06:00:00"]
+    visits.steps("visits", [{"op": "fill", "columns": ["at"], "value": "10:10"}])
+    assert exact(visits, "at") == ["08:30:00", "17:15:00", "09:00:00", "10:10:00", "06:00:00"]
+    assert [c["column"] for c in visits.find_values("visits", ["10:10"])["columns"]] == ["at"]
+    for step in ({"op": "blank", "values": ["9:30"]}, {"op": "fill", "value": "9:30"}):
+        for go in (visits.preview_step, lambda t, s: visits.steps(t, [s])):
+            with pytest.raises(PipelineError, match="holds numbers"):
+                go("visits", step | {"columns": ["price"]})
+
+
 def test_nearly_the_same_records_shows_clocks_and_counts_exact_rows(tmp_path):
     (tmp_path / "v.csv").write_text(
         "id,who,at,price\n1,Anna Berg,08:30:00,1234567890123456.78\n2,Anna Berg,08:30:00,1234567890123456.79\n"
