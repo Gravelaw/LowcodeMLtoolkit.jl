@@ -126,9 +126,13 @@ def test_a_change_has_one_colour_for_each_sign(page, atlas, tmp_path):  # noqa: 
     page.goto(f"{page.url.split('#')[0]}#/atlas/explore?table=c&chart={kept['id']}")
     fills = drawn(page).locator("path.land:not(.empty)")
     expect(fills).to_have_count(4)
-    styles = fills.evaluate_all(
-        "(all) => all.map((n) => [getComputedStyle(n).fill, getComputedStyle(n).fillOpacity])"
-    )
+    # Found and read in one go: the chart may be drawn again in between, and a shape that is gone has no colour.
+    styles = page.wait_for_function(
+        """() => {
+            const all = [...document.querySelectorAll(".chart-box svg.plot path.land:not(.empty)")];
+            return all.length === 4 && all.map((n) => [getComputedStyle(n).fill, getComputedStyle(n).fillOpacity]);
+        }"""
+    ).json_value()
     assert len({colour for colour, _ in styles}) == 2 and len({str(s) for s in styles}) == 4
 
 
