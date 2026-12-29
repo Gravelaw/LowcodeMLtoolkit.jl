@@ -59,7 +59,7 @@ On a run, choose **More**, **Export…**, or:
 ithax-ml export 1 --out folder
 ```
 
-The project repeats the training without Ithax-ML. **It holds your whole table, with ids and test rows.** To pass on only the model, package it as above.
+The project repeats the training without Ithax-ML. **It holds your whole table, with ids and test rows.** To pass on only the model, package it as above. A drawn network can also go out [as PyTorch or ONNX](../model/networks.md#take-it-to-other-programs).
 
 ## Follow a stream
 

@@ -353,7 +353,7 @@ def outcomes_of(
         found = _survival_rows(scorer, lf, key, actual, time, strange)
         return _outcome_lines(found["key"], found["a"], found["e"])
     frame = outcome_rows(scorer, lf, key, actual, strange)
-    return _outcome_lines(frame["key"], frame["a"])
+    return _outcome_lines(frame["key"], frame["a"], much=frame["w"] if frame["w"].count() else None)
 
 
 def _no_column_missing(missing: list[str], schema: pl.Schema, lasts: bool) -> None:
@@ -403,6 +403,11 @@ def outcome_rows(
     """The rows that say what happened: `key` with their ids and `a` with the outcome in the form of the answers. When
     ids are not needed, `key` can be blank."""
     spec = scorer.spec
+    if (per := spec.get("counted")) and actual:
+        before = core.names_before(spec["steps"], lf.collect_schema())
+        actual = None if actual in (per["count"], before.get(per["count"])) else actual
+    if not actual:
+        lf = core.with_counts(lf, spec)  # a file can hold the count itself, as the training file did
     key, actual = key or spec.get("id") or "prediction_id", actual or spec["target"]
     schema = lf.collect_schema()
     in_file = core.names_before(spec["steps"], schema)  # the next file can have the names it always had
@@ -414,6 +419,7 @@ def outcome_rows(
         lf = lf.with_row_index(ROW)
     known = tables.types_after(spec["steps"], spec["inputs"])
     kind = known.get(spec["id"], "text") if spec.get("id") else "text"
+    much = in_file.get(spec.get("weight"), spec.get("weight"))
     frame = lf.select(
         ROW,
         (core.cast_expr(key, kind, schema[key]) if key in schema else pl.lit(None, dtype=pl.String)).alias(
@@ -425,6 +431,9 @@ def outcome_rows(
             if spec["task"] == "regression"
             else pl.lit(None)
         ).alias("a"),
+        (core.cast_expr(much, "number", schema[much]) if much in schema else pl.lit(None, pl.Float64)).alias(
+            "w"
+        ),
     ).collect()
     frame = frame.filter(pl.col("text").is_not_null() & (pl.col("key").is_not_null() | (not need_key)))
     if spec["task"] == "classification":
@@ -476,7 +485,9 @@ def _plainly(text: pl.Expr) -> pl.Expr:
     return text.str.strip_chars().str.to_lowercase().str.replace(r"^(-?\d+)\.0+$", "$1")
 
 
-def _outcome_lines(keys: pl.Series, actual: pl.Series, ended: pl.Series | None = None) -> pl.DataFrame:
+def _outcome_lines(
+    keys: pl.Series, actual: pl.Series, ended: pl.Series | None = None, much: pl.Series | None = None
+) -> pl.DataFrame:
     moment = clock()
     lines = pl.DataFrame(
         {
@@ -487,6 +498,7 @@ def _outcome_lines(keys: pl.Series, actual: pl.Series, ended: pl.Series | None =
         }
     )
     lines = lines if ended is None else lines.with_columns(e=ended)
+    lines = lines if much is None else lines.with_columns(w=much)
     return lines.unique("k", keep="last", maintain_order=True)
 
 
@@ -857,6 +869,20 @@ def live_use(
     else:
         sizes = {day: total["rows"] for day, total in days.items()}
     metric, lasts = _metric(scorer), core.is_survival(scorer.spec)
+    expected = scorer.manifest["validation"].get(metric) if metric else None
+    same = None
+    if scorer.spec.get("weight") and not lasts:
+        answers, weighed = _weighed(answers)
+        plain = (scorer.manifest.get("weights") or {}).get("validation_unweighted") or {}
+        if not weighed:  # then the score in validation has to count them the same too
+            expected = plain.get(metric, expected)
+            known = answers.filter(pl.col("real").is_not_null())
+            if known["size"].null_count():
+                same = (
+                    f"The outcomes do not say how much each row counts ({' and '.join(core.counts_by(scorer.spec))}), so "
+                    "here all count the same, also in the score from validation. For a fairer score, add the outcomes "
+                    "again with that."
+                )
     out = {
         "model": model,
         "version": scorer.version,
@@ -883,7 +909,8 @@ def live_use(
         },
         "metric": metric,
         "higher_is_better": metric is not None and core.higher_is_better(metric, scorer.spec),
-        "expected": scorer.manifest["validation"].get(metric) if metric else None,
+        "expected": expected,
+        "counted_same": same,  # said when the rows should count differently and nothing tells how much
         "every": every,
         "limits": {
             "warning": warn,
@@ -1056,8 +1083,21 @@ def _read(path: Path) -> pl.DataFrame:
 
 
 def _matched(folder: Path) -> pl.DataFrame:
-    real = _lines(folder, "outcomes").select("k", real="a", told="t", ended="e")
+    real = _lines(folder, "outcomes").select("k", real="a", told="t", ended="e", size="w")
     return _lines(folder, "answers").join(real, on="k", how="left")
+
+
+def _weighed(lines: pl.DataFrame) -> tuple[pl.DataFrame, bool]:
+    """What each row counts: as the outcomes say, otherwise as the scored rows said. When neither tells one row from
+    another, all count the same, and the answer is False. A single row that was asked about always counts 1."""
+    known = lines.filter(pl.col("real").is_not_null())
+    size = known["size"].filter((known["size"] > 0).fill_null(False))
+    if known.height and len(size) == known.height and size.n_unique() > 1:
+        usable = pl.when(pl.col("size") > 0).then(pl.col("size"))
+        return lines.with_columns(w=(usable / size.mean()).fill_null(1.0)), True
+    if known["w"].count() and known["w"].fill_null(1.0).n_unique() > 1:
+        return lines, True
+    return lines.with_columns(w=pl.lit(None, pl.Float64)), False
 
 
 def with_silence(store: Store, model: str, path: Path) -> pl.DataFrame:

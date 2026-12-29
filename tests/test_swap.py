@@ -133,6 +133,7 @@ SETUPS = {
         "stratified",
     ),
     "few words, a share of the variation": ("three", {"prep": {"text": "words", "max_words": 5, "pca": 0.9}}, "random"),
+    "counted over a size": ("numbers", {"params": {"objective": "poisson"}}, "counted"),
     "a wider range, the same for all": ("numbers", {"range": {"share": 0.9, "width": "same"}, "prep": RICH}, "group"),
     "weights that only count in the scores": ("numbers", {"learn_weight": False}, "weight"),
     "weights of the rows, three classes": ("three", {}, "weight"),
@@ -169,6 +170,7 @@ NO_SETUP = {
     "split_id": "which split",
     "label": "a name",
     "beside": "in the test of the goals below",
+    "advice_from": "only the reason that is kept",
     "progress": "only shown",
     "at": "survival, which networks refuse",
     "within": "survival, which networks refuse",
@@ -262,9 +264,13 @@ def project(folder, kind, strategy, steps=None, arrive=None, network="simple"):
         shop.rules("orders", [{"formula": "income > 0", "level": "stop"}, {"formula": "[Score a] < 2"}])
     if strategy == "once":
         shop.roles("orders", each_id_once=True)
+    if strategy == "counted":
+        shop.count_over("orders", "income")
     shop.split(
         "orders",
-        None if strategy in ("random", "weight", "once", "copies", "names", "cleaned") else strategy,
+        None
+        if strategy in ("random", "counted", "weight", "once", "copies", "names", "cleaned")
+        else strategy,
         folds=3,
     )
     if "custom_network" in SWAPS:
@@ -563,6 +569,42 @@ def test_a_network_that_reads_a_log_keeps_every_step_working(torch, tmp_path):
         shop = project(folder, "two", "random", network="over_time")
         walked[model] = walk(shop, shop.train(model, params=params_of(model)), folder, model, {})
     assert walked[TREE] == walked["custom_network"]
+
+
+LEARNS = {
+    "eight": {"warm_up": 2, "average_weights": "yes", "optimizer": "muon", "output.smoothing": 0.1, "output.starts_at": "share"},
+    "ranges": {"second_memory": 0.95},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("way", LEARNS)
+def test_the_ways_of_learning_keep_every_step_working(torch, tmp_path, way):
+    walked = {}
+    for model in (TREE, "custom_network"):
+        folder = tmp_path / model
+        folder.mkdir()
+        shop = project(folder, "two", "random", network="eight")
+        if way == "ranges":
+            graph = networks.template("eight")
+            graph["nodes"][0] = {"id": "input_1", "kind": "tokens", "settings": {"numbers": "ranges"}}
+            graph["nodes"].insert(1, {"id": "row", "kind": "pool", "settings": {"how": "all"}})
+            graph["edges"] = [["input_1", "row"], ["row", "dense_1"], *graph["edges"][1:]]
+            shop.save_network("own", graph)
+        own = LEARNS[way] if model == "custom_network" else {}
+        walked[model] = walk(shop, shop.train(model, params=params_of(model, own)), folder, model, {})
+    assert walked[TREE] == walked["custom_network"]
+
+
+def test_a_range_keeps_every_step_working(torch, tmp_path):
+    shop = project(tmp_path, "numbers", "random")
+    graph = networks.template("eight")
+    graph["nodes"][-1]["settings"]["loss"] = "range"
+    shop.save_network("own", graph)
+    run = shop.train("custom_network", params=params_of("custom_network"))
+    walk(shop, run, tmp_path, "custom_network", {})
+    shop.predict(run, tmp_path / "new.csv", tmp_path / "said.csv", output="range")
+    said = pl.read_csv(tmp_path / "said.csv")
+    assert (said["amount_low"] <= said["amount"]).all() and (said["amount"] <= said["amount_high"]).all()
 
 
 @pytest.mark.parametrize("goal", GOALS)

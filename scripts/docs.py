@@ -42,7 +42,7 @@ COMMANDS = {
 
 # The same for Python: the methods of a project.
 METHODS = {
-    "Data": "look add refresh update keep_updated pipeline accept_rows query save_query combine suggest_names unmatched stack match_fixes reshape frame types roles independent names rename "
+    "Data": "look add refresh update keep_updated pipeline accept_rows query save_query combine suggest_names unmatched stack match_fixes reshape frame types roles independent count_over names rename "
     "measures steps preview_step origin check_formula rules check save_copy save_file save_tables storage",
     "Clean": "suggest_cleaning similar_spellings blanks suggest_fills usual_space compare_tables keep_differences "
     "related_rows",

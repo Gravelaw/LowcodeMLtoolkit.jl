@@ -1239,6 +1239,9 @@ def rename_step(step: dict, names: dict[str, str]) -> dict:
             out[key] = [names.get(c, c) for c in step[key]]
     if given := step.get("order"):  # one column, or several
         out["order"] = names.get(given, given) if isinstance(given, str) else [names.get(c, c) for c in given]
+    out |= {
+        k: names.get(step[k], step[k]) for k in ("counts", "per", "weighs", "by") if k in step
+    }  # what a count is divided by
     if given := step.get("watched"):  # the answers about dates, see watched.py
         dates = ("start", "end", "until", "entry")
         out["watched"] = {k: names.get(v, v) if k in dates else v for k, v in given.items()}
@@ -3427,7 +3430,7 @@ def training_matrix(
 
 # What a model tries to get right while it learns. The settings under "also" exist for one task only.
 _GOAL = {"objective": "squared", "quantile": 0.5}
-STEP_SIZES = {"adamw": 0.001, "sgd": 0.05}  # the usual learning_rate of each optimizer
+STEP_SIZES = {"adamw": 0.001, "sgd": 0.05, "muon": 0.001}  # the usual learning_rate of each optimizer
 OBJECTIVES = ["squared", "absolute", "percentage", "quantile", "poisson", "tweedie"]
 LOG_OBJECTIVES = ("poisson", "tweedie")  # the model adds up on a logarithm, so its answers are above 0
 TWEEDIE_POWER = 1.5  # between counts (1) and amounts without zeros (2)
@@ -3507,6 +3510,9 @@ MODELS: dict[str, dict] = {
             "momentum": 0.9,  # of SGD alone
             "gradient_limit": 1.0,  # 0: none
             "schedule": "careful",
+            "warm_up": 0,  # rounds until the steps have their full size
+            "average_weights": "no",  # answers with the average of the weights over about the last round
+            "second_memory": 0.999,  # of AdamW alone: how long it remembers the size of past gradients
             "refit": "auto",
             "device": "cpu",
             "rebuild_first": 0,  # rounds of learning to give the rows back, before the target is looked at
@@ -3521,8 +3527,9 @@ MODELS: dict[str, dict] = {
         # Usual values that follow another setting.
         "usual": {"learning_rate": {"optimizer": STEP_SIZES}},
         "choices": {
-            "optimizer": ["adamw", "sgd"],
+            "optimizer": ["adamw", "sgd", "muon"],
             "schedule": ["careful", "steady", "falling"],
+            "average_weights": ["no", "yes"],
             "refit": ["auto", "yes", "no"],
             "device": ["cpu", "auto", "cuda"],
             "noise_kind": ["swap", "blank"],
@@ -3620,6 +3627,7 @@ _TREE_LIMITS = {
     "quantile": (0.001, 0.999),
 }
 _WHOLE = {  # settings that count something
+    *("warm_up", "rebuild_first", "gaps", "length", "longest", "members", "window"),  # of networks
     *("n_estimators", "max_iter", "num_leaves", "max_depth", "min_child_samples", "layers", "units"),
     *(
         "max_trees",
@@ -3687,6 +3695,8 @@ _LIMITS = {  # lowest and highest value for each setting
         "patience": (1, 10_000),
         "momentum": (0, 0.99),
         "gradient_limit": (0, 100),
+        "warm_up": (0, 1000),
+        "second_memory": (0.5, 0.99999),
         "rebuild_first": (0, 10_000),
         "noise": (0, 0.9),
         "extreme_from": (0.1, 10),
@@ -3859,10 +3869,39 @@ def learned_weights(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None
     return row_weights(df, spec, mask) if spec.get("learn_weight", True) else None
 
 
+def with_counts(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
+    """For a model of a count for one day or one square metre: the number for one of them, and what each row counts,
+    where a file holds the columns to work them out."""
+    if not (per := spec.get("counted")):
+        return lf
+    schema = lf.collect_schema()
+    in_file = names_before(spec["steps"], schema)  # a file can have the names it always had
+    at = {k: c if c in schema else in_file.get(c) for k, c in per.items()}
+    number = lambda c: cast_expr(c, "number", schema[c]) if c in schema else None  # noqa: E731
+    size, count = number(at["over"]), number(at["count"])
+    made = {}
+    if size is not None:
+        size = pl.when(size > 0).then(size)
+        if count is not None and spec["target"] not in schema:
+            made[spec["target"]] = count / size
+        if at.get("weight") in schema and spec["weight"] not in schema:
+            made[spec["weight"]] = number(at["weight"]) * size
+    return lf.with_columns(**made) if made else lf
+
+
+def counts_by(spec: dict) -> list[str]:
+    """The columns that a file needs to say how much each row counts."""
+    per = spec.get("counted") or {}
+    return [c for c in (per.get("weight"), per.get("over")) if c] or [
+        c for c in (spec.get("once") or spec.get("weight"),) if c
+    ]
+
+
 def weights_of(lf: pl.LazyFrame, spec: dict) -> pl.Series | None:
     """The weights in a table to be scored, 1 on average, when it has that column. A weight that says nothing counts
     as an average one: here the rows are only counted, for drift and accuracy."""
     name, once = spec.get("weight"), spec.get("once")
+    lf = with_counts(lf, spec)
     schema = lf.collect_schema()
     if once and once not in schema:
         once = names_before(spec["steps"], schema).get(once)
@@ -6323,7 +6362,7 @@ def _fit_on_scale(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, state: 
     model = part["model"]
     model["target"] = {**target, "answer": "middle", "shift": 0.0}
     goal = goal_of(spec)[0] if spec["model"] != "stack" else None
-    if wanted["answer"] != "average" or goal == "quantile":
+    if wanted["answer"] != "average" or goal in ("quantile", "range"):
         return part
     model["target"]["answer"] = "average"
     if not held:
@@ -7196,6 +7235,7 @@ RANGE_ROWS = 50_000  # validation rows that ranges are learned from, at most
 LEAST_RANGE_ROWS, LEAST_RANGE_GROUPS = 50, 20
 LEAST_SIZE = 0.2  # of the usual error: no row is so easy that its range has no width
 WIDTHS = ["row", "same"]
+LEARNED = "learned"  # the width that a network gives itself, when it learns both ends of the range
 OUTPUTS = ("label", "probability", "both", "range")
 _SIZE_PARAMS = {"n_estimators": 60, "learning_rate": 0.05, "num_leaves": 7, "min_child_samples": 20}
 
@@ -7216,6 +7256,7 @@ def check_range(asked: Any = 0.8, width: str = "row") -> dict | None:
             "A range should hold 50 to 99 percent of the real values, such as 0.8 or 80. For none, use off.",
             "usage",
         )
+    width = "row" if width == LEARNED else width  # taken over from such a network, for another model
     if width not in WIDTHS:
         raise PipelineError('The width of a range is "row" (wider for hard rows) or "same".', "usage")
     return {"share": round(share, 4), "width": width}
@@ -7260,6 +7301,8 @@ def learn_range(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | 
             None,
             "This model answers with a level, which is one end of a range already, so there is no range around it.",
         )
+    if wanted["width"] == LEARNED:
+        return {**wanted, "rows": int(np.isfinite(gaps).sum())}, None
     split, strategy = spec["split"], spec["split"]["strategy"]
     fold = np.full(df.height, -1)
     masks = [valid for _, valid in fold_masks(df[FOLD].to_numpy(), split)]
@@ -7319,6 +7362,8 @@ def range_ends(
     learned on, `values` in the units of the target. Both ends are turned back without the correction of the average,
     because half of the values stay half of the values on every scale, and an average does not."""
     found, spec = fitted["around"], fitted["spec"]
+    if found["width"] == LEARNED:
+        return tuple(range_of(fitted, df).T)
     size = np.ones(len(said))
     if found["width"] == "row":
         size = np.maximum(_answer(found["size"], _error_size(spec), df)[0], found["least"])
@@ -7326,6 +7371,13 @@ def range_ends(
     target = fitted["model"].get("target")
     low, high = (from_scale(e, target) if target else decode(e, spec) for e in ends)
     return np.minimum(low, values), np.maximum(high, values)
+
+
+def with_own_range(spec: dict) -> dict:
+    """The settings of a trial, with the range that its network learns by itself in place of the usual one."""
+    if spec["model"] != "custom_network" or goal_of(spec)[0] != "range":
+        return spec
+    return {**spec, "range": {"share": network_engine().loss_of(spec)["share"], "width": LEARNED}}
 
 
 def range_columns(spec: dict) -> list[str]:
@@ -7413,6 +7465,42 @@ def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = N
         return _in_turn(df, fitted["prep"], mask, lambda x: predict_patterns(fitted["model"], x))
     values, unseen = _answer(fitted, fitted["spec"], df, mask)
     return decode(values, fitted["spec"], fitted["model"]), unseen
+
+
+def range_of(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = None) -> np.ndarray | None:
+    """The low and the high end for each row, from a network that learned a range. None for every other model."""
+    model, spec = fitted["model"], fitted["spec"]
+    if model["kind"] != "graph" or not network_engine().gives_range(model):
+        return None
+    ends = lambda x: network_engine().predict(model, x, whole=True)[:, [0, 2]]  # noqa: E731
+    return np.sort(decode(_in_turn(df, fitted["prep"], mask, ends)[0], spec, model), axis=1)
+
+
+def held_in(
+    actual: np.ndarray, ends: np.ndarray, middle: np.ndarray, weight: np.ndarray | None = None
+) -> dict:
+    """How many rows a range really held, all together and from the lowest fifth of the predictions to the highest."""
+    held = (actual >= ends[:, 0]) & (actual <= ends[:, 1])
+    much = np.ones(len(held)) if weight is None else weight
+    share = lambda at: float(np.average(held[at], weights=much[at])) if much[at].sum() > 0 else None  # noqa: E731
+    order = np.argsort(middle, kind="stable")
+    parts = [at for at in np.array_split(order, 5) if len(at)] if len(order) >= 50 else []
+    return {
+        "held": share(np.arange(len(held))),
+        "below": float(np.average(actual < ends[:, 0], weights=much)),
+        "above": float(np.average(actual > ends[:, 1], weights=much)),
+        "width": float(np.median(ends[:, 1] - ends[:, 0])),
+        "rows": len(held),
+        "parts": [
+            {
+                "from": float(middle[at].min()),
+                "to": float(middle[at].max()),
+                "held": share(at),
+                "rows": len(at),
+            }
+            for at in parts
+        ],
+    }
 
 
 def members_of(fitted: dict) -> list[dict]:
@@ -8007,6 +8095,7 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
         "fitted": fitted,
         "prep": fitted["prep"],
         "answers": decode(answers, spec, fitted["model"]),
+        "ends": range_of(fitted, df, valid),
         "members": members,
     }
 
@@ -8019,6 +8108,7 @@ def cross_validate(
     on_member=None,
     results=None,
     own: dict | None = None,
+    ends: dict | None = None,
     gaps: np.ndarray | None = None,
 ):
     """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit.
@@ -8027,6 +8117,7 @@ def cross_validate(
     For a stack, `on_member(fold, number, rows, share, predictions)` also gets what each member said.
     `results` gives what `fit_fold` found for each fold, when the folds are computed elsewhere.
     `own` holds the user's own scores, see `own_scores`. Without it they are read from the settings.
+    `ends` gets the low and the high end of each validation row under "rows", if the model gives a range.
     `gaps`, a number per row, gets how far the answers were off, see `learn_range`.
     """
     learned = {} if learned is None else learned
@@ -8040,6 +8131,8 @@ def cross_validate(
         found = next(results) if results else fit_fold(df, spec, number, learned.get(number))
         learned[number] = found["prep"]
         oof[valid] = found["answers"]
+        if ends is not None and found.get("ends") is not None:
+            ends.setdefault("rows", np.full((df.height, 2), np.nan))[valid] = found["ends"]
         if gaps is not None and "gaps" in found:
             gaps[valid] = found["gaps"]
         much = None if weight is None else weight[valid]

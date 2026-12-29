@@ -1,7 +1,7 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { aged, button, closer, copyText, del, dialog, get, post, put, size, toast, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, onePeriod, pct, plural, realTime, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { countFits, exportRun, goesOn, howItLearned, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
+import { countFits, exportRun, goesOn, howItLearned, insteadOf, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { columnPicker } from "./columns.js";
 import { TRAINING_CHOICE, networkPart, networkSection } from "./pages-network.js";
 import { fillsNote } from "./pages-target.js";
@@ -129,7 +129,9 @@ function pretrainedPart() {
   return part;
 }
 
-export function forecastTrainForm(app, now, old) {
+/** `advised`: what the training of `old` speaks for. The form then begins with that change. */
+export function forecastTrainForm(app, now, run, advised) {
+  const old = advised ? { ...run, spec: { ...run.spec, params: { ...run.spec.params, ...advised.change } } } : run;
   const all = app.info.forecasters, spec = old?.spec, holder = h("div", { class: "form" });
   let boxes = {};
   const metric = chooseBy(app, app.info.metrics.forecasting, app.query.choose ?? old?.metric ?? "mae", { model: () => ({
@@ -197,6 +199,7 @@ export function forecastTrainForm(app, now, old) {
     }
     const tidy = () => {
       fields.momentum.hidden = boxes.optimizer.value !== "sgd";
+      fields.second_memory.hidden = boxes.optimizer.value === "sgd";
       aims.quantile.hidden = boxes.objective.value !== "quantile";
       aims.extreme_from.hidden = boxes.objective.value !== "huber";
     };
@@ -277,10 +280,10 @@ export function forecastTrainForm(app, now, old) {
   };
   const first = app.query.network ? "custom_network" : all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show);
   show(first);
-  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}.`, goesOn(app, old)), h("p", null, h("small", null, `${realTime(settings.horizon, settings.every)} ahead, tried from ${settings.folds} starts. One period is ${onePeriod(settings.every)}.`)),
+  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}${advised ? `, with ${insteadOf(app, advised, old.network.graph)}` : ""}.`, goesOn(app, old)), h("p", null, h("small", null, `${realTime(settings.horizon, settings.every)} ahead, tried from ${settings.folds} starts. One period is ${onePeriod(settings.every)}.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
-      const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
+      const run = await app.run("train", { model: model.value, ...read(), ...(advised && model.value === old.model ? { advice_from: old.id } : {}), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
       if (run) app.go("model", { run: run.id, reuse: 1 }, trained(run));
     }, model.node, leaves, fetched, holder, metric.node, zeros, tick("Work with the logarithm (when swings grow with the level)", log), h("small", null, "Forecasts then stand for the middle, so sums over many periods come out a little low."), fold("More", field("Name of this run", name), field("Seed", seed)))];
   recount = countFits(parts.at(-1), settings.folds, () => read().grid ?? {}, () => read().search?.trials);
@@ -381,7 +384,7 @@ export function forecastDetail(app, run, metric) {
       h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. ${curves.range_right === false ? "Chance does not explain that, so do not rely on the range. " : curves.range_right === null ? "There are too few separate starts to say if the range is right. " : ""}`, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}. ` : "",
         curves.level?.share != null && run.spec.params.objective === "quantile" && `The forecast aims for the value that ${pct(run.spec.params.quantile, 0)} of the real ones stay below. In validation it was ${pct(curves.level.share, 0)}.`)),
     h("div", { class: "pair" }, parts.map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), what))),
-    run.network && h("div", { class: "pair" }, networkSection(app, run), howItLearned(app, run, keep)),
+    run.network && h("div", { class: "pair" }, networkSection(app, run, keep), howItLearned(app, run, keep)),
     tried && fold(`Tried from ${tried.starts.length} starts`, table([{ key: "from", label: "First period" }, T("score", `${metricName(run.metric)}, this run`, { render: (r) => scoreText(run.metric, r.score) }), T("guess", Simple, { render: (r) => scoreText(run.metric, r.guess) })], tried.starts, { label: "Scores per start" })),
     run.guess && run.guess.all.length > 1 && fold("Simple guesses", table([{ key: "label", label: "Guess" }, T("score", metricName(run.metric), { render: (r) => (r.score == null ? "" : scoreText(run.metric, r.score)) })], run.guess.all, { label: "Simple guesses", picked: (r) => r.label === run.guess.label }), run.guess.too_short_for.length > 0 && h("small", null, `The history before the first start is too short for: ${run.guess.too_short_for.join(", ")}.`)),
     allScores(run, Simple),

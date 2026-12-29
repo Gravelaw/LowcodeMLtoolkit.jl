@@ -473,6 +473,7 @@ ACTIONS: dict[str, str] = {
     "delete_block": PERSON,
     "independent": "set_columns",
     "count_once": "set_columns",
+    "count_over": "set_columns",
     "rows_per_id": "set_columns",
     "related_rows": "set_columns",
     "look_at_outcomes": "name_outcomes",

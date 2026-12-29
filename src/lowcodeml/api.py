@@ -464,6 +464,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "titles": {n: t["titles"] for n, t in manifest["tables"].items() if "titles" in t},
             "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
+            "counted_over": {n: c for n, t in manifest["tables"].items() if (c := data.counted_over(t))},
             "checked": [n for n in manifest["tables"] if data.was_checked(store, n)],
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),

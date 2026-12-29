@@ -41,6 +41,7 @@ def _aim(store: Store, model: str, task: str, params: dict) -> dict:
         return {}
     drawn = networks.chosen(store, params, None)[2] if model == "custom_network" else {}
     goal, level = core.goal_of({"model": model, "task": task, "params": params, "networks": drawn})
+    goal = "absolute" if goal == "range" else goal  # both are right in the middle
     own = {"objective": goal} if goal in core.OBJECTIVES else {}
     return {**own, "quantile": level} if goal == "quantile" else own
 

@@ -423,8 +423,13 @@ def _check_target(target: dict) -> None:
 
 def _check_range(found: dict, spec: dict) -> None:
     """The range around a predicted number, see `portable.learn_range`."""
-    if spec["task"] != "regression" or found["width"] not in core.WIDTHS:
+    learned = found["width"] == core.LEARNED
+    if spec["task"] != "regression" or not (learned or found["width"] in core.WIDTHS):
         raise ValueError("the range does not fit the model")
+    if learned:
+        if spec["model"] != "custom_network" or core.goal_of(spec)[0] != "range":
+            raise ValueError("the range does not fit the model")
+        return
     share, level, least = _finite([found["share"], found["level"], found["least"]], (3,))
     if not 0.5 <= share <= 0.99 or level < 0 or least <= 0:
         raise ValueError("the range has a width that cannot be")

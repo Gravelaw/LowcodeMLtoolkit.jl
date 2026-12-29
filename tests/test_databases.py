@@ -73,6 +73,19 @@ class Server:
         return int(self.ask("select count() from system.processes where query_id like 'ithax-ml-%' and query not like "
                             "'%system.processes%'")[0][0])  # fmt: skip
 
+    def copying(self) -> bool:
+        """The slow query runs. The short questions before it are active for a moment, too, and more may follow them."""
+        if self.kind == "postgresql":
+            found = self.ask(
+                "select count(*) from pg_stat_activity where application_name like 'ithax-ml-%' and state = 'active' "
+                "and clock_timestamp() - query_start > interval '1 second'"
+            )
+        else:
+            found = self.ask(
+                "select count() from system.processes where query_id like 'ithax-ml-%' and elapsed > 1"
+            )
+        return int(found[0][0]) == 1
+
     def reader(self, **more) -> dict:
         return {**self.admin, "name": "shop", "user": "ithax_test_reader", **more}
 
@@ -514,7 +527,7 @@ def test_stop_reaches_the_server(slow, project, monkeypatch, early):
     thread = threading.Thread(target=copy)
     thread.start()
     if not early:
-        until(lambda: slow.running() == 1)
+        until(slow.copying)
         remote.stop("shop")
     began = time.monotonic()
     until(lambda: slow.running() == 0)
@@ -538,7 +551,7 @@ def test_a_killed_app_leaves_nothing_running(slow, project):
     )
     process.stdin.write(json.dumps(passwords.for_job(["shop"], connections.load())) + "\n")
     process.stdin.flush()
-    until(lambda: slow.running() == 1)
+    until(slow.copying)
     from lowcodeml.folds import kill_tree
 
     kill_tree(process.pid)
@@ -557,7 +570,7 @@ def test_a_crashed_helper_leaves_the_app_running(slow, project):
 
     thread = threading.Thread(target=copy)
     thread.start()
-    until(lambda: slow.running() == 1)
+    until(slow.copying)
     remote._helpers["shop"].process.kill()
     thread.join(20)
     assert "ended without a word" in thread_error["said"]

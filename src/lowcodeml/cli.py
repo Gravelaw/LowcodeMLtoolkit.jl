@@ -825,6 +825,11 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         help="each ID of the group column counts once in models and scores, however many rows it has",
     )
+    p.add_argument(
+        "--counted-over",
+        metavar="COLUMN",
+        help='the time or size that the target was counted over, such as days: predict the count for one of it; "" goes back',
+    )
 
     p.add_argument(
         "--independent",
@@ -1280,6 +1285,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=None,
         help="stop weak trials after the first fold; a search does so by itself from 10,000 rows",
+    )
+    p.add_argument(
+        "--advice-from",
+        metavar="RUN",
+        help="the run whose advice on training this one follows; its reason is kept with the new run",
     )
     p.add_argument(
         "--beside",
@@ -1799,8 +1809,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run")
     p.add_argument("column")
     p.add_argument("--class", dest="outcome", help="class to follow, with three or more classes")
-    p = command("export", "Write a run as a standalone Python project")
+    p = command("export", "Write a run as a standalone Python project, or a drawn network for other programs")
     p.add_argument("run")
+    p.add_argument(
+        "--as",
+        dest="format",
+        choices=["project", "pytorch", "onnx"],
+        default="project",
+        help="a drawn network also as PyTorch code with its weights, or as an ONNX file",
+    )
     p.add_argument("--out", help="folder to write to (default: exports/run-0001 in the project)")
     p.add_argument("--score-table", help="also write the predictions for this table")
     under_way_options(p)
@@ -2444,6 +2461,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             related.set_independent(store, args.table, args.independent)
         if args.not_independent:
             related.set_independent(store, args.table, args.not_independent, independent=False)
+        if args.counted_over is not None:
+            data.set_counted_over(store, args.table, args.counted_over or None)
         if args.each_id_once is not None:
             data.set_counts_once(store, args.table, args.each_id_once)
         return store.table_entry(args.table)["roles"], 0
@@ -2616,6 +2635,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 at=args.at,
                 within=args.within,
                 beside=args.beside,
+                advice_from=args.advice_from,
                 from_trial=args.from_trial,
                 continue_from=args.continue_from,
                 progress=progress,
@@ -2798,6 +2818,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.export(
             args.run,
             args.out,
+            format=args.format,
             score_table=args.score_table,
             output=args.output,
             contract=args.contract,
@@ -3059,6 +3080,7 @@ def _run_network(store: Store, args: argparse.Namespace) -> Any:
         return {
             "networks": found["networks"],
             "ready-made": {t["name"]: f"{t['label']}. {t['about']}" for t in found["templates"]},
+            "recommended": f"{found['recommended']['name']}. {found['recommended']['why']}",
             "blocks": {b["name"]: b["about"] for b in found["blocks"]},
             "settings": networks.settings_in_words(),
             "pytorch": found["pytorch"] or "installed",
@@ -3069,8 +3091,9 @@ def _run_network(store: Store, args: argparse.Namespace) -> Any:
     if args.action == "show":
         return networks.get_network(store, args.network)["graph"]
     if args.action == "check":
-        said = networks.check_network(store, args.network)
-        return {k: said[k] for k in ("ready", "weights", "problems", "layers", "ranges")}
+        said = networks.check_network(store, args.network, places=True)
+        keys = ("ready", "weights", "problems", "layers", "ranges", "other_ranges")
+        return {k: said[k] for k in keys if k in said}
     if args.action == "save":
         try:
             graph = json.loads(args.file.read_text(encoding="utf-8"))
@@ -4330,7 +4353,11 @@ def show(result: Any) -> str:
                 f"difference {other['difference']:+.4g}{margin}, {verdict}, {other['their_seconds']} s"
             )
         if (advice := result.get("training_advice")) and advice["case"]:
-            tries = [f" Try {k}={v:g} instead of {advice['now'][k]:g}." for k, v in advice["change"].items()]
+            plain = lambda v: v if isinstance(v, str) else f"{v:g}"  # noqa: E731
+            tries = [
+                f" Try {k}={plain(v)} instead of {plain(advice['now'][k])}."
+                for k, v in advice["change"].items()
+            ]
             notes.append(f"training: {advice['said']}{''.join(tries)}")
         return "\n".join([f"Run {result['id']} · {result['label']} · {result['seconds']} s", scores, *notes])
     if "result" in result and "summary" in result:
@@ -5233,6 +5260,7 @@ def show_live(result: dict) -> str:
             f"{last['promised']:.0%} were promised."
         )
     lines += [result[k]["words"] for k in ("waiting", "question") if result[k]]
+    lines += [result["counted_same"]] if result["counted_same"] else []
     if result["question"]:
         lines.append("Say what that means: --silence no (it did not happen) or --silence unknown.")
     if result["silent"]:

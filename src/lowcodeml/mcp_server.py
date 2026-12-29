@@ -242,12 +242,14 @@ _RUN_PARTS = [
     "range",
     "suggested_threshold",
     "threshold_rule",
+    "held_range",
     "explanation",
     "members",
     "result",
     "test_exposed",
     "device",
     "training_advice",
+    "because",
     "beside",
     "seconds",
     "notes",
@@ -2063,6 +2065,14 @@ def _projects_and_data(app: Server) -> None:
                 "it has. Instead of a weight column. `rows_per_id` says how uneven they are"
             ),
         ] = None,
+        counted_over: Annotated[
+            str | None,
+            Field(
+                description="For a target that is a count: the column with the time or size it was counted over, such as "
+                "days or area. Models then learn the count for one of it, and rows with more of it count more. "
+                '"" goes back to the count itself'
+            ),
+        ] = None,
     ) -> dict:
         """Say what columns hold and what they are for. The result lists all types and roles. The user is asked first
         when `known_before` or `accept_blanks` is used."""
@@ -2089,6 +2099,8 @@ def _projects_and_data(app: Server) -> None:
             out |= app.act(project, "independent", table=table, columns=not_independent, independent=False)
         if each_id_once is not None:
             run_action(store, "count_once", {"table": table, "on": each_id_once})
+        if counted_over is not None:
+            out |= run_action(store, "count_over", {"table": table, "over": counted_over or None})
         spread = data.rows_per_id(store, table) if roles or each_id_once is not None else None
         return (
             out
@@ -3897,8 +3909,9 @@ def _models(app: Server) -> None:
         Nothing is trained or saved. Give network or graph."""
         if (network is None) == (graph is None):
             raise PipelineError("Give either network or graph.", "usage")
-        said = app.act(project, "check_network", network=network, graph=graph)
-        return {k: said[k] for k in ("ready", "weights", "problems", "layers", "ranges", "pytorch")}
+        said = app.act(project, "check_network", network=network, graph=graph, places=True)
+        keys = ("ready", "weights", "problems", "layers", "ranges", "other_ranges", "pytorch")
+        return {k: said[k] for k in keys if k in said}
 
     @app.tool("Save a network")
     def save_network(
@@ -4044,6 +4057,13 @@ def _models(app: Server) -> None:
                 '"churn@1"'
             ),
         ] = None,
+        advice_from: Annotated[
+            RunId | None,
+            Field(
+                description="The run whose training_advice this one follows, with that change in params. The reason is "
+                "kept with the new run"
+            ),
+        ] = None,
         from_trial: Annotated[
             str | None,
             Field(
@@ -4079,6 +4099,7 @@ def _models(app: Server) -> None:
         }
         more["label"] = label
         more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within, "beside": beside}
+        more["advice_from"] = advice_from
         more |= {"from_trial": from_trial, "continue_from": continue_from}
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
@@ -4405,11 +4426,17 @@ def _operations(app: Server) -> None:
             str | None, Field(description="With score_table, as in the tool that scores a table")
         ] = None,
         ahead: Annotated[float | None, Field(description="As in the tool that scores a table")] = None,
+        format: Annotated[
+            Literal["project", "pytorch", "onnx"],
+            Field(
+                description="For a drawn network also pytorch, its code with its weights and a short script that goes on "
+                "learning, or onnx, a file for programs in other languages. Both without a score_table"
+            ),
+        ] = "project",
     ) -> dict:
         """Write a run as a small Python project that repeats its scores without Ithax-ML."""
-        return await app.job(
-            ctx, project, "export", run_id=run, score_table=score_table, since=since, ahead=ahead
-        )
+        options = {"score_table": score_table, "since": since, "ahead": ahead, "format": format}
+        return await app.job(ctx, project, "export", run_id=run, **options)
 
     @app.tool("Register a model version")
     async def register_model(

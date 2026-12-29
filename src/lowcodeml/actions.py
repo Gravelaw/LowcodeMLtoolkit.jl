@@ -607,6 +607,7 @@ IMMEDIATE: dict[str, Callable] = {
     "measures": measures.set_measures,
     "independent": related.set_independent,
     "count_once": data.set_counts_once,
+    "count_over": data.set_counted_over,
     "rows_per_id": data.rows_per_id,
     "look_at_outcomes": outcomes.look,
     "rename_outcomes": outcomes.rename,

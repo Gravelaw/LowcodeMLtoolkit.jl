@@ -307,23 +307,38 @@ def export_run(
     contract: str | Path | None = None,
     since: str | None = None,
     ahead: float | None = None,
+    format: str = "project",
 ) -> dict:
     """Write the project folder. With `score_table`, it also reproduces the predictions for that table, with
     `since` and `ahead` for rows already under way.
 
+    For a drawn network, `format` can also be "pytorch", for its code with its weights and a short script that goes on
+    learning, or "onnx", for a file that programs in other languages read.
+
     Without `out` the folder is exports/run-0001, then run-0001-2 and so on. It appears only when complete.
     """
+    from . import exchange
+
     run = get_run(store, run_id)
+    if format not in exchange.FORMATS:
+        raise PipelineError(f"format must be one of: {', '.join(exchange.FORMATS)}.", "usage")
+    if format != "project" and (score_table or contract or since or ahead):
+        raise PipelineError("Only the Python project repeats predictions for a table.", "usage")
     if out:
         final = Path(out)
         if final.exists() and (not final.is_dir() or any(final.iterdir())):
             raise PipelineError(f"{final} already exists and is not empty.", "exists")
         final.parent.mkdir(parents=True, exist_ok=True)
     else:
-        final = store.path / "exports" / f"run-{run['id']}"
+        final = store.path / "exports" / f"run-{run['id']}{'' if format == 'project' else f'-{format}'}"
     work = (final.parent if out else store.path / ".tmp") / f".export-{uuid.uuid4().hex}"
     try:
-        result = _build(store, run, work, score_table, output, contract, since, ahead)
+        if format == "project":
+            result = _build(store, run, work, score_table, output, contract, since, ahead)
+        else:
+            result = (exchange.write_pytorch if format == "pytorch" else exchange.write_onnx)(
+                store, run, work
+            )
         if out and final.exists():
             final.rmdir()  # empty, checked above
         copy, base = 1, final.name
@@ -334,7 +349,7 @@ def export_run(
         replace(work, final)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    store.audit("run exported", run=run["id"], files=len(result))
+    store.audit("run exported", run=run["id"], files=len(result), format=format)
     return {"run": run["id"], "path": str(final), "files": result}
 
 

@@ -23,6 +23,24 @@ On **Data**, choose it under **Used as**, then press **Save**. On the command li
 | Time | `time` | when the row happened |
 | Weight | `weight` | how many cases the row stands for |
 
+## Count over a time or a size
+
+6 visits in 3 days are more than 10 in 30. If every row covers another time, area or number of people, choose that column under **Is it a count or an amount over a time or a size?**, or:
+
+```
+ithax-ml roles visits --counted-over days
+```
+
+```python
+p.count_over("visits", "days")  # None goes back
+```
+
+The model then predicts the count for one day, and a row that covers more days counts more. With the goal `poisson`, this is what statistics calls an offset or exposure. It works with every kind of model.
+
+- **Multiply the answer** with the days of your row.
+- Rows without days, or with 0 or less, are left out.
+- There is no range around these answers yet, because short periods vary much more than long ones.
+
 ## Choose the split that matches real use
 
 | Your rows | Use a column as | Then |
@@ -81,6 +99,8 @@ p.split("orders_june", keep="orders_may")
 ## How long they stay locked
 
 The same rows stay locked in copies, combined tables and newer files, even after you remove their table. That ends when you set test rows aside again in newer rows of the same table, or delete the old files under [Free up disk space](../data/storage.md#free-up-disk-space).
+
+If a formula, two dates or a query made what you predict, a file with any of the columns behind it counts too.
 
 Rows that "remove repeated rows" left out stay locked too if you undo it and they repeat a test row. They count in no score. To use them, set test rows aside again.
 

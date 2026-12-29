@@ -313,6 +313,13 @@ class Project:
             set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
 
+    def count_over(self, table: str, over: str | None) -> dict:
+        """Predict a count for each one of a time or size, such as `p.count_over("visits", "days")` where each row covers
+        other days. Rows that cover more count more. None goes back to the count itself."""
+        from .data import set_counted_over
+
+        return set_counted_over(self.store, table, over)
+
     def names(self, table: str, file: str | Path | None = None, **columns: dict | None) -> dict:
         """Names for the codes of columns: `names("trial", phase={2: "Phase II", 3: "Phase III"})`, or from a `file`
         with column, code and name, or a data dictionary of REDCap. None takes the names of a column away. Charts and

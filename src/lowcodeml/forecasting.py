@@ -687,6 +687,7 @@ def train(
     progress,
     plan: tuning.Plan | None = None,
     graphs: dict[str, dict] | None = None,
+    advised: dict | None = None,
     link: further.Picked | further.Earlier | None = None,
     settings_from: dict | None = None,
     asked: dict | None = None,
@@ -1070,6 +1071,7 @@ def train(
                     if graphs
                     else {}
                 ),
+                **networks.because(advised, spec["params"]),
                 "device": fitted["model"].get(
                     "device", {"requested": "cpu", "actual": "cpu", "reason": None}
                 ),
