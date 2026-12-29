@@ -4034,7 +4034,8 @@ def test_a_query_and_a_combination_are_not_lost_without_a_question(page, workben
     assert page.evaluate(unsaved)
     page.get_by_role("button", name="Run", exact=True).click()
     expect(page.get_by_role("columnheader", name="id")).to_have_count(0)
-    assert not page.evaluate(unsaved)
+    # The answer can already be there from before Run, which first reads the query back and then remembers it.
+    page.wait_for_function(unsaved.removeprefix("!"))
     page.reload()
     page.get_by_role("button", name="Saved and recent…").click()
     expect(page.get_by_role("dialog")).to_contain_text("SELECT v FROM two")

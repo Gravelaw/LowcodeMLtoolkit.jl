@@ -1262,6 +1262,11 @@ class _Table:
             for c, t in zip(self.own.columns, self.own.types, strict=True)
             if self.kinds[c] == "date"
         }  # and whether they are days without a time
+        self.zoned = {
+            c
+            for c, t in zip(self.own.columns, self.own.types, strict=True)
+            if t.id == "timestamp with time zone"
+        }  # moments that a clock can show twice, or in another order
         self.wide = self.kinds  # also with the columns that its links add
         self.origin = {c: (names[0], c) for c in self.kinds}
         self.made = _from(connection, names, self.kinds)
@@ -2592,7 +2597,8 @@ class _Columns:
 
     def later(self, moment: str | None) -> list[str]:
         """Summaries that count rows dated after the row they are added to. A model that has to answer on that day
-        would learn from the future. `moment` is the date that counts, otherwise every date of the first table does."""
+        would learn from the future. `moment` is the date that counts, otherwise every date of the first table does.
+        It compares what the clocks showed, so in the night when they go back the number can be a few rows off."""
         dates, out = [moment] if moment in self.root.dates else [*self.root.dates], []
         for link in self.root.links if dates else ():
             if link.time:  # its rows are matched by their moments, and `_Link.later` speaks for them
