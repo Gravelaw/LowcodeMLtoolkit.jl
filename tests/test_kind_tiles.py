@@ -124,6 +124,20 @@ def test_a_kind_chosen_at_once_keeps_the_columns(page, maker):  # noqa: F811
     expect(colour).to_have_value("shelf")
 
 
+def test_the_list_stays_open_when_the_page_is_drawn_again(page, maker):  # noqa: F811
+    field, menu = maker(width=1366, height=768)
+    field.click()
+    expect(menu).to_be_visible()
+    # As after a change to the project from elsewhere: the form is the same one, put into the page anew.
+    page.evaluate("""() => new Promise((drawn) => {
+      new MutationObserver(drawn).observe(document.getElementById("main"), { childList: true });
+      dispatchEvent(new HashChangeEvent("hashchange"));
+    })""")
+    expect(menu).to_be_visible()
+    menu.locator('[data-kind="pie"]').click()
+    expect(page.get_by_role("button", name="Kind of chart: Pie chart")).to_be_visible()
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_the_pictures_fit_every_window(page, maker, theme):  # noqa: F811
     page.emulate_media(color_scheme=theme)
