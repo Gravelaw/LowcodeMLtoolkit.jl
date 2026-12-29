@@ -39,6 +39,8 @@ SETTINGS = {
     "bubbles": NUMBERS | {"also": "phase", "colour": "region"},
     "calendar": {"across": "at"},
     "treemap": {"across": "region", "colour": "shop"},
+    "pie": {"across": "region"},
+    "donut": {"across": "region"},
     "matrix": {"columns": ["amount", "size", "phase"]},
 }
 # What a screen reader finds without a name, and what sticks out of a chart.

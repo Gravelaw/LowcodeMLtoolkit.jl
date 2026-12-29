@@ -1,19 +1,21 @@
 # Charts
 
-On **Explore**, choose **Make a chart** and say what goes across, and if you like what goes up and a colour. The chart that fits is drawn at once. **Kind of chart** lists the others.
+On **Explore**, choose **Make a chart** and say what goes across, and if you like what goes up and a colour. The chart that fits is drawn at once. **Kind of chart** shows the others as small pictures with their usual names.
 
 | Chosen | You get | Also |
 | --- | --- | --- |
-| A date | A line of the number of rows | Bars, area, calendar |
-| A date and a number | A line of the average | Bars, averages with their range, calendar |
-| A date, with a colour | A line for each of the three largest groups | Area, slope |
-| A number | A histogram | Density curve, cumulative curve, box plot, single rows |
-| A label | Bars | Dots on a line, treemap |
-| A label and a number | A box plot | Violins, ridgelines, single rows, averages with their range |
-| Two numbers | Points, or a density grid from 20,000 rows | A straight or smooth line, hexagons, contour lines, bubbles |
-| Two labels | Bars side by side, or a heatmap | Stacked, shares of 100%, treemap, answers around a middle |
+| A date | A line chart of the number of rows | Bar chart, area chart, calendar heatmap |
+| A date and a number | A line chart of the average | Bar chart, error bar chart, calendar heatmap |
+| A date, with a colour | A line for each of the three largest groups | Area chart, slope chart |
+| A number | A histogram | Density plot, ECDF plot, box plot, strip plot |
+| A label | A bar chart | Lollipop chart, pie chart, doughnut chart, treemap |
+| A label and a number | A box plot | Violin plot, ridgeline plot, swarm plot, error bar chart |
+| Two numbers | A scatter plot, or a 2D histogram from 20,000 rows | Regression plot, LOWESS plot, hexbin plot, contour plot, bubble chart |
+| Two labels | A grouped bar chart, or a heatmap | Stacked bar chart, 100% stacked bar chart, treemap, Likert chart |
 
-Know a chart by another program's name? Type it under **Find a kind of chart**: boxenplot, px.violin and mark_rect all work.
+Point at a picture, or go to it with the arrow keys, to read what the chart shows, which question it answers and what it needs. On a phone, tap the button beside the name.
+
+Know a chart by another program's name? Type it into the search above the pictures: boxenplot, px.violin and mark_rect all work. **All** also shows the charts that don't fit your columns yet. Choose one, and the first columns that fit are filled in.
 
 ## Read and zoom
 
@@ -37,6 +39,7 @@ Choose a label under **A chart for each**. Up to 12 charts appear side by side w
 - Large tables draw a sample of 2,000 points. Zoom in to load all rows of that area.
 - Curves and violins are smoothed. Change the smoothing before you trust a small peak.
 - The band around a straight line is the range of the line, not of the points.
+- A pie or doughnut chart shows the five largest shares, and puts the rest together. Small differences are easier to see in a bar chart, one click away.
 - Averages can't be stacked, because they don't add up.
 - An unfinished first or last month is drawn hollow.
 

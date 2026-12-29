@@ -12,6 +12,10 @@ A project made with one version opens in every later one. It may not open in an 
 - **Distances** between two places in formulas, with `distance_km`.
 - **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
 - **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
+- **Charts go by their usual names,** such as clustermap, scatter plot or violin plot. "Kind of chart" shows them as small pictures. Each explains what it shows, which question it answers and what it needs.
+- **New charts:** pie and doughnut, with the five largest shares and all others together.
+- **Search the questions on Explore,** by their words or by the name of a test or chart, such as t-test, chi-squared or Kaplan-Meier.
+- **Steadier reasons for an answer (SHAP values)** for models where they are estimated: support vector machines, neural networks, stacks and some others. In trials on five tables, single values were off by 40 to 60% less. A chart of them takes about twice as long. Earlier runs and registered models keep the reasons they had; train again to get the new ones.
 
 ## 0.2.0b2
 
