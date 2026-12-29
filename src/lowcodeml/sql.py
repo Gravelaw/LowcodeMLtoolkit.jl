@@ -265,7 +265,10 @@ def _casts(
             yield node, beside or []
         for key, item in node.items():
             if key in ("left", "right"):  # the two sides of a join
-                yield from _casts(item, wanted, [node["right" if key == "left" else "left"]])
+                other = node.get(
+                    "right" if key == "left" else "left"
+                )  # none for a condition that is no comparison
+                yield from _casts(item, wanted, [other] if other else None)
             elif key == "expressions":  # the columns of a result stand in a row, and nothing compares them
                 for one in item:
                     yield from _casts(one, wanted)
