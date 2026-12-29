@@ -4830,7 +4830,8 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -
 
     prep, mark = reuse.split_prep(prep)
     if mark:  # columns that are not here are left out; the page names them before
-        prep, _ = reuse.fitting(prep, [*table_types(store, table), *derived_columns(store, table)])
+        there = [*table_types(store, table), *derived_columns(store, table)]
+        prep, _ = reuse.comparable(reuse.fitting(prep, there)[0], there)
     settings = core.check_prep(core.AUTO_PREP if prep == "auto" else prep or {})
     _check_columns(
         settings["columns"],

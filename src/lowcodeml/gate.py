@@ -35,6 +35,7 @@ from . import (
     data,
     describe,
     doors,
+    from_base,
     holds,
     library,
     net,
@@ -363,6 +364,7 @@ SHAPE_ONLY = {
         "remove_table",
         "set_columns",
         "rename_columns",
+        "change_from_base",
         "set_table_steps",
         "save_combine",
         "save_reshape",
@@ -492,6 +494,15 @@ class Gate:
             return
         self._sure(tool, asked)
         self._no_figures(tool, asked)
+        if tool == "change_from_base" and asked.get("table") in self.judge.tables:
+            new = from_base.steps_for(asked["base"], asked["columns"], bool(asked.get("percent")))
+            tool, asked = (
+                "set_table_steps",
+                {
+                    "table": asked["table"],
+                    "steps": [*self.judge.tables[asked["table"]]["steps"], *new],
+                },
+            )
         if tool == "set_table_steps":
             asked = {
                 **asked,

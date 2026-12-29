@@ -5,7 +5,7 @@ import { button, byProject, checkbox, closer, dialog, field, form, fullScreen, g
 import { blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
-import { blankWords, CARD_WORDS, describeStep, effect, firstFew, FIXES, formulaName, foundIn, KIND_WORDS, lastLook, lookedAt, lookThrough, markSeen, of, percents, prepDialog, rowCost, shortest, some } from "./pages-clean.js";
+import { blankWords, CARD_WORDS, changeEffect, describeStep, effect, firstFew, FIXES, formulaName, foundIn, KIND_WORDS, lastLook, lookedAt, lookThrough, markSeen, of, percents, prepDialog, rowCost, sameChange, shortest, some } from "./pages-clean.js";
 import { columnPicture, factsOf, kindOf, QUICK } from "./pages-data.js";
 import { fillDialog } from "./pages-fill.js";
 import { chosenRows, marksOf } from "./pages-rows.js";
@@ -77,7 +77,7 @@ function cleaning(app, name, mine) {
     const { count, unused } = changesOf(info), { counted, rows } = live();
     const parts = [count > 0 && `${plural(count, "change")} saved in ${name}`, unused.length > 0 && `${plural(unused.length, "column")} not used`, count > 0 && counted && (rows < info.original.rows ? `${num(rows)} of ${plural(info.original.rows, "row")} left` : `all ${plural(rows, "row")} kept`)].filter(Boolean);
     const text = now || (parts.length ? `${parts.join(", ")}.` : `Nothing is changed in ${name} yet.`);
-    state.replaceChildren(h("p", { role: "status" }, now ? h("b", null, text) : text, info.steps.length > 0 && [" ", button("Undo the last fix", undoLast, "text")]));
+    state.replaceChildren(h("p", { role: "status" }, now ? h("b", null, text) : text, info.steps.length > 0 && [" ", button(sameChange(info.steps) > 1 ? `Undo the last ${num(sameChange(info.steps))} fixes` : "Undo the last fix", undoLast, "text")]));
   }
   async function saving(work) {
     drawState("Saving…");
@@ -100,13 +100,17 @@ function cleaning(app, name, mine) {
     return tell(said);
   }
   async function undoLast() {
-    const { steps } = await saving(() => app.act("steps", { table: name, steps: info.steps.slice(0, -1), revision: app.view.revision }));
+    const { steps } = await saving(() => app.act("steps", { table: name, steps: info.steps.slice(0, -sameChange(info.steps)), revision: app.view.revision }));
     await changed(steps.length ? `Undone. ${plural(steps.at(-1).after, "row")} now.` : `Undone. ${name} has no fixes left.`);
   }
   async function saveStep(step, at = info.steps.length) {
     if (step.op === "rule") {
       const { rules } = await saving(() => app.act("rules", { table: name, rules: [...info.rules, step.rule], revision: app.view.revision })), { rows } = rules.at(-1);
       return changed(`Saved. ${rows ? `${plural(rows, "row")} in ${name} ${rows === 1 ? "breaks" : "break"} this rule.` : `No row in ${name} breaks this rule.`}`);
+    }
+    if (step.op === "change") {
+      const { op, ...asked } = step, made = await saving(() => app.run("change_columns", { table: name, ...asked, many: true, save: true, revision: app.view.revision }, "Save the new columns", { always: true }));
+      return made && changed(`Saved. ${plural(made.names.length, "new column")} in ${name}. Each is a fix of its own.`);
     }
     if (step.op === "filter") mine.rows.clear(); // they are gone, or all there is
     const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps.slice(0, at), ...(step.op === "several" ? [...step.steps, ...(step.then ? [step.then] : [])] : [step]), ...info.steps.slice(at + 1)], revision: app.view.revision }));
@@ -276,14 +280,14 @@ function cleaning(app, name, mine) {
       clear();
       const now = asked, given = await read(), step = fix?.rows && rowsHere.any ? { ...given, only_where: rowsHere.formula() } : given;
       if (direct) return saveStep(step, from.at);
-      const isRule = step.op === "rule", [work, more] = isRule ? ["check_rules", { rules: [step.rule] }] : ["preview_step", { ...(step.op === "several" ? { step: step.steps[0], more: step.steps.slice(1) } : { step }), ...(from.at === undefined ? {} : { at: from.at }) }];
+      const isRule = step.op === "rule", isChange = step.op === "change", [work, more] = isRule ? ["check_rules", { rules: [step.rule] }] : isChange ? ["change_columns", { base: step.base, columns: step.columns, percent: step.percent, many: true }] : ["preview_step", { ...(step.op === "several" ? { step: step.steps[0], more: step.steps.slice(1) } : { step }), ...(from.at === undefined ? {} : { at: from.at }) }];
       const seen = await app.run(work, { table: name, ...more }, fix.title, { always: true, say: (text, cancel, share) => {
         stop = text ? cancel : null;
         saying(text, cancel, share);
       } }).finally(look);
       if (!seen || now !== asked) return undefined;
-      const [lead, ...proof] = isRule ? ruleEffect(seen) : effect(app, name, step, seen), shares = percents(info).filter((c) => step.formula?.includes(c)), said = h("div", { role: "alert" }), had = go.contains(document.activeElement);
-      const save = button(isRule ? "Save this rule" : "Save this fix", async () => {
+      const [lead, ...proof] = isRule ? ruleEffect(seen) : isChange ? changeEffect(app, name, step, seen) : effect(app, name, step, seen), shares = percents(info).filter((c) => step.formula?.includes(c)), said = h("div", { role: "alert" }), had = go.contains(document.activeElement);
+      const save = button(isRule ? "Save this rule" : isChange ? `Save ${plural(seen.names.length, "new column")}` : "Save this fix", async () => {
         try {
           await saveStep(step, from.at);
         } catch (error) {

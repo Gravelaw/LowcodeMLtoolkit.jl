@@ -112,6 +112,8 @@ def _columns(state: list[dict], spec: dict) -> list[dict]:
             source, did = "all numbers", "how the row compares with the others, learned without the target"
         elif kind == "product":
             source, did = " and ".join(dict.fromkeys(s["of"])), "multiplied, then scaled"
+        elif kind == "against":
+            source, did = s["of"][0], _words_for(s, spec)
         elif kind == "component":
             source, did = ", ".join(s["of"]), f"a mixture that holds {s['share']:.0%} of the variation"
         elif kind == "squeezed":

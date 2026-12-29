@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import counted, renames, store_files
+from . import counted, formulas, renames, store_files
 from . import data as tables
 from . import portable as core
 from .measures import LIMIT
@@ -1344,6 +1344,8 @@ def preview_step(
     repeats = _which_repeats(store, table, lf, before, step) if step["op"] == "dedupe" else {}
     lf, before, after = core.widened(lf), core.widened(before), core.widened(after)
     out = {"note": note, "rows_before": before.height, "rows_after": after.height, "changed": []}
+    if step["op"] == "derive":
+        out |= formulas.places(step["formula"], before)
     if step["op"] in core.ROW_REMOVING:
         out |= repeats
         if take := step.get("take"):

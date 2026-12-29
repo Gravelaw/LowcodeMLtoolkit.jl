@@ -199,7 +199,7 @@ def test_locked_test_rows_stay_out(split, tmp_path):
 def test_mistakes_are_explained(league):
     for arguments, words in (
         ({"base": "players", "tables": []}, "at least one table"),
-        ({"base": "players", "tables": ["players"]}, "cannot be added to itself"),
+        ({"base": "players", "tables": ["players", "track_2023"]}, "is among the tables to add"),
         ({"base": "players", "tables": YEARS, "on": "height"}, "no column named 'height'"),
         ({"base": "players", "tables": YEARS, "measures": {"event": ["average"]}}, "holds text"),
         ({"base": "players", "tables": YEARS, "measures": {"s": ["mean"]}}, "Unknown summary 'mean'"),

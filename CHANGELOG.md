@@ -14,6 +14,10 @@ A project made with one version opens in every later one. It may not open in an 
 - **The same person twice:** pairs of nearly equal rows side by side. You say which are the same, and a split keeps them together.
 - **Lists in Parquet and JSON files** can be imported, and get a row or a column for each entry.
 - **Swap rows and columns** on "Combine tables", and order or leave out columns on "Clean this table".
+- **Columns from earlier rows** of the same patient, shop or machine: the last value, an average of the last few, the change, and how long ago. Only what came before a row counts, for new rows too. If you take earlier answers, a split that would give answers away is refused.
+- **Compare a number within its group,** such as a value with the average of its hospital, in every kind of model.
+- **Change against a base column** for tables with one column per visit, as a difference or in percent.
+- **Distances** between two places in formulas, with `distance_km`.
 - **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
 - **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
 - **Charts go by their usual names,** such as clustermap, scatter plot or violin plot. "Kind of chart" shows them as small pictures. Each explains what it shows, which question it answers and what it needs.

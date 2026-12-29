@@ -71,6 +71,7 @@ RIGHT = [
     ("find_near_records", {**T, "compare": {"email": "name", "age": "number"}, "together": ["age"]}),
     ("split_column", {**T, "column": "email", "at": [2]}),
     ("rename_columns", {**T, "tidy": True, "save": False}),
+    ("change_from_base", {**T, "base": "income", "columns": ["age"], "save": False}),
     ("column_origin", {**T, "column": "income"}),
     ("check_formula", {**T, "formula": "income / age"}),
     ("check_formula", {**T, "formula": "note"}),

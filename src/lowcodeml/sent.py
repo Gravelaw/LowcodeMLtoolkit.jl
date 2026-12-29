@@ -71,6 +71,7 @@ SENT: dict[str, dict[str, str]] = {
     "set_columns": {ALL: "rows ids most usual notes text warnings"},
     "name_outcomes": {ALL: "**"},
     "rename_columns": {SETTING: "**"},
+    "change_from_base": {SETTING: "**"},
     "name_codes": {SETTING: "**"},
     "column_origin": {SETTING: "**"},
     "find_near_records": {SETTING: "together.**", ALL: "compared likely perhaps equal"},

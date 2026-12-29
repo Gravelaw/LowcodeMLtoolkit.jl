@@ -61,6 +61,12 @@ class _Trail:
     across: dict[tuple[str, str], set[tuple[str, str]]] = field(
         default_factory=dict
     )  # what a typed query used, with the columns that can be its date because they are from the same row
+    past: dict[tuple, set[tuple[str, str]]] = field(
+        default_factory=dict
+    )  # by table and link that looked at earlier rows: what this column holds of them, see `past_answers.py`
+    kept: set[tuple[str, str]] = field(
+        default_factory=set
+    )  # what a typed query took as it is for this column, by all its names
     unknown: list[str] = field(default_factory=list)  # why the trail ends
     made: str | None = None  # the last thing that gave it its values, if it did not come out of a file
     rule: str | None = None  # how "Combine tables" made it
@@ -77,6 +83,8 @@ class _Trail:
             told={*self.told},
             sources={*self.sources},
             across=dict(self.across),
+            past=dict(self.past),
+            kept={*self.kept},
             unknown=[*self.unknown],
         )
 
@@ -91,6 +99,12 @@ class _Trail:
         self.told |= other.told
         self.sources |= other.sources
         self.mix(other.across)
+        self.remember(other.past)
+
+    def remember(self, past: dict[tuple, set[tuple[str, str]]]) -> None:
+        """The part of `also` that says which earlier rows this column knows."""
+        for key, was in past.items():
+            self.past[key] = self.past.get(key, set()) | was
 
     def mix(self, across: dict[tuple[str, str], set[tuple[str, str]]]) -> None:
         """The part of `also` that says which dates belong to what was used."""
@@ -123,7 +137,7 @@ class Origins:
         if table not in self.known:
             self.open.append(table)
             try:
-                self.known[table] = self._fixed(table, self._raw(table), self.tables[table]["steps"])
+                self.known[table] = self._fixed(table, self.raw(table), self.tables[table]["steps"])
             finally:
                 self.open.pop()
         return self.known[table]
@@ -135,7 +149,7 @@ class Origins:
         columns where that is not just their own name. `table` is the name that it has or gets."""
         kept = {t: tables.table_meta(self.store, t)["source"].get("behind", {}) for t in self.tables}
         out = {}
-        for column, trail in self._raw(table, meta).items():
+        for column, trail in self.raw(table, meta).items():
             read = trail.reads | trail.sources
             # What was before those tables can be gone, so what they say about it counts too.
             names = {c for _, c in read}.union(*(kept[t].get(c, ()) for t, c in read if t in kept))
@@ -143,8 +157,9 @@ class Origins:
                 out[column] = sorted(names)
         return out
 
-    def _raw(self, table: str, meta: dict | None = None) -> dict[str, _Trail]:
+    def raw(self, table: str, meta: dict | None = None) -> dict[str, _Trail]:
         """The columns as they are before the first fix."""
+        there = meta is None  # else it is being made, and may take the name of another one
         meta = meta or tables.table_meta(self.store, table)
         source, out = meta["source"], {}
         columns = list(meta["types"])
@@ -179,6 +194,13 @@ class Origins:
             recipe = meta["options"].get("combine") or {}
             links = recipe.get("links", [recipe] if recipe.get("how") == "columns" else [])
             chose = [self._chose(table, link, recipe.get("named") or {}) for link in links]
+            for column, trail in out.items():  # which link looked at the earlier rows
+                if was := trail.past.pop(None, None):
+                    behind = {name for name, _ in made[column]["from"]}
+                    for i, link in enumerate(links):
+                        if behind & {*link["tables"]}:
+                            again = link["tables"] == [recipe["base"]]  # its own rows once more
+                            trail.remember({(table, i, again): was[again]})
             for link, by in zip(links, chose, strict=True):
                 behind = set(link["tables"])  # and what is linked to these tables
                 for _ in links:
@@ -221,12 +243,22 @@ class Origins:
             if column in out and not (made or "inputs" in source):
                 out[column] = _Trail(made=words)
                 out[column].then(table, words, "found")
+        said_before = self.said_before(table) if there else None
+        for column, said in (said_before or {}).get("columns", {}).items():
+            if column in out:
+                out[column].kept |= {tuple(one) for one in said["names"]}
+                out[column].remember({tuple(p["key"]): {tuple(o) for o in p["was"]} for p in said["past"]})
         typed = "inputs" in source and not (copied or made or "prepared" in source)
         for column, trail in out.items():
             trail.reads.add((table, column))
             if not typed:
                 trail.same = trail.same or (table, column)
         return out
+
+    def said_before(self, table: str) -> dict | None:
+        """What `past_answers.py` kept with a table when one that it was made from was removed."""
+        gone = made_from(tables.table_meta(self.store, table)) - self.tables.keys()
+        return self.tables[table].get("past") if gone else None
 
     def _dated(self, trail: _Trail, table: str, link: dict, named: dict, made: dict | None) -> None:
         """What a typed query used for a column that was matched by a date which is not the one of its values can come
@@ -282,6 +314,15 @@ class Origins:
         known = {(n, c.lower()): t for n, trails in before.items() for c, t in trails.items()}
         same = {c: known[one].same for c, (one, _) in (rows or {}).items() if one in known}
         for column, trail in out.items():
+            one, uses = (rows or {}).get(column, (None, []))
+            behind_it = [one] if one in known else [(n, c) for n, c, _ in uses if (n, c) in known]
+            trail.kept = {x for b in behind_it for x in known[b].reads | known[b].kept}
+            if column not in (rows or {}):
+                trail.kept = {*trail.computed}  # it can hold any of them
+            for used in [known[u] for u in {(n, c) for n, c, _ in uses} if u in known] or [
+                t for u, t in known.items() if column not in (rows or {}) and u[1] in read[column]
+            ]:
+                trail.remember(used.past)
             if column not in (rows or {}):  # it can be from any row
                 trail.across = {one: set() for one in trail.computed}
                 continue
@@ -314,7 +355,7 @@ class Origins:
             return self.of(source)
         self.open.append(source)
         try:
-            return self._fixed(source, self._raw(source), steps)
+            return self._fixed(source, self.raw(source), steps)
         finally:
             self.open.pop()
 
@@ -358,7 +399,10 @@ class Origins:
         if made.get("earlier") == "before" or (
             made.get("earlier") and "not on the day itself" in (rule or "")
         ):
+            before = trail.earlier | trail.reads
+            trail.past[None] = {True: before | trail.kept, False: before}
             trail.earlier, trail.reads, trail.computed = trail.earlier | trail.reads, set(), set()
+            trail.kept = set()
         return trail
 
     def _files_of(self, table: str) -> list[str]:
@@ -416,6 +460,7 @@ class Origins:
                         now[column].chosen |= now[helper].chosen
                         now[column].told |= now[helper].told
                         now[column].mix(now[helper].across)
+                        now[column].remember(now[helper].past)
                         _add(now[column].unknown, now[helper].unknown)
                     now[column].then(table, step_told(core.only_for(step, {column}), self.store), "fix")
         return now
@@ -539,6 +584,14 @@ class Origins:
         }
 
 
+def made_from(meta: dict) -> set[str]:
+    """The tables that a table was made from directly."""
+    source = meta["source"]
+    copied = source.get("copied") or source.get("of_run") or {}
+    out = {*source.get("inputs", {}), *([copied["table"]] if copied.get("table") else [])}
+    return out | {name for m in (source.get("made") or {}).values() for name, _ in m["from"]}
+
+
 def _in_all(sets: list[set]) -> set:
     return set.intersection(*sets) if sets else set()
 
@@ -612,7 +665,12 @@ def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict, d
     answers |= {(t, m) for t in all_.tables for m in mine} | all_.says_the_same(base)
     out, maybe, own = {}, {}, {}
     for name in names:
-        if name == base:
+        if name == base:  # for its own earlier rows
+            out[name] = {
+                c
+                for c, trail in all_.of(name).items()
+                if c in all_.target_of(name) or (trail.reads | trail.computed | trail.told) & answers
+            }
             continue
         known, known_as = all_.of(name), answers | all_.answers(name)
         chose = all_.rows_by(name)
@@ -717,7 +775,7 @@ def for_inputs(
     about those that hold the answer, and those from a table whose rows a target chose, with that target. The fixes of the table itself go along with the model."""
     all_ = Origins(store)
     called = tables.names_now(store, table)
-    raw = {called.get(c, c): t for c, t in all_._raw(table).items()}
+    raw = {called.get(c, c): t for c, t in all_.raw(table).items()}
     answers, beside = all_.answers(table), all_.beside(table)
     named, chose = _known_as(all_, table, inputs)
     in_file = {n: c for c, n in called.items()}

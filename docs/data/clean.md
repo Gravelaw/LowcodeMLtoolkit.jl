@@ -103,6 +103,21 @@ p.steps(
 
 **Calculate across several columns…** gives a total, average, smallest, largest or count for each row. In a formula: `total(pain_1, pain_2)`, `average(...)`, `min(...)`, `max(...)`, `filled(...)`. Blanks don't count. `min` and `max` need several values; for the smallest value of a whole person or shop, use [Combine tables](combine.md).
 
+## Change against a base column
+
+With one column per visit, tick them all and choose **Change against a base column…**. The first ticked column is the base, unless you choose another. Each other column gets a new one, such as `hb_v2_change`, as a difference or in percent. In percent, a base of 0 gives a blank, and the page counts these rows.
+
+A chart shows the average change per column. Every new column is a fix of its own, and one press on **Undo** takes all of them back.
+
+```python
+p.change("study", "hb_v1", ["hb_v2", "hb_v3"], percent=True)
+```
+
+```
+ithax-ml change study hb_v1 "hb_v*" --percent         # shows what it would give
+ithax-ml change study hb_v1 "hb_v*" --percent --save  # keeps it
+```
+
 ## Keep a cleaned copy
 
 Fixes are saved in the project at once. For a table or file of its own, press **Save as a new table or file…**:

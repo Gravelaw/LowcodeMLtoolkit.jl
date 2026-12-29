@@ -1,7 +1,7 @@
 // Cleaning one table: looking through it, fixes to pick without a formula, and the preparation for models. The page
 // that shows them is in pages-quality.js.
 import { ApiError, asStored, button, byProject, chain, checkbox, closer, dialog, field, fold, form, h, input, isType, list, namesRows, notice, num, pct, picks, plural, problem, select, table, tell, tick, toast } from "./core.js";
-import { bars, chart, histogram } from "./charts.js";
+import { bars, chart, histogram, line } from "./charts.js";
 import { formulaBox } from "./formula.js";
 import { brief, families, familyOf } from "./columns.js";
 import { ruleForm, ruleWords } from "./pages-rules.js";
@@ -190,6 +190,7 @@ function similar({ app, name, follow }, picked, now = false) {
   };
 }
 
+const MOST_NEW = 200; // as in from_base.py: more new columns need a yes
 export const FIXES = {
   drop_missing: { group: "Blanks", many: true, blanks: true, title: "Remove rows with blanks", make(context, start) {
     const picked = context.pick("Remove a row when any of these is blank", context.columns);
@@ -436,6 +437,36 @@ export const FIXES = {
     };
     return [read, picked, field("Calculate for each row", what, "Blanks do not count."), field("Name of the new column", name.box)];
   } },
+  change: { group: "New column", many: true, needs: ["number"], title: "Change against a base column", make(context, start) {
+    const all = of(context, "number"), picked = context.pick("Columns to compare", all), several = checkbox(false), yes = tick("", several), example = h("small", { role: "status" });
+    const first = () => (picked.chosen.length > 1 ? picked.chosen[0] : ""), rest = () => picked.chosen.filter((c) => c !== base.value);
+    const base = select([["", "Choose a column"], ...all], first(), () => {
+      own = true;
+      say();
+    }, { required: true });
+    const way = picks("As", "way", [["difference", "A difference", "The column minus the base, in the unit of the column."], ["percent", "Percent of the base", "A base of 0 gives a blank."]], "difference", () => say());
+    let own = false; // the first ticked column is the base until somebody chooses one
+    const say = () => {
+      const columns = rest(), name = (c) => `${c}_change${way.value === "percent" ? "_percent" : ""}`;
+      yes.hidden = columns.length <= MOST_NEW;
+      yes.lastChild.textContent = `Yes, make ${plural(columns.length, "new column")}`;
+      example.textContent = base.value && columns.length ? `${plural(columns.length, "new column")}, each minus ${base.value}: ${brief(columns.slice(0, 3).map(name), 3)}${columns.length > 3 ? " and so on" : ""}.` : "Such as visit 2 to 40, each against visit 1. Every column gets one new column.";
+    };
+    picked.addEventListener("change", () => {
+      if (!own) base.value = first();
+      say();
+    });
+    say();
+    const read = () => {
+      if (!base.value) refuse("Choose the column that the others are compared with.");
+      const columns = rest();
+      if (!columns.length) refuse(`Tick at least one column besides ${base.value}.`);
+      if (!yes.hidden && !several.checked) refuse(`This makes ${num(columns.length)} new columns. Say yes to so many, or tick fewer.`);
+      return { op: "change", base: base.value, columns, percent: way.value === "percent" };
+    };
+    return [read, picked, field("Base column", base, "What the others are compared with, such as the first visit."), way.node, example, yes,
+      h("small", null, "One row per visit instead? ", h("a", { href: context.app.address("data", { view: "combine", how: "earlier", table: context.name }) }, "Add columns from earlier rows"))];
+  } },
   date: { group: "New column", title: "Take a part of a date", needs: ["date"], make(context, start) {
     const name = newName(context, ""), propose = () => name.propose(`${column.value} ${part.value}`);
     const column = pickOne(context, of(context, "date"), start.columns, () => propose()), part = select(Object.entries(PARTS), "year", () => propose());
@@ -522,6 +553,22 @@ export const FIXES = {
 
 export const rowCost = (gone, rows) => (gone ? `${num(gone)} of ${plural(rows, "row")} would go (${pct(gone / rows)}). ${gone === rows ? "Nothing would be left." : `${num(rows - gone)} would stay.`}` : "No row would go.");
 
+/** How many of the last fixes one undo takes back: the changes against one base column were saved together. */
+export const sameChange = (steps) => {
+  const of = ({ op, name, formula }) => op === "derive" && /_change(_percent)?$/.test(name) && formula.match(/ - (.+)$/)?.[1], last = steps.length ? of(steps.at(-1)) : null;
+  return last ? steps.length - 1 - steps.findLastIndex((s) => of(s) !== last) : 1;
+};
+/** What the new columns of a change against a base column hold. */
+export function changeEffect(app, name, step, seen) {
+  const title = `Change against ${step.base}`, unit = step.percent ? "Change in percent" : "Change", points = seen.changes.map((c) => ({ label: c.column, value: c.average, low: c.low, high: c.high, tip: `average ${c.average == null ? "blank" : num(c.average)}\nhalf of the rows from ${c.low == null ? "blank" : num(c.low)} to ${c.high == null ? "blank" : num(c.high)}\n${plural(c.rows, "row")}` }));
+  return [h("p", { class: "lead" }, seen.sentence), ...seen.notes.map((n) => notice("warn", n)),
+    chart({ title, keep: (extra) => app.keep({ from: seen, title: `${title} in ${name}`, table: name, text: seen.sentence, scope: seen.note, ...extra }), svg: line(title, points, { x: "Column", y: `${unit}, average` }, null, { zero: true }),
+      data: { columns: [{ key: "column", label: "Column", head: true }, { key: "average", num: true }, { key: "low", label: "a quarter below", num: true }, { key: "middle", label: "middle", num: true }, { key: "high", label: "a quarter above", num: true }, { key: "rows", num: true }], rows: seen.changes },
+      note: "The line is the average, the band holds the middle half of the rows." }),
+    h("h4", null, "Examples"), table(Object.keys(seen.examples[0] ?? {}).map((key) => ({ key, label: key, num: true, render: (r) => (r[key] == null ? h("i", null, "blank") : num(r[key])) })), seen.examples),
+    h("small", null, `Counted in ${seen.note}.`)];
+}
+
 /** What a step does. Many columns are named in short, unless `full`. */
 export const describeStep = (step, full = false) => `${wordsOf(step, full)}${step.only_where ? `, only where ${step.only_where}` : ""}`;
 const wordsOf = (step, full) => {
@@ -529,6 +576,7 @@ const wordsOf = (step, full) => {
   return {
     derive: () => step.watched?.start && !full ? `new column ${step.name}: ${step.watched.unit} from ${step.watched.start} to ${step.watched.end}, or until ${step.watched.until}` : `new column ${step.name} = ${full || step.formula.length <= 200 ? step.formula : `${step.formula.slice(0, 180)}…`}`,
     several: () => [...step.steps, ...(step.then ? [step.then] : [])].map((s) => describeStep(s, full)).join("; "),
+    change: () => `${plural(step.columns.length, "new column")}, the change of ${listed} against ${step.base}${step.percent ? " in percent" : ""}. Each is a fix of its own`,
     rule: () => `rule: ${ruleWords(step.rule)}`,
     filter: () => `keep rows where ${step.formula}`,
     replace: () => {
@@ -671,7 +719,7 @@ export function effect(app, name, step, seen) {
     const from = g.from.filter((v) => v !== g.to), rest = g.values - g.from.length, where = one.some((o) => o.column !== one[0].column) ? `${g.column}: ` : "";
     return `${where}${from.join(", ")}${rest ? ` and ${num(rest)} more` : ""} ${from.length + rest > 1 ? "become" : "becomes"} ${g.to} (${plural(g.rows, "row")} then)`;
   })));
-  return [h("p", { class: "lead" }, lead), ...told, merged, examples && h("h4", null, rowsOnly ? "Some of the rows that go" : "Examples"), examples,
+  return [h("p", { class: "lead" }, lead), ...told, ...(seen.notes ?? []).map((n) => notice("warn", n)), merged, examples && h("h4", null, rowsOnly ? "Some of the rows that go" : "Examples"), examples,
     !rowsOnly && many.length > 0 && h("div", { class: "pair" }, picture(fresh ? seen.column : `${seen.column} before`, fresh ? seen.after : seen.before), !fresh && picture(`${seen.column} after`, seen.after)),
     h("small", null, `Counted in ${seen.note}.`)].filter(Boolean);
 }

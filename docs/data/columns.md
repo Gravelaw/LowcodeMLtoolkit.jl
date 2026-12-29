@@ -54,6 +54,7 @@ Results such as `<12` are below the limit of measurement. On **Clean this table*
 | `SibSp + Parch + 1` | a sum |
 | `years_between(born, admitted)` | the age in full years |
 | `wave(month(day), 12)` | the time of year, with December next to January |
+| `distance_km(lat1, lon1, lat2, lon2)` | the kilometres between two places, in a straight line |
 | `[Total due] / 100` | a column whose name has spaces |
 | `part(name, ", ", 1)`, `rest(name, ", ", 2)` | the first part of a text; the second and all after it |
 | `part_by(name, "[,;] *", 1)`, `cut(code, 1, 3)` | the first part by a pattern; the first three letters |
@@ -66,6 +67,8 @@ Results such as `<12` are below the limit of measurement. On **Clean this table*
 ithax-ml formula people "years_between(born, admitted)"
 ithax-ml formula people                                  # lists the functions
 ```
+
+A latitude beyond 90 or a longitude beyond 180 is no place, so the distance is blank there, and the page counts these rows. If most latitudes can only be longitudes, it asks whether the two are swapped.
 
 ## Numbers with units
 

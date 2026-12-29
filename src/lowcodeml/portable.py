@@ -1254,6 +1254,19 @@ def _filled(columns: tuple[pl.Expr, ...]) -> pl.Expr:
     return pl.sum_horizontal(c.is_not_null().cast(pl.Int64) for c in columns)
 
 
+def _distance_km(lat1: Any, lon1: Any, lat2: Any, lon2: Any) -> pl.Expr:
+    """The shortest way over the surface between two places in degrees. A place that is none has no distance."""
+    given = [pl.lit(v) if isinstance(v, int | float) else v for v in (lat1, lon1, lat2, lon2)]
+    given = [v.cast(pl.Float64) for v in given]
+    fits = pl.all_horizontal(v.abs() <= most for v, most in zip(given, (90, 180, 90, 180), strict=True))
+    a, b, c, d = (v.radians() for v in given)
+    half = ((c - a) / 2).sin() ** 2 + a.cos() * c.cos() * ((d - b) / 2).sin() ** 2
+    return pl.when(fits).then(half.clip(0, 1).sqrt().arcsin() * 2 * EARTH_KM)
+
+
+EARTH_KM = 6371.0088  # the mean radius
+
+
 FUNCTIONS = {
     "log": lambda a: a.log(),
     "log1p": lambda a: a.log1p(),
@@ -1302,6 +1315,7 @@ FUNCTIONS = {
     "hours_between": lambda a, b: (
         (b.cast(pl.Datetime("us")) - a.cast(pl.Datetime("us"))).dt.total_microseconds() / 3.6e9
     ),
+    "distance_km": _distance_km,
     "is_missing": lambda a: a.is_null(),
     "if_missing": lambda a, b: pl.coalesce(a, b),
     "if_else": lambda test, yes, no: pl.when(test).then(yes).otherwise(no),
@@ -1552,6 +1566,7 @@ _ON_NUMBERS = (
     "wave",
     "total",
     "average",
+    "distance_km",
 )
 _DATES = ("a day", "a moment")
 
@@ -1647,6 +1662,8 @@ def check_kinds(formula: str, schema: pl.Schema) -> None:
             raise PipelineError(f"{name}() needs at least one column, such as {name}(a, b).")
         if name in ("join", "join_all") and len(given) < 2:
             raise PipelineError(f'{name} needs a mark and at least one column, such as {name}(" ", a, b).')
+        if name == "distance_km" and len(given) != 4:
+            raise PipelineError("distance_km needs two places: distance_km(lat1, lon1, lat2, lon2).")
         if name == "if_else" and given:
             a_test(given[0], "if_else")
         if name in ("if_else", "if_missing", "min", "max"):
@@ -2721,6 +2738,7 @@ PREP_LIMITS = {
     "max_pieces": (10, 20_000),
     "squeeze": (0, 100),
     "squeeze_rounds": (1, 10_000),
+    "against_rows": (0, 10_000),
 }
 COLUMN_PREP = (
     "numeric_missing",
@@ -2735,6 +2753,9 @@ COLUMN_PREP = (
     "order",  # the steps from the lowest to the highest
     "steps",  # columns (one for each step) | place (1, 2, 3 as one number). Trees split along the order in any case
     *(name for name in MORE_PREP if name not in ("copies", "alike") and not name.startswith("squeeze")),
+    "against",  # another column: also how far the value is from the average of the rows with the same label there
+    "against_rows",  # so many rows of the overall average are mixed into that of a group
+    "only_groups",  # set by the app: this column is read for `against` alone and is no input of its own
 )
 SEPARATORS = (";", "|", "\n", ",")  # the first that fits is taken
 SEVERAL = (
@@ -2761,6 +2782,7 @@ TREES = {
 MANY_LABELS = 20
 SMOOTHING = 10  # a label needs this many rows before its own average counts as much as the overall one
 SEEN_ROWS = 200_000  # values that tell whether 32 bits are enough; LightGBM makes its steps from as many
+MOST_GROUPS = 50_000  # groups whose own average is kept
 MANY_TEXTS = 100  # different texts, before pieces of letters can tell more than the labels themselves
 MANY_COLUMNS = 300  # columns with labels that are compared with each other, at most
 LEARN_ROWS = 20_000  # rows used to choose columns, products and components
@@ -2808,6 +2830,9 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 continue
             elif name == "columns":
                 right, words = isinstance(value, dict), "settings per column"
+            elif name == "against":
+                right = isinstance(value, str) and value and f" for '{value}'" != where
+                words = "the name of another column"
             elif name == "order":
                 right = isinstance(value, list) and 2 <= len(value) == len({str(v) for v in value})
                 words = "a list of at least two different steps"
@@ -2839,6 +2864,8 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
     prep = {k: v for k, v in prep.items() if k not in MORE_PREP or v != MORE_PREP[k]}
     for column, own in prep.get("columns", {}).items():
         if features is not None and column not in features:
+            if own == {"only_groups": True}:  # from the settings of a run, which `read_groups` adds anew
+                continue
             raise PipelineError(
                 f"There are preparation settings for '{column}', which is not an input.", "column_missing"
             )
@@ -3197,6 +3224,98 @@ def _piece_counter(s: dict, **options: Any):
     return CountVectorizer(lowercase=True, analyzer="char_wb", ngram_range=tuple(s["letters"]), **options)
 
 
+def compared_with(prep: dict, features: Iterable[str]) -> dict[str, str]:
+    """The number columns that are compared with their own group, and the column that names the group."""
+    own = prep.get("columns") or {}
+    return {c: s["against"] for c, s in own.items() if c in features and s.get("against")}
+
+
+def read_groups(preps: list[dict], features: list[str]) -> tuple[list[dict], list[str]]:
+    """The settings and the inputs with the columns that only say which rows belong together. A model needs them for
+    every new row, so they are inputs, but they get no column of their own."""
+    extra = [g for p in preps for g in compared_with(p, features).values() if g not in features]
+    extra = list(dict.fromkeys(extra))
+    marks = {g: {"only_groups": True} for g in extra}
+    if not extra and not any("only_groups" in s for p in preps for s in p["columns"].values()):
+        return preps, features
+    plain = [
+        {c: {k: v for k, v in s.items() if k != "only_groups"} for c, s in p["columns"].items()}
+        for p in preps
+    ]
+    return [{**p, "columns": {**c, **marks}} for p, c in zip(preps, plain, strict=True)], [*features, *extra]
+
+
+def check_compared(schema: Any, features: list[str], prep: dict) -> None:
+    for column, group in compared_with(prep, features).items():
+        if group not in schema:
+            raise PipelineError(
+                f"'{column}' is to be compared with others of the same '{group}', but there is no such column.",
+                "column_missing",
+            )
+        if not schema[column].is_numeric():
+            raise PipelineError(
+                f"'{column}' holds no numbers, so it has no average to be compared with. Leave its setting against out."
+            )
+        if (prep.get("columns") or {}).get(column, {}).get("meaning"):
+            raise PipelineError(
+                f"The values of '{column}' stand for labels or steps, so they have no average to be compared with. "
+                "Leave its setting against out, or say that it holds amounts."
+            )
+
+
+def _group_averages(column: pl.Series, groups: pl.Series, smoothing: float, own: dict) -> dict:
+    """The average of a number in each group, drawn to the average of all as if so many rows more had that one."""
+    values, name = _as_float(column), groups.name
+    known = np.isfinite(values) & groups.is_not_null().to_numpy()
+    counts = (
+        groups.filter(pl.Series(known))
+        .cast(pl.String)
+        .value_counts(name="__rows")
+        .sort(["__rows", name], descending=[True, False])[name]
+    )
+    levels, every = counts.head(MOST_GROUPS).to_list(), values[np.isfinite(values)]
+    overall = float(every.mean()) if len(every) else 0.0
+    code = _label_codes(groups, levels)[known]
+    rows = np.bincount(code, minlength=len(levels) + 2)
+    total = np.bincount(code, weights=values[known], minlength=len(levels) + 2)
+    average = (total + smoothing * overall) / np.maximum(rows + smoothing, 1e-300)
+    average[:2] = overall  # a group that training never had, one of too many, and rows without a group
+    more = {"other": counts.len() > len(levels), **_rare(counts[len(levels) :], own)}
+    return {
+        "levels": levels,
+        "values": average.tolist(),
+        "rows": rows[2:].tolist(),
+        "overall": overall,
+        **more,
+    }
+
+
+def _away(s: dict, column: pl.Series, code: np.ndarray) -> np.ndarray:
+    """How far each value is from the average of its group. A blank is as far as it can be told: nothing."""
+    values = np.array(_as_float(column), dtype=np.float64) - np.array(s["values"])[code]
+    values[column.is_null().to_numpy()] = np.nan if s["keep"] else 0.0
+    return values
+
+
+def _fit_away(
+    column: pl.Series, groups: pl.Series, own: dict, group_own: dict, tree: bool, keep: bool
+) -> dict:
+    smoothing = own.get("against_rows", SMOOTHING)
+    s = {
+        "name": f"{column.name} compared within {groups.name}",
+        "kind": "against",
+        "of": [column.name, groups.name],
+        "smoothing": smoothing,
+        "keep": keep,  # blanks stay blank, for trees that place them
+        **_group_averages(column, groups, smoothing, group_own),
+    }
+    if group_own.get("only_groups") and group_own.get("new_labels") == "refuse":  # else its own entry refuses
+        s["refuses"] = True
+    away = _away(s, column, _label_codes(groups, s["levels"]))
+    s["center"], s["spread"] = _unit(away[~np.isnan(away)], "off" if tree else scale_of(own))
+    return s
+
+
 def check_pieces(df: pl.DataFrame, features: list[str], prep: dict) -> None:
     """Refuse pieces of letters for a column where they cannot tell more than its labels."""
     for name, own in (prep.get("columns") or {}).items():
@@ -3536,7 +3655,8 @@ def fit_prep(
         some = np.arange(df.height) if mask is None else np.flatnonzero(mask)
         if len(some) > FILL_ROWS:
             some = np.sort(np.random.default_rng(seed).choice(some, FILL_ROWS, replace=False))
-        fills = plan_fills(df[some].select(features), features, wanted, tree)
+        own = [c for c in features if not own_of(c).get("only_groups")]
+        fills = plan_fills(df[some].select(own), own, wanted, tree)
     # A curve is learned from a random sample, so then the columns must keep their turn.
     curves = {prep["transform"], *(own.get("transform", "none") for own in prep["columns"].values())}
     if threads > 1 and df.height > 100_000 and curves == {"none"}:
@@ -3545,7 +3665,17 @@ def fit_prep(
     else:
         found = map(number, numbers)
     learned = dict(zip(numbers, found, strict=True))
+    away = [
+        _fit_away(
+            rows_of(c), rows_of(g), own_of(c), own_of(g), tree, tree and learned[c].get("fill", 0) is None
+        )
+        for c, g in compared_with(prep, features).items()
+        if learned[c]["kind"] != "empty"
+    ]
     for name in features:
+        if own_of(name).get("only_groups"):
+            state.append({"name": name, "kind": "dropped", "why": "it only says which rows are compared"})
+            continue
         if name in learned:
             own, entry = own_of(name), learned[name]
             if own.get("dates") == "parts" and isinstance(df.schema[name], pl.Date | pl.Datetime):
@@ -3651,7 +3781,7 @@ def fit_prep(
         and not same
         and not any(prep.get(k) for k in ("interactions", "pca", "groups", "unusual", "squeeze"))
     ):
-        return state
+        return state + away
     # The rest looks at several columns at once. A sample of the training rows is enough for that.
     from threadpoolctl import threadpool_limits
 
@@ -3690,7 +3820,7 @@ def fit_prep(
             extra += _fit_components(sample, [s for s in state if s["kind"] == "number"], prep["pca"])
         if prep["groups"] or prep["unusual"] or prep.get("squeeze"):
             extra += _fit_whole_rows(sample, state, prep, model, seed)
-    return state + extra
+    return state + away + extra
 
 
 def _fit_order(column: pl.Series, own: dict, seen: pl.Series, tree: bool, model: str) -> dict:
@@ -4242,7 +4372,7 @@ def prep_names(state: list[dict]) -> list[str]:
     names = []
     for s in state:
         kind, name = s["kind"], s["name"]
-        if kind in ("number", "codes", "product", "component"):
+        if kind in ("number", "codes", "product", "component", "against"):
             if not s.get("hidden"):
                 names.append(name)
             if s.get("flag"):
@@ -4337,6 +4467,14 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
                 x[:, j] = own == i + 1
                 j += 1
             continue
+        if kind == "against":
+            column, groups = (read(name) for name in s["of"])
+            code = _label_codes(groups, s["levels"])
+            x[:, j] = (_away(s, column, code) - s["center"]) / s["spread"]
+            j += 1
+            if new := _new_labels(groups, code, s):
+                unseen[groups.name] = new
+            continue
         column = read(s["name"])
         if kind == "number":
             if not s.get("hidden"):
@@ -4426,7 +4564,7 @@ def rows_with_new_labels(fitted: dict, df: pl.DataFrame, refused: bool = False) 
             continue
         if state.get("other") and "rare" not in state:  # an older model, which did not keep its rare labels
             continue
-        name = state["name"]
+        name = state["of"][1] if state["kind"] == "against" else state["name"]
         known = [*state["levels"], *([] if state.get("reference") is None else [state["reference"]])]
         column = df[name]
         if state.get("common") is not None:
@@ -5184,7 +5322,10 @@ def _ways(spec: dict, state: list[dict]) -> list[int] | None:
             for n in s.get("of") or []
             if n in asked and s["kind"] in ("product", "component", "group", "unusual", "squeezed")
         ]
-        if inside or (name in asked and width and s["kind"] != "number" and not s.get("ordered")):
+        if s["kind"] == "against":  # it rises with the number, and the group has no direction
+            inside, name = [n for n in s["of"][1:] if n in asked], s["of"][0]
+        plain = s["kind"] in ("number", "against") or s.get("ordered")
+        if inside or (name in asked and width and not plain):
             how = {
                 "bins": "is put in groups",
                 "product": "is part of a product",
@@ -5192,6 +5333,7 @@ def _ways(spec: dict, state: list[dict]) -> list[int] | None:
                 "group": "helps to find the group of a row",
                 "unusual": "helps to say how unusual a row is",
                 "squeezed": "is squeezed into a few numbers",
+                "against": "says which rows are compared",
             }.get(s["kind"], "holds labels")
             raise PipelineError(
                 f"{(inside or [name])[0]} {how}, so it cannot keep one direction. Change the preparation, or leave its "
@@ -8528,7 +8670,7 @@ def format_of(fitted: dict) -> int:
         return MEANT
     if any(t not in FIRST_TYPES for t in fitted["spec"].get("inputs", {}).values()):
         return MEANT
-    fresh = any(s["kind"] in ("answers", "date", "pieces") for s in states)
+    fresh = any(s["kind"] in ("answers", "date", "pieces", "against") for s in states)
     fresh = fresh or "around" in fitted
     fresh = fresh or no_chances(fitted["spec"]) or any(p["model"].get("kind") == "steps" for p in parts)
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
