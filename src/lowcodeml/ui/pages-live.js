@@ -1,6 +1,6 @@
 // Deploy, "Watch": what a watched model was asked and answered over time, how right it was, and how outcomes arrive.
 import { bars, chart, curve, heatmap, legendOf, timeline } from "./charts.js";
-import { button, field, fold, form, h, input, notice, num, pct, plural, section, select, table, toast } from "./core.js";
+import { button, closer, dialog, field, fold, form, h, input, notice, num, pct, plural, section, select, table, toast } from "./core.js";
 import { metricName } from "./pages-model.js";
 
 const TONE = { warning: "warn", alert: "bad" };
@@ -55,7 +55,31 @@ function liveResult(app, model, r, redraw) {
       { key: "column", label: "Column" }, { key: "status", label: "Result", render: (c) => h("span", { class: TONE[c.status] }, c.status) }, { key: "psi", label: "Shift", num: true, sort: true, render: (c) => (c.psi == null ? "–" : c.psi.toFixed(3)) },
       { key: "missing_before", label: "Missing then", num: true, render: (c) => pct(c.missing_before) }, { key: "missing_now", label: "Missing now", num: true, sort: true, render: (c) => pct(c.missing_now) }, { key: "new_rows", label: "Rows with a new value", num: true, render: (c) => num(c.new_rows ?? 0) },
     ], r.columns)),
-    r.outcome && outcomeForm(app, model, r, redraw), r.arrival && r.collected > 0 && r.outcome.key && againForm(app, model, r), r.arrival && arrivalForm(app, model, r, redraw)];
+    r.outcome && outcomeForm(app, model, r, redraw), r.arrival && r.collected > 0 && r.outcome.key && againForm(app, model, r), r.arrival && arrivalForm(app, model, r, redraw), keepForm(app, model, r, redraw)];
+}
+
+/** What the record holds, and when it is deleted. */
+function keepForm(app, model, r, redraw) {
+  const name = model.split("@")[0], days = input(r.keep ?? 365, { type: "number", min: 1, max: 36500, required: true }), length = field("Days", days);
+  const how = select([["", "Always"], ["days", "For some days"]], r.keep ? "days" : "", () => show());
+  const show = () => { length.hidden = !how.value; days.disabled = !how.value; };
+  show();
+  return fold(`How long is it kept? ${r.keep ? `For ${plural(r.keep, "day")}` : "Always"}`, form("Save", async () => {
+    const limit = how.value ? Number(days.value) : null;
+    const keep = async () => {
+      const done = await app.act("keep_record", { model, days: limit });
+      toast(done.deleted_days ? `Saved. ${plural(done.deleted_days, "older day")} deleted.` : "Saved for all versions of this model.");
+      await redraw();
+    };
+    if (!limit || limit >= (r.keep ?? Infinity)) return keep();
+    const sure = form("Delete older days", async () => {
+      await keep();
+      close();
+    }, h("p", null, `What was recorded more than ${plural(limit, "day")} ago is deleted for all versions of ${name}, now and with every new day. The earliest day here is ${r.first_day}. It cannot be brought back.`));
+    sure.querySelector(".main").classList.add("delete");
+    const { close } = dialog(`Keep the record of ${name} for ${plural(limit, "day")}`, sure, [closer("Cancel")]);
+    return undefined;
+  }, h("p", null, "The record holds no values of the rows. Their ids are stored as checksums that need a secret from the project folder, so the record alone does not tell whose rows they are."), field("Keep the record", how), length));
 }
 
 const titled = (title, drawing) => h("div", { class: "form" }, h("h3", null, title), chart(drawing));
@@ -64,7 +88,7 @@ function verdicts(r) {
   const drift = r.drift && { ok: "The newest rows look like the training rows.", warning: "Some columns of the newest rows changed.", alert: "The newest rows clearly differ from the training rows. Check before you trust the answers." }[r.drift.status];
   const most = r.drift && r.drift.status !== "ok" && r.columns.filter((c) => c.psi != null).sort((a, b) => b.psi - a.psi)[0];
   const right = r.accuracy && !r.chances && { ok: r.expected == null ? "Outcomes are known." : "Where outcomes are known, the model is about as good as in validation.", warning: "The newest answers with a known outcome were worse than in validation.", alert: "The model has been worse than in validation for two periods in a row. Train again on newer rows." }[r.accuracy.status];
-  const waits = [!r.drift && r.task !== "forecasting" && `No verdict on drift yet: that takes ${num(r.limits.rows)} rows in one ${r.every}.`, r.waiting?.words].filter(Boolean);
+  const waits = [!r.drift && r.task !== "forecasting" && `No verdict on drift yet: that takes ${num(r.limits.rows)} rows in one ${r.every}.`, r.waiting?.words, r.counted_same].filter(Boolean);
   const held = r.periods.findLast((p) => p.inside != null), narrow = held && !held.why && held.inside < held.promised - 2 * Math.sqrt(held.promised * (1 - held.promised) / held.known);
   const ranges = held && h("p", { class: narrow ? "warn" : "" }, `${pct(held.inside, 0)} of the newest known outcomes lay inside the range of their answer. ${pct(held.promised, 0)} were promised${narrow ? ", so the ranges are too narrow now. Train again on newer rows" : ""}.`);
   const off = r.chances?.words && [h("p", { class: `lead ${TONE[r.chances.verdict] ?? ""}` }, { ok: "The chances were right, as far as this many outcomes can tell. ", warning: "The chances were off. ", alert: "The chances were clearly off. Train again on newer rows. " }[r.chances.verdict], r.chances.words)];

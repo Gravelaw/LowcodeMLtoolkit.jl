@@ -5,7 +5,6 @@ more like them. Nothing here fits a model: `training` and `forecasting` ask for 
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import math
 import time
@@ -115,12 +114,7 @@ def shown(place: Any) -> Any:
 
 def auto_models(task: str, rows: int) -> list[str]:
     """The kinds of models that are tried when nobody chooses them."""
-    return [
-        m
-        for m in AUTO[task]
-        if rows <= AUTO_ROWS.get(m, math.inf)
-        and (m != "xgboost" or importlib.util.find_spec("xgboost") is not None)
-    ]
+    return [m for m in AUTO[task] if rows <= AUTO_ROWS.get(m, math.inf)]
 
 
 @dataclass

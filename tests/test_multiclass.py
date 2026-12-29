@@ -272,7 +272,6 @@ def test_a_crafted_model_is_refused(games):
 
 
 def test_xgboost_gives_every_class_a_probability(games, new_rows, tmp_path):
-    pytest.importorskip("xgboost")
     run = games.train("xgboost", params=SMALL["xgboost"])
     assert run["summary"]["log_loss"]["mean"] < run["baseline"]["log_loss"]["mean"]
     path, records = new_rows

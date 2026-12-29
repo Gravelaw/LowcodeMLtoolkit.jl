@@ -129,8 +129,13 @@ def _again(work: Callable) -> Callable:
 # ---- reading
 
 
-def scan(path: Path) -> pl.LazyFrame:
-    """The rows of a stored file, read when they are needed."""
+def scan(path: Path, *, exact: bool = False) -> pl.LazyFrame:
+    """The rows of a stored file, read when they are needed. Exact decimals come as Float64, which everything can
+    calculate with, unless `exact` asks for them as they are stored: for SQL, files and copies."""
+    return _scan(path) if exact else core.widened(_scan(path))
+
+
+def _scan(path: Path) -> pl.LazyFrame:
     if not _is_duckdb(path := _there(path)):
         return pl.scan_parquet(path, glob=False)
 
@@ -138,7 +143,7 @@ def scan(path: Path) -> pl.LazyFrame:
         columns: list[str] | None, predicate: pl.Expr | None, most: int | None, _size: int | None
     ) -> Iterator[pl.DataFrame]:
         if not _is_duckdb(now := _there(path)):  # converted since
-            part = read(now, columns).head(most)
+            part = read(now, columns, exact=True).head(most)
             yield part if predicate is None else part.filter(predicate)
             return
         with _opened(now) as rows:
@@ -149,19 +154,24 @@ def scan(path: Path) -> pl.LazyFrame:
                 part = rows.read(columns, start, end)
                 yield part if predicate is None else part.filter(predicate)
 
-    return register_io_source(some, schema=schema(path), is_pure=True)
+    return register_io_source(some, schema=schema(path, exact=True), is_pure=True)
 
 
 def scan_source(path: Path, dialect: dict | None = None) -> pl.LazyFrame:
     """The rows of an imported file, numbered from 0. It is a text file or a stored file."""
     if path.suffix != FORMS["duckdb"]:
         return core.scan(path, dialect)
-    return scan(path).with_row_index(core.ROW).with_columns(pl.col(core.ROW).cast(pl.Int64))
+    return scan(path, exact=True).with_row_index(core.ROW).with_columns(pl.col(core.ROW).cast(pl.Int64))
 
 
 @_again
-def read(path: Path, columns: list[str] | None = None) -> pl.DataFrame:
-    """The rows of a stored file at once."""
+def read(path: Path, columns: list[str] | None = None, *, exact: bool = False) -> pl.DataFrame:
+    """The rows of a stored file at once. `exact` is that of `scan`."""
+    df = _read(path, columns)
+    return df if exact else core.widened(df)
+
+
+def _read(path: Path, columns: list[str] | None) -> pl.DataFrame:
     if not _is_duckdb(path := _there(path)):
         return pl.read_parquet(path, columns=columns, glob=False)
     with _opened(path) as rows:
@@ -169,26 +179,30 @@ def read(path: Path, columns: list[str] | None = None) -> pl.DataFrame:
 
 
 @_again
-def at(rows: Path | pl.LazyFrame, places: pl.Series, columns: list[str]) -> pl.DataFrame:
+def at(rows: Path | pl.LazyFrame, places: pl.Series, columns: list[str], clocks: bool = True) -> pl.DataFrame:
     """A few rows by their places, counted from 0, in the order of `places`. From a DuckDB file only the parts around
-    them are read. Everything else is read whole."""
+    them are read. Everything else is read whole. `clocks` is that of `core.widened`."""
     order = pl.DataFrame({_PLACE: places.cast(pl.Int64)})
     if isinstance(rows, Path) and _is_duckdb(path := _there(rows)):
         with _opened(path) as opened:
-            found = opened.at(places, columns)
+            found = core.widened(opened.at(places, columns), clocks)
     else:
-        lf = scan(rows) if isinstance(rows, Path) else rows
+        lf = core.widened(scan(rows, exact=True), clocks) if isinstance(rows, Path) else rows
         lf = lf.select(columns).with_row_index(_PLACE).with_columns(pl.col(_PLACE).cast(pl.Int64))
         found = lf.filter(pl.col(_PLACE).is_in(order[_PLACE].implode())).collect(engine="streaming")
     return order.join(found, on=_PLACE, how="left", maintain_order="left").drop(_PLACE)
 
 
 @_again
-def schema(path: Path) -> pl.Schema:
-    """Names and types of the columns."""
+def schema(path: Path, *, exact: bool = False) -> pl.Schema:
+    """Names and types of the columns. `exact` is that of `scan`."""
     if not _is_duckdb(path := _there(path)):
-        return pl.scan_parquet(path, glob=False).collect_schema()  # brackets in a name are no pattern
-    return pl.Schema(_about(*_state(path))[0])
+        types = pl.scan_parquet(path, glob=False).collect_schema()  # brackets in a name are no pattern
+    else:
+        types = pl.Schema(_about(*_state(path))[0])
+    if exact:
+        return types
+    return core.widened(pl.DataFrame(schema=types)).schema
 
 
 @_again
@@ -428,7 +442,9 @@ def take(store: Store, file: Path, place: Path) -> Path:
         if not _is_duckdb(given):
             return _keep(given, place, work, form(store))
         return (
-            _name_it(given, place, "duckdb") if form(store) == "duckdb" else write(store, scan(given), place)
+            _name_it(given, place, "duckdb")
+            if form(store) == "duckdb"
+            else write(store, scan(given, exact=True), place)
         )
 
 
@@ -443,7 +459,7 @@ def change(store: Store, file: Path) -> Path:
         made = work / f"rows{wanted.suffix}"
         if not wanted.exists():
             if wanted.suffix == FORMS["parquet"]:
-                scan(file).sink_parquet(made, row_group_size=together(len(schema(file))))
+                scan(file, exact=True).sink_parquet(made, row_group_size=together(len(schema(file))))
             elif found := _to_duckdb(file, work):
                 made = found
             else:
@@ -506,7 +522,7 @@ def _name_it(file: Path, place: Path, kind: str) -> Path:
 def _to_duckdb(file: Path, work: Path) -> Path | None:
     """The rows of a Parquet file as a DuckDB file. None when DuckDB cannot hold them just as they are, such as whole
     numbers of 128 bits."""
-    types, height = schema(file), count(file)
+    types, height = schema(file, exact=True), count(file)
     if not types:
         return None
     file = _in_pieces(file, together(len(types)), work)
@@ -659,14 +675,14 @@ def _rows_sum(path: str, _changed: int, _size: int) -> str:
 
 
 def _sum_of(rows: Path | pl.DataFrame) -> str:
-    types = schema(rows) if isinstance(rows, Path) else rows.schema
+    types = schema(rows, exact=True) if isinstance(rows, Path) else rows.schema
     height = count(rows) if isinstance(rows, Path) else rows.height
     names, sums = list(types), []
     many = max(1, min(len(names), 20_000_000 // max(height, 1)))  # columns that are in memory together
     with ThreadPoolExecutor(pl.thread_pool_size()) as pool:
         for at in range(0, len(names), many):
             part = names[at : at + many]
-            df = read(rows, part) if isinstance(rows, Path) else rows.select(part)
+            df = read(rows, part, exact=True) if isinstance(rows, Path) else rows.select(part)
             sums += pool.map(_column_sum, [df[c] for c in part])
     head = ["ithax-rows-1", height, [[c, _kind(t)] for c, t in types.items()]]
     whole = hashlib.sha256(json.dumps(head, ensure_ascii=False).encode())

@@ -228,3 +228,48 @@ def test_a_saved_preparation_goes_without_a_group_that_is_not_there(ward, tmp_pa
     assert (
         ward.train("logistic", prep="by hospital")["spec"]["prep"]["columns"]["hb"] == prep["columns"]["hb"]
     )
+
+
+def test_a_hospital_that_is_only_compared_can_be_refused_when_it_is_new(ward):
+    run = ward.train("logistic", features=["hb", "age"], prep={**PREP, "new_labels": "refuse"})
+    model = json.loads((ward.store.path / "runs" / run["id"] / "model.json").read_text())
+    [entry] = [s for s in model["prep"] if s["kind"] == "against"]
+    assert entry["refuses"] and core.format_of(model) == core.MEANT
+    rows = pl.DataFrame({"hb": [12.0, 12.0], "age": [50.0, 50.0], "hospital": ["H1", "elsewhere"]})
+    assert core.rows_with_new_labels(model, rows, refused=True)["hospital"].tolist() == [False, True]
+    core.refuse_new_labels(model, rows.head(1))
+    with pytest.raises(PipelineError, match="hospital"):
+        core.refuse_new_labels(model, rows)
+
+
+def test_numbers_that_stand_for_labels_have_no_average(tmp_path):
+    rng = np.random.default_rng(0)
+    pl.DataFrame(
+        {
+            "hospital": rng.choice(["a", "b"], 300),
+            "ward": rng.integers(1, 5, 300),
+            "ill": rng.random(300) < 0.5,
+        }
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "project", task="classification")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", ill="target")
+    p.names("t", ward={"kind": "labels"})
+    p.split("t")
+    prep = {"columns": {"ward": {"against": "hospital"}}}
+    with pytest.raises(PipelineError, match="'ward' stand for labels or steps"):
+        p.train("logistic", prep=prep)
+    with pytest.raises(PipelineError, match="'ward' stand for labels or steps"):
+        p.preview_prep("logistic", prep=prep)
+    assert p.train("logistic", prep=prep, meanings="off")["id"]
+
+
+def test_exact_decimals_are_compared_too(tmp_path):
+    visits().with_columns(pl.col("hb").cast(pl.Decimal(10, 2))).write_parquet(tmp_path / "visits.parquet")
+    p = lc.create(tmp_path / "project", task="classification")
+    p.add(tmp_path / "visits.parquet")
+    p.roles("visits", ill="target")
+    p.split("visits")
+    run = p.train("logistic", prep=PREP)
+    fitted = json.loads((p.store.path / "runs" / run["id"] / "model.json").read_text())
+    assert [s["name"] for s in fitted["prep"] if s["kind"] == "against"] == [NAME]

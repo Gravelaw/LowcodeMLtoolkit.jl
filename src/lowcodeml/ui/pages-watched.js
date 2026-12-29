@@ -1,8 +1,8 @@
 // Dates in place of a time: when it started, when it happened, and until when the others are known.
-import { button, closer, dialog, field, form, h, input, madeDates, notice, num, plural, select, tick, toast } from "./core.js";
+import { button, closer, dialog, field, form, h, input, madeDates, notice, num, plural, select, tick, toast, isType } from "./core.js";
 
 const ENDS = /(^|_|\b)(end|ended|left|leave|churn|died|death|fail|failed|closed?|stop|stopped|cancel|relapse|progress)/i, STARTS = /start|begin|began|join|sign|admi|open|built|birth|from|since|enrol|install/i, SEEN = /last|seen|visit|contact|follow/i;
-const datesOf = (info) => [...new Set([...madeDates(info), ...Object.keys(info.types).filter((c) => info.types[c].startsWith("date"))])];
+const datesOf = (info) => [...new Set([...madeDates(info), ...Object.keys(info.types).filter((c) => isType(info.types[c], "date", "moment"))])];
 /** What a column of step `at` is called today. */
 const nameNow = (info, at, name) => info.steps.slice(at + 1).reduce((n, s) => (s.op === "rename" ? s.names[n] ?? n : n), name);
 /** What was answered about the dates of a table before, or nothing. */

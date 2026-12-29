@@ -460,7 +460,7 @@ def _kind(kind: str) -> str:
         return "a number"
     if kind in core.DATE_TYPES:
         return "a date"
-    return "yes or no" if kind == "boolean" else "text"
+    return "yes or no" if kind in core.YES_NO_TYPES else "text"
 
 
 def _ask_differ(found: list[dict], twice: list[list[str]], renamed: dict[str, str], of: int) -> PipelineError:

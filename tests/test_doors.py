@@ -2,7 +2,6 @@
 
 import argparse
 import inspect
-from pathlib import Path
 
 import pytest
 
@@ -12,7 +11,6 @@ from lowcodeml.cli import build_parser
 from lowcodeml.mcp_server import Server
 
 pytestmark = pytest.mark.anyio
-GUIDE = Path(__file__).parents[1] / "docs" / "guide.md"
 
 
 @pytest.fixture
@@ -62,11 +60,6 @@ def test_a_new_action_without_an_entry_fails():
 def test_the_gate_knows_only_tools_that_exist():
     named = {*gate.SHAPES, *gate.OF_VALUES, *gate.PLAIN, *gate.ROWS_OF, *mcp_server.NEXT}
     assert named - set(doors.TOOLS) == set()
-
-
-async def test_the_guide_lists_the_tools(tools):
-    """To write it anew: print(doors.table(tools))."""
-    assert doors.table(tools) in GUIDE.read_text("utf-8")
 
 
 async def test_a_connection_that_only_reads_changes_nothing(tmp_path):

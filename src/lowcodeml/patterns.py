@@ -16,8 +16,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from . import codes, locked, networks, originals, own_code, portable_network, sql, store_files
 from . import data as tables
-from . import networks, originals, own_code, portable_network, sql, store_files
 from . import portable as core
 from . import rules as table_rules
 from .folds import usable_cores
@@ -75,6 +75,7 @@ def find_groups(
     features: list[str] | None = None,
     prep: dict | str | None = None,
     learn_weight: bool = True,
+    meanings: dict[str, str] | str | None = None,
     seed: int = 42,
     threads: int | None = None,
     label: str = "",
@@ -96,7 +97,7 @@ def find_groups(
         raise PipelineError("A metric chooses the number of groups. Leave one of the two out.", "usage")
     params = {} if groups is None else {"groups": groups}
     settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
-    settings["learn_weight"] = learn_weight
+    settings |= {"learn_weight": learn_weight, "meanings": meanings}
     return _find(store, table, "clustering", method, params, metric=metric, progress=progress, **settings)
 
 
@@ -113,6 +114,7 @@ def find_unusual(
     features: list[str] | None = None,
     prep: dict | str | None = None,
     learn_weight: bool = True,
+    meanings: dict[str, str] | str | None = None,
     seed: int = 42,
     threads: int | None = None,
     label: str = "",
@@ -137,7 +139,7 @@ def find_unusual(
         raise PipelineError("Name the column with the known cases, such as fraud=1.", "usage")
     asked = {"handle": handle, "known": _known_named(known) if known else None, "rest_checked": rest_checked}
     settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
-    settings["learn_weight"] = learn_weight
+    settings |= {"learn_weight": learn_weight, "meanings": meanings}
     return _find(
         store, table, "anomaly", method, params or {}, share=share, asked=asked, progress=progress, **settings
     )
@@ -221,7 +223,7 @@ def _columns(
             notes.append(
                 f"'{name}' only names the rows and was left out. Give it the role 'feature' to use it."
             )
-        elif role is None and types.get(name) == "text":
+        elif role is None and types.get(name) in core.TEXT_TYPES:
             notes.append(f"'{name}' is free text and was left out. Give it the role 'feature' to use it.")
         else:
             chosen.append(name)
@@ -305,6 +307,7 @@ def _find(
     features: list[str] | None,
     prep: dict | str | None,
     learn_weight: bool,
+    meanings: dict[str, str] | str | None,
     seed: int,
     threads: int | None,
     label: str,
@@ -325,6 +328,7 @@ def _find(
             params["network"] = f"{drawn['name']}@{drawn['version']}"
     prep, mark = reuse.split_prep(prep)
     prep = dict(core.AUTO_PREP) if prep == "auto" else prep
+    locked.may_learn(store, table)
     source = _source(store, table)
     tables.wait_for_yes(store, table)
     lf, scope = tables.scoped_scan(store, table)
@@ -341,7 +345,9 @@ def _find(
         notes += said
         # It names every setting. Those left as they are for models are left as they are here.
         prep = {k: v for k, v in prep.items() if v != core.DEFAULT_PREP.get(k)}
-    prep = _check_prep(prep, task)
+    meant, said = codes.for_models(store, table, lf, chosen, meanings, distances=True)
+    notes += said
+    prep = _check_prep(codes.add_to(prep or {}, meant), task)
     if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
         raise PipelineError(
             "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
@@ -699,7 +705,7 @@ def _label_shares(
     if rows is not None:
         text, weight = text.filter(rows), None if weight is None else weight.filter(rows)
     if weight is None:
-        return dict(text.value_counts(normalize=True).iter_rows())
+        return dict(text.value_counts(normalize=True, name="__rows").iter_rows())
     sums = pl.DataFrame({"v": text, "w": weight}).group_by("v").agg(pl.col("w").sum() / weight.sum())
     return dict(sums.iter_rows())
 
@@ -1479,6 +1485,9 @@ def keep_rows(
     """Store rows of the table a run searched, with new columns, as a table that knows where it comes from. Columns
     keep their types and roles, unless `types` or `roles` say otherwise."""
 
+    was = tables.types_after(run["steps"], run["types"])
+    kept = core.as_kept(kept, was)
+
     def fetch(work: Path) -> tuple[Path, dict]:
         file = store_files.write(store, kept, work / "source")
         title = f"run {run['id']} on {run['table']}"
@@ -1498,11 +1507,11 @@ def keep_rows(
 
     before = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
     made = tables.add_table(store, name, fetch, options={})
-    # Labels stay labels, also when they are written as numbers.
+    # Labels stay labels, also when they are written as numbers, and lengths of time keep their unit.
     types = {
         c: t
-        for c, t in tables.types_after(run["steps"], run["types"]).items()
-        if t in ("category", "text", "boolean") and c in made["columns"]
+        for c, t in was.items()
+        if t in core.WORD_TYPES | core.YES_NO_TYPES | {*core.LENGTHS} and c in made["columns"]
     } | (types or {})
     if types:
         tables.set_types(store, name, types)

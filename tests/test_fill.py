@@ -292,8 +292,6 @@ def test_everything_after_the_fills_works_with_every_kind_of_model(tmp_path, req
     """Trees and networks get the same filled table, and every step after training takes either."""
     if model == "custom_network":
         request.getfixturevalue("torch")
-    elif model == "xgboost":
-        pytest.importorskip("xgboost")
     rows = range(400)
     pl.DataFrame(
         {
@@ -371,7 +369,11 @@ def test_a_filled_table_does_not_stop_a_project_from_predicting(tmp_path):
     with pytest.raises(PipelineError, match="test rows"):  # a new one is still refused
         p.steps("people", [{"op": "fill", "columns": ["age"], "how": "median"}])
 
-    assert p.split("people", move_fills=True)["warnings"] == []
+    kept, said = p.split("people", move_fills=True)["warnings"]  # and nothing about the fills
+    assert kept.startswith("40 of the 40 test rows of other are in this table too")
+    assert (
+        "test rows are the same as a row that models learn from" in said
+    )  # 200 people of 50 ages, no more to say
     entry = p.store.table_entry("people")
     assert [s["op"] for s in entry["steps"]] == ["filter"]
     assert entry["prep"]["columns"] == {

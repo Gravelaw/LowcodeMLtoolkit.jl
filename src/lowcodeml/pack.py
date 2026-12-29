@@ -32,7 +32,7 @@ from . import (
 )
 from . import portable as core
 from .portable import PipelineError
-from .project import Store, now, read_json, write_atomic, write_json
+from .project import EXACT_FORMAT, Store, now, read_json, write_atomic, write_json
 from .training import Progress, silent
 from .words import listed, plural
 
@@ -82,7 +82,9 @@ def pack(store: Store, folder: str | Path) -> dict:
             write_atomic(work / "code" / one["code"], _code(finding, one))
         manifest = store.manifest()
         content = {
-            "format": 1,
+            "format": 2
+            if manifest["format_version"] == EXACT_FORMAT
+            else 1,  # 1 can be read by older versions
             "made": now(),
             "program": __version__,
             "project": {k: v for k, v in manifest.items() if k not in ("tables", "revision")},
@@ -200,7 +202,9 @@ def _run(store: Store, run: dict) -> dict:
 def _with_forest(run: dict) -> bool:
     """Whether a random forest learned from a column of labels. Stacks are never in a pack."""
     spec = run["spec"]
-    return spec.get("model") == "random_forest" and "category" in (spec.get("inputs") or {}).values()
+    return spec.get("model") == "random_forest" and not core.LABEL_TYPES.isdisjoint(
+        (spec.get("inputs") or {}).values()
+    )
 
 
 def _grown_today(store: Store, run: dict) -> bool:
@@ -241,6 +245,12 @@ def _tables(store: Store, findings: list[dict], runs: list[dict]) -> list[dict]:
             raise PipelineError(f"The table {name} is no longer in the project.", "not_found")
         meta = data.table_meta(store, name)
         source, options = meta["source"], meta["options"]
+        if "remote" in source or "live" in source:
+            raise PipelineError(
+                f"{name} has rows of a database, which can have other rows by now, so it cannot be made again from "
+                "files.",
+                "changed",
+            )
         if "copied" in source or (source.get("inputs") and data.outdated(store, name)):
             why = (
                 "is a copy of a table as it was"
@@ -281,7 +291,10 @@ def _splits(store: Store, manifest: dict, tables: list[dict], runs: list[dict]) 
 
 def _split(store: Store, key: str) -> dict:
     split = training.get_split(store, key)
-    return {"id": key, "table": split["table"], "settings": training.split_options(split)}
+    settings = training.split_options(split)
+    if "keep" in settings:  # the other table may not be in the pack
+        settings["rows"] = training.test_rows(store, key)
+    return {"id": key, "table": split["table"], "settings": settings}
 
 
 def _network(store: Store, name: str, work: Path) -> None:
@@ -347,7 +360,7 @@ def repeat(
             f"There is no {FILE} in {folder}. Name the folder that somebody sent you.", "not_found"
         )
     content = read_json(folder / FILE)
-    if content.get("format") != 1:
+    if content.get("format") not in (1, 2):
         raise PipelineError(
             "A newer version of Ithax-ML made this folder. Update the program first.", "newer"
         )

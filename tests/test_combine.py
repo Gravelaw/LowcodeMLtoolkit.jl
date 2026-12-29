@@ -540,3 +540,14 @@ def test_codes_are_named_before_they_are_averaged(tmp_path):
     p.combine("patients", "visits", save="all")
     assert not any(w.startswith("In visits") for w in p.combine("patients", "visits")["warnings"])
     assert any("all was already made from visits" in w for w in p.combine("all", "visits")["warnings"])
+
+
+def test_blanks_are_filled_when_a_row_matches_several(tmp_path):
+    (tmp_path / "a.csv").write_text("id,v\n1,\n2,3\n")
+    (tmp_path / "b.csv").write_text("id,v,z\n1,7,x\n1,8,y\n2,9,x\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "a.csv", "a")
+    p.add(tmp_path / "b.csv", "b")
+    found = p.combine("a", "b", on=["id"], repeats="each", fill=["v"])
+    assert [r["v"] for r in found["preview"]["rows"]] == [7, 8, 3]
+    assert any("Blanks of v are filled from b" in w for w in found["warnings"])

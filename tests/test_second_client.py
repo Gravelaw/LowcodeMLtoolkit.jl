@@ -52,8 +52,13 @@ def test_it_lists_every_tool_and_calls_three(ask):
     call = ("--method", "tools/call", "--tool-name")
     found = ask(*call, "list_projects")
     assert "team" in found["content"][0]["text"]
-    found = ask(*call, "profile_table", "--tool-arg", "project=team", "table=people")
-    assert not found.get("isError") and "income" in found["content"][0]["text"]
+    look = (*call, "profile_table", "--tool-arg", "project=team", "table=people")
+    before = ask(*look)
+    ask.project.assistants(people=["people"])
+    found = ask(*look)
+    assert not before.get("isError") and not found.get("isError")
+    assert "income" not in before["content"][0]["text"], "nobody has said yet which columns name people"
+    assert "income" in found["content"][0]["text"]
     found = ask(*call, "add_metric", "--tool-arg", "project=team", "name=costs", "kind=guess")
     assert found["isError"]
 

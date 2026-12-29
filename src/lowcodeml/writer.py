@@ -169,15 +169,21 @@ class Report(dict):
         """A copy in this project, which is then the open one. Results are shared, so an update shows in both."""
         return self._again(several.copy(self.store, title, results=results))
 
-    def template(self) -> dict:
+    def template(self, texts: str | list[str] | None = None) -> dict:
         """This report as the pattern for another project: title, headings, texts and questions, without a number or a
-        row of this one. Give it to `from_template` there."""
-        return several.template(self.store)
+        row of this one. Give it to `from_template` there. A title or text that holds a number or a label of a table
+        stays behind: `written` lists them all. `texts` takes "all", or the keys of those that go along."""
+        return several.template(self.store, texts)
 
     def from_template(self, pattern: dict, tables: dict[str, str] | None = None) -> dict:
         """A new report from the pattern of another project. Every question is asked of the tables of this one.
         `tables` says which table takes the place of which, such as {"people": "customers"}."""
         return self._again(several.from_template(self.store, pattern, tables))
+
+    def from_saved(self, name: str, tables: dict[str, str] | None = None) -> dict:
+        """The same from a pattern that you keep for all projects, as name or name@version. Save the open report as one
+        with `p.save_for_all("report", name)`."""
+        return self._again(several.from_saved(self.store, name, tables))
 
     def open(self, name: str) -> list[dict]:
         """Work on another report of the project, by its title."""

@@ -66,7 +66,7 @@ def set_rules(store: Store, table: str, rules: list[dict], revision: int | None 
 def check_table(store: Store, table: str, rules: list[dict] | None = None) -> dict:
     """How many rows break each rule, with the first of them. Locked test rows are not looked at. Without `rules`,
     the saved ones are checked."""
-    lf, scope = tables.scoped_scan(store, table)
+    lf, scope = tables.scoped_scan(store, table, exact=True)
     asked = of(store, table) if rules is None else [_tidy(r) for r in rules]
     found = core.check_rules(lf, asked, EXAMPLES)
     for one in found if rules is not None else []:
@@ -179,8 +179,8 @@ def for_contract(
 def labels(store: Store, table: str) -> dict[str, list[str]]:
     """The labels of each category as the file had them, to name new ones in the next file."""
     lf, _ = tables._as_imported(store, table)
-    types = {c: t for c, t in tables.file_types(store, table).items() if t == "category"}
+    types = {c: t for c, t in tables.file_types(store, table).items() if t in core.LABEL_TYPES}
     raw = tables.table_meta(store, table)["types"]
-    types = {c: t for c, t in types.items() if raw.get(c) in ("category", "text")}
+    types = {c: t for c, t in types.items() if raw.get(c) in core.WORD_TYPES}
     known = core.describe_columns(lf, types)
     return {c: sorted(k["labels"]) for c, k in known.items() if 0 < len(k["labels"]) <= core.NAMED_LABELS}

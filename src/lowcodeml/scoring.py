@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import each_row, own_code, portable_network, pretrained, store_files
+from . import each_row, live_rows, own_code, portable_network, pretrained, store_files, versions
 from . import portable as core
 from . import portable_forecast as pf
 from .each_row import Each, in_one
@@ -34,6 +34,8 @@ NOT_KNOWN = (
     "kept that. Register its run again to have it checked."
 )
 
+TOLD = ("column", "message", "code", "expected")  # of a problem with one row; the row itself stands beside it
+
 
 class Scorer:
     """A fitted pipeline in a folder: a run folder or a registered model version."""
@@ -43,7 +45,7 @@ class Scorer:
         if not (self.folder / "model.json").is_file():
             raise PipelineError(f"No model found in {self.folder}.", "not_found")
         self.fitted = read_json(self.folder / "model.json")
-        if self.fitted.get("format") not in (core.FORMAT, core.CORRECTED):
+        if self.fitted.get("format") not in (core.FORMAT, core.CORRECTED, core.MEANT):
             raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
@@ -125,10 +127,12 @@ class Scorer:
         unseen_total: Counter | None = None,
         from_rows: bool = True,
         plan: dict | None = None,
+        refuse: bool = True,
     ) -> tuple[pl.DataFrame, list[str]]:
         """Predictions and notes. `unseen_total` adds up values that were never seen in training, by column, blanks
         where there were none, as "column, blank", and answers that are missing or far too large. `from_rows` tells
-        how the frame was made. `plan` is for a forecast: another value for columns that are known in advance."""
+        how the frame was made. `plan` is for a forecast: another value for columns that are known in advance.
+        `refuse` is that of `core.predictions_table`."""
         if output not in core.OUTPUTS:
             raise PipelineError(f"output must be one of: {', '.join(core.OUTPUTS)}.")
         if output == "range" and self.spec["task"] not in ("regression", "forecasting"):
@@ -140,7 +144,7 @@ class Scorer:
             return result, notes
         if plan:
             raise PipelineError("Only a forecast can be made for another plan.", "usage")
-        result, unseen = core.predictions_table(self.fitted, frame, output)
+        result, unseen = core.predictions_table(self.fitted, frame, output, refuse)
         if unseen_total is not None:
             unseen_total.update(unseen)
         notes = [
@@ -250,14 +254,16 @@ class Scorer:
         `strict` refuses rows with columns the model does not use, labels it never met and numbers far outside what it
         learned from. `seen` also gets the places of its rows among `rows`. With `any_error`, a row that breaks the
         program is an error too, for a stream that must go on."""
-        found: dict[int, list[tuple[str | None, str]]] = {}
+        found: dict[int, list[dict]] = {}
 
-        def note(place: int, column: str | None, message: str) -> None:
-            found.setdefault(place, []).append((column, message))
+        def note(place: int, **problem: str | None) -> None:
+            found.setdefault(place, []).append(problem)
 
-        incomplete, broken = row_problems(rows, core.read_inputs(self.spec))
-        for one in incomplete + broken:
-            note(one["row"] - 1, one.get("column"), one["message"])
+        def told(one: dict) -> dict:
+            return {"column": None, **{k: v for k, v in one.items() if k in TOLD}}
+
+        for one in live_rows.problems(rows, core.read_inputs(self.spec)):
+            note(one["row"] - 1, **told(one))
         if strict:
             for i, row in enumerate(rows):
                 for extra in (
@@ -265,7 +271,7 @@ class Scorer:
                     if i not in found
                     else ()
                 ):
-                    note(i, extra, "is not used by the model")
+                    note(i, column=extra, message="is not used by the model", code="unused_column")
 
         answers: list[tuple[int, dict]] = []
         notes: list[str] = []
@@ -273,19 +279,18 @@ class Scorer:
         def answer(places: list[int]) -> None:
             raw, about = self.read_records([rows[i] for i in places])
             misfits = each_row.misfits(raw.lazy(), core.read_inputs(self.spec))
-            for at, column, message in misfits.iter_rows():
-                note(places[at], column, message)
-            if misfits.height:
-                left = ~raw[ROW].is_in(misfits[ROW].implode())
+            for at, wrong in misfits.items():
+                found.setdefault(places[at], []).extend(wrong)
+            if misfits:
+                left = ~raw[ROW].is_in([*misfits])
                 raw, places = raw.filter(left), pl.Series(places).filter(left).to_list()
             if not places:
                 return
             counted: Counter = Counter()
             frame = self.frame(raw.lazy(), from_rows)
             if strict and (odd := each_row.strange(self.fitted, frame, self.learned)):
-                for at, told in odd.items():
-                    for column, message in told:
-                        note(places[at], column, message)
+                for at, wrong in odd.items():
+                    found.setdefault(places[at], []).extend(wrong)
                 left = pl.Series([i not in odd for i in range(len(places))], dtype=pl.Boolean)
                 raw, frame, places = (
                     raw.filter(left),
@@ -315,12 +320,10 @@ class Scorer:
                 places = [i for i in places if i not in found]  # what did not fit its type is known already
                 if not places:
                     return
-                named: dict[int, list[tuple[str | None, str]]] = {}
+                named: dict[int, list[dict]] = {}
                 for one in getattr(error, "details", ()):
                     if one.get("row") and asked[one["row"] - 1] not in found:
-                        named.setdefault(asked[one["row"] - 1], []).append(
-                            (one.get("column"), one["message"])
-                        )
+                        named.setdefault(asked[one["row"] - 1], []).append(told(one))
                 if named:
                     found.update(named)
                     places = [i for i in places if i not in named]
@@ -332,8 +335,9 @@ class Scorer:
                     part(places[:half])
                     part(places[half:])
                     return
-                said = str(error) if isinstance(error, PipelineError) else f"{type(error).__name__}: {error}"
-                note(places[0], None, said)
+                known = isinstance(error, PipelineError)
+                said = str(error) if known else f"{type(error).__name__}: {error}"
+                note(places[0], column=None, message=said, code=error.code if known else "failed")
 
         if self.forecasts:
             raise PipelineError(
@@ -426,8 +430,13 @@ def _check_target(target: dict) -> None:
 
 def _check_range(found: dict, spec: dict) -> None:
     """The range around a predicted number, see `portable.learn_range`."""
-    if spec["task"] != "regression" or found["width"] not in core.WIDTHS:
+    learned = found["width"] == core.LEARNED
+    if spec["task"] != "regression" or not (learned or found["width"] in core.WIDTHS):
         raise ValueError("the range does not fit the model")
+    if learned:
+        if spec["model"] != "custom_network" or core.goal_of(spec)[0] != "range":
+            raise ValueError("the range does not fit the model")
+        return
     share, level, least = _finite([found["share"], found["level"], found["least"]], (3,))
     if not 0.5 <= share <= 0.99 or level < 0 or least <= 0:
         raise ValueError("the range has a width that cannot be")
@@ -610,38 +619,13 @@ def _as_text(value: object, column: str, truth: dict[str, dict[bool, str]] | Non
     return str(value)
 
 
-def row_problems(rows: list[dict], inputs: dict[str, str]) -> tuple[list[dict], list[dict]]:
-    """Rows that cannot be read at all, with the row from 1 and the reason: incomplete ones, and broken text."""
-    errors = [
-        {"row": i, "column": c, "message": "column is missing"}
-        for i, row in enumerate(rows, 1)
-        for c in inputs
-        if c not in row
-    ]
-    nested = [
-        {"row": i, "column": c, "message": "must be text, a number, true/false or null"}
-        for i, row in enumerate(rows, 1)
-        for c in inputs
-        if isinstance(row.get(c), list | dict)
-    ]
-    incomplete, broken = errors + nested, []
-    out = {e["row"] for e in incomplete}
-    for c in inputs:
-        for i, row in enumerate(rows, 1):
-            text = row[c] if i not in out and isinstance(row[c], str) else None
-            if text is not None and not text.isascii() and text != text.encode(errors="ignore").decode():
-                message = "is not valid text (half of a Unicode character)"
-                broken.append({"row": i, "column": c, "message": message})
-    return incomplete, broken
-
-
 def records_to_frame(
     rows: list[dict], inputs: dict[str, str], truth: dict[str, dict[bool, str]] | None = None
 ) -> tuple[pl.DataFrame, list[str]]:
     if not rows or not all(isinstance(r, dict) for r in rows):
         raise PipelineError("Send at least one row, each as an object with column names.", "empty")
-    incomplete, broken = row_problems(rows, inputs)
-    if incomplete:
+    broken = live_rows.problems(rows, inputs)
+    if incomplete := [p for p in broken if p["code"] != "broken_text"]:
         raise PipelineError("Some rows are incomplete.", "column_missing", incomplete[:20])
     if broken:
         raise PipelineError("Some values are not valid text.", "encoding", broken[:20])
@@ -649,7 +633,7 @@ def records_to_frame(
     notes = [f"Ignored columns the model does not use: {', '.join(extra)}."] if extra else []
 
     columns = {
-        c: pl.Series(c, [_as_text(row[c], c, truth, k == "amount_comma") for row in rows], dtype=pl.String)
+        c: pl.Series(c, [_as_text(row[c], c, truth, k in core.COMMA_TYPES) for row in rows], dtype=pl.String)
         for c, k in inputs.items()
     }
     frame = pl.DataFrame({ROW: pl.Series(range(len(rows)), dtype=pl.Int64), **columns})
@@ -745,6 +729,8 @@ def score_file(
         if rejects:
             lf, refused = _set_apart(lf, core.read_inputs(scorer.spec))
         frame = scorer.frame(lf)
+        if rejects and (new := core.rows_with_new_labels(scorer.fitted, frame, refused=True)):
+            lf, frame, refused = _set_apart_new(lf, frame, refused, new)
         result, notes = scorer.table(frame, output, plan=plan)
         highest = None
         if scorer.under_way:
@@ -809,7 +795,7 @@ def score_file(
     manifest = {
         "created": now(),
         "model": scorer.name,
-        "model_name": scorer.manifest.get("name"),
+        "model_name": versions.name_of(scorer.folder, scorer.manifest) if scorer.manifest else None,
         "model_version": scorer.version,
         "run_id": scorer.run,
         **request,
@@ -835,19 +821,50 @@ def score_file(
 def _set_apart(lf: pl.LazyFrame, inputs: dict[str, str]) -> tuple[pl.LazyFrame, pl.DataFrame]:
     """The rows whose values fit, and the others as they came, with their number and the reason in front."""
     core.require_columns(lf.collect_schema(), inputs)
-    bad = each_row.misfits(lf, inputs)
+    bad = {
+        row: "; ".join(f"{one['column']}: {one['message']}" for one in found)
+        for row, found in each_row.misfits(lf, inputs).items()
+    }
     front = {}
     for name in ("row", "reason"):
         while name in lf.collect_schema():
             name += "_"
         front[len(front)] = name
-    told = bad.select(ROW, pl.format("{}: {}", "column", "message").alias(front[1]))
+    told = pl.DataFrame({ROW: [*bad], front[1]: [*bad.values()]}, schema={ROW: pl.Int64, front[1]: pl.String})
     refused = lf.join(told.lazy(), on=ROW, how="inner").sort(ROW).collect()
     order = [pl.col(ROW).add(1).alias(front[0]), front[1], pl.exclude(ROW, front[1])]
-    left = lf.filter(~pl.col(ROW).is_in(bad[ROW].implode())) if bad.height else lf
-    if bad.height and not left.select(pl.len()).collect().item():
+    left = lf.filter(~pl.col(ROW).is_in([*bad])) if bad else lf
+    if bad and not left.select(pl.len()).collect().item():
         raise PipelineError(f"No row can be scored. The first one: {told[front[1]][0]}.", "type_mismatch")
     return left, refused.select(order)
+
+
+def _set_apart_new(
+    lf: pl.LazyFrame, frame: pl.DataFrame, refused: pl.DataFrame, new: dict[str, np.ndarray]
+) -> tuple[pl.LazyFrame, pl.DataFrame, pl.DataFrame]:
+    """The same for rows with a new label that the model refuses, which only its preparation can tell."""
+    place, reason = refused.columns[:2]
+    rows = frame.select(
+        ROW,
+        pl.concat_str(
+            [
+                pl.when(pl.Series(marks)).then(pl.lit(f"{name}: {core.NEW_LABEL}"))
+                for name, marks in new.items()
+            ],
+            separator="; ",
+            ignore_nulls=True,
+        ).alias(reason),
+    ).filter(pl.any_horizontal(pl.Series(name, marks) for name, marks in new.items()))
+    more = lf.join(rows.lazy(), on=ROW, how="inner").sort(ROW).collect()
+    more = more.select(pl.col(ROW).add(1).alias(place), reason, pl.exclude(ROW, reason))
+    apart = rows[ROW].implode()
+    if rows.height == frame.height:
+        raise PipelineError(f"No row can be scored. The first one: {rows[reason][0]}.", "new_label")
+    return (
+        lf.filter(~pl.col(ROW).is_in(apart)),
+        frame.filter(~pl.col(ROW).is_in(apart)),
+        pl.concat([refused, more]).sort(place),
+    )
 
 
 def _named(lf: pl.LazyFrame, result: pl.DataFrame, target: str | None) -> pl.DataFrame:

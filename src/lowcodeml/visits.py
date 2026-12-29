@@ -230,7 +230,11 @@ def compare_visits(
     main = str(main_visit) if main_visit is not None else visits[-1]
     if reference is not None and str(reference) not in arms:
         raise PipelineError(f"'{arm}' has no label '{reference}' in these rows.")
-    base = str(reference) if reference is not None else stats.usual_reference(arms)
+    base = (
+        str(reference)
+        if reference is not None
+        else codes.compared_with(codes.codes_of(store, table).get(arm), arms) or stats.usual_reference(arms)
+    )
     treated = next(a for a in arms if a != base)
     _enough(used, patient, arm, visits, (treated, base))
 
@@ -279,7 +283,7 @@ def compare_visits(
     unit = np.eye(x.shape[1])
     arm_said = dict(zip((treated, base), codes.say(known, arm, [treated, base]), strict=True))
     visit_said = dict(zip(visits, codes.say(known, visit, visits), strict=True))
-    seen = {(a, v): k for a, v, k in used.group_by(arm, VISIT).agg(pl.len()).iter_rows()}
+    seen = {(a, v): k for a, v, k in used.group_by(arm, VISIT).agg(pl.len().alias("__rows")).iter_rows()}
     rows, averages = [], []
     for i, name in enumerate(visits):
         rows.append(
@@ -374,7 +378,9 @@ def _design(
     """The rows with the visits as words, the labels of the arms with the more common one first, and the visits in
     their order. Refuses what the model cannot take."""
     people = df.select(patient, arm).unique()
-    arms = people[arm].value_counts(sort=True).sort(["count", arm], descending=[True, False])[arm].to_list()
+    arms = (
+        people[arm].value_counts(name="__rows").sort(["__rows", arm], descending=[True, False])[arm].to_list()
+    )
     if len(arms) != 2:
         some = ", ".join(arms[:6]) + (" and more" if len(arms) > 6 else "")
         raise PipelineError(

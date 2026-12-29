@@ -7,14 +7,16 @@
   <img alt="The page Model: 2,400 rows to learn from, 600 locked test rows, and two trained models compared, with a note that their difference could be chance." src="https://raw.githubusercontent.com/Gravelaw/LowcodeMLtoolkit.jl/main/docs/images/model-light.png">
 </picture>
 
-This is a beta. It works and is tested on Windows and Linux, but screens and commands may still change. Please [report what goes wrong](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues).
+This is a beta. It is tested on Windows and Linux, and new on Macs. Screens and commands may still change. Please [report what goes wrong](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues).
+
+**[Read the docs](https://gravelaw.github.io/LowcodeMLtoolkit.jl/)** for your first project, a way in for each role, and a short page for every task.
 
 ## Install
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), a small program that also brings Python.
 
 ```
-uv tool install "ithax-ml @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"
+uv tool install ithax-ml
 ithax-ml ui
 ```
 
@@ -24,15 +26,17 @@ The second command opens the workbench in your browser, for the projects in the 
 - **On Windows**, a new computer may lack the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). The app says so when it needs it. Windows on ARM is not supported yet.
 - **If you installed from GitHub before**, see the [changelog](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CHANGELOG.md).
 
-To update, run the first command again with `--reinstall` behind `install`. Your projects are ordinary folders and stay where they are.
+Update with `uv tool upgrade ithax-ml`. Your projects are ordinary folders and stay where they are.
 
 ## What you can do
 
+- **Bring in data** from files, or copy tables from PostgreSQL, TimescaleDB and ClickHouse. Money, times of day and time zones stay exact.
 - **Clean and combine** tables without SQL, or with it. Every step can be seen, changed and undone.
+- **Keep tables up to date** with a pipeline that runs by hand or on a schedule, and checks your rules first.
 - **Ask questions**: what stands out, why a number changed, whether a difference is real. Tests come with effect sizes, ranges and checks.
-- **Train and compare** ten kinds of models, or draw a neural network. Test rows are locked away first, and the app says when a difference could be chance.
+- **Train and compare** ten kinds of models, XGBoost included, or draw a neural network. Test rows are locked away first, and the app says when a difference could be chance.
 - **Forecast** one series or many, or model the time until something happens.
-- **Use the result**: predict a file, serve the model, watch it for drift, write a report, or export a project that runs without this app.
+- **Use the result**: predict a file, serve the model, watch whether new rows still look like the old ones, write a report, or export a project that runs without this app.
 
 The browser, the command line, Python and the server for AI assistants use the same engine, so they give the same results.
 
@@ -65,17 +69,15 @@ print(run["summary"]["roc_auc"])
 
 ## Optional parts
 
-Write the part in brackets behind the name, such as `"ithax-ml[mcp] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"`.
-
-| Part | For |
+| Install | For |
 | --- | --- |
-| `[mcp]` | Letting Claude or another assistant that speaks [MCP](https://modelcontextprotocol.io) work with your projects |
-| `[gpu]` | Training XGBoost, also on an NVIDIA graphics card |
-| `[networks]` | Training neural networks that you draw. Add `--torch-backend auto` behind `install` |
+| `uv tool install "ithax-ml[mcp]"` | Letting Claude or another assistant that speaks [MCP](https://modelcontextprotocol.io) work with your projects |
+| `uv tool install "ithax-ml[postgres]"` | Copying tables from PostgreSQL or TimescaleDB, and keeping passwords in the password store of your system |
+| `uv tool install --torch-backend auto "ithax-ml[networks]"` | Training neural networks that you draw |
 
-Name several at once, such as `[gpu,mcp]`.
+Name several at once, such as `"ithax-ml[mcp,networks]"`. Installing again replaces the choice from before.
 
-**What an AI assistant asks for goes to the company that runs it, rows included.** Connect it only to data that may leave your computer. With "Results only", the setting at the start, it gets totals, averages and middle values, but no names and no rows, once you ticked the columns that name people. Two answers together can still show the number of one person. A table with a column for each person is not protected. An assistant that may also run commands or open files on your computer can go around that setting. [More about assistants](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/guide.md#ai-assistants)
+**What an AI assistant asks for goes to the company that runs it, rows included.** Connect it only to data that may leave your computer. With "Results only", the setting at the start, it gets totals, averages and middle values, but no names and no rows, once you ticked the columns that name people. Two answers together can still show the number of one person. A table with a column for each person is not protected. An assistant that may also run commands or open files on your computer can go around that setting. [More about assistants](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/assistants.md)
 
 ## Limits
 
@@ -85,7 +87,6 @@ Name several at once, such as `[gpu,mcp]`.
 
 ## More
 
-- [Guide by role](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/guide.md): analyst, statistician, data scientist, MLOps engineer, data engineer
 - [Changelog](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CHANGELOG.md)
 - [Contributing](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CONTRIBUTING.md)
 

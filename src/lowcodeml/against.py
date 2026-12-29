@@ -145,8 +145,11 @@ def _metric(new: Scorer) -> str:
 
 def _split(store: Store, scorer: Scorer) -> dict | None:
     """The split that a version learned from. None when it was made in another project."""
+    from . import registry
+
     with contextlib.suppress(PipelineError):
-        return training.get_split(store, scorer.manifest["lineage"]["split"])
+        if registry.trained_here(store, scorer.folder, scorer.manifest):
+            return training.get_split(store, scorer.manifest["lineage"]["split"])
     return None
 
 
@@ -476,11 +479,12 @@ def finding(store: Store, model: str, against: str | None = None) -> dict:
     other = int(registry.resolve(store, against or f"{name}@production").name)
     if (found := latest(store, name, version, other)) is None:
         raise PipelineError(f"{model} was not compared with version {other} yet.", "not_found")
-    manifest = read_json(registry.version_folder(store, name, version) / "manifest.json")
+    folder = registry.version_folder(store, name, version)
+    manifest = read_json(folder / "manifest.json")
     out = {
         "title": f"{found['first']} beside {found['second']}",
         "table": manifest["lineage"]["table"],
-        "run": manifest["run"],
+        "run": manifest["run"] if registry.trained_here(store, folder, manifest) else None,
         "text": found["words"],
         "scope": f"{found['rows']:,} rows of {found['source'] or 'the locked test rows'}, {found['time'][:10]}",
         "method": "95% range of the difference on the same rows, by leaving out one of 20 blocks at a time",

@@ -1,0 +1,97 @@
+# Train a model
+
+After you [set test rows aside](test-rows.md), open **Model**, choose one and press **Train**. Start with a simple model, so you know what a complex one has to beat.
+
+```python
+import ithax_ml as ix
+
+p = ix.create("model", task="classification")  # or "regression"
+p.add("titanic.csv", "passengers")
+p.roles("passengers", Survived="target", PassengerId="id")
+p.split("passengers")
+
+a = p.train("logistic")
+b = p.train("lightgbm")
+p.compare(a, b)
+```
+
+## Pick a model
+
+| Name | Good for | Know this |
+| --- | --- | --- |
+| `logistic`, `linear`, `ridge` | a first model that can be read | sees only straight lines |
+| `random_forest` | a sturdy model with little tuning | can't go beyond the values it saw |
+| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model |
+| `glm`, `quantile` | counts and amounts; a level such as 90% | straight lines too; see [Scores](scores.md#let-the-model-learn-for-the-score) |
+| `svm` | smooth curves with a few thousand rows | at most 20,000 training rows, unless `kernel=linear` |
+| `neural_network` | smooth curves with many rows | slightly different on another computer |
+| `stack` | the last bit of accuracy | slow, and harder to explain |
+| `custom_network` | [a network that you draw](networks.md) | needs PyTorch |
+
+Not sure? [Let the app find the best one](tune.md).
+
+Trees stop growing by themselves when left-out rows no longer improve. You can still set `n_estimators=200`.
+
+## A range around a number
+
+A model for numbers also says how far off it usually is: "240, between 205 and 280 (8 in 10)".
+
+```
+ithax-ml train lightgbm --answer-range 90
+```
+
+To write the range into a file, add `--output range` when you [predict](../use/predict.md). It needs at least 50 validation rows, and holds on average, not for each kind of row.
+
+## More than two classes
+
+A target with 3 to 100 labels needs no extra setting. Each class gets its own probability. `accuracy` hides rare classes; `f1_macro` and `balanced_accuracy` count each class the same.
+
+## Combine models
+
+A stack averages the answers of several models, and learns how much each counts. Models of different kinds help each other most.
+
+```
+ithax-ml train stack --param models=logistic+random_forest+svm
+```
+
+**Is the stack better than its models?** shows whether the extra work pays. If the gain could be chance, use the best single model.
+
+## Steadier models
+
+**An average of several.** One boosted tree model depends a little on luck. `--seeds 10` averages ten, which helps most with a rare outcome and takes ten times as long. Set `subsample` and `colsample_bytree` to 0.8, or they hardly differ.
+
+**One direction per column.** If a higher price never sells more, say so, and the model can't learn the opposite from chance: `--direction price=down`. Works with LightGBM, XGBoost and the random forest. For the middle, for small errors in percent or for a level it needs XGBoost and Python 3.12 or newer.
+
+## Rows that count more or less
+
+**Survey weights.** If a row stands for many people, use its column as [Weight](test-rows.md#say-what-each-column-is-for). The model and its scores then describe the population, not the sample. Weights say how many cases a row stands for, not how important it is.
+
+```
+ithax-ml roles people survey_weight=weight
+```
+
+**One vote per person.** If some patients have 500 rows and others 5, let each patient count once:
+
+```
+ithax-ml roles visits patient=group --each-id-once
+```
+
+## A graphics card
+
+XGBoost can train on an NVIDIA card. Check yours with a small real fit:
+
+```
+ithax-ml gpu
+ithax-ml train xgboost --param device=auto
+```
+
+`auto` uses the card from about 100,000 training rows, because the processor is faster below that.
+
+## Name runs and add notes
+
+```
+ithax-ml note 1 "Ask Ann first." --tag idea --star
+ithax-ml runs --tag idea
+```
+
+In the browser, **Note…** on a run does the same. The note goes into the model card when you register the run.

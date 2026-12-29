@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import lowcodeml as lc
-from lowcodeml import alerts, late, watch
+from lowcodeml import alerts, late, record_keys, watch
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.scoring import Scorer, score_file
@@ -228,7 +228,8 @@ def test_rows_already_under_way(shop, tmp_path, monkeypatch):
     folder = watch.live_folder(shop.store.path / "models" / "leavers" / "0001")
     lines = watch._lines(folder, "answers").filter(pl.col("h") == 90)
     assert lines.height == 3000 and set(lines["s"].unique()) == {10.0 * i for i in range(12)}
-    keyed = pl.DataFrame({"k": watch._digests(rows["customer"]), "lasted": rows["days"]})
+    keys = record_keys.sealed(record_keys.plain(rows["customer"]), record_keys.of(folder)[0])
+    keyed = pl.DataFrame({"k": keys, "lasted": rows["days"]})
     answers = lines.join(keyed, on="k", how="left").with_columns(
         real=(pl.col("lasted") + pl.col("s")).cast(pl.String),
         ended=pl.when(pl.col("lasted").is_not_null()).then(1.0),

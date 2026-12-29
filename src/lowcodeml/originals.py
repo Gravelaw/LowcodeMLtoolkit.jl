@@ -149,6 +149,7 @@ def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
         "query": query,
         "first": first,
         "columns": meta["columns"],
+        **({"zone": meta["source"]["zone"]} if meta["source"].get("zone") else {}),
         "tables": parts,
         "spare": {},
         "moments": _moments(meta["options"].get("combine") or {}, first),
@@ -237,7 +238,8 @@ def _learned_times(recipe: dict, files: dict[str, Path]) -> list[dict]:
 
 
 def _types(meta: dict, entry: dict) -> dict[str, str]:
-    return {**meta["types"], **{c: t for c, t in entry["types"].items() if c in meta["types"]}}
+    types = {**meta["types"], **{c: t for c, t in entry["types"].items() if c in meta["types"]}}
+    return {c: core.read_as(t) for c, t in types.items()}  # a value with one more place still counts
 
 
 def _signs(store: Store, meta: dict, steps: list[dict]) -> dict[str, list[str]]:
@@ -356,7 +358,7 @@ def _try(
             ready[name] = imported(name)
             continue
         ready[name] = folder / f"ready-{at}.parquet"  # the project may keep its rows in another form
-        stored.scan(tables.view_path(store, named.get(name, name))).sink_parquet(ready[name])
+        stored.scan(tables.view_path(store, named.get(name, name)), exact=True).sink_parquet(ready[name])
 
     def result(some: pl.DataFrame, recipe: dict = recipe, blank: dict | None = None) -> pl.DataFrame:
         given = {**ready, first: some.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64)).lazy()}

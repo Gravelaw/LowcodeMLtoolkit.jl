@@ -50,14 +50,14 @@ def _planned(lf: pl.LazyFrame, column: str, few: list[str]) -> tuple[str, list, 
     for by in few:
         if by == column:
             continue
-        seen = lf.group_by(by).agg(pl.len().alias("rows"), pl.col(column).is_null().mean().alias("share"))
+        seen = lf.group_by(by).agg(pl.len().alias("__rows"), pl.col(column).is_null().mean().alias("__share"))
         seen = seen.drop_nulls(by).sort(by).collect(engine="streaming")
-        shares = seen["share"].to_numpy()
+        shares = seen["__share"].to_numpy()
         if seen.height < 2 or not ((shares <= ALMOST) | (shares >= 1 - ALMOST)).all():
             continue
-        if seen["rows"].min() < links.SMALL:
+        if seen["__rows"].min() < links.SMALL:
             continue
-        filled, bare = seen.filter(pl.col("share") <= ALMOST), seen.filter(pl.col("share") > ALMOST)
+        filled, bare = seen.filter(pl.col("__share") <= ALMOST), seen.filter(pl.col("__share") > ALMOST)
         if filled.height and bare.height:
             return by, filled[by].to_list(), bare[by].to_list()
     return None

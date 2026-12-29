@@ -53,6 +53,8 @@ RIGHT = [
     ("list_projects", {}),
     ("describe_project", P),
     ("list_files", {"folder": "shared"}),
+    ("list_databases", {}),
+    ("list_pipelines", P),
     ("look_at_file", {**P, "folder": "shared", "file": "staff.csv"}),
     ("import_together", {**P, "folder": "shared", "path": "halves", "table": "halves"}),
     ("refresh_table", {**P, "table": "halves"}),
@@ -205,6 +207,11 @@ RIGHT = [
     ("compare_versions", {**P, "first": "churn@1", "second": "churn@1"}),
     ("model_in_use", {**P, "model": "churn"}),
     ("rollback_model", {**P, "name": "churn", "reason": "to try it"}),
+    ("withdraw_model", {**P, "name": "churn", "version": 1, "reason": "to try it"}),
+    ("model_in_use", {**P, "model": "churn@1"}),
+    ("put_back_model", {**P, "name": "churn", "version": 1, "reason": "to try it"}),
+    ("add_model", {**P, "folder": "shared", "file": "moved.lcml"}),
+    ("check_model", {**P, "name": "moved", "version": 1}),
     ("draft_contract", T),
     (
         "add_to_report",
@@ -220,6 +227,8 @@ RIGHT = [
     ("free_disk_space", {**P, "items": ["data:nothing"]}),
     ("storage", P),
     ("change_storage", {**P, "form": "duckdb"}),
+    ("save_for_all_projects", {**P, "kind": "report", "name": "monthly", "values_seen": True}),
+    ("report_from_saved", {**P, "name": "monthly"}),
 ]
 # Typed by a person: a rare label, one address, one income.
 FIXES = [
@@ -269,6 +278,9 @@ WRONG = [
     ("try_row", {**P, "run": "3", "values": {"incom": 3}}),
     ("check_model", {**P, "name": "chrn", "version": 1}),
     ("check_model", {**P, "name": "churn", "version": 7}),
+    ("withdraw_model", {**P, "name": "churn", "version": 7, "reason": "to try it"}),
+    ("put_back_model", {**P, "name": "churn", "version": 1, "reason": "to try it"}),
+    ("add_model", {**P, "folder": "shared", "file": "staff.csv"}),
     ("score_table", {**T, "run": "3", "out": "s.foo"}),
     ("add_to_report", {**P, "title": "x", "tool": "sumarize", "arguments": {}}),
     ("write_report", {**P, "text": "It is 12."}),
@@ -279,6 +291,11 @@ WRONG = [
     ("get_network", {**P, "name": "none"}),
     ("look_at_new_file", {**T, "folder": "shared", "file": "stff.csv"}),
     ("do_again", {**T, "folder": "shared", "file": "stff.csv"}),
+    ("list_database_tables", {"connection": "shp"}),
+    ("describe_database_table", {"connection": "shp", "table": "public.staff"}),
+    ("copy_database_table", {**T, "connection": "shp", "source": "public.staff"}),
+    ("make_pipeline", T),
+    ("refresh_pipeline", {**P, "name": "nightly"}),
     ("train_again", {**P, "model": "chrn", "table": "staff"}),
     ("compare_versions", {**P, "first": "chrn@1"}),
     ("wait_for_job", {**P, "job": "abc"}),
@@ -373,6 +390,12 @@ async def answers(tmp_path_factory):
     """Every tool with right and wrong inputs, in a project where nobody chose anything but a few fixes."""
     home = tmp_path_factory.mktemp("gate")
     p = new_home(home)
+    far = lc.create(home / "far" / "demo", task="classification")
+    far.add(home / "shared" / "staff.csv", "staff")
+    far.roles("staff", left="target", id="id", patient="group")
+    far.split("staff")
+    far.register(far.train("logistic"), "moved")
+    far.package("moved@1", home / "shared" / "moved.lcml")
     p.steps("staff", FIXES)
     in_halves(home / "shared")
     with pytest.MonkeyPatch.context() as patch:  # what is saved for all projects lies in the home folder
@@ -386,6 +409,14 @@ async def answers(tmp_path_factory):
 async def _answers(p, home):
     right = await ask(server(home), RIGHT)
     return p, right, await ask(server(home), WRONG)
+
+
+@pytest.mark.together("answers")
+async def test_a_model_from_another_project_sends_no_number_that_nobody_can_count(answers):
+    """The people it learned from are not here, and a table of this project can have the same name."""
+    _, right, _ = answers
+    own, moved = [json.loads(text) for tool, error, text in right if tool == "check_model" and not error]
+    assert re.search(r"\d\.\d", json.dumps(own)) and not re.search(r"\d\.\d", json.dumps(moved)), moved
 
 
 @pytest.mark.together("answers")
@@ -432,7 +463,7 @@ async def test_no_answer_holds_a_planted_text(answers):
 async def test_saved_fixes_keep_their_typed_values_here(answers):
     """The assistant hears that there are values to look at, but not which."""
     _, right, wrong = answers
-    first, second = (json.loads(x) for t, _, x in right if t == "save_for_all_projects")
+    first, second, _ = (json.loads(x) for t, _, x in right if t == "save_for_all_projects")
     assert first["saved"] is False and first["values_in_it"] and "workbench" in first["next"]
     assert second["version"] == 1 and "values" not in second
     tried, used = (json.loads(x) for t, _, x in right if t == "use_saved_fixes")
@@ -1073,6 +1104,8 @@ ORDINARY = [
             ("relate_columns", {"first": "arm", "second": "dose"}),
         )
     ),
+    ("save_for_all_projects", {**P, "kind": "report", "name": "monthly", "values_seen": True}),
+    ("report_from_saved", {**P, "name": "monthly"}),
     ("read_report", P),
 ]
 
@@ -1289,7 +1322,7 @@ async def test_a_person_says_once_what_a_row_is_about(tmp_path):
     [(_, error, text)] = await ask(
         server(tmp_path), [("overview", {**P, "table": "by_part"})], answered=False
     )
-    assert error and "ithax-ml assistants --people staff.Werkster" in text, (
+    assert error and "ithax-ml assistants shows the names" in text and "Werkster" not in text, (
         "also a table that was made from it"
     )
     seen = p.assistants()
@@ -1477,6 +1510,8 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     p.save_dashboard(
         "d", [{"table": "staff", "settings": mean}], [{"column": "income", "from": 1, "to": 8420276.5}]
     )
+    p.report().text("Leave out 8420277, says Zanzibarfield.")
+    p.save_for_all("report", "monthly")
     pl.read_csv(tmp_path / "shared" / "staff.csv").write_csv(tmp_path / "shared" / "new.csv")
     new = {**T, "folder": "shared", "file": "new.csv"}
     calls = [("column_origin", {**T, "column": c}) for c in ("income", "city", "early", "start")]
@@ -1488,6 +1523,8 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     ]
     calls += [("look_at_new_file", new), ("do_again", new), ("profile_table", T), ("saved_charts", P)]
     calls += [("read_report", P), ("read_dashboard", {**P, "name": "d"}), ("chart", {**P, "saved": "c"})]
+    calls[7:7] = [("saved_things", {**P, "kind": "report", "name": "monthly"})]
+    calls[-2:-2] = [("report_from_saved", {**P, "name": "monthly"})]
     found = await ask(server(tmp_path), calls)
     for tool, _, text in found:
         assert not (m := re.search(r".{0,90}(8,?420,?27|Zanzibar|2019-03|Mar 2019).{0,30}", text)), (
@@ -1615,6 +1652,29 @@ async def test_no_day_of_a_single_row_is_named(tmp_path):
     assert "started before" in found[1][2] and "YYYY-MM-DD" in found[2][2]
     for tool, _, text in found:
         assert not any(str(d) in text for d in days), (tool, text)
+
+
+@pytest.mark.parametrize("ticked", [["shop", "customer"], ["round", "lane", "customer"], ["customer"]])
+async def test_a_refusal_has_a_command_only_when_one_column_can_be_meant(tmp_path, ticked):
+    """Else the command could open the customers to assistants."""
+    rows = [{"customer": f"c{i % 4}", "shop": f"s{i % 3}", "round": i % 3, "lane": i % 4} for i in range(200)]
+    pl.DataFrame(rows).with_columns(pay=pl.int_range(200) * 7 % 90).write_csv(tmp_path / "orders.csv")
+    p = lc.create(tmp_path / "demo", task="classification")
+    p.add(tmp_path / "orders.csv", "orders")
+    p.assistants(people=[f"orders.{c}" for c in ticked])
+    for said in (counted.way_out(p.store, "orders"), counted.way_out(p.store, "orders", ticked[0])):
+        assert all(c in said for c in ticked), said
+        assert ("--things orders.customer" in said) == (len(ticked) == 1) == ("--things" in said), said
+
+
+async def test_a_table_that_is_not_there_is_named(tmp_path):
+    for folder in ("work", "shared"):
+        (tmp_path / folder).mkdir()
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(pl.DataFrame({"a": [1, 2]}), "known")
+    asked = {**P, "table": "other"}
+    for _, error, text in await ask(server(tmp_path), [("do_again", asked), ("look_at_new_file", asked)]):
+        assert error and "No table named 'other'. Tables: known." in text, text
 
 
 async def test_shops_are_no_people_once_somebody_says_so(tmp_path):
@@ -1952,9 +2012,11 @@ async def test_do_again_trains_the_models_for_an_assistant(p, tmp_path):
     counted.as_it_looks(p.store)
     frame = pl.read_csv(tmp_path / "shared" / "staff.csv")
     first = pl.int_range(pl.len()) == 3
-    frame.with_columns(pl.when(first).then(None).otherwise(pl.col("age")).alias("age")).write_csv(
-        tmp_path / "shared" / "next.csv"
-    )
+    few = pl.int_range(pl.len()).is_in([5, 6, 7])
+    frame.with_columns(
+        pl.when(first).then(None).otherwise(pl.col("age")).alias("age"),
+        pl.when(few).then(pl.lit("none")).otherwise(pl.col("city")).alias("city"),
+    ).write_csv(tmp_path / "shared" / "next.csv")
     client, _ = connect(server(tmp_path).mcp, YES)
     asked = {**T, "folder": "shared", "file": "next.csv"}
     async with client:
@@ -1964,6 +2026,7 @@ async def test_do_again_trains_the_models_for_an_assistant(p, tmp_path):
     assert len(p.runs()) == 2
     for one in (looked, said):
         text = str(one.structured_content or one.content[0].text)
+        assert not re.search(r"'none' in \d", text)
         assert "is blank in some rows" in text and "blank in 1 of" not in text
 
 
@@ -1979,7 +2042,7 @@ async def test_nothing_about_a_table_before_a_person_said_who_it_is_about(tmp_pa
         [("import_file", {**P, "folder": "shared", "file": "tools.csv", "table": "tools"})],
         answered=False,
     )
-    assert not error and '"saved":true' in text and "ithax-ml assistants --people" in text
+    assert not error and '"saved":true' in text and "ithax-ml assistants shows the names" in text
     [(_, error, text)] = await ask(server(tmp_path), look, answered=False)
     assert error and "Nobody said yet which columns of tools name people" in text
 
@@ -1998,7 +2061,8 @@ async def test_an_answer_about_one_column_hides_no_other(tmp_path):
     p.assistants(things=["staff.Abteilung"])
     assert counted.unsaid(p.store, "staff") == {"工号": True}
     found = await ask(server(tmp_path), of_staff("工号"), answered=False)
-    assert found[1][1] and "staff.工号" in found[1][2] and not [x for *_, x in found if NOT_ONE.search(x)]
+    assert found[1][1] and "Nobody said yet" in found[1][2] and "工号" not in found[1][2]
+    assert not [x for *_, x in found if NOT_ONE.search(x)]
     p.assistants(people=["staff.工号"])
     for _, _, text in await ask(server(tmp_path), of_staff("工号"), answered=False):
         assert not NOT_ONE.search(text)
@@ -2045,7 +2109,7 @@ async def test_a_newer_file_keeps_the_answer_and_asks_about_a_new_column(tmp_pat
     assert not error and "of 280 rows" not in text
     text = await renew(frame.with_columns(badge=pl.int_range(pl.len()) % 14 + 1))
     assert p.assistants()["asks"] == {"staff": {"badge": True}}
-    assert by == "person" or ("staff.badge" in text and '"saved":true' in text)
+    assert by == "person" or ("badge" not in text and '"saved":true' in text)
     await renew(frame.with_columns(bonus=pl.int_range(pl.len()) / 7))
     assert p.assistants()["asks"] == {}, "a measured number is no question"
     await renew(frame.rename({"Werkster": "Naam"}))
@@ -2078,3 +2142,52 @@ async def test_the_practice_project_needs_no_answer(tmp_path):
     look = [("summarize", {**P, "table": "orders", "by": ["product"], "value": "amount", "how": "mean"})]
     [(_, error, text)] = await ask(server(tmp_path), look, answered=False)
     assert not error, text
+
+
+async def test_databases_and_pipelines_tell_nothing_about_one_person(tmp_path, monkeypatch):
+    """Conditions and rules that a person typed, texts that stand for blanks, small counts and errors."""
+    from standin import StandIn
+
+    from lowcodeml import connections, pipelines, remote
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(tmp_path / "own"))
+    (tmp_path / "shared").mkdir()
+    shop = StandIn()
+    connections.save(shop.connection(), "pw")
+    p = lc.create(tmp_path / "work" / "demo")
+    where = [{"column": "amount", "op": "!=", "value": 93456.25}]
+    asked = {"connection": "shop", "source": "shop.orders", "columns": ["id", "amount", "state", "email"]}
+    try:
+        shop.changed = lambda df: df.with_columns(
+            state=pl.when(pl.col("id") < 2).then(pl.lit("N/A")).otherwise("state")
+        )
+        [(_, error, text)] = await ask(
+            server(tmp_path), [("copy_database_table", {**P, **asked, "table": "first"})]
+        )
+        assert not error and json.loads(text)["ask_the_user"], "nobody has said yet who the rows are about"
+        remote.copy_table(p.store, "shop", "shop.orders", "orders", columns=asked["columns"], where=where)
+        p.rules("orders", [{"column": "amount", "max": 87654.5, "level": "stop"}])
+        counted.as_it_looks(p.store)
+        pipelines.save(p.store, "nightly", "orders", least=0)
+        shop.changed = lambda df: df.filter(pl.col("id") != 7)
+        calls = [
+            ("list_pipelines", P),
+            ("refresh_pipeline", {**P, "name": "nightly"}),
+            ("list_pipelines", P),
+            ("copy_database_table", {**P, **asked, "table": "second", "like": "orders"}),
+        ]
+        found = await ask(server(tmp_path), calls)
+        assert not [x for _, error, x in found if error]
+        texts = " ".join(x for _, _, x in found)
+        assert not re.search(r"93456|87654|p7@|2 texts say", texts)
+        steps = json.loads(found[0][2])["pipelines"][0]["steps"]
+        assert "some of the rows" in steps[0] and any("one of its rules" in s for s in steps)
+        assert json.loads(found[1][2])["result"] == "done"
+        shop.changed = lambda df: df.with_columns(pl.col("amount") + 98765.5)
+        found = await ask(server(tmp_path), [calls[1], calls[0]])
+        assert found[0][1] and "nothing was replaced" in found[1][2]
+        assert not re.search(r"93456|87654|98765", found[0][2] + found[1][2])
+    finally:
+        remote.close_all()
+        connections.remove("shop")
+        shop.close()

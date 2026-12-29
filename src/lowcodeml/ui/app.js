@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, inZone, jobs, learnTypes, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when, zoneGroups, byProject } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { showWork, tableLinks, tableList } from "./menu-tables.js";
@@ -9,6 +9,7 @@ import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { askDates } from "./pages-watched.js";
 import { toBoard } from "./pages-boards.js";
 import { storedTables } from "./pages-saved.js";
+import { deletePart } from "./pages-delete.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
@@ -89,6 +90,7 @@ app.act = async (action, params) => {
     if (error.code === "open_times" && error.details[0] && (await askUntil(error))) return act(action, params);
     if (error.code === "watched_again" && error.details[0] && (await askDates(app, error.details[0].table, error.details[0]))) return act(action, params);
     if (error.code === "unsure" && (await mayExplore(error))) return act(action, params);
+    if (error.code === "which_zone" && (await askZone(error))) return app.act(action, params);
     throw error;
   }
 };
@@ -124,6 +126,7 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
     if (stays) return result;
   } catch (error) {
     if (always || mine === turn) {
+      if (error.code === "which_zone" && (await askZone(error))) return app.run(kind, params, title, { say, at, always, stays, words });
       const fits = error.code === "misfits" && (await askToFit(error, params.name ?? params.table));
       if (fits || (error.code === "unsure" && (await mayExplore(error)))) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
       throw error;
@@ -160,10 +163,24 @@ function askUntil(error) {
     box.addEventListener("close", () => done(yes));
   });
 }
+/** Times without a zone meet times in one. Resolves with true once the person said in which zone they are. */
+function askZone(error) {
+  const { table: name, column, zone, other, other_column: theirs } = error.details[0], choice = select(zoneGroups(zone), zone);
+  return new Promise((done) => {
+    let yes = false;
+    const { box, close } = dialog(`In which zone are the times of ${column}?`, form("Use this zone", async () => {
+      await act("types", { table: name, types: { [column]: inZone(choice.value) }, revision: app.view.revision });
+      yes = await app.refresh(); // the page asked for this change, so it goes on from the new table
+      close();
+    }, h("p", null, `${theirs} in ${other} has times in ${zone.replaceAll("_", " ")}. ${column} in ${name} does not say where its clock was, so nobody can tell which times are the same moment.`),
+    field(`The clock of ${column} was in`, choice), h("small", null, `This becomes the type of ${column} in ${name}. You can change it on the Data page.`)), [closer("Cancel")]);
+    box.addEventListener("close", () => done(yes));
+  });
+}
 // Several parts of a page can need the same file or table at once: they share one question. A "not now" holds until the next page.
 const asked = new Map();
 // Here a "not now" holds as long as the app is open in this tab. The overview keeps the question.
-const explored = new Map();
+const explored = byProject(new Map());
 /** A table can show locked test rows and nobody can tell which. Resolves with true once the person says that it may be explored. */
 const mayExplore = (error) => {
   const { table, of } = error.details[0], whose = of.join(" and "), key = `${app.id}/${table}/${whose}`;
@@ -273,6 +290,7 @@ async function show(moveFocus = true) {
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
     const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
     learnNames(info.score_names);
+    learnTypes(info.families, info.kinds);
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     if (id !== app.alertsOf) Object.assign(app, { alerts: [], alertsOf: id });
     known = now;
@@ -285,7 +303,8 @@ async function show(moveFocus = true) {
     const shown = await draw(app);
     if (mine !== turn) return;
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
-    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about), app.id && app.view?.practice && h("small", { class: "tag" }, "Made-up data for practice")), shown.actions && h("div", { class: "acts" }, shown.actions));
+    const skip = shown.skip && button(shown.skip, () => (main.querySelector('.scroll [data-stop="here"]') ?? main.querySelector(".switch button"))?.focus(), "skip");
+    const head = h("div", { class: "head" }, h("div", null, title, skip, shown.about && h("p", null, shown.about), app.id && app.view?.practice && h("small", { class: "tag" }, "Made-up data for practice")), shown.actions && h("div", { class: "acts" }, shown.actions));
     const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
@@ -358,7 +377,13 @@ const tight = matchMedia("(width < 1100px)"); // the same as in theme.js and sty
 const lies = () => tight.matches && innerWidth >= 640 && document.documentElement.dataset.menu !== "folded";
 tight.addEventListener("change", () => {
   tight.matches || localStorage.getItem("menu") === "folded" ? (document.documentElement.dataset.menu = "folded") : delete document.documentElement.dataset.menu;
+  const typing = document.activeElement?.matches("#top .table-search input");
   if (app.info) bar();
+  if (!typing) return;
+  // The search for a table goes on where the list is now: in the window of the folded menu, or in the menu itself.
+  const list = document.getElementById("tables");
+  list?.showPopover();
+  (list ?? document.querySelector("#top .tables")).querySelector(".table-search input")?.focus();
 });
 // The keyboard went on to the page: what has the focus must not lie behind the menu.
 addEventListener("focusin", (e) => lies() && !e.target.closest("#top, [popover], dialog") && foldMenu());
@@ -457,9 +482,9 @@ function recentJobs() {
   return box;
 }
 const JOBS = {
-  import: "Import a file", import_together: "Import several files as one table", refresh: "Update a table from its file", look: "Look into a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", alone: "Show rows without a match", save_alone: "Save rows without a match", suggest_names: "Look for nearly the same names", profile: "Measure columns",
+  import: "Import a file", copy_table: "Copy a table of a database", update_copy: "Copy a table once more", refresh_pipeline: "Run a pipeline", save_pipeline: "Keep a pipeline", pipeline_proposal: "Look at what leads to a table", import_together: "Import several files as one table", refresh: "Update a table from its file", look: "Look into a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", alone: "Show rows without a match", save_alone: "Save rows without a match", suggest_names: "Look for nearly the same names", profile: "Measure columns",
   suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", blank_patterns: "Look at the blanks", compare_tables: "Compare two tables", about: "Look at a column", stands_out: "See what stands out", keep_differences: "Save rows as a table", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
-  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", prepared: "Show the table a model gets", save_prepared: "Write the table a model gets", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
+  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", prepared: "Show the table a model gets", save_prepared: "Write the table a model gets", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", add_model: "Add a model file", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
   add_outcomes: "Add outcomes", free_space: "Free up disk space", convert_storage: "Convert the stored tables", save_tables: "Save all tables as files",
 };
 /** Where the form of the Model page opens with the best settings that a tuning found before it was stopped. */
@@ -468,7 +493,7 @@ jobs.again = (project, job) => ({ words: "Use its settings", act: () => (locatio
 const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " "), named = (job) => job.title ?? jobWords(job.kind);
 jobs.words = jobWords;
 /** Pick up jobs that were already going when the page was opened. */
-const resumed = new Set();
+const resumed = byProject(new Set());
 async function resume(id) {
   if (resumed.has(id)) return;
   resumed.add(id);
@@ -502,7 +527,7 @@ function jump() {
   if (!app.id || document.querySelector("dialog")) return;
   const places = [
     ...(Object.keys(app.view.tables).length ? [["page", "Combine tables", app.address("data", { view: "combine" })], ["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
-    ["page", "Disk space", app.address("data", { view: "space" })], ["page", "Project settings and audit log", app.address("project")],
+    ["page", "Disk space", app.address("data", { view: "space" })], ["page", "Project settings and audit log", app.address("project")], ["page", "Delete this project", app.address("project")],
     ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression", "survival"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.place(page, query)]) : []),
     ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.place(key)]),
     ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
@@ -575,6 +600,7 @@ async function projectPage() {
       fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
+      deletePart(app),
     ], assistants), section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
       h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, how tables are stored, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
       audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them are in audit.jsonl in the project's folder.`)),

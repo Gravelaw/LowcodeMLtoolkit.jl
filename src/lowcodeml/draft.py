@@ -19,15 +19,16 @@ from .project import Store, file_lock
 
 class Draft(Store):
     """`start` is the manifest at the beginning, `now` the one with all changes so far. `made` holds the versions of
-    tables that came up on the way: whoever throws a draft away can delete those that nothing else uses."""
+    tables that came up on the way: whoever throws a draft away can delete those that nothing else uses. `note` hears of them at once, in case the program is stopped."""
 
     sets_aside = True
 
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, note: Callable[[set[str]], None] | None = None):
         self.start = store.manifest()
         self.now = copy.deepcopy(self.start)
         super().__init__(store.path)
         self.made: set[str] = set()
+        self.note = note
         self.events: list[tuple[str, dict]] = []
 
     def manifest(self) -> dict:
@@ -43,7 +44,13 @@ class Draft(Store):
             manifest["revision"] += 1
             self.made |= {e["snapshot"] for e in manifest["tables"].values()} - before
             self.now = manifest
+        if self.note:
+            self.note(self.made)
         return self.manifest()
+
+    def coming(self, snapshot: str) -> None:
+        if self.note:
+            self.note({snapshot})
 
     def audit(self, event: str, **detail: Any) -> dict:
         self.events.append((event, detail))

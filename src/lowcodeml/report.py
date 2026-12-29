@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from . import blocks, captions, data, figures, holds, scores, sql, training, weak
+from . import blocks, captions, data, figures, holds, scores, sql, training, units, weak
 from . import portable as core
 from .portable import PipelineError
 from .project import ACTOR, Store, digest, file_lock, now, read_json, write_json
@@ -207,7 +207,9 @@ def held_back(store: Store, table: str) -> str | None:
 
 
 def changed(store: Store, finding: dict) -> str | None:
-    """One line about a result whose table is not the same any more."""
+    """One line about a result whose table is not the same any more, or older than it should be."""
+    from . import pipelines
+
     known, now = store.manifest()["tables"], []
     for name, was in (finding.get("made") or {}).items():
         if name not in known:
@@ -217,6 +219,8 @@ def changed(store: Store, finding: dict) -> str | None:
         elif older := data.outdated(store, name):
             verb = "has" if len(older) == 1 else "have"
             now.append(f"{' and '.join(older)} {verb} changed since the table {name} was made.")
+        if name in known and (late := pipelines.late_words(store, name)):
+            now.append(late)
         if finding.get("run"):
             continue
         if "held" not in was:  # kept by a version that did not write it down
@@ -449,6 +453,7 @@ def keep_finding(
             finding["request"] = asked
         if found := holds.facts(store, finding):
             finding["facts"] = found
+        finding = units.mark(store, finding)
         if "answer" in finding and not (answer := figures.main_of(finding["answer"])):
             finding.pop("answer")
         elif "answer" in finding:
@@ -746,7 +751,7 @@ def relate(store: Store, table: str, first: str, second: str, **options: Any) ->
 
     options = {k: v for k, v in options.items() if v is not None}
     types = data.table_types(store, table)
-    numbers = all(types.get(c) in ("integer", "number", "amount", "amount_comma") for c in (first, second))
+    numbers = all(types.get(c) in data.core.NUMERIC_TYPES for c in (first, second))
     if not numbers:
         options.pop("method", None)
     action = "relate_numbers" if numbers else "relate_categories"

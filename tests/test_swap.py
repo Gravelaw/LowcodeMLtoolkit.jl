@@ -24,12 +24,7 @@ from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
-TREE = "xgboost" if importlib.util.find_spec("xgboost") else "lightgbm"
-
-
-def here(models) -> list[str]:
-    """Those that can be trained on this computer. XGBoost is an extra."""
-    return [m for m in models if "xgboost" not in m or importlib.util.find_spec("xgboost")]
+TREE = "xgboost"
 
 
 SWAPS = ["custom_network", "neural_network"]
@@ -47,6 +42,12 @@ KEPT = {
     "version": 2,
     "checksum": "0123456789abcdef",
 }  # a saved thing that is no longer in the library
+MEANT = {
+    "columns": {
+        "city": {"meaning": "labels"},
+        "plan": {"meaning": "steps", "order": ["free", "pro"], "steps": "columns"},
+    }
+}
 COSTS = {"missed": 5, "false_alarm": 1}  # of the score "Cost 5:1"
 STEPS = [
     {"op": "tidy", "columns": ["city"], "case": "upper"},
@@ -88,13 +89,22 @@ SETUPS = {
         "random",
     ),
     "columns with new names, units and rules": ("two", {}, "cleaned"),
+    "what columns mean": ("two", {"prep": {"rare_from": 5}}, "meant"),
+    "steps as one number": ("three", {"meanings": {"plan": "place"}}, "meant"),
+    "meanings of the run itself": ("numbers", {"prep": MEANT}, "random"),
+    "steps of the run as one number": (
+        "numbers",
+        {"prep": {"columns": {"plan": {**MEANT["columns"]["plan"], "steps": "place"}}}},
+        "random",
+    ),
     "scaled by quartiles": (
         "two",
         {"prep": {"scale": "robust", "categories": "target", "interactions": 2}},
         "random",
     ),
     "scaled from 0 to 1": ("numbers", {"prep": {"scale": "minmax", "unusual": True}}, "random"),
-    "not scaled": ("three", {"prep": {"scale": "off"}}, "random"),
+    "not scaled": ("three", {"prep": {"scale": "off", "new_labels": "average"}}, "random"),
+    "a new label is refused": ("two", {"prep": {"new_labels": "refuse"}}, "random"),
     "rare outcomes count more": ("two", {"params": {"class_weight": "balanced"}}, "random"),
     "as many as can be handled": ("two", {"handle": "300/1000"}, "random"),
     "made-up rows": ("two", {"smote": True, "prep": {"categories": "target", "groups": 3}}, "group"),
@@ -148,6 +158,7 @@ SETUPS = {
         "stratified",
     ),
     "few words, a share of the variation": ("three", {"prep": {"text": "words", "max_words": 5, "pca": 0.9}}, "random"),
+    "counted over a size": ("numbers", {"params": {"objective": "poisson"}}, "counted"),
     "a wider range, the same for all": ("numbers", {"range": {"share": 0.9, "width": "same"}, "prep": RICH}, "group"),
     "weights that only count in the scores": ("numbers", {"learn_weight": False}, "weight"),
     "weights of the rows, three classes": ("three", {}, "weight"),
@@ -184,6 +195,7 @@ NO_SETUP = {
     "split_id": "which split",
     "label": "a name",
     "beside": "in the test of the goals below",
+    "advice_from": "only the reason that is kept",
     "progress": "only shown",
     "at": "survival, which networks refuse",
     "within": "survival, which networks refuse",
@@ -272,14 +284,21 @@ def project(folder, kind, strategy, steps=None, arrive=None, network="simple"):
         ]
     if steps:
         shop.steps("orders", steps)
+    if strategy == "meant":
+        order = {"kind": "steps", "order": ["free", "pro"]}
+        shop.names("orders", plan=order, city={"kind": "labels"})
     if strategy == "cleaned":  # the file keeps its names, and new rows come with those
         shop.rename("orders", {"a": "Score a", "client": "Client no", target: f"Is {target}"})
         shop.rules("orders", [{"formula": "income > 0", "level": "stop"}, {"formula": "[Score a] < 2"}])
     if strategy == "once":
         shop.roles("orders", each_id_once=True)
+    if strategy == "counted":
+        shop.count_over("orders", "income")
     shop.split(
         "orders",
-        None if strategy in ("random", "weight", "once", "copies", "names", "cleaned") else strategy,
+        None
+        if strategy in ("random", "counted", "weight", "once", "copies", "names", "cleaned", "meant")
+        else strategy,
         folds=3,
     )
     if "custom_network" in SWAPS:
@@ -439,7 +458,7 @@ def walk(shop, run, folder, model, options):
     fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text())
     compared = {name: s["against"] for name, s in own.items() if "against" in s}
     assert {s["of"][0]: s["of"][1] for s in fitted["prep"] if s["kind"] == "against"} == compared
-    if own and not compared and not prep.get("text"):
+    if own.get("city", {}).get("text") == "pieces" and not prep.get("text"):
         assert {s["name"] for s in fitted["prep"] if s["kind"] == "pieces"} == {"city"}
     seen["out of fold"] = shop.out_of_fold(run).columns
     seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]
@@ -475,6 +494,23 @@ def walk(shop, run, folder, model, options):
         assert shop.outcomes_arrive("orders", silence="no", after=20)["silence"] == "no"
     assert shop.live_use("orders@1", min_rows=50)["arrival"]["arrive"] == "all"
     shop.export(run, folder / "exported", score_table="orders")
+    # The version moves to another project, where it answers the same, and then goes out of use there and back again.
+    shop.package("orders@1", folder / "orders.lcml")
+    other = lc.create(folder / "other", task=run["task"])
+    assert other.add_model(folder / "orders.lcml")["version"] == 1
+    moved = Scorer(registry.resolve(other.store, "orders@1"), "orders@1")
+    score_file(moved, folder / "new.csv", folder / "moved.csv", reasons=2)
+    assert pl.read_csv(folder / "moved.csv").equals(pl.read_csv(folder / "said.csv"))
+    other.withdraw("orders@1", by="Ada", reason="only a try")
+    with pytest.raises(core.PipelineError, match="out of use"):
+        other.package("orders@1", folder / "refused.lcml")
+    with TestClient(create_app(registry.resolve(other.store, "orders@1"))) as client:
+        assert client.post("/v1/predict", json=sent).status_code == 503
+    other.put_back("orders@1", by="Ada", reason="it was fine")
+    with TestClient(create_app(registry.resolve(other.store, "orders@1"))) as client:
+        assert client.post("/v1/predict", json=sent).status_code == 200
+    assert shop.keep_live_use("orders", 30)["keep"] == 30
+    assert shop.live_use("orders@1", min_rows=50)["accuracy"]
     # The month after: learned again with the outcomes of use, beside the version before, and all of it with a new file.
     newer = shop.renew("orders@1", folder / "new.csv")
     seen["learned again"] = newer["added"]
@@ -570,6 +606,42 @@ def test_a_network_that_reads_a_log_keeps_every_step_working(torch, tmp_path):
     assert walked[TREE] == walked["custom_network"]
 
 
+LEARNS = {
+    "eight": {"warm_up": 2, "average_weights": "yes", "optimizer": "muon", "output.smoothing": 0.1, "output.starts_at": "share"},
+    "ranges": {"second_memory": 0.95},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("way", LEARNS)
+def test_the_ways_of_learning_keep_every_step_working(torch, tmp_path, way):
+    walked = {}
+    for model in (TREE, "custom_network"):
+        folder = tmp_path / model
+        folder.mkdir()
+        shop = project(folder, "two", "random", network="eight")
+        if way == "ranges":
+            graph = networks.template("eight")
+            graph["nodes"][0] = {"id": "input_1", "kind": "tokens", "settings": {"numbers": "ranges"}}
+            graph["nodes"].insert(1, {"id": "row", "kind": "pool", "settings": {"how": "all"}})
+            graph["edges"] = [["input_1", "row"], ["row", "dense_1"], *graph["edges"][1:]]
+            shop.save_network("own", graph)
+        own = LEARNS[way] if model == "custom_network" else {}
+        walked[model] = walk(shop, shop.train(model, params=params_of(model, own)), folder, model, {})
+    assert walked[TREE] == walked["custom_network"]
+
+
+def test_a_range_keeps_every_step_working(torch, tmp_path):
+    shop = project(tmp_path, "numbers", "random")
+    graph = networks.template("eight")
+    graph["nodes"][-1]["settings"]["loss"] = "range"
+    shop.save_network("own", graph)
+    run = shop.train("custom_network", params=params_of("custom_network"))
+    walk(shop, run, tmp_path, "custom_network", {})
+    shop.predict(run, tmp_path / "new.csv", tmp_path / "said.csv", output="range")
+    said = pl.read_csv(tmp_path / "said.csv")
+    assert (said["amount_low"] <= said["amount"]).all() and (said["amount"] <= said["amount_high"]).all()
+
+
 @pytest.mark.parametrize("goal", GOALS)
 def test_what_a_tree_aims_for_carries_over_to_a_drawn_network(torch, tmp_path, goal):
     assert set(GOALS) == set(core.OBJECTIVES) - {"squared"}
@@ -647,7 +719,7 @@ def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch, mad
     """Season, holidays, a column known ahead, ranges and totals: set once, whatever model comes next."""
     walked = {}
     pretrained.add_file(made_up_weights)
-    for model in here(pf.FORECASTERS):
+    for model in pf.FORECASTERS:
         folder = tmp_path / model
         folder.mkdir()
         sold(days=200).write_csv(folder / "sold.csv")  # long enough for a network over the whole past
@@ -679,7 +751,7 @@ def test_every_model_of_time_keeps_the_steps_around_it_working(tmp_path):
     shop.watched("parts", "built", "failed", day(3650), unit="years")
     shop.split("parts")
     walked = {}
-    for model in here(core.SURVIVAL_MODELS):
+    for model in core.SURVIVAL_MODELS:
         folder = tmp_path / model
         run = shop.train(model, at=2)
         shop.compare(run, shop.train("cox", at=2))
