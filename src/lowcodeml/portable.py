@@ -4882,7 +4882,7 @@ MODELS: dict[str, dict] = {
         },
     },
     "catboost": {
-        "label": called("CatBoost", "Gradient-boosted trees (careful with labels)"),
+        "label": called("CatBoost", "Gradient-boosted trees"),
         # Not for survival: on made-up rows its Cox trees stayed well behind those of LightGBM.
         "tasks": ["regression", "classification"],
         "params": {
@@ -6810,7 +6810,8 @@ def _read_catboost(text: str, classes: int = 1) -> Any:
     cat = catboost()
     with tempfile.TemporaryDirectory(prefix="ithax-") as place:
         path = Path(place) / "model.json"
-        kind = {"flat_params": {"loss_function": "MultiClass" if classes > 1 else "RMSE"}}
+        goal = "MultiClass" if classes > 1 else "RMSE"
+        kind = {"flat_params": {"loss_function": goal}, "loss_function": {"type": goal, "params": {}}}
         about = (
             f'{{"model_info":{{"params":{json.dumps(kind)}}},'  # without it CatBoost prints that it guesses
         )

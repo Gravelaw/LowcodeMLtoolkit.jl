@@ -89,6 +89,16 @@ def test_a_row_gets_the_same_answer_alone(trained):
     assert np.array_equal(np.asarray(alone[0])[0], np.asarray(together[0])[7])
 
 
+def test_catboost_prints_nothing_beside_the_answers(trained, capfd):
+    for p, run in trained.values():
+        core._BOOSTERS.clear()
+        pipeline = model_of(p, run)
+        core.predict_pipeline(pipeline, p.frame("t"))
+        p.explain_row(run, row=5)
+    said = capfd.readouterr()
+    assert said.out == said.err == ""
+
+
 def test_a_label_that_never_came_before_gets_an_answer(trained):
     p, run = trained["y"]
     new = p.frame("t").head(3).with_columns(town=pl.lit("Nowhere"), kind=pl.lit(None, pl.String))
