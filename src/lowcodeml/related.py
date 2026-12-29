@@ -198,9 +198,11 @@ def under_new_numbers(
     lf = store_files.scan(tables.view_path(store, table), exact=True)
     there, beside = lf.collect_schema().names(), tables.beside_rows(store, table)
     ids = [c for c, role in store.table_entry(table)["roles"].items() if role == "id"]
-    apart = [
-        c for c in there if c not in beside and (c == group or c in ids or (group and tables.names_rows(c)))
-    ]
+    few = tables.few_values(
+        store, table
+    )  # labels, such as admission_type_id with 8 values, say something of a row
+    ids += [c for c in there if group and tables.names_rows(c) and c not in few]
+    apart = [c for c in there if c not in beside and (c == group or c in ids)]
     if not apart:
         return None
     columns = [c for c in there if c != ROW and c not in beside and c not in apart]
