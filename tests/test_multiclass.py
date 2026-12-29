@@ -18,7 +18,10 @@ from lowcodeml.serve import create_app
 
 NAMES = ["bronze", "gold", "silver"]
 MODELS = ["baseline", "logistic", "lightgbm"]
-SMALL = {"baseline": {}, "logistic": {}, "lightgbm": {"n_estimators": 20}, "xgboost": {"n_estimators": 20}}
+SMALL = {
+    "baseline": {}, "logistic": {}, "lightgbm": {"n_estimators": 20}, "xgboost": {"n_estimators": 20},
+    "catboost": {"n_estimators": 30},
+}  # fmt: skip
 
 
 def medals(rows: int = 450, seed: int = 0) -> pl.DataFrame:

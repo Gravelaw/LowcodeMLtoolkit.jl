@@ -101,7 +101,7 @@ FORECASTERS: dict[str, dict] = {
         "choices": {**_TREES, "device": core.MODELS["xgboost"]["choices"]["device"]},
     },
     "catboost": {
-        "label": "Boosted trees on past values (CatBoost)",
+        "label": core.called("CatBoost", "Gradient-boosted trees on past values"),
         "params": _boosted("catboost"),
         "choices": _TREES,
         "extra": "catboost",

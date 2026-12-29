@@ -12,7 +12,7 @@ import { GOAL, allScores, chooseBy, metricName, scoreText, simplest } from "./sc
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
 const GAPS = [["missing", "Unknown"], ["zero", "Zero: nothing happened"]];
 const AUTO = [["auto", "Find out"], ["yes", "Yes"], ["no", "No"]];
-const LEARNERS = new Set(["ridge", "lightgbm", "xgboost", "neural_network", "past_network"]);
+const LEARNERS = new Set(["ridge", "lightgbm", "xgboost", "catboost", "neural_network", "past_network"]);
 const periodWords = (every, n = 2) => (every === "number" ? (n === 1 ? "step" : "steps") : /^\d/.test(every) ? `periods of ${every}` : n === 1 ? every : `${every}s`);
 /** What one place on the time axis stands for. */
 const eachIs = (every) => (every === "number" ? "" : /^\d/.test(every) ? `Periods of ${every}` : `One ${every} each`);
@@ -92,7 +92,7 @@ const WORDS = { cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU",
 const WHY = {
   baseline: "The same day last week, or month last year.", last_value: "Tomorrow is like today.", season_average: "The usual value for this day or hour. Often hard to beat.", ets: "Follows level, trend and season. A good first model.",
   arima: "Learns how each value follows from the last ones, and what a holiday or a price adds, in words.", average: "Two or three kinds, each with the same share. Often steadier than one alone.",
-  related: "For 2 to 10 series that move together, each learned from the past of all.", ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.", neural_network: "For many series. Tends to beat trees when the history is long.", pretrained: "Learned from made-up series before it saw yours, so nothing is trained. Good for short histories.", past_network: "Reads the past of a series in order and gives all periods at once. For hundreds of series or long ones. Slower than the others.", custom_network: "You put the layers together, or begin with a ready-made one.",
+  related: "For 2 to 10 series that move together, each learned from the past of all.", ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.", catboost: "As LightGBM, and often slower.", neural_network: "For many series. Tends to beat trees when the history is long.", pretrained: "Learned from made-up series before it saw yours, so nothing is trained. Good for short histories.", past_network: "Reads the past of a series in order and gives all periods at once. For hundreds of series or long ones. Slower than the others.", custom_network: "You put the layers together, or begin with a ready-made one.",
 };
 
 /** The pretrained model lies on this computer, or is fetched after a yes. One copy serves all projects. */
@@ -256,7 +256,8 @@ export function forecastTrainForm(app, now, run, advised) {
     level();
     metric.say();
     const several = LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination."), own = rows.length ? [h("div", { class: "two" }, rows.map(([p]) => fields[p])), several].filter(Boolean) : [];
-    if (key === "past_network" && app.info.networks.missing) own.unshift(notice("warn", app.info.networks.missing));
+    const absent = key === "past_network" ? app.info.networks.missing : all[key].missing;
+    if (absent) own.unshift(notice("warn", absent));
     if (!app.info.search.spaces.forecasting[key] || !LEARNERS.has(key)) return holder.replaceChildren(...own);
     const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words, saved: { params: () => plain().params, apply: (params) => fill(boxes, params) } }), spot = h("div", { hidden: true }), plain = read;
     const ordinary = () => Object.keys(app.info.search.spaces.forecasting[key]).forEach((p) => (fields[p].hidden = false));

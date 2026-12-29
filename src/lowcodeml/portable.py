@@ -4360,7 +4360,7 @@ MODELS: dict[str, dict] = {
         },
     },
     "catboost": {
-        "label": "CatBoost (gradient-boosted trees, careful with labels)",
+        "label": called("CatBoost", "Gradient-boosted trees (careful with labels)"),
         # Not for survival: on made-up rows its Cox trees stayed well behind those of LightGBM.
         "tasks": ["regression", "classification"],
         "params": {
@@ -6184,7 +6184,7 @@ def _cat_places(info: dict, tables: dict, numbers: int, labels: int, classes: in
         set(info) <= {"float_features", "categorical_features", "ctrs", "cat_features_hash"}, "unknown parts"
     )
     places: list[tuple] = []
-    plain, coded = info.get("float_features", []), info.get("categorical_features", [])
+    plain, coded = info.get("float_features") or [], info.get("categorical_features") or []
     need(len(plain) == numbers and len(coded) == labels, "the columns do not fit this pipeline")
     for i, one in enumerate(plain):
         fits = one["feature_index"] == i and one["flat_feature_index"] == i
@@ -6193,11 +6193,13 @@ def _cat_places(info: dict, tables: dict, numbers: int, labels: int, classes: in
         places += [("FloatFeature", i, border) for border in one.get("borders") or []]
     for i, one in enumerate(coded):
         fits = one["feature_index"] == i and one["flat_feature_index"] == numbers + i
-        need(fits and all(whole(v, 2**32, -(2**31)) for v in one.get("values", [])), "a label is not valid")
-        places += [("OneHotFeature", i, value) for value in one.get("values", [])]
-    for one in info.get("cat_features_hash", []):
+        need(
+            fits and all(whole(v, 2**32, -(2**31)) for v in (one.get("values") or [])), "a label is not valid"
+        )
+        places += [("OneHotFeature", i, value) for value in (one.get("values") or [])]
+    for one in info.get("cat_features_hash") or []:
         need(whole(one["hash"], 2**32) and isinstance(one["value"], str), "a label is not valid")
-    for one in info.get("ctrs", []):
+    for one in info.get("ctrs") or []:
         kind, table = one["ctr_type"], tables[one["identifier"]]
         named = json.loads(one["identifier"])
         need(named == {"identifier": one["elements"], "type": kind}, "a table of labels has another name")
@@ -6256,7 +6258,7 @@ def check_catboost_text(text: str, kinds: list[str], classes: int = 1) -> None:
             raise ValueError("unknown parts")
         labels, tables = kinds.count("c"), model.get("ctr_data") or {}
         places = _cat_places(model["features_info"], tables, len(kinds) - labels, labels, classes)
-        if set(tables) != {one["identifier"] for one in model["features_info"].get("ctrs", [])}:
+        if set(tables) != {one["identifier"] for one in model["features_info"].get("ctrs") or []}:
             raise ValueError("a table of labels is not used")
         scale, start = model["scale_and_bias"]
         _finite_list([scale, *start])

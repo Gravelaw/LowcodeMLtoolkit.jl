@@ -156,6 +156,8 @@ def test_a_model_that_learns_for_a_score_does_better_at_it(numbers, model, objec
     params = {"n_estimators": 60, "learning_rate": 0.1}
     if model == "xgboost":  # with 60 trees the two goals are still too close in the version for Python 3.11
         params |= {"max_depth": 3, "n_estimators": 150}
+    if model == "catboost" and objective == "absolute":  # with few trees its two goals are about even
+        params |= {"n_estimators": 400}
     goal = {**params, "objective": objective, **({"quantile": 0.9} if objective == "quantile" else {})}
     aimed = numbers.train(model, params=goal, metric=metric)
     if metric not in ("poisson", "tweedie"):  # without these, some answers are below 0 and have no such score

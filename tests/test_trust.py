@@ -53,7 +53,8 @@ def model_of(p, run):
 @pytest.mark.parametrize("model", BOOSTED)
 def test_trees_stop_before_they_learn_the_rows_by_heart(cases, model):
     run = cases.train(model)
-    fixed = cases.train(model, params={"n_estimators": 200})
+    many = 600 if model == "catboost" else 200  # it learns rows by heart more slowly
+    fixed = cases.train(model, params={"n_estimators": many})
     assert (1 <= run["trees"] < 200 and fixed["trees"] is None) or fixed["trees"] == 200
     loss = [r["summary"]["log_loss"]["mean"] for r in (run, fixed)]
     assert loss[0] < 0.95 * loss[1] and loss[0] < run["baseline"]["log_loss"]["mean"]
