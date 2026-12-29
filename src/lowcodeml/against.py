@@ -303,7 +303,9 @@ def _answers(
         inputs = core.read_inputs(scorer.spec)
         if source is None:
             split = _split(store, new)
-            raw = training.raw_inputs(store, split, inputs, rows["row"].alias(ROW)).lazy()
+            raw = training.raw_inputs(
+                store, split, inputs, rows["row"].alias(ROW), scorer.spec["steps"]
+            ).lazy()
         else:
             raw = None
         with (

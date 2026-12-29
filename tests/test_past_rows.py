@@ -499,6 +499,28 @@ def test_earlier_answers_are_followed_into_other_tables(answered):
     assert answers_refused(p, "asked_again", "time", day="time")
 
 
+@pytest.mark.parametrize(
+    "step, by_time, by_person",
+    [
+        ({"op": "columns", "order": ["ill", "seen"], "leave_out": ["last_ill"]}, True, True),
+        ({"op": "dedupe", "columns": ["patient", "seen"], "keep": "last"}, True, True),
+        # The row that stays has a date from another row then, so it says nothing about what came before.
+        ({"op": "dedupe", "columns": ["patient", "asked"], "take": {"seen": "highest"}}, False, True),
+        (
+            {"op": "tidy", "columns": ["patient"], "case": "upper", "only_where": 'patient == "p1"'},
+            True,
+            False,
+        ),
+    ],
+    ids=["order", "repeats", "merged", "some rows"],
+)
+def test_earlier_answers_are_followed_through_cleaning(answered, step, by_time, by_person):
+    answered.steps("t", [step])
+    assert answers_refused(answered, "t", "random")
+    assert answers_refused(answered, "t", "time", seen="time") != by_time
+    assert answers_refused(answered, "t", "group", patient="group") != by_person
+
+
 def test_a_model_is_checked_again_when_it_learns(answered):
     p = answered
     p.save_query("SELECT * FROM t", "later")

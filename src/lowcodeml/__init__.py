@@ -296,7 +296,8 @@ class Project:
     def reshape(self, table: str, save: str | None = None, **options: Any) -> dict:
         """Columns to rows, or back. `p.reshape("t")` lists numbered columns such as visit_1 to visit_40;
         `families=["visit"]` gives each of them a row. `way="columns"` with `names` and `values` makes one column
-        per value again. With `save` the result is kept as a table, else five rows of it are shown."""
+        per value again, `way="swap"` turns the table on its side and `way="entries"` gives each entry of the lists in the
+        column `names` a row. With `save` the result is kept as a table, else five rows of it are shown."""
         from . import reshape
 
         return (
@@ -437,6 +438,28 @@ class Project:
 
         return similar(self.store, table, column, **options)
 
+    def near_records(self, table: str, compare: Any = None, **options: Any) -> dict:
+        """Pairs of rows that may be the same person or thing, the most alike first. `compare` are the columns to look
+        at, `together` says which rows are compared at all, `id` names each row. Nothing is changed."""
+        from .near import near
+
+        return near(self.store, table, compare, **options)
+
+    def same_records(self, table: str, id: str, same: list, different: list = (), **options: Any) -> dict:
+        """Keep which rows are the same, as pairs of IDs, such as [["P7", "P31"]]. The table gets a column
+        `same_record` with one value for each of them and the use Group. Merge them with a `dedupe` step."""
+        from .near import answer
+
+        return answer(self.store, table, id, same, different, **options)
+
+    def split_column(self, table: str, column: str, mark: str | None = None, **options: Any) -> dict:
+        """The steps that split a column of text, and how many rows have more or fewer parts. Nothing is changed. At a
+        `mark`, by a `pattern` or `at` places counted in letters; `into` is a number of columns or their names. Pass
+        `steps` to `p.steps` together with those that should stay."""
+        from .texts import split_column
+
+        return split_column(self.store, table, column, mark, **options)
+
     def overview(self, table: str, understand: str | None = None, where: str | None = None) -> dict:
         """What is in a table: at most eight findings, how sure each one is and where it leads, and the facts of every
         column. `understand` names the column whose links come first. With `where`, such as 'region == "West"', only those
@@ -537,11 +560,11 @@ class Project:
 
         return origin.origin(self.store, table, column) if column else origin.origins(self.store, table)
 
-    def preview_step(self, table: str, step: dict) -> dict:
-        """What one more table step would change. Nothing is saved."""
+    def preview_step(self, table: str, step: dict, more: list[dict] | None = None) -> dict:
+        """What one more table step would change, or a new column with `more` new columns. Nothing is saved."""
         from .clean import preview_step
 
-        return preview_step(self.store, table, step)
+        return preview_step(self.store, table, step, more=more)
 
     def prep(self, table: str, prep: dict | str | None) -> dict:
         """Keep preparation settings with a table, for every new run that brings none of its own: "auto",

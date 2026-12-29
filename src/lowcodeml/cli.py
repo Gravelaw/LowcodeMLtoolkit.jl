@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import fnmatch
 import getpass
 import json
@@ -810,7 +811,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     fit_options(p, "with --save: ")
 
-    p = command("reshape", "Columns to rows (visit_1 to visit_40), or one column per value")
+    p = command("reshape", "Columns to rows (visit_1 to visit_40), one column per value, swap, open lists")
     p.add_argument("table")
     p.add_argument(
         "families", nargs="*", metavar="family", help="numbered columns to put in rows, or name=column,column"
@@ -825,6 +826,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WHICH",
         help="with --names, when several values fall together: first, average, total, lowest or highest",
     )
+    p.add_argument("--entries", metavar="COLUMN", help='one row per entry of its lists, such as ["a", "b"]')
+    p.add_argument(
+        "--swap", metavar="COLUMN", help="turn the table on its side; this column names the new columns"
+    )
+    p.add_argument("--as-text", action="store_true", help="with --swap: numbers beside text become text")
     p.add_argument("--most", type=int, help="with --names: new columns allowed, up to 1000 (default: 200)")
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     fit_options(p, "with --save: ")
@@ -941,6 +947,42 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
     p.add_argument("file", nargs="?")
+
+    p = command("near", "Find rows that are nearly the same, such as a person who is there twice")
+    p.add_argument("table")
+    p.add_argument(
+        "--compare",
+        nargs="+",
+        type=_pair,
+        metavar="COLUMN=KIND",
+        help="columns to compare, each as name, date, code or number (default: found)",
+    )
+    p.add_argument(
+        "--together",
+        type=_words,
+        metavar="COLUMN,COLUMN:4",
+        help="only compare rows with the same value in one of these, or the same first letters",
+    )
+    p.add_argument("--id", metavar="COLUMN", help="the column that names each row")
+    p.add_argument("--shown", type=int, default=20, help="pairs to show (default: 20)")
+    p.add_argument(
+        "--answers",
+        metavar="FILE.csv",
+        help="save your answers: a file with two IDs and same, different or unsure in each line",
+    )
+
+    p = command("split-column", "Split a column of text into several")
+    p.add_argument("table")
+    p.add_argument("column")
+    way = p.add_mutually_exclusive_group()
+    way.add_argument(
+        "--at", metavar="MARK", help='what stands between the parts, such as ", " (default: found)'
+    )
+    way.add_argument("--pattern", metavar="REGEX", help="a pattern that finds what stands between them")
+    way.add_argument("--after", metavar="LETTERS", help="cut after so many letters, such as 3,5")
+    way.add_argument("--entries", action="store_true", help='the column holds lists such as ["a", "b"]')
+    p.add_argument("--into", metavar="COLUMNS", help="how many columns, or their names with commas")
+    p.add_argument("--save", action="store_true", help="add the new columns to the table")
 
     p = command("change", "One new column for each of many: its change against a base column")
     p.add_argument("table")
@@ -2592,6 +2634,22 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
             ), 0
         return store.table_entry(args.table)["steps"], 0
+    if name == "near":
+        return _near(store, args), 0
+    if name == "split-column":
+        into, after = args.into, args.after
+        try:
+            after = [int(n) for n in after.split(",")] if after else None
+        except ValueError as error:
+            raise PipelineError("--after takes whole numbers with commas, such as 3,5.", "usage") from error
+        if into:
+            into = int(into) if into.isdigit() else [n.strip() for n in into.split(",")]
+        found = project.split_column(
+            args.table, args.column, args.at, pattern=args.pattern, at=after, entries=args.entries, into=into
+        )
+        if args.save:
+            data.set_steps(store, args.table, [*store.table_entry(args.table)["steps"], *found["steps"]])
+        return {**found, "saved": args.save}, 0
     if name == "change":
         from . import from_base
 
@@ -4426,6 +4484,10 @@ def show(result: Any) -> str:
         return show_metrics(result)
     if "times" in result and "groups" in result:
         return show_similar(result)
+    if ("compare" in result and "ways" in result) or ("answered" in result and "groups" in result):
+        return show_near(result)
+    if "fewer" in result and "more" in result and "parts" in result:
+        return show_parts(result)
     if "columns_before" in result:
         return show_reshaped(result)
     if "called" in result and "asked" in result:
@@ -5220,6 +5282,70 @@ def show_nearly(result: dict) -> str:
     return "\n".join(lines)
 
 
+def _near(store, args) -> dict:
+    from . import near
+
+    if args.answers:
+        if not args.id:
+            raise PipelineError("Say with --id which column the IDs in your file are from.", "usage")
+        with open(args.answers, encoding="utf-8-sig", newline="") as handle:
+            lines = [[w.strip() for w in line] for line in csv.reader(handle) if any(line)]
+        lines = lines[1:] if lines and lines[0][-1].lower() == "answer" else lines  # names of columns
+        if wrong := [n for n, w in enumerate(lines, 1) if len(w) != 3 or w[2].lower() not in near.ANSWERS]:
+            raise PipelineError(
+                f"Answer {wrong[0]} needs two IDs and one of: {', '.join(near.ANSWERS)}.", "usage"
+            )
+        said = {kind: [w[:2] for w in lines if w[2].lower() == kind] for kind in near.ANSWERS}
+        return near.answer(store, args.table, args.id, **said)
+    ways = []
+    for way in args.together or []:
+        column, sign, letters = way.rpartition(":")
+        ways.append({"column": column, "letters": int(letters)} if sign and letters.isdigit() else way)
+    compare = dict(args.compare) if args.compare else None
+    return near.near(store, args.table, compare, ways or None, args.id, args.shown)
+
+
+def show_near(result: dict) -> str:
+    """Pairs that may be the same, one below the other, or what was saved."""
+    from . import near
+
+    if "pairs" not in result:
+        kept = ", ".join(f"{n:,} {kind}" for kind, n in result["answered"].items())
+        lines = [f"Saved: {kept}."]
+        if result["name"]:
+            use = " It keeps these rows together in a split." if result["group"] else ""
+            lines.append(
+                f"{result['name']} is the same for {plural(result['rows'], 'row')} in {plural(result['groups'], 'group')}.{use}"
+            )
+        return "\n".join([*lines, *([result["note"]] if result["note"] else [])])
+    lines = [
+        f"Are these the same? {result['likely']:,} pairs are very alike and {result['perhaps']:,} perhaps the same, of "
+        f"{result['compared']:,} compared. Looked at {result['note']}."
+    ]
+    if n := result["equal"]:
+        lines.append(
+            f"{plural(n, 'row')} {'is' if n == 1 else 'are'} the same as an earlier one in everything but "
+            f"{result['id']}, so {'it is' if n == 1 else 'they are'} not among the pairs. A step that removes repeated rows "
+            "takes them away, with the other columns as its columns."
+        )
+    if result["hidden"]:
+        lines.append(near.HIDDEN)
+    for number, pair in enumerate(result["pairs"], 1):
+        if pair["alike"] == "little" and number > 5:
+            lines.append("The other pairs are little alike.")
+            break
+        lines += [
+            "",
+            f"{number}. {' and '.join(map(str, pair['ids'])) if pair['ids'] else 'A pair'}, {pair['alike']} alike",
+        ]
+        for one in pair["values"]:
+            a, b = ("blank" if v is None else v for v in one["values"])
+            lines.append(f"   {one['column']}: {a}" + ("" if a == b else f"  |  {b}"))
+    if result["naming"]:
+        return "\n".join([*lines, "", f"Save your answers with --id {result['id']} --answers FILE.csv."])
+    return "\n".join([*lines, "", "No column is different in every row, so answers cannot be saved."])
+
+
 def show_similar(result: dict) -> str:
     """Values that may be the same, with a step that a person can shorten."""
     if asks := result.get("asks"):
@@ -5242,6 +5368,24 @@ def show_similar(result: dict) -> str:
     return "\n".join([*lines, json.dumps(step, ensure_ascii=False)])
 
 
+def show_parts(result: dict) -> str:
+    """The new columns, and the rows that do not have as many parts."""
+    names = [s["name"] for s in result["steps"]]
+    lines = [
+        f"{result['column']} {'is split' if result['saved'] else 'can be split'} into {', '.join(names)}."
+    ]
+    lines += [f"  {s['name']} = {s['formula']}" for s in result["steps"]]
+    if result["more"]:
+        kept = "the last column holds the rest" if "mark" in result else "what is left over is not kept"
+        lines.append(f"{plural(result['more'], 'row')} with more parts: {kept}.")
+    if result["fewer"]:
+        lines.append(f"{plural(result['fewer'], 'row')} with fewer parts: the last columns are blank there.")
+    lines.append(f"Counted in {result['note']}.")
+    return "\n".join(
+        lines if result["saved"] else [*lines, "Nothing is saved yet. Add --save to make the columns."]
+    )
+
+
 def show_reshaped(result: dict) -> str:
     """The new table before it is made: its size, what to watch, and rows before and after."""
     lines = [result["sentence"], *(f"note: {w}" for w in result["warnings"])]
@@ -5250,6 +5394,7 @@ def show_reshaped(result: dict) -> str:
             f"{f['name']}: {len(f['columns'])} columns, {f['columns'][0]} to {f['columns'][-1]}"
             for f in result.get("found", [])
         ]
+        lines += [", ".join(result[k]) for k in ("lists", "naming") if result.get(k)]
         return "\n".join(lines)
     now = f"{result['rows']:,} rows and {result['columns_after']:,} columns"
     lines.append(f"{result['rows_before']:,} rows and {result['columns_before']:,} columns become {now}.")
@@ -5269,7 +5414,26 @@ def _words(text: str) -> list[str]:
 def _reshape(store, args) -> dict:
     from . import reshape
 
-    if args.names:
+    if sum(map(bool, (args.names, args.entries, args.swap))) > 1:
+        raise PipelineError("Choose one of --names, --entries and --swap.", "usage")
+    if args.as_text and not args.swap:
+        raise PipelineError("--as-text needs --swap.", "usage")
+    if args.entries or args.swap:
+        wrong = args.families or args.row or args.summary or args.most is not None
+        if wrong or (args.swap and (args.counter or args.drop_blank)) or (args.entries and args.values):
+            raise PipelineError(
+                "--entries goes with --counter and --drop-blank, and --swap with --values and --as-text.",
+                "usage",
+            )
+        recipe = {
+            "way": "entries",
+            "names": args.entries,
+            "counter": args.counter,
+            "drop_blank": args.drop_blank,
+        }
+        if args.swap:
+            recipe = {"way": "swap", "names": args.swap, "values": args.values, "as_text": args.as_text}
+    elif args.names:
         if args.families or args.counter or args.drop_blank:
             raise PipelineError(
                 "--names goes the other way. Leave out the families, --counter and --drop-blank.", "usage"
