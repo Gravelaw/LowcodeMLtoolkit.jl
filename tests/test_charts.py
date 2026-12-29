@@ -9,7 +9,7 @@ import io
 import polars as pl
 import pytest
 from playwright.sync_api import expect
-from test_ui import page, workbench  # noqa: F401  fixtures
+from test_ui import page, take_kind, workbench  # noqa: F401  fixtures
 
 import lowcodeml as lc
 from lowcodeml.explore import scatter
@@ -78,6 +78,10 @@ KINDS = {
     " i === 7 ? null : i - 5, 3]), {measure: 'sales', zero: false})",
     "treemap": "c.treemap(t, {fields: many.slice(0, 20).map((i) => ({name: `part ${i}`, upper: `u${i % 4}`, group: i % 4,"
     " value: 20 - i, rows: 5})), groups: ['a', 'b', 'c', 'All others'], total: 210}, {by: 'city', split: 'shop'})",
+    "pie": "c.pie(t, {fields: names.slice(0, 6).map((name, i) => ({name, value: 30 - 5 * i, rows: 6 - i, more: i === 5 ? 4 : 0})),"
+    " total: 105}, {by: 'city', measure: 'sales'})",
+    "donut": "c.pie(t, {fields: names.slice(0, 3).map((name, i) => ({name, value: 97 - 48 * i, rows: 6 - i})), total: 147},"
+    " {by: 'city', measure: 'sales', ring: true})",
     "matrix": "c.matrix(t, {columns: ['a', 'b', 'c'], points: many.map((i) => [i, (i * 7) % 50, 80 - i]), spread: names.slice(0, 3)"
     ".map(() => ({edges: [0, 40, 80], counts: [5, 9], rows: 14})), pairs: [['a', 'b'], ['a', 'c'], ['b', 'c']].map(([first, second], i) =>"
     " ({first, second, value: i ? -0.9 : null, rows: 80}))})",
@@ -90,7 +94,16 @@ KINDS = {
     "swarm": "c.swarm(t, ['age', 'city'].map((label) => ({label, points: many.map((i) => ({x: Math.sin(i),"
     " tone: i % 2 ? '--c1' : '--c2', tip: `${label} ${i}`}))})), 'push')",
 }
-FIXED = {"shares", "slopes", "leaning", "calendar", "treemap", "matrix"}  # there is no axis to zoom
+FIXED = {
+    "shares",
+    "slopes",
+    "leaning",
+    "calendar",
+    "treemap",
+    "pie",
+    "donut",
+    "matrix",
+}  # there is no axis to zoom
 
 
 @pytest.fixture
@@ -137,7 +150,7 @@ def spot(page):  # noqa: F811
     return page.evaluate(
         """() => { const {made} = svg.plot, box = svg.getBoundingClientRect(), k = box.width / svg.viewBox.baseVal.width;
         const t = made.targets[Math.floor(made.targets.length / 2)];
-        const [x, y] = t.box ? [t.box[0] + t.box[2] / 2, t.box[1] + t.box[3] / 2] : [t.x, t.y];
+        const [x, y] = t.box ? [t.box[0] + t.box[2] / 2, t.box[1] + t.box[3] / 2] : t.at ?? [t.x, t.y];
         return [box.left + x * k, box.top + y * k]; }"""
     )
 
@@ -457,7 +470,7 @@ def test_a_zoom_into_a_large_table_loads_its_rows(page, workbench, tmp_path):  #
     expect(page.locator(".says .lead")).to_contain_text(
         "Half of the rows lie in"
     )  # so many rows become a grid
-    page.locator(choice.format("Kind of chart")).select_option("scatter")
+    take_kind(page, "scatter")
     expect(page.locator(".says .lead")).to_contain_text("rank correlation")
     figure = page.get_by_role("figure", name="b against a")
     expect(figure).to_be_visible()

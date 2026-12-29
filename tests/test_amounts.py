@@ -1,4 +1,4 @@
-"""The numbers behind areas, slopes, dots, leaning answers, bubbles, calendars, treemaps and scatter matrices."""
+"""The numbers behind areas, slopes, dots, leaning answers, bubbles, calendars, treemaps, pies and scatter matrices."""
 
 import datetime
 
@@ -33,7 +33,7 @@ def test_an_area_adds_up_and_keeps_months_without_rows(tmp_path):
         "result"
     ]
     assert r["share"] and sum(sum(s["values"]) for s in r["series"]) == sum(i % 7 for i in range(len(day)))
-    with pytest.raises(PipelineError, match="Area: this needs"):
+    with pytest.raises(PipelineError, match="Area chart: this needs"):
         p.chart("t", "day:month", "cost", "team", summary="mean", kind="area")
 
 
@@ -150,6 +150,36 @@ def test_a_treemap_keeps_the_whole(tmp_path):
     assert r["groups"][-1] == "All others" and len(r["groups"]) == 4
     with pytest.raises(PipelineError, match="below zero"):
         p.chart("t", "a", "low", summary="sum", kind="treemap")
+
+
+def test_a_pie_has_five_shares_and_all_others(tmp_path):
+    many = [f"city {i}" for i in range(9) for _ in range(9 - i)]
+    p = project(tmp_path, pl.DataFrame({"city": many, "few": ["a", "b", "b"] * 15, "low": [-1.0] * 45}))
+    r = p.chart("t", "city", kind="pie")["result"]
+    assert [(f["name"], f["value"]) for f in r["fields"]] == [
+        *((f"city {i}", 9 - i) for i in range(5)),
+        ("All others", 10),
+    ]
+    assert r["fields"][-1]["more"] == 4 and r["total"] == 45
+    assert r["notes"][0].endswith("easier to see in a bar chart.") and "4 smaller shares" in r["notes"][1]
+    r = p.chart("t", "few", kind="donut")["result"]
+    assert [(f["name"], f["value"]) for f in r["fields"]] == [("b", 30), ("a", 15)] and len(r["notes"]) == 1
+    # Shares below zero, and averages, are no parts of a whole.
+    for asked in ({"up": "low", "summary": "sum"}, {"up": "low", "summary": "mean"}):
+        with pytest.raises(PipelineError):
+            p.chart("t", "few", **asked, kind="pie")
+
+
+def test_hundreds_of_tiny_shares_are_no_circle(tmp_path):
+    p = project(
+        tmp_path, pl.DataFrame({"v": [f"v{i}" for i in range(600)], "w": [f"w{i}" for i in range(150)] * 4})
+    )
+    for kind in ("pie", "donut", "treemap"):
+        with pytest.raises(PipelineError, match=r"No value of v makes up 0\.5% or more, .* bar chart"):
+            p.chart("t", "v", kind=kind)
+    # Few can be seen, and none of them is said to be 0%.
+    assert "makes up 0.7% of all rows" in p.chart("t", "w", kind="pie")["result"]["sentence"]
+    assert p.chart("t", "v", kind="bars")["result"]["rows"]
 
 
 def test_a_matrix_has_every_pair(tmp_path):

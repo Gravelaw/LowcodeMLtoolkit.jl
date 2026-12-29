@@ -51,7 +51,7 @@ def test_figures_and_tables_are_counted_and_described(kept, tmp_path, capsys):
     assert about[1][0]["figure"] == "Figure 1" and about[1][0]["table"] == "Table 1"
     assert about[1][0]["caption"] == "The numbers behind Figure 1."
     assert re.fullmatch(
-        r"Bars of mean of income by city, \d lines of numbers, 320 rows\.( .+)?", about[1][0]["alt"]
+        r"Bar chart of mean of income by city, \d lines of numbers, 320 rows\.( .+)?", about[1][0]["alt"]
     ), about[1][0]["alt"]
     assert about[2] == [{"table": "Table 2", "caption": "Rows for each city and left."}]
     assert about[3][0]["caption"] == "The groups beside each other, one line for each column."
@@ -60,7 +60,7 @@ def test_figures_and_tables_are_counted_and_described(kept, tmp_path, capsys):
     kept.report(out, single_rows="keep", small_groups="keep")
     text = out.read_text("utf-8")
     assert f'aria-label="{about[1][0]["alt"]}"' in text
-    assert "<figcaption><b>Figure 1.</b> Bars of mean of income by city, 320 rows.</figcaption>" in text
+    assert "<figcaption><b>Figure 1.</b> Bar chart of mean of income by city, 320 rows.</figcaption>" in text
     tables = re.findall(r"<table.*?</table>", text, re.S)
     assert tables and all("<caption>" in t for t in tables)
     assert main(["report", "-p", str(kept.store.path)]) == 0
@@ -73,7 +73,7 @@ def test_a_sentence_of_your_own_takes_the_place_and_goes_again(kept):
     report.caption_on(kept.store, key, " Oslo pays most. ")
     now = kept.report()["results"][1]["about"][0]
     assert now["about"] == "Oslo pays most." and now["caption"] == before["caption"]
-    assert now["alt"].startswith("Bars of ") and now["alt"].endswith("Oslo pays most.")
+    assert now["alt"].startswith("Bar chart of ") and now["alt"].endswith("Oslo pays most.")
     report.caption_on(kept.store, key, "")
     assert kept.report()["results"][1]["about"][0] == before
     with pytest.raises(lc.PipelineError, match="no longer"):
@@ -175,7 +175,7 @@ def test_every_drawing_says_more_than_its_title(page, strict, show):
     for name, code in DRAWINGS.items():
         show(code)
         said = page.evaluate("svg.getAttribute('aria-label')")
-        assert re.fullmatch(r"[A-Z][\w %]+ of b by First, one, 1 line of numbers\.", said), (name, said)
+        assert re.fullmatch(r"[A-Z\d][\w %]+ of b by First, one, 1 line of numbers\.", said), (name, said)
         assert faults(page, '".chart-box"') == []
 
 
@@ -192,7 +192,7 @@ def test_the_page_and_its_file_have_captions_and_no_faults(page, workbench, tmp_
     page.goto(f"{page.url.split('#')[0]}#/team/report")
     expect(page.get_by_text("Figure 2.")).to_be_visible()
     expect(
-        page.get_by_role("img", name="Bars of mean of pay by city, 2 lines of numbers, 90 rows.")
+        page.get_by_role("img", name="Bar chart of mean of pay by city, 2 lines of numbers, 90 rows.")
     ).to_be_visible()
     page.get_by_role("button", name="Change the caption of Figure 1").click()
     page.get_by_label("Caption of Figure 1").fill("Rome and Oslo pay alike.")
