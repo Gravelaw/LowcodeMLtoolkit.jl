@@ -1,13 +1,28 @@
 """Time zones, times of day and lengths of time: moments stay exact, and days are the days of the zone."""
 
 import datetime as dt
+import itertools
+import subprocess
+import sys
 
 import numpy as np
 import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import clean, combine, data, queries, related, reshape, rules, sql, store_files, versus
+from lowcodeml import (
+    clean,
+    combine,
+    data,
+    queries,
+    related,
+    reshape,
+    rules,
+    sql,
+    store_files,
+    training,
+    versus,
+)
 from lowcodeml import portable as core
 from lowcodeml.actions import run_action
 
@@ -669,3 +684,74 @@ def test_new_rows_find_their_earlier_ones_by_the_moment_when_the_clocks_change(t
     p.predict(run, tmp_path / "by_hand.csv", tmp_path / "from_hand.csv")
     answers = [pl.read_csv(tmp_path / f"from_{f}.csv")[:, -1].to_list() for f in ("v", "hand")]
     assert answers[0] == pytest.approx(answers[1])
+
+
+@pytest.mark.parametrize(("earlier", "test_size"), [(290, 0.2), (60, 0.2), (140, 0.2), (80, 0)])
+def test_rows_set_aside_by_time_come_after_all_others_when_the_clocks_change(tmp_path, earlier, test_size):
+    """A cut into parts of the same size would fall into the hour that comes twice."""
+    rng, night = np.random.default_rng(earlier), dt.datetime(2024, 10, 27, tzinfo=dt.UTC)
+    minutes = [
+        *rng.integers(-6000, 0, earlier),
+        *rng.integers(0, 120, 60),
+        *rng.integers(120, 9000, 340 - earlier),
+    ]
+    at = [night + int(m) * MINUTE for m in rng.permutation(minutes)]
+    x = rng.random(400)
+    pl.DataFrame({"at": [f"{t:%Y-%m-%dT%H:%M:%SZ}" for t in at], "x": x, "y": x + rng.random(400)}).write_csv(
+        tmp_path / "t.csv"
+    )
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", at=BERLIN)
+    p.roles("t", y="target", at="time")
+    split = p.split("t", test_size=test_size, folds=3)
+    assert split["settings"]["zone"] == "Europe/Berlin"
+    home = p.store.path / "splits" / split["id"]
+    dev = store_files.read(home / "dev", exact=True)
+    parts = [dev.filter(pl.col(core.FOLD) == f)["at"] for f in range(4)]
+    parts += [store_files.read(home / "test", exact=True)["at"]] if test_size else []
+    assert all(a.max() < b.min() for a, b in itertools.pairwise(parts))
+    shown = pl.Series("at", at).dt.convert_time_zone("Europe/Berlin").dt.replace_time_zone(None)
+    without = {k: v for k, v in split["settings"].items() if k != "zone"}
+    clock = core.assign_folds(pl.DataFrame({"at": shown, "y": x}), without, "y")
+    in_turn = np.where(clock == core.TEST, 9, clock)[np.argsort(at)]
+    assert (np.diff(in_turn) < 0).any()  # what the clocks showed would have mixed them
+    # The rows to learn from are split again in the same way, and an exported run finds the same parts.
+    spec = {"split": split["settings"], "seed": 1, "model": "lightgbm", "task": "regression", "target": "y"}
+    for learn, check in core.inner_folds(core.widened(dev), spec, None, 3):
+        assert dev.filter(pl.Series(learn))["at"].max() < dev.filter(pl.Series(check))["at"].min()
+    if earlier == 290:
+        p.export(p.train("linear"), tmp_path / "out")
+        script = next((tmp_path / "out").rglob("run.py"))
+        done = subprocess.run(
+            [sys.executable, script.name], cwd=script.parent, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_split_by_a_zone_without_such_an_hour_is_the_usual_one(tmp_path):
+    p, made = {}, []
+    lines = [f"2024-07-{1 + i % 28:02}T{i % 24:02}:30:00Z,{i % 7}" for i in range(200)]
+    (tmp_path / "t.csv").write_text("at,y\n" + "\n".join(lines) + "\n")
+    for kind in ("datetime", BERLIN):
+        p = lc.create(tmp_path / str(len(made)), task="regression")
+        p.add(tmp_path / "t.csv", "t")
+        p.types("t", at=kind)
+        p.roles("t", y="target", at="time")
+        split = p.split("t")
+        assert "zone" not in split["settings"]
+        made.append(store_files.read(p.store.path / "splits" / split["id"] / "dev")[core.FOLD].to_list())
+    assert made[0] == made[1]
+
+
+def test_a_forecast_in_a_zone_can_be_set_aside_again(tmp_path):
+    start = dt.datetime(2024, 10, 1, tzinfo=dt.UTC)
+    lines = [f"{start + h * HOUR:%Y-%m-%dT%H:%M:%SZ},{h % 24}" for h in range(24 * 40)]
+    (tmp_path / "t.csv").write_text("at,y\n" + "\n".join(lines) + "\n")
+    p = lc.create(tmp_path / "p", task="forecasting")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", at=BERLIN)
+    p.roles("t", y="target", at="time")
+    split = p.split("t", every="hour", horizon=24, folds=3)
+    again = training.make_split(p.store, "t", **training.split_options(split))
+    assert again["settings"] == split["settings"] and again["settings"]["zone"] == "Europe/Berlin"
