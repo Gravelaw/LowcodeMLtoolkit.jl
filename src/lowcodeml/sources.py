@@ -15,9 +15,48 @@ from decimal import Decimal, InvalidOperation
 from .portable import PipelineError
 from .reading import looks_like_data
 
+# `fields` are those that have to be filled in, `secret` is what opens the door, `period` says that a range of time has to
+# be chosen, and `versions` that older states of a table can be read.
 KINDS = {
-    "postgresql": {"label": "PostgreSQL or TimescaleDB", "port": 5432, "extra": "postgres"},
-    "clickhouse": {"label": "ClickHouse", "port": 8443, "extra": None},
+    "postgresql": {
+        "label": "PostgreSQL or TimescaleDB",
+        "port": 5432,
+        "extra": "postgres",
+        "fields": ["address", "database", "user"],
+        "secret": "Password",
+    },
+    "clickhouse": {
+        "label": "ClickHouse",
+        "port": 8443,
+        "extra": None,
+        "fields": ["address"],
+        "secret": "Password",
+        "web": True,
+    },
+    "influxdb": {
+        "label": "InfluxDB 3",
+        "port": 8181,
+        "extra": None,
+        "fields": ["address", "database"],
+        "secret": "Token",
+        "web": True,
+        "period": True,
+    },
+    "oracle": {
+        "label": "Oracle",
+        "port": 2484,
+        "extra": "oracle",
+        "fields": ["address", "database", "user"],
+        "secret": "Password",
+    },
+    "delta": {
+        "label": "Delta Lake, in a folder",
+        "port": None,
+        "extra": "delta",
+        "fields": ["folder"],
+        "secret": None,
+        "versions": True,
+    },
 }
 OPS = {
     "=": "is",
@@ -64,7 +103,10 @@ def meant(kind: str, types: dict[str, str]) -> dict[str, str]:
     for column, shown in types.items():
         if kind == "postgresql" and re.match(r"time(\(\d\))?( without time zone)?$", shown):
             out[column] = "clock"
-        elif kind == "postgresql" and shown.startswith("interval") and not shown.endswith("]"):
+        elif (kind == "postgresql" and shown.startswith("interval") and not shown.endswith("]")) or (
+            kind == "oracle"
+            and shown.startswith("INTERVAL DAY")  # one of years and months has no fixed length
+        ):
             out[column] = "length"
         elif kind == "clickhouse" and (
             found := re.fullmatch(r"(?:Nullable\()?DateTime(?:64)?\((?:\d, ?)?'([^']+)'\)+", shown)
@@ -234,6 +276,158 @@ def clickhouse_rule(name: str, shown: str, about: str = "") -> Rule:
     return rule
 
 
+# ---- Oracle
+
+_ORA_TEXT = {"VARCHAR2", "NVARCHAR2", "VARCHAR", "NCHAR", "CHAR"}
+
+
+def oracle_rule(
+    name: str,
+    shown: str,
+    digits: int | None = None,
+    decimals: int | None = None,
+    about: str = "",
+    utf8: bool = True,
+) -> Rule:
+    """All but binary fractions travels as text. The driver would make a fraction of a NUMBER, which changes long
+    numbers, and forgets the zone of a time. `utf8` says that the server sorts texts as they are sorted here. The point
+    of a number is set for the whole connection, see `source_oracle`."""
+    q = quoted("oracle", name)
+    base = re.sub(r"\(.*?\)", "", shown)
+    rule = Rule(name, shown, "text", q, about=about, plain=q, order=q)
+    if base in ("NUMBER", "FLOAT"):
+        # Oracle leaves the zero before the point away, and nothing here reads .5 as a number.
+        rule.read = rf"regexp_replace(to_char({q}, 'TM9'), '^(-?)\.', '\10.')"
+        rule.target, rule.extra = EXACT, {"round": True}
+        if base == "FLOAT":
+            rule.target, rule.sent, rule.extra = "number", False, {"cast": "double"}
+        elif digits and decimals is not None and 0 <= decimals <= digits <= 38:
+            whole = decimals == 0 and digits <= 18
+            rule.target, rule.size = "integer" if whole else "number", None if whole else (digits, decimals)
+            rule.extra = {"cast": "bigint" if whole else f"decimal({digits}, {decimals})"}
+    elif base in ("BINARY_DOUBLE", "BINARY_FLOAT"):
+        rule.target, rule.sent = "number", base == "BINARY_DOUBLE"
+    elif base == "BOOLEAN":
+        rule.target, rule.read = "boolean", f"case when {q} then 'true' when not {q} then 'false' end"
+        rule.extra = {"cast": "boolean"}
+    elif base == "DATE":  # with a time of day, in spite of its name
+        rule.target, rule.read = "datetime", _ora_time(q, "")
+    elif base == "TIMESTAMP":
+        rule.target, rule.read = "datetime", _ora_time(q, ".FF6")
+    elif base in ("TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITH LOCAL TIME ZONE"):
+        rule.target, rule.read = "moment", _ora_time(f"sys_extract_utc({q})", ".FF6")
+    elif base in ("CHAR", "NCHAR"):
+        # Filled up with spaces to its size. A text of spaces only then arrives as a blank.
+        rule.read, rule.sent, rule.extra = f"rtrim({q}, ' ')", False, {"blank": False}
+    elif base in ("CLOB", "NCLOB", "LONG"):
+        rule.sent, rule.extra = False, {"blank": base == "LONG", "long": True}
+    elif base == "RAW":
+        rule.read, rule.sent, rule.note = f"lower(rawtohex({q}))", False, "bytes, written as hexadecimal text"
+    elif base in ("ROWID", "UROWID"):
+        rule.read, rule.sent = f"rowidtochar({q})", False
+    elif base.startswith("INTERVAL"):
+        rule.read, rule.sent, rule.note = f"to_char({q})", False, f"the type {shown} is written as text"
+        if base.startswith("INTERVAL DAY"):  # +01 02:03:04 as "1 days 02:03:04", with the sign at both parts
+            above = rf"regexp_replace(to_char({q}), '^\+0*(\d+) ', '\1 days ')"
+            rule.read = rf"regexp_replace({above}, '^-0*(\d+) ', '-\1 days -')"
+    elif base in ("JSON", "VECTOR", "XMLTYPE"):
+        rule.read = {
+            "JSON": f"json_serialize({q} returning clob)",
+            "VECTOR": f"from_vector({q} returning clob)",
+            "XMLTYPE": f"xmlserialize(content {q} as clob)",
+        }[base]
+        rule.sent, rule.extra, rule.note = False, {"long": True}, f"{base}, written as text"
+    elif base not in _ORA_TEXT:
+        rule.target, rule.read, rule.sent = "", "", False
+        rule.note = f"the type {shown} can't be copied"
+    if rule.target == "text" and (not utf8 or base == "NVARCHAR2"):
+        rule.extra["ordered"] = False
+    if found := re.match(r"TIMESTAMP\(([789])\)", shown):
+        rule.note = f"times with {found[1]} digits after the second, cut after the millionth of a second"
+    return rule
+
+
+def _ora_time(q: str, more: str) -> str:
+    """Oracle knows dates before Christ; see `_in_years`."""
+    return f"case when {q} < date '0001-01-01' then '-infinity' else to_char({q}, 'YYYY-MM-DD HH24:MI:SS{more}') end"
+
+
+# ---- InfluxDB 3
+
+
+def influx_rule(name: str, shown: str) -> Rule:
+    q = quoted("influxdb", name)
+    rule = Rule(name, shown, "text", f"cast({q} as varchar)", plain=q, order=q)
+    if shown == "Int64":
+        rule.target, rule.read = "integer", q
+    elif shown == "UInt64":
+        rule.target, rule.sent = EXACT, False
+    elif shown == "Float64":
+        rule.target, rule.read = "number", q
+    elif shown == "Boolean":
+        rule.target, rule.read = "boolean", q
+    elif shown.startswith("Timestamp("):  # always UTC, to the billionth of a second
+        rule.target, rule.read, rule.extra = "moment", q, {"utc": True}
+    elif shown.startswith("Dictionary"):
+        rule.type = "tag"
+    elif not shown.startswith(("Utf8", "LargeUtf8")):
+        rule.sent, rule.note = False, f"the type {shown} is written as text"
+    return rule
+
+
+# ---- Delta Lake, read by DuckDB
+
+
+def delta_rule(name: str, shown: str) -> Rule:
+    q = quoted("delta", name)
+    rule = Rule(name, shown.lower(), "text", q, plain=q, order=q)
+    if shown in ("TINYINT", "SMALLINT", "INTEGER", "BIGINT"):
+        rule.target = "integer"
+    elif shown in ("DOUBLE", "FLOAT"):
+        rule.target, rule.sent = "number", shown == "DOUBLE"
+    elif found := re.fullmatch(r"DECIMAL\((\d+),\s*(\d+)\)", shown):
+        rule.target, rule.size = "number", (int(found[1]), int(found[2]))
+    elif shown == "BOOLEAN":
+        rule.target = "boolean"
+    elif shown in ("DATE", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ"):
+        rule.target = {"DATE": "date", "TIMESTAMP": "datetime"}.get(shown, "moment")
+        rule.read = _in_years(q, {"date": "date", "datetime": "timestamp"}.get(rule.target, "timestamptz"))
+    elif shown == "BLOB":
+        rule.read, rule.sent, rule.note = f"lower(hex({q}))", False, "bytes, written as hexadecimal text"
+    elif shown != "VARCHAR":
+        rule.read, rule.sent = f"to_json({q})::varchar", False
+        rule.note = "written as text"
+    return rule
+
+
+def finer(rule: Rule) -> bool:
+    """Whether its times come with billionths of a second. Everything here goes by millionths, and leaves the rest off."""
+    return rule.target == "moment" and bool(re.search(r"^Timestamp\(|DateTime64\([789]", rule.type))
+
+
+def cut(time: str) -> str:
+    """A TIMESTAMP_NS of DuckDB in whole millionths of a second, always the one before. DuckDB itself would round."""
+    n = f"epoch_ns({time})"
+    return f"make_timestamp(({n} - (({n} % 1000 + 1000) % 1000)) // 1000)"
+
+
+def _in_millionths(one: dict) -> list[dict] | None:
+    """A condition on such times for the server: it lets through all rows that fit without the rest, and maybe some more.
+    None when it can't be said like that."""
+    if one["op"] == "in":
+        return None
+    if one["op"] not in ("=", "<="):
+        return [one]
+    try:
+        after = datetime.fromisoformat(one["value"]) + timedelta(microseconds=1)
+    except OverflowError:
+        return None
+    return [
+        *([{**one, "op": ">="}] if one["op"] == "=" else []),
+        {**one, "op": "<", "value": after.isoformat(sep=" ")},
+    ]
+
+
 # ---- which rows
 
 
@@ -401,27 +595,83 @@ def _ch_value(rule: Rule, value: str, values: dict[str, str]) -> str:
     return f"{{{name}:{kind}}}"
 
 
+def _digits(value: str) -> int:
+    return len(value.lstrip("-").replace(".", "").strip("0"))
+
+
+def _stays(kind: str, rule: Rule, op: str, values: list[str]) -> bool:
+    """Whether a condition has to be checked here, because the server would understand it in another way."""
+    if not rule.sent or (op in ("<", "<=", ">", ">=") and rule.extra.get("ordered") is False):
+        return True
+    if kind == "delta":
+        # A file notes its largest number without "not a number", which DuckDB takes for the largest of all. It would
+        # leave out files that hold such rows.
+        return rule.target == "number" and rule.size is None and op in (">", ">=", "!=")
+    if kind == "oracle":
+        if rule.target == "text":  # an empty text is a blank there, and a long one no text to compare with
+            return any(not v or len(v.encode()) > 1000 for v in values)
+        if rule.target in ("datetime", "moment", "boolean"):
+            return False
+        if rule.type.startswith("BINARY"):
+            return False
+        return any(_digits(v) > 38 or abs(Decimal(v).adjusted()) > 120 for v in values)
+    if (
+        kind == "influxdb" and rule.target == "integer"
+    ):  # it would compare with a fraction, which is not exact
+        return any("." in v or len(v.lstrip("-")) > 18 for v in values)
+    return False
+
+
+def _shown(kind: str, rule: Rule, value: str, values: dict[str, str]) -> str:
+    """A value in the words of the server. Texts travel beside the query where that is possible."""
+    if kind == "postgresql":
+        return _pg_value(rule, value)
+    if kind == "clickhouse":
+        return _ch_value(rule, value, values)
+    if kind == "delta":
+        return _here(rule, value)
+    if rule.target == "text":
+        name = f"v{len(values)}"
+        values[name] = value
+        return f":{name}" if kind == "oracle" else f"${name}"
+    if kind == "influxdb":
+        return f"timestamp '{value.replace(' ', 'T')}Z'" if rule.target == "moment" else value
+    if rule.target == "boolean":
+        return value
+    if rule.target == "datetime" and rule.type == "DATE" and "." not in value:
+        return (
+            f"to_date('{value}', 'YYYY-MM-DD HH24:MI:SS')"  # another type would keep an index from being used
+        )
+    if rule.target in ("datetime", "moment"):
+        return f"timestamp '{value}{' +00:00' if rule.target == 'moment' else ''}'"
+    if rule.type.startswith("BINARY"):  # 1e300 is no number there without this
+        return f"to_binary_double('{value}')"
+    return f"({value})"
+
+
 def sent_conditions(
     kind: str, rules: dict[str, Rule], where: list[dict]
 ) -> tuple[list[str], dict[str, str], list[dict]]:
     """The conditions for the server, the values that travel beside the query, and the conditions that stay here."""
-    out, values, left = [], {}, []
+    out, values, left, asked = [], {}, [], []
     for one in where:
+        some = _in_millionths(one) if finer(rules[one["column"]]) else [one]
+        asked += some or []
+        left += [one] if some is None else []
+    for one in asked:
         rule, op = rules[one["column"]], one["op"]
         if op in ("blank", "not_blank"):
             column = quoted(kind, rule.name)
             no = "is null" if op == "blank" else "is not null"
             # "Not a number" and dates without end become blanks on the way, so the server cannot count blanks there.
-            if (
-                rule.target in ("text", "integer", "boolean")
-                or (kind == "clickhouse" and rule.target == "date")
-                or op == "not_blank"
-            ):
+            certain = rule.target in ("text", "integer", "boolean") and rule.extra.get("blank", True)
+            if certain or (kind == "clickhouse" and rule.target == "date") or op == "not_blank":
                 out.append(f"{column} {no}")
             else:
                 left.append(one)
             continue
-        if not rule.sent:
+        values_ = [one["value"]] if op != "in" else one["value"]
+        if _stays(kind, rule, op, values_):
             left.append(one)
             continue
         plain = rule.plain
@@ -429,12 +679,13 @@ def sent_conditions(
             # A value has a collation, too, and not one that fits every column: the server then refuses some columns,
             # and uses no index for others.
             plain += ' collate "default"'
-        values_ = [one["value"]] if op != "in" else one["value"]
-        shown = [_pg_value(rule, v) if kind == "postgresql" else _ch_value(rule, v, values) for v in values_]
+        shown = [_shown(kind, rule, v, values) for v in values_]
         if op == "in":
-            # ClickHouse wants one type for a whole list, and 1.5 among whole numbers is another one.
+            # ClickHouse wants one type for a whole list, and 1.5 among whole numbers is another one. Oracle takes no more
+            # than 1,000 values in a list.
             each = " or ".join(f"{rule.plain} = {v}" for v in shown)
-            text = f"{plain} in ({', '.join(shown)})" if kind == "postgresql" else f"({each})"
+            as_list = kind in ("postgresql", "delta")
+            text = f"{plain} in ({', '.join(shown)})" if as_list else f"({each})"
         elif op == "!=":
             text = f"({quoted(kind, rule.name)} is null or {rule.order} <> {shown[0]})"
         else:
@@ -459,13 +710,16 @@ def query(
     extra = [c for c in dict.fromkeys(one["column"] for one in where) if c not in columns]
     names = [*columns, *extra]
     chosen = ", ".join(f"{rules[c].read} as {quoted(kind, f'c{i}')}" for i, c in enumerate(names))
-    text = f"select {chosen} from {quoted(kind, table['schema'])}.{quoted(kind, table['name'])}"
+    source = f"{quoted(kind, table['schema'])}.{quoted(kind, table['name'])}"
+    if kind == "delta":
+        source = f"delta_scan({_text(table['place'])}, version = {int(table['version'])})"
+    text = f"select {chosen} from {source}"
     if table.get("versions"):  # ClickHouse keeps old versions of a row for a while in these tables
         text += " final"
     if conditions:
         text += " where " + " and ".join(conditions)
     if limit:
-        text += f" limit {int(limit)}"
+        text += f" fetch first {int(limit)} rows only" if kind == "oracle" else f" limit {int(limit)}"
     return text, values, left
 
 
@@ -476,19 +730,25 @@ def _text(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _here(rule: Rule, value: str) -> str:
+    casts = {"date": "date", "datetime": "timestamp", "moment": "timestamptz", "boolean": "boolean"}
+    if rule.target == "text":
+        return _text(value)
+    if rule.target in casts:
+        return f"{_text(value + ('+00' if rule.target == 'moment' else ''))}::{casts[rule.target]}"
+    return f"({value})"
+
+
 def local_conditions(rules: dict[str, Rule], where: list[dict], names: dict[str, str]) -> list[str]:
     """The conditions once more, for DuckDB. `names` is what the columns are called there."""
     out = []
-    casts = {"date": "date", "datetime": "timestamp", "moment": "timestamptz", "boolean": "boolean"}
     for one in where:
         rule, op, column = rules[one["column"]], one["op"], names[one["column"]]
+        if finer(rule):
+            column = cut(f"{column} at time zone 'UTC'")
 
         def shown(value: str, rule: Rule = rule) -> str:
-            if rule.target == "text":
-                return _text(value)
-            if rule.target in casts:
-                return f"{_text(value + ('+00' if rule.target == 'moment' else ''))}::{casts[rule.target]}"
-            return f"({value})"
+            return _here(rule, value)
 
         if op in ("blank", "not_blank"):
             out.append(f"{column} is {'' if op == 'blank' else 'not '}null")

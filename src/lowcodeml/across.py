@@ -80,9 +80,11 @@ class Live:
     cut: bool = False  # there are more rows than were fetched for a look
 
     def scope(self) -> str:
+        versions = [f", version {s['version']}" if "version" in s else "" for s in self.sources]
         return "; ".join(
-            f"{s['connection']}: {s['table']}: {s['rows']:,} rows sent, read {s['time'][:16].replace('T', ' ')} UTC"
-            for s in self.sources
+            f"{s['connection']}: {s['table']}{version}: "
+            f"{s['rows']:,} rows sent, read {s['time'][:16].replace('T', ' ')} UTC"
+            for s, version in zip(self.sources, versions, strict=True)
         )
 
 
@@ -111,7 +113,8 @@ class _Known:
         self.shape = planner.Table(
             {
                 n: planner.Column(
-                    by_name[c]["target"], tuple(size) if (size := by_name[c].get("size")) else None
+                    by_name[c]["target"],
+                    tuple(size) if (size := by_name[c].get("size")) else None,
                 )
                 for n, c in self.here.items()
             }
@@ -160,7 +163,13 @@ def _place(connection: dict, path: tuple[str, ...]) -> dict:
     else:
         wanted, schema = path[1], None
     found = remote.list_tables(name)["tables"]
-    usual = "public" if connection["kind"] == "postgresql" else connection.get("database") or "default"
+    usual = {
+        "postgresql": "public",
+        "clickhouse": connection.get("database") or "default",
+        "influxdb": "iox",
+        "oracle": (connection.get("user") or "").upper(),
+        "delta": "main",
+    }[connection["kind"]]
     if schema is None and "." in wanted and not any(t["name"].lower() == wanted.lower() for t in found):
         schema, wanted = wanted.split(".", 1)
 
@@ -671,13 +680,13 @@ def _fetch(store: Store, wanted: list[_Wanted], large: bool, progress: Progress)
             if not over.is_set():
                 _measure(one, large)
 
-    def read(name: str, exact: bool = False) -> None:
+    def read(name: str, exact: bool = False, tries: int = 1) -> None:
         """All that one connection sends, from one moment where its server can do that."""
         helper, moment = remote._helper(connections.get(name)), uuid.uuid4().hex
         held = False
         if len(by[name]) > 1:
             try:
-                held = helper.ask("hold", 30)["held"]
+                held = helper.ask("hold", 30, tables=[one.table.place for one in by[name]])["held"]
             except (
                 PipelineError
             ) as error:  # no second connection for this account, or no rights: then without
@@ -691,9 +700,11 @@ def _fetch(store: Store, wanted: list[_Wanted], large: bool, progress: Progress)
                 one.about |= {"moment": moment, "fixed": held}
                 _fetch_one(store, one, large, how, lambda text: say(name, text))
         except PipelineError as error:
-            if exact or not held or (error.details or [{}])[0].get("reason") != "nan":
+            why = (error.details or [{}])[0].get("reason")
+            if not held or tries == 4 or why not in ("nan", "moment"):
                 raise
-            read(name, True)  # a fault ends the moment on the server, so from the start
+            time.sleep(tries if why == "moment" else 0)
+            read(name, exact or why == "nan", tries + 1)  # that moment is over, so from the start
         finally:
             if held:
                 with contextlib.suppress(PipelineError):
@@ -784,6 +795,7 @@ def _fetch_one(
         "query": done["query"],
         "left": sources.in_words(done["left"]),
         "version": done["version"],
+        "table_version": done.get("table_version"),
         "types": done["types"],
         "time": now(),
         "reused": False,
@@ -834,6 +846,7 @@ def _told(one: _Wanted, plan: planner.Plan, hides: _Apart) -> dict:
         "time": about["time"],
         "reused": about["reused"],
         "query": about["query"],
+        **({} if about.get("table_version") is None else {"version": about["table_version"]}),
     }
 
 
@@ -842,10 +855,14 @@ def _view(one: _Wanted, part: planner.Part, hides: _Apart) -> str:
     from .source_helper import q
     from .sql import _text
 
-    shape = one.table.shape.columns
+    shape, arrived = one.table.shape.columns, pl.read_parquet_schema(one.file)
 
     def mine(column: str) -> str:
-        return f"r.{q(column)}" + (" AT TIME ZONE 'UTC'" if shape[column].target == "moment" else "")
+        return (
+            _in_utc(f"r.{q(column)}", arrived[column])
+            if shape[column].target == "moment"
+            else f"r.{q(column)}"
+        )
 
     chosen = ", ".join(f"{mine(c)} AS {q(c)}" for c in part.columns)
     text = f"SELECT {chosen} FROM read_parquet({_text(one.file)}) r"
@@ -872,17 +889,21 @@ def _same_row(one: _Wanted, file: Path) -> str | None:
     return None if None in pairs else " AND ".join(pairs)
 
 
-def _alike(a: str, was: pl.DataType, b: str, now: pl.DataType, target: str) -> str | None:
-    def time_(value: str, kind: pl.DataType) -> str:
-        zone = " AT TIME ZONE 'UTC'" if getattr(kind, "time_zone", None) else ""
-        return f"({value}{zone})::TIMESTAMP"
+def _in_utc(value: str, kind: pl.DataType) -> str:
+    """A time as the tables of a project hold it: in UTC without a zone, in millionths of a second. DuckDB would round."""
+    value += " AT TIME ZONE 'UTC'" if getattr(kind, "time_zone", None) else ""
+    if getattr(kind, "time_unit", None) == "ns":
+        value = sources.cut(value)
+    return f"({value})::TIMESTAMP"
 
+
+def _alike(a: str, was: pl.DataType, b: str, now: pl.DataType, target: str) -> str | None:
     def digits(value: str) -> str:
         return f"regexp_replace({value}::VARCHAR, '(\\.[0-9]*?)0+$', '\\1').rtrim('.')"
 
     kinds = (was, now)
     if all(k.is_temporal() and k != pl.Time for k in kinds):
-        return f"{time_(a, was)} = {time_(b, now)}"
+        return f"{_in_utc(a, was)} = {_in_utc(b, now)}"
     if target in ("integer", "number", "exact") and all(k.is_numeric() or k == pl.String for k in kinds):
         if any(k.is_float() for k in kinds):
             return f"TRY_CAST({a} AS DOUBLE) = TRY_CAST({b} AS DOUBLE)"
