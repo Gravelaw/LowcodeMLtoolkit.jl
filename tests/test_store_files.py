@@ -18,7 +18,8 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import sql
+from lowcodeml import portable as core
+from lowcodeml import project, sql
 from lowcodeml import store_files as files
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import Store, file_lock
@@ -79,8 +80,9 @@ def test_every_kind_of_value_comes_back_as_it_was(store, form):
     rows = every_kind()
     file = stored(store, form, rows)
     assert file.suffix == files.FORMS[form]
-    assert files.schema(file) == rows.schema and files.count(file) == 3
-    for found in (files.read(file), files.scan(file).collect(), files.scan(file).collect(engine="streaming")):
+    assert files.schema(file, exact=True) == rows.schema and files.count(file) == 3
+    lazy = files.scan(file, exact=True)
+    for found in (files.read(file, exact=True), lazy.collect(), lazy.collect(engine="streaming")):
         assert found.schema == rows.schema
         assert found.equals(rows)
     assert files.read(file, ["text", "whole"]).equals(rows.select("text", "whole"))
@@ -140,7 +142,7 @@ def test_random_tables_are_the_same_in_both_forms(store):
                 for i in range(pick.randrange(1, 8))
             }
         )
-        found = [files.read(stored(store, form, rows, f"t{round_}")) for form in FORMS]
+        found = [files.read(stored(store, form, rows, f"t{round_}"), exact=True) for form in FORMS]
         assert all(f.equals(rows) and f.schema == rows.schema for f in found)
 
 
@@ -198,7 +200,7 @@ def test_a_finished_file_is_taken_in_the_form_of_the_project(store, given, form,
         file = file.rename(place.with_name(file.name))
     store.update(lambda m: m.update(storage=form))
     kept = files.take(store, file, place)
-    assert kept == place.with_name("table" + files.FORMS[form]) and files.read(kept).equals(rows)
+    assert kept == place.with_name("table" + files.FORMS[form]) and files.read(kept, exact=True).equals(rows)
     assert file == kept or not file.exists()
     assert not list((store.path / ".tmp").iterdir())
 
@@ -277,6 +279,37 @@ def test_a_killed_program_does_not_keep_the_project_busy(tmp_path):
     assert not lock.exists()
 
 
+def test_a_program_killed_while_it_made_the_lock_does_not_keep_the_project_busy(tmp_path, monkeypatch):
+    lock = tmp_path / ".lock"
+    lock.touch()  # made, and not a word written yet
+    with pytest.raises(PipelineError, match="busy"), file_lock(lock, timeout=0.2):
+        pass
+    with file_lock(lock, timeout=5):
+        assert lock.exists()
+    assert not lock.exists()
+
+    # A slow program finds that another one took over what it had just made, and waits for its turn.
+    real, taken = project._lock_byte, []
+
+    def let_go():
+        os.close(taken[0])
+        with contextlib.suppress(OSError):
+            lock.unlink()
+
+    def slow(handle):
+        if not taken:
+            os.utime(lock, (time.time() - 5,) * 2)
+            taken.append(None)
+            taken[0] = project._take_over(lock)
+            threading.Timer(0.5, let_go).start()
+        return real(handle)
+
+    monkeypatch.setattr(project, "_lock_byte", slow)
+    began = time.monotonic()
+    with file_lock(lock, timeout=5):
+        assert taken[0] is not None and time.monotonic() - began > 0.4
+
+
 def test_a_lock_from_another_computer_is_taken_after_a_minute(tmp_path):
     lock = tmp_path / ".lock"
     lock.write_text("posix somewhere else")
@@ -322,11 +355,13 @@ OTHER_FILES = {
     "originals.py": 9,  # rows for one trial of the query behind a table, which goes along with models
     "parts.py": 1,  # several files of the user as one
     "portable.py": 1,  # goes along with saved models, so it knows no project
-    "portable_sources.py": 14,  # goes along too
+    "portable_sources.py": 13,  # goes along too
     "prepared.py": 1,  # a file that somebody takes away
+    "remote.py": 1,  # the piece that a database has just sent, before the project stores it
     "reshape.py": 1,  # a preview
     "samples.py": 3,  # rows for a quick first look, which can be made again at any time
     "scoring.py": 1,  # predictions
+    "source_helper.py": 3,  # writes that piece, in a process that knows no project
     "sql.py": 3,  # results of a query
     "statfiles.py": 3,  # rows of a file of the user, in pieces
 }
@@ -348,7 +383,11 @@ def test_a_few_rows_come_in_the_order_they_are_asked_for(store, form):
     file = stored(store, form, rows)
     for places, columns in (([2, 0], rows.columns), ([1], ["deep", "label", "text"]), ([], ["whole"])):
         found = files.at(file, pl.Series(places, dtype=pl.UInt32), columns)
-        wanted = rows.select(columns)[places] if places else rows.select(columns).clear()
+        wanted = (
+            core.widened(rows).select(columns)[places]
+            if places
+            else core.widened(rows).select(columns).clear()
+        )
         assert found.schema == wanted.schema and found.equals(wanted)
     # More rows than DuckDB keeps together, and names that it uses itself.
     n = 2 * files.BLOCK + 5

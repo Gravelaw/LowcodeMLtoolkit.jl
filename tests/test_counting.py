@@ -91,6 +91,9 @@ ELSEWHERE = {
         ),
         "corrections.view",
     },
+    "it finds the test rows of another table, and gives row numbers that stay in the app or one number to compare": {
+        *("locked._all_still_there", "locked._by_numbers"),
+    },
     "it sees what repeats, or what belongs together, and answers in words about the column": {
         *(
             "blanks._planned",

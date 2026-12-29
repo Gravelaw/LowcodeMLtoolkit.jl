@@ -1,6 +1,6 @@
 // Cleaning one table: looking through it, fixes to pick without a formula, and the preparation for models. The page
 // that shows them is in pages-quality.js.
-import { ApiError, asStored, button, chain, checkbox, closer, dialog, field, fold, form, h, input, list, namesRows, notice, num, pct, picks, plural, problem, select, table, tell, tick, toast } from "./core.js";
+import { ApiError, asStored, button, byProject, chain, checkbox, closer, dialog, field, fold, form, h, input, isType, list, namesRows, notice, num, pct, picks, plural, problem, select, table, tell, tick, toast } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { formulaBox } from "./formula.js";
 import { brief, families, familyOf } from "./columns.js";
@@ -16,6 +16,8 @@ export const refuse = (text) => { throw new ApiError({ title: text }); };
 
 const WORDS = new Set(["and", "or", "not", "in", "is", "if", "else", "for", "None", "True", "False", "lambda", "col"]);
 export const formulaName = (app, name) => (/^[A-Za-z_]\w*$/.test(name) && !WORDS.has(name) && !app.info.functions.includes(name) ? name : /[[\]"'\\]/.test(name) ? `col(${JSON.stringify(name)})` : `[${name}]`);
+/** The step that makes one column of a date and a time of day. */
+export const asOneMoment = (app, { day, clock }) => ({ op: "derive", name: `${day}_with_time`, formula: `with_time(${formulaName(app, day)}, ${formulaName(app, clock)})` });
 const typed = (kind, text, column) => {
   const value = text.trim();
   if (value === "") refuse(`Fill in a value for ${column}.`);
@@ -257,7 +259,7 @@ export const FIXES = {
     const by = select([...dates, ...ranks.filter((c) => !dates.includes(c))], dates[0] ?? ranks[0]), high = field("Of which column", by, "Such as the newest date. A blank never wins. Of two that are as high, the first one stays.");
     // What the row that stays takes from the others that are the same: nothing, unless somebody says so.
     const takes = context.columns.map((c) => {
-      const whole = context.app.view.tables[context.name].types[c] === "integer", counts = context.kinds[c] === "number";
+      const type = context.app.view.tables[context.name].types[c], whole = isType(type, "whole"), counts = context.kinds[c] === "number" && type !== "time";
       return { c, box: select([["", "Its own value"], ["filled", "Fill a blank from the others"], ...(["number", "date"].includes(context.kinds[c]) ? [["highest", "The highest of all"], ["lowest", "The lowest of all"]] : []), ...(counts ? [...(whole ? [] : [["average", "The average of all"]]), ["total", "The total of all"]] : [])], "") };
     });
     const merging = h("div");
@@ -556,7 +558,7 @@ const wordsOf = (step, full) => {
 // ---- what was found, for the page for cleaning, the Clean step and the next step
 
 // Looking through a large table takes a while, so the answer is kept until the table changes.
-const looked = new Map(), looking = new Map(), seen = new Set();
+const looked = byProject(new Map()), looking = byProject(new Map()), seen = byProject(new Set());
 export const lookedAt = (app, name) => {
   if (!app.view.tables[name]) return null; // removed while somebody looked through it
   const { rows, counted, log, ...info } = app.view.tables[name]; // these are only known once the steps have run

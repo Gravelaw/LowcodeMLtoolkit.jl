@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import json
 import re
+import shlex
 import sys
 import uuid
 from collections.abc import Iterable
@@ -15,8 +16,8 @@ from typing import Any
 
 import polars as pl
 
-from . import counted, data, doors, holds, report
-from .portable import PipelineError
+from . import connections, counted, data, doors, extras, holds, report
+from .portable import ROW, PipelineError
 from .project import Store, append_line, file_lock, now, read_lines, write_atomic
 from .words import listed, plural
 
@@ -25,10 +26,6 @@ USUAL = "results"
 SECTION = "assistants"  # in project.toml
 KEEP, LEAST_KEPT, MOST_KEPT = 90, 30, 3650  # days
 FILE = "assistant.jsonl"
-MISSING = (
-    "This needs the mcp extra. Install it with: "
-    'uv tool install "ithax-ml[mcp] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"'
-)
 GOES_TO = "What it receives goes to the company behind its language model."
 LIMITS = (
     "If you ticked every column that names people, an assistant gets totals, averages and middle values, but no names "
@@ -38,6 +35,11 @@ LIMITS = (
 CANNOT = (
     "This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that "
     "must not leave, close the columns or use no assistant."
+)
+DATABASES = (
+    "An assistant can read the names and explanations of tables and columns in the databases that you connected, whatever "
+    "you choose here. A table with a column for each person shows those names. It reads no rows there, and copies only "
+    "after your yes."
 )
 CONNECTED = (
     "This choice, the questions before something is removed and the list of what was done hold only for a chat that is "
@@ -234,6 +236,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         "cannot": CANNOT,
         "connected": CONNECTED,
         "limits": LIMITS,
+        "databases": DATABASES if connections.names() else None,
     }
 
 
@@ -242,6 +245,10 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
 
 def installed() -> bool:
     return importlib.util.find_spec("mcp") is not None
+
+
+def missing() -> str:
+    return f"The part for AI assistants is not installed. {extras.how_to_install('mcp', 'mcp')}"
 
 
 def connection(
@@ -262,7 +269,7 @@ def connection(
     command = " ".join(f'"{a}"' if re.search(r"[\s\\&()']", a) else a for a in [sys.executable, *args])
     return {
         "installed": installed(),
-        "install": None if installed() else MISSING,
+        "install": None if installed() else missing(),
         "code": f"claude mcp add --scope user ithax-ml -- {command}",
         "desktop": json.dumps(config, indent=2, ensure_ascii=False),
         "try": "Which projects do I have in Ithax-ML, and what is in them?",
@@ -309,7 +316,7 @@ def _about(store: Store, asks: dict[str, dict[str, bool]]) -> list[dict]:
     out = []
     for table, columns in counted.named(store).items():
         lf, _ = data.scoped_scan(store, table)
-        schema = lf.collect_schema()
+        schema = {c: kind for c, kind in lf.collect_schema().items() if c != ROW}
         there = [c for c in columns if c in schema]
         looked = lf.select(pl.col(there)).head(1000).collect(engine="streaming") if there else None
         lines = [
@@ -320,7 +327,15 @@ def _about(store: Store, asks: dict[str, dict[str, bool]]) -> list[dict]:
             }
             for c in sorted(there, key=lambda c: not columns[c])
         ]
-        out.append({"table": table, "open": table in asks, "columns": lines})
+        out.append(
+            {
+                "table": table,
+                "open": table in asks,
+                "columns": lines,
+                "names": list(schema),
+                "new": counted.new_names(store, table),
+            }
+        )
     return sorted(out, key=lambda one: not one["open"])
 
 
@@ -347,6 +362,8 @@ def in_words(found: dict) -> str:
     """The choice of a project, for the command line."""
     lines = [f"An assistant receives: {SEND[found['send']]}. {GOES_TO}"]
     lines += [LIMITS, CONNECTED] if found["send"] == "results" else [CONNECTED]
+    if found["databases"]:
+        lines.append(found["databases"])
     if found["never"]:
         lines.append(f"Never sent, not even the name: {', '.join(found['never'])}.")
     if found["things"]:
@@ -356,7 +373,13 @@ def in_words(found: dict) -> str:
     if found["people"]:
         lines.append(f"People: {', '.join(found['people'])}. They are counted, and never named.")
     if found["question"]:
+        lines += [f"Columns of {t['table']}: {', '.join(t['names'])}." for t in found["about"] if t["open"]]
         lines.append(found["question"])
+    for one in (t for t in found["about"] if t["new"]):
+        lines.append(
+            f"New columns of {one['table']}: {', '.join(one['new'])}. An assistant gets their places, not their names. "
+            f"If these are names and no data, confirm them: ithax-ml assistants --people {shlex.quote(one['table'])}"
+        )
     if held := [t for t in found["unsure"] if t not in found["allowed"]]:
         lines.append(
             f"No numbers are sent about {listed(held)}: nobody can tell how many people are behind them. "

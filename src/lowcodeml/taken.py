@@ -281,6 +281,61 @@ def _mentions(names: set[str], text: str) -> bool:
     return any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, re.IGNORECASE) for n in names)
 
 
+def new_names(text: str) -> set[str] | None:
+    """The names that a query gives to something else than the column of that name, in small letters. None where that
+    cannot be told: when it cannot be read, names columns by a pattern, or puts parts with other columns in the same
+    place below each other."""
+    with duckdb.connect(":memory:") as parser:
+        said = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [text]).fetchone()[0])
+    if said["error"]:
+        return None
+    found: set[str] = set()
+
+    def places(node: dict) -> list:
+        """What stands in each place of a part. A star stands for the columns of the tables that are read."""
+        while node["type"] == "SET_OPERATION_NODE":
+            node = node["children"][0]
+        items = node.get("select_list")
+        if items is None:
+            return [node]
+        out = [(i["alias"] or (i.get("column_names") or [str(i)])[-1]).lower() for i in items]
+        stars = any(i["class"] == "STAR" for i in items)
+        return [
+            *(("*" if i["class"] == "STAR" else o) for i, o in zip(items, out, strict=True)),
+            *([_without_places(node["from_table"])] if stars else []),
+        ]
+
+    def clear(node: Any) -> bool:
+        if isinstance(node, list):
+            return all([clear(n) for n in node])
+        if not isinstance(node, dict):
+            return True
+        if name := node.get("alias") if node.get("class") else None:
+            if node["class"] == "STAR":
+                return False
+            if (node.get("column_names") or [""])[-1].lower() != name.lower():
+                found.add(name.lower())
+        found.update(n.lower() for key in ("aliases", "column_name_alias") for n in node.get(key) or [])
+        found.update(r["key"].lower() for r in node.get("replace_list") or [])
+        found.update(r["value"].lower() for r in node.get("rename_list") or [])
+        if node.get("type") == "SET_OPERATION_NODE" and node["setop_type"] != "UNION_BY_NAME":
+            first, *others = map(places, node["children"])
+            if any(other != first for other in others):
+                return False
+        return all([clear(n) for n in node.values()])
+
+    return found if clear(said["statements"]) else None
+
+
+def _without_places(node: Any) -> Any:
+    """A part of a query without where it stands in the text."""
+    if isinstance(node, list):
+        return [_without_places(n) for n in node]
+    if not isinstance(node, dict):
+        return node
+    return {k: _without_places(v) for k, v in node.items() if not k.startswith("query_location")}
+
+
 def _whole_row(before: dict[str, Held], text: str) -> bool:
     """Whether a query takes a whole row as one value: `SELECT to_json(o) FROM orders o`."""
     called = {
@@ -308,11 +363,19 @@ def _without_left_out(names: set[str], text: str) -> str:
     return text
 
 
+def of_table(store: Store, split: dict, targets: set[str], table: str) -> Held:
+    """What a table of the project holds of the target, by the names its columns have now."""
+    steps = store.manifest()["tables"][table]["steps"]
+    return _Search(store, split, targets, None).of(table, tables.table_meta(store, table), steps)
+
+
 def uses(store: Store, meta: dict, split: dict, targets: set[str], there: Callable | None = None) -> Held:
     """What a table can hold of the target of a split, taken directly or through tables between.
 
     `there` says for another file what its target is called, when it holds test rows of the split too."""
     source = meta["source"]
+    search = _Search(store, split, targets, there)
     if not any(k in source for k in ("inputs", "copied", "of_run", "origins")):
-        return Held()
-    return _Search(store, split, targets, there).taken(meta)
+        shared = tables.origins(meta).keys() & split.get("origins", {}).keys()
+        return search.raw("", meta) if shared else Held()
+    return search.taken(meta)

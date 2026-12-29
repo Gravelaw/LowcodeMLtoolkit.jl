@@ -40,6 +40,7 @@ from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
 from .project import Store, now, read_json, write_json
+from .words import plural
 
 MAX_WINDOWS = 10
 BLOCKS = 5  # separate starts that a verdict needs
@@ -85,6 +86,8 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
         "gaps": options["gaps"],
         "seed": options["seed"],
     }
+    if zone := options.get("zone"):
+        settings["zone"] = zone
     season, longer = read_seasons(options["season"], settings["every"])
     settings["season"] = season
     if known := options.get("known"):
@@ -108,7 +111,7 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     y, every = panel["y"], settings["every"]
     periods = y.shape[1]
     if horizon is None:
-        horizon = max(1, min(USUAL_HORIZON.get(every, 3), periods // 6))
+        horizon = usual_horizon(every, periods)
     horizon = int(horizon)
     if horizon < 1:
         raise PipelineError("Forecast at least one period ahead.")
@@ -155,6 +158,11 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
         settings["rare"] = [few, len(y)]
     notes = pf.partial_period(df, settings) + pf.blank_values(panel, settings)
     notes += _known_warnings(df, panel, settings)
+    if panel.get("twice"):
+        notes.append(
+            f"The clocks in {settings['zone'].replace('_', ' ')} go back in autumn, so an hour comes twice. Its "
+            "values are averaged. The hour that is left out in spring stays blank."
+        )
     if levels:
         notes += _adding_up(panel)
     if season > 1 and history < 2 * season:
@@ -469,7 +477,7 @@ def history_plan(steps: list[dict], needed: set[str], types: dict[str, str]) -> 
             continue
         kept.append(step if everything else core.only_for(step, needed))
         needed |= core.step_columns(kept[-1]) or set()  # filling from other rows also reads who and when
-    return {c: types[c] for c in types if c in needed}, kept[::-1]
+    return {c: core.read_as(types[c]) for c in types if c in needed}, kept[::-1]
 
 
 # ---- the simple guesses
@@ -686,6 +694,7 @@ def train(
     progress,
     plan: tuning.Plan | None = None,
     graphs: dict[str, dict] | None = None,
+    advised: dict | None = None,
     link: further.Picked | further.Earlier | None = None,
     settings_from: dict | None = None,
     asked: dict | None = None,
@@ -716,7 +725,7 @@ def train(
     spec = {
         "task": "forecasting",
         "target": target,
-        "target_type": tables.types_after(split["steps"], split["types"]).get(target, "number"),
+        "target_type": core.read_as(tables.types_after(split["steps"], split["types"]).get(target, "number")),
         "classes": None,
         "labels": None,
         "id": None,
@@ -1069,6 +1078,7 @@ def train(
                     if graphs
                     else {}
                 ),
+                **networks.because(advised, spec["params"]),
                 "device": fitted["model"].get(
                     "device", {"requested": "cpu", "actual": "cpu", "reason": None}
                 ),
@@ -1772,6 +1782,75 @@ def _coming(panel: dict, spec: dict, place: int) -> dict[str, list]:
         labels = panel["known"][name]["labels"]
         out[name] = [labels[int(v)] if labels is not None else float(v) for v in values[place]]
     return out
+
+
+def usual_horizon(every: str, periods: int) -> int:
+    """How far ahead a forecast looks when nobody says it, for a history of so many periods."""
+    return max(1, min(USUAL_HORIZON.get(every, 3), periods // 6))
+
+
+def find_period(
+    store: Store, table: str, every: str | None = None, combine: str | None = None, gaps: str = "missing"
+) -> dict:
+    """How long one period is, before rows are set aside: `every`, or what the dates say. And the usual number of
+    periods to forecast. It reads the rows that `make_split` would read."""
+    by_role = {r: c for c, r in store.table_entry(table)["roles"].items()}
+    if "time" not in by_role or "target" not in by_role:
+        raise PipelineError("Choose the target and the date first.", "usage")
+    time, target = by_role["time"], by_role["target"]
+    df = store_files.read(tables.view_path(store, table), [time, target])
+    known = pl.col(target).is_not_null()
+    # The same rows as in `make_split`: a blank value still says that its period was there.
+    df = df.filter(known | pl.col(time).is_not_null() if combine == "sum" or gaps == "zero" else known)
+    if df[time].null_count():
+        raise PipelineError(f"Time column '{time}' has missing values.", "missing_time")
+    settings = pf.period_settings(df[time], every)
+    numbers = pf.period_numbers(df.filter(known)[time], settings)
+    if not len(numbers):
+        raise PipelineError("There are no rows with a value to learn from.", "empty")
+    periods = int(numbers.max() - numbers.min()) + 1
+    return {
+        "every": settings["every"],
+        "periods": periods,
+        "usual": usual_horizon(settings["every"], periods),
+    }
+
+
+# Whole lengths of time, the longest first. A month has no fixed number of days, so it is counted apart.
+_LENGTHS = (("week", 7 * 86400), ("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1))
+
+
+def real_time(count: int, every: str) -> str:
+    """What this many periods are in real time: 300 of one second are "300 seconds (5 minutes)". `realTime` in
+    ui/core.js says the same."""
+    if every == "number":
+        return plural(count, "step")
+    size, unit = (every.split(" ")[0], every.split(" ")[1].rstrip("s")) if every[0].isdigit() else (1, every)
+    said = plural(count * int(size), unit)
+    if every in pf.MONTHS:
+        years, rest = divmod(count * pf.MONTHS[every], 12)
+        parts = [(years, "year"), (rest // pf.MONTHS[every], unit)]
+    elif every == "weekday":
+        parts = [(count // 5, "week")] if count % 5 == 0 else []
+    else:
+        left = count * (pf.EVERY[every][2] or 7 * 86400)
+        parts = []
+        for name, length in _LENGTHS:
+            if name != "week" or left % length == 0:  # 10 days stay 10 days, and 14 are 2 weeks
+                parts.append((left // length, name))
+                left %= length
+    longer = " ".join(plural(n, name) for n, name in parts if n)
+    return f"{said} ({longer})" if longer and longer != said else said
+
+
+def how_far(settings: dict) -> str:
+    """What the number of periods to forecast means for these dates, in words."""
+    count, every = settings["horizon"], settings["every"]
+    real = real_time(count, every)
+    test = f" The locked test is the last {real}." if settings["test_size"] else ""
+    if every == "number":
+        return f"A forecast goes {real} ahead.{test}"
+    return f"One period is {_one(every)}. A forecast goes {plural(count, 'period')} = {real} ahead.{test}"
 
 
 def _periods_of(every: str) -> str:

@@ -1,5 +1,6 @@
 // A file before it is added: its first rows, a list with the type under each name, questions where there is doubt.
-import { button, checkbox, field, fitting, fold, follow, h, input, inWords, notice, num, plural, post, problem, progress, select, table, tell, typeWords, upload, url } from "./core.js";
+import { button, checkbox, dayAndClock, field, fitting, fold, follow, h, inList, input, inWords, isType, kindOfType, notice, num, plural, post, problem, progress, select, table, tell, tick, typeGroups, typeWords, upload, url, writtenAs, zoneOf } from "./core.js";
+import { oneStop } from "./keys.js";
 
 const SIGNS = [[",", "Comma"], [";", "Semicolon"], ["\t", "Tab"], ["|", "Vertical bar"], [" ", "Space"]];
 const LETTERS = [["utf-8", "UTF-8"], ["cp1252", "Western European"], ["cp1250", "Central European"], ["cp1251", "Cyrillic"], ["cp932", "Japanese"], ["utf-16", "UTF-16"]];
@@ -23,7 +24,7 @@ function asked({ code, text, details, setting }, label) {
   if (code === "encoding") return { title: "Which one is written right?", words: "The file does not say which letters it uses.", answers: details.map((d) => [`${d.reads} (${letters(d.encoding)})`, { encoding: d.encoding }]) };
   const columns = (details ?? []).map((d) => d.column), as = (type) => ({ types: Object.fromEntries(details.map((d) => [d.column, type ?? d.now])) });
   if (code === "day_or_month") return { title: `Does the day or the month come first in ${listed(columns)}?`, words: `${first.value} can be both.`, answers: [["Day first", as("date_dmy")], ["Month first", as("date_mdy")], ["Keep it as text", as()]] };
-  if (code === "thousands") return { title: `Does the dot in ${listed(columns)} separate thousands?`, words: `${first.value} is read with a decimal point now.`, answers: [["No, it is a decimal point", as("number")], ["Yes, thousands", as("amount_comma")]] };
+  if (code === "thousands") return { title: `Does the dot in ${listed(columns)} separate thousands?`, words: `${first.value} is read with a decimal point now.`, answers: [["No, it is a decimal point", "number"], ["Yes, thousands", "amount_comma"]].sort((a, b) => first.types.indexOf(a[1]) - first.types.indexOf(b[1])).map(([words, type]) => [words, as(type)]) };
   // The setting in brackets is for those who type commands; here the answers stand below.
   const said = text.replace(/ Say what to do:.*?\)\. /, " ").replace(/ Leave (it|them) out \(.*?\), or correct the file\./, "").replace(/ \((?:short|long)_lines = \w+\)/g, "");
   if (code === "short_lines") return { title: `Leave out ${these}?`, words: said, answers: [[`Leave ${few} out`, { short_lines: "leave_out" }], [`Keep ${few}, with blanks at the end`, { short_lines: "keep" }]] };
@@ -41,23 +42,32 @@ export const canAsk = (error) => ["title_rows", "two_rows", "names_or_data", "se
 export function preview(file, app, project, around) {
   const node = h("div", { class: "look form" }), going = progress(), label = file.label, kind = kindOf(label);
   const view = { node, chosen: {}, types: {}, parts: [], seen: null, error: null, fits: null, cancel: null, sql: "" };
-  let turn = 0, waits = null, sending = null, shown = null, settingsOpen = false, refused = null, idle = true;
+  let turn = 0, joins = false, lately = null, waits = null, sending = null, shown = null, settingsOpen = false, refused = null, idle = true;
 
   // ---- reading
 
   /** Send the file if it is still on this computer. False when somebody cancelled. */
   async function sent(say) {
-    if (!(file.source.upload instanceof Blob)) return true;
+    if (!(file.source.upload instanceof Blob)) return typesSent(say);
     try {
       const done = await (sending ??= upload(project, file.source.upload, (text, cancel, share) => {
         view.cancel = cancel;
         say(text, cancel, share);
       }));
       if (done) file.source = { upload: done.upload };
-      return Boolean(done);
+      return Boolean(done) && typesSent(say);
     } finally {
       sending = view.cancel = null;
     }
+  }
+  /** Send the file with the types that belongs to this one, if there is one. */
+  async function typesSent(say) {
+    const types = file.beside;
+    if (!types) return true;
+    file.beside = null;
+    const done = await upload(project, types, say, file.source.upload);
+    if (!done) file.beside = types;
+    return Boolean(done);
   }
   /** Read the file again with what is chosen now. The last call wins. */
   view.read = (say = going.say) => {
@@ -71,8 +81,8 @@ export function preview(file, app, project, around) {
         if (!(await sent(say))) return void (idle = true);
         if (mine !== turn) return void (await waits);
         const first = file.first ?? file.source;
-        const asks = { ...first, ...view.chosen, ...(shown && !view.chosen.sql ? { sheet: shown } : {}), types: view.types, like: around.like() };
-        let seen = await post(`projects/${url(project)}/look`, asks);
+        const asks = () => ({ ...first, ...view.chosen, ...(shown && !view.chosen.sql ? { sheet: shown } : {}), types: view.types, like: around.like() });
+        let seen = await post(`projects/${url(project)}/look`, asks());
         if (mine !== turn) return void (await waits);
         if (seen.job) {
           seen = (await follow(project, seen.job, `Look into ${label}`, (text, cancel, share) => {
@@ -83,6 +93,10 @@ export function preview(file, app, project, around) {
         }
         if (mine !== turn) return void (await waits);
         if (!seen) return void (idle = true);
+        const better = seen.misfits[lately]?.written; // the list names a type, and the file writes it in another way
+        if (better) view.types[lately] = better;
+        lately = null;
+        if (better) return void (await view.read(say));
         [view.seen, view.error] = [seen, null];
         inside(seen.parts);
       } catch (error) {
@@ -229,21 +243,45 @@ export function preview(file, app, project, around) {
   // ---- rows and types
 
   function rowsNode() {
-    const seen = view.seen, all = Object.keys(app.info.types), columns = seen.columns.slice(0, COLUMNS);
-    const numeric = (t) => ["integer", "number", "amount", "amount_comma"].includes(t);
+    const seen = view.seen, columns = seen.columns.slice(0, COLUMNS);
+    const numeric = (t) => isType(t, "whole", "decimal");
     const box = table(columns.map((c) => ({ key: c.name, num: numeric(c.type), render: (r) => (r[c.name]?.raw != null ? h("span", { class: "bad" }, String(r[c.name].raw)) : typeof r[c.name] === "boolean" ? (r[c.name] ? "yes" : "no") : r[c.name] == null ? "" : c.names?.[r[c.name]] ? `${c.names[r[c.name]]} (${r[c.name]})` : String(r[c.name])) })), seen.rows, { label: `First rows of ${shown ?? label}` });
     const kinds = columns.map((c) => {
-      const mine = view.types[c.name] != null;
-      return h("td", { class: mine ? "changed" : "" }, select([...all.map((t) => [t, typeWords(t)]), ["leave_out", "leave out"]], c.type, (t) => {
+      const mine = view.types[c.name] != null, out = c.type === "leave_out", ways = out ? [] : writtenAs(c.type);
+      const take = (t) => {
         if (t === c.found && !around.like()) delete view.types[c.name];
         else view.types[c.name] = t;
         return view.read();
-      }, { "aria-label": `Type of ${c.name}`, "data-key": `type ${c.name}` }));
+      };
+      return h("td", { class: mine ? "changed" : "" }, select([...typeGroups(), ["leave_out", "Leave out"]], out ? c.type : inList(c.type), (t) => {
+        lately = c.name;
+        return take(!around.like() && t !== "leave_out" && inList(c.found) === t ? c.found : t);
+      }, { "aria-label": `Type of ${c.name}`, "data-key": `type ${c.name}` }),
+      ways.length > 0 && (mine || kindOfType(c.type).base !== c.type) && select(ways, c.type, take, { "aria-label": `How ${c.name} is written`, "data-key": `written ${c.name}` }),
+      zoneOf(c.type) && h("small", null, `in ${zoneOf(c.type).replaceAll("_", " ")}`));
     });
     const heads = box.querySelectorAll("thead th");
     columns.forEach((c, i) => c.title && heads[i].append(h("small", { class: "said" }, c.title)));
-    box.querySelector("thead").append(h("tr", { class: "kinds" }, kinds));
+    const row = h("tr", { class: "kinds" }, kinds);
+    box.querySelector("thead").append(row);
+    box.append(oneStop(row, { lines: () => kinds, label: `Types of ${shown ?? label}`, each: "columns", name: (cell) => columns[kinds.indexOf(cell)].name, beside: true }));
     return box;
+  }
+  /** A date and a time of day in two columns, which a forecast needs in one. A table that is there already keeps its own columns. */
+  const apart = () => {
+    const pair = around.like() || !view.seen ? null : dayAndClock(view.seen.columns.map((c) => ({ name: c.name, type: c.found === "time" ? c.found : c.type })));
+    return pair && !view.seen.columns.some((c) => c.name === `${pair.day}_with_time`) ? pair : null;
+  };
+  /** The pair to make one column of, when somebody ticked that. */
+  view.joined = () => (joins ? apart() : null);
+  function together() {
+    const pair = apart();
+    return pair && h("div", { class: "notice beside" }, tick(`Also make one column of ${pair.day} and ${pair.clock}`, checkbox(joins, { "data-key": "one moment", onchange: (e) => {
+      joins = e.target.checked;
+      if (!joins || view.types[pair.clock] == null) return undefined;
+      delete view.types[pair.clock]; // it has to stay a time of day
+      return view.read();
+    } })), h("small", null, `${pair.day}_with_time has the date and the time as one moment. A forecast by the hour needs that.`));
   }
   const examples = (rows) => rows.map((r) => `"${String(r.value).trim().slice(0, 40)}"`).join(", ");
   function below() {
@@ -271,7 +309,7 @@ export function preview(file, app, project, around) {
     for (const said of view.seen?.warnings ?? []) parts.push(notice("warn", said));
     if (view.fits) parts.push(notice("warn", `${label} does not fit yet. Nothing was added. Choose what happens to these values, then press the button again.`), view.fits.node);
     parts.push(...view.open().slice(0, 3).map(questionNode));
-    if (view.seen && !view.error) parts.push(rowsNode(), ...below());
+    if (view.seen && !view.error) parts.push(rowsNode(), together(), ...below());
     else if (idle && !view.error) parts.push(h("div", { class: "row" }, button("Read the file", () => view.read())));
     parts.push(settings());
     node.replaceChildren(...parts.filter(Boolean));

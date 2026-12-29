@@ -19,6 +19,7 @@ from typing import Any
 
 import polars as pl
 
+from . import by_place as by_place_
 from . import data
 from .portable import NUMERIC_TYPES, ROW, PipelineError, names_after
 from .project import ACTOR, Store
@@ -473,6 +474,7 @@ def candidates(store: Store, table: str) -> dict[str, bool]:
 
 
 _kept_candidates: dict[str, dict[str, bool]] = {}
+NAMES_SEEN = "names_seen"  # beside it: every column there was, because the names were in sight, too
 ASKED = "people_said"  # in the entry of a table: the columns of its file that a person saw when they said who it is about
 
 
@@ -592,6 +594,64 @@ def waits(store: Store, table: str) -> dict[str, dict[str, bool]]:
     return {t: open_ for t in _first(store, table) if (open_ := unsaid(store, t)) is not None}
 
 
+def new_names(store: Store, table: str) -> list[str]:
+    """Columns that came to a table after a person said which ones name people, by a newer file. Nobody confirmed their
+    names. Projects from before these were kept have none."""
+    entry = store.manifest()["tables"][table]
+    if not is_imported(store, table) or unsaid(store, table) is not None or NAMES_SEEN not in entry:
+        return []
+    meta, now = data.table_meta(store, table), data.names_now(store, table)
+    seen = {*entry[NAMES_SEEN], *entry.get(ASKED, ()), meta["source"].get("part_column")}
+    return [now.get(c, c) for c in meta["types"] if c not in seen]
+
+
+def confirm_names(store: Store, table: str, names: Iterable[str]) -> None:
+    """Keep that a person saw these names of columns, before a file brings them to a table. Whether they name people is
+    still asked."""
+    names = [*names]
+    if not names or not is_imported(store, table) or _answered(store, table) is None:
+        return
+    there = [*data.table_meta(store, table)["types"]]
+
+    def change(manifest: dict) -> None:
+        entry = manifest["tables"][table]
+        entry[NAMES_SEEN] = list(dict.fromkeys([*entry.get(NAMES_SEEN, there), *names]))
+
+    store.update(change)
+
+
+def by_place(store: Store) -> dict[str, dict[str, str]]:
+    """The columns of each table that an assistant hears only by place, such as "column 3": those of an imported table
+    that no person has seen yet when they said who names people, also in what was made from it. A newer file can bring
+    such columns to a table that was answered long ago."""
+    if (store.manifest().get("assistants") or {}).get("send") == "rows":
+        return {}
+    shut: dict[str, list[str]] = {}
+    known: set[str] = set()
+    tables = store.manifest()["tables"]
+    for table in tables:
+        if not is_imported(store, table):
+            continue
+        meta, now = data.table_meta(store, table), data.names_now(store, table)
+        called = [now.get(c, c) for c in meta["types"]]
+        if unsaid(store, table) is None:
+            later = {*new_names(store, table)}
+            known |= {n for c, n in zip(meta["types"], called, strict=True) if n not in later for n in (c, n)}
+            if later:
+                shut[table] = called
+            continue
+        seen = {*tables[table].get(NAMES_SEEN, ()), *tables[table].get(ASKED, ())}
+        seen |= {c for c in [meta["source"].get("part_column")] if c}  # the program called it so
+        known |= {n for c in seen for n in (c, now.get(c, c))} | {*stands_for(store, table)}
+        shut[table] = called
+    names = {n for columns in shut.values() for n in columns} - known
+    if not names:
+        return {}
+    called_here = {t: shut.get(t) or [*data.table_types(store, t)] for t in tables}
+    placed = {t: by_place_.places(columns) for t, columns in called_here.items()}
+    return {t: here for t, at in placed.items() if (here := {n: p for n, p in at.items() if n in names})}
+
+
 def is_waiting(store: Store, table: str) -> bool:
     """Whether a person has to say something about this table before its numbers are sent."""
     first = _first(store, table)
@@ -624,22 +684,32 @@ def question(store: Store, asks: dict[str, dict[str, bool]]) -> str:
     guess += [f"none in {listed(none)}"] if none else []
     others = [f"{t}.{c}" for t, columns in open_.items() for c, yes in columns.items() if not yes]
     more = f" and {len(others) - _SAID} more" if len(others) > _SAID else ""
+    if ACTOR.get():
+        # Its names come from the file, and the person confirms them with this answer.
+        return (
+            f"Nobody said yet which columns of {listed([*asks])} name people, so only the places and types of the columns "
+            "and the number of rows are sent, and no names. Ask the user, only they can answer. They answer once for all "
+            "tables, under Project settings and log, or in a terminal: ithax-ml assistants shows the names of the columns "
+            f"and what to type.{' ' + APART.format(listed([*apart])) if apart else ''}"
+        )
     return " ".join(
         [
-            f"Nobody said yet which columns of {listed([*asks])} name people, so only the columns and the number of "
+            f"Nobody said yet which columns of {listed([*asks])} name people, so only the types of the columns and the number of "
             f"rows are sent. Ask the user, only they can answer. It looks like: {'; '.join(guess)}.",
             *([f"These come back in several rows too: {', '.join(others[:_SAID])}{more}."] if others else []),
-            *(
-                [f"{listed([*apart])} may have a column for each person. Their names are not sent."]
-                if apart
-                else []
-            ),
+            *([APART.format(listed([*apart]))] if apart else []),
+            NAMES,
             "They answer once for all tables, under Project settings and log, or with: ithax-ml assistants --people "
             f"{shlex.join(command)}. A table without a column behind it has none that names people.",
         ]
     )
 
 
+APART = "{} may have a column for each person. Their names are not sent."
+NAMES = (
+    "With the answer an assistant also gets the names of the columns, which stand in the first row of a file. If that row "
+    "holds data instead, import the file again and set the row with the column names to 0."
+)
 _SAID = 12  # so many columns are named in a question, the others are on the page
 
 
@@ -735,7 +805,7 @@ def answer(store: Store, people_: Iterable[str] = (), things_: Iterable[str] = (
     for found, what in ((persons, PERSON), (no, THING)):
         for table, column in found:
             said.setdefault(table, {})[column] = what
-    apart, seen = [], {}
+    apart, seen, names = [], {}, {}
     for table in {*alone, *(t for t, _ in persons), *(t for t, _ in no)}:
         if not is_imported(store, table):
             continue
@@ -762,7 +832,8 @@ def answer(store: Store, people_: Iterable[str] = (), things_: Iterable[str] = (
         found = lf.select(counts).collect(engine="streaming").row(0, named=True) if once else {}
         rows = {c for c, yes in found.items() if yes}
         rows -= {c for t, c in persons | no if t == table}  # a person spoke about these already
-        seen[table] = [c for c in data.table_meta(store, table)["types"] if now.get(c, c) not in rows]
+        names[table] = [*data.table_meta(store, table)["types"]]
+        seen[table] = [c for c in names[table] if now.get(c, c) not in rows]
 
     def change(manifest: dict) -> None:
         for table, answers in said.items():
@@ -772,6 +843,7 @@ def answer(store: Store, people_: Iterable[str] = (), things_: Iterable[str] = (
         for table, columns in seen.items():
             entry = manifest["tables"][table]
             entry[ASKED] = list(dict.fromkeys([*entry.get(ASKED, ()), *columns]))
+            entry[NAMES_SEEN] = list(dict.fromkeys([*entry.get(NAMES_SEEN, ()), *names[table]]))
         if apart:
             section = manifest.setdefault("assistants", {})
             section["never"] = list(dict.fromkeys([*(section.get("never") or []), *apart]))
@@ -1190,9 +1262,17 @@ def few(store: Store, table: str, fewest: int) -> str:
 def way_out(store: Store, table: str, column: str | None = None) -> str:
     """How a person can allow what was refused."""
     counted_by = [column] if column else people(store, table)
-    known = [c for c in named(store).get(table, ()) if c in counted_by and c not in closed(store)]
-    if not known:
+    shut, others = closed(store), people(store, table)
+    can_be_told = {*named(store).get(table, ())} - shut
+    if not can_be_told.intersection(counted_by):
         return ALLOW
+    # A command opens its column to assistants, so there is one only where no other column can be meant.
+    known = [c for c in dict.fromkeys([*counted_by, *others]) if c in can_be_told]
+    if len(known) > 1:
+        return (
+            f"{listed(known)} count as people. If one of them is a thing, such as a shop or a machine, the user can "
+            "decide that under Project settings and log."
+        )
     return (
         f"If each {known[0]} is a thing, such as a shop or a machine, and not a person, the user can say so under "
         f"Project settings and log, or with: ithax-ml assistants --things {table}.{known[0]}"

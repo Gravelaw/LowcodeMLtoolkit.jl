@@ -192,9 +192,12 @@ def rows(
 
 def _learned_steps(store: Store, scorer: Scorer) -> list[dict]:
     """The steps of the table that a model learned from, also those that remove rows. A model keeps only what it needs."""
+    from .registry import trained_here
     from .training import get_run, get_split
 
     steps = scorer.spec["steps"]
+    if scorer.version and not trained_here(store, scorer.folder, scorer.manifest):
+        return steps
     try:
         run = get_run(store, scorer.run)
         there = run["steps"] if run["task"] in core.PATTERN_TASKS else get_split(store, run["split"])["steps"]

@@ -510,3 +510,185 @@ def test_numbers_that_became_text_can_be_split(tmp_path):
     p.steps("t", [{"op": "replace", "column": "beds", "values": {"9": "many"}, "type": "text"}])
     p.split("t", folds=3)
     assert p.train("ridge")["id"]
+
+
+EXACT = {"price": "decimal_2", "at": "time", "seen": "datetime:Europe/Berlin", "n": "int8"}
+LARGE = "1234567890123456.78"  # more digits than a usual number holds
+
+
+@pytest.fixture
+def visits(tmp_path):
+    """Rows with exact types. The first two are an hour apart, although the clocks show the same."""
+    (tmp_path / "visits.csv").write_text(
+        "id,who,price,at,seen,n\n"
+        f"1,A,{LARGE},08:30:00,2026-10-25T02:30:00+02:00,3\n"
+        "2,A,0.10,17:15:00,2026-10-25T02:30:00+01:00,4\n"
+        "3,B,0.20,09:00:00,2026-07-01T10:00:00+02:00,5\n"
+        "4,C,,,,\n"
+        "5,C,0.15,06:00:00,2026-07-02T10:00:00+02:00,7\n",
+        "utf-8",
+    )
+    p = lc.create(tmp_path / "exact", task="analysis")
+    p.add(tmp_path / "visits.csv", types=EXACT)
+    return p
+
+
+def exact(p, column):
+    return [None if v is None else str(v) for v in p.frame("visits", exact=True)[column]]
+
+
+def test_the_row_that_stays_is_judged_by_its_exact_values(visits):
+    one = {"op": "dedupe", "columns": ["who"]}
+    for keep, by, first in (
+        ("highest", "price", "1"),
+        ("lowest", "at", "1"),
+        ("highest", "seen", "2"),  # an hour later, which the clocks don't show
+    ):
+        step = one | {"keep": keep, "by": by}
+        assert clean.preview_step(visits.store, "visits", step)["ties"] == 0
+        visits.steps("visits", [step])
+        assert exact(visits, "id")[0] == first
+    visits.steps(
+        "visits", [one | {"take": {"price": "total", "at": "highest", "seen": "filled", "n": "highest"}}]
+    )
+    assert exact(visits, "price") == ["1234567890123456.88", "0.20", "0.15"]
+    assert exact(visits, "at") == ["17:15:00", "09:00:00", "06:00:00"]
+    assert exact(visits, "seen")[0] == "2026-10-25 02:30:00+02:00" and exact(visits, "n") == ["4", "5", "7"]
+
+
+def test_an_average_of_exact_decimals_is_not_rounded(visits):
+    visits.steps(
+        "visits",
+        [
+            {"op": "filter", "formula": 'who != "A"'},
+            {"op": "replace", "column": "who", "values": {"C": "B"}},
+            {"op": "dedupe", "columns": ["who"], "take": {"price": "average"}},
+        ],
+    )
+    assert visits.frame("visits")["price"].to_list() == [pytest.approx(0.175)]
+    assert data.table_types(visits.store, "visits")["price"] == "number"
+    with pytest.raises(PipelineError, match="no numbers"):
+        visits.steps("visits", [{"op": "dedupe", "columns": ["who"], "take": {"at": "average"}}])
+
+
+def test_a_corrected_value_keeps_the_exact_type_of_its_column(visits):
+    def fixed(column, old, new, id="id", name=3):
+        return {
+            "op": "cell",
+            "id": id,
+            "is": name,
+            "column": column,
+            "old": old,
+            "new": new,
+            "reason": "typo",
+        }
+
+    before = {c: exact(visits, c) for c in EXACT}
+    for column, old, new, now in (
+        ("price", 0.2, 0.25, "0.25"),
+        ("at", "09:00:00", "09:30", "09:30:00"),
+        ("seen", "2026-07-01 10:00", "2026-07-01 11:00", "2026-07-01 11:00:00+02:00"),
+        ("n", 5, 6, "6"),
+    ):
+        seen = visits.preview_step("visits", fixed(column, old, new))
+        assert [c["rows"] for c in seen["changed"]] == [1]
+        visits.steps("visits", [fixed(column, old, new)])
+        after = {c: exact(visits, c) for c in EXACT}
+        assert after == before | {column: [*before[column][:2], now, *before[column][3:]]}
+        assert data.table_types(visits.store, "visits")[column] == EXACT[column]
+    # What the page shows can be sent back, also as the name of the row.
+    assert clean.find_cell(visits.store, "visits", "id", 3, "at")["value"] == "09:00:00"
+    visits.steps("visits", [fixed("n", 6, None, "at", "09:00:00") | {"old": 5}])
+    assert exact(visits, "n") == ["3", "4", None, None, "7"]
+    visits.steps("visits", [])
+    shown = clean.find_cell(visits.store, "visits", "id", 1, "price")["value"]
+    visits.steps("visits", [fixed("price", shown, 1.5, name=1)])
+    assert exact(visits, "price")[:3] == ["1.50", "0.10", "0.20"]
+
+
+@pytest.mark.parametrize(
+    "column, old, new, said",
+    [
+        ("price", 0.2, 0.255, "2 places"),
+        ("price", 0.2, LARGE, "15 digits"),
+        ("price", 0.2, "9:30", "holds numbers"),
+        ("at", "09:00:00", 25, "time of day"),
+        ("seen", "2026-07-01 10:00", "2026-03-29 02:30", "never showed"),  # left out in spring
+    ],
+)
+def test_a_new_value_that_would_cost_the_exact_type_is_refused(visits, column, old, new, said):
+    cell = {"op": "cell", "id": "id", "is": 3, "column": column, "old": old, "new": new, "reason": "typo"}
+    for step in (cell, {"op": "replace", "column": column, "values": {str(old): str(new)}}):
+        for go in (visits.preview_step, lambda t, s: visits.steps(t, [s])):
+            with pytest.raises(PipelineError, match=said):
+                go("visits", step)
+
+
+def test_times_of_day_are_replaced_as_the_clock_shows_them(visits):
+    step = {"op": "replace", "column": "at", "values": {"09:00:00": "10:00", "17:15": "10:00"}}
+    seen = visits.preview_step("visits", step)
+    assert {e["after"] for e in seen["examples"]} == {"10:00:00"}
+    assert seen["become_one"][0]["to"] == "10:00:00"
+    visits.steps("visits", [step])
+    assert exact(visits, "at") == ["08:30:00", "10:00:00", "10:00:00", None, "06:00:00"]
+    with pytest.raises(PipelineError, match="the text 8"):
+        visits.steps("visits", [step | {"type": "text"}])
+
+
+def test_nearly_the_same_records_shows_clocks_and_counts_exact_rows(tmp_path):
+    (tmp_path / "v.csv").write_text(
+        "id,who,at,price\n1,Anna Berg,08:30:00,1234567890123456.78\n2,Anna Berg,08:30:00,1234567890123456.79\n"
+        "3,Anna Berg,09:30:00,1.10\n4,Anna Berg,09:30:00,1.10\n5,Carl Dahl,07:00:00,2.20\n",
+        "utf-8",
+    )
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "v.csv", "v", types={"at": "time", "price": "decimal_2"})
+    found = p.near_records("v", {"who": "name", "at": "number"}, together=["who"])
+    assert found["equal"] == 1  # 3 and 4, and not the two that differ in the last digit
+    clocks = {
+        v for pair in found["pairs"] for c in pair["values"] if c["column"] == "at" for v in c["values"]
+    }
+    assert "08:30:00" in clocks and "09:30:00" in clocks
+
+
+@pytest.mark.parametrize("model", ["ridge", "neural_network"])
+def test_new_rows_with_exact_types_are_corrected_too(tmp_path, model):
+    """The row is named by an exact decimal, and a time of day in it is corrected."""
+    rng = random.Random(5)
+    rows = [
+        {
+            "code": f"{i}.10",
+            "at": f"{rng.randint(6, 21):02}:{rng.randint(0, 59):02}:00",
+            "size": rng.randint(1, 9),
+        }
+        for i in range(120)
+    ]
+    for r in rows:
+        r["costs"] = 2.0 * int(r["at"][:2]) + r["size"] + rng.gauss(0, 0.2)
+    pl.DataFrame(rows).write_csv(tmp_path / "trips.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "trips.csv", types={"code": "decimal_2", "at": "time"})
+    p.roles("trips", costs="target", code="ignore")
+    old = rows[7]["at"]
+    p.steps(
+        "trips",
+        [
+            {
+                "op": "cell",
+                "id": "code",
+                "is": 7.1,
+                "column": "at",
+                "old": old,
+                "new": "23:30",
+                "reason": "typo",
+            }
+        ],
+    )
+    p.split("trips", folds=3)
+    run = p.train(model, features=["at", "size"])
+    new = {"code": "7.10", "at": old, "size": 4}
+    pl.DataFrame([new, new | {"code": "8.10", "at": "23:30:00"}, new | {"code": "8.10"}]).write_csv(
+        tmp_path / "new.csv"
+    )
+    corrected, right, without = answers(p, run, tmp_path / "new.csv")
+    assert corrected == pytest.approx(right) and corrected != pytest.approx(without)

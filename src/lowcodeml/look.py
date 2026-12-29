@@ -14,7 +14,7 @@ from pathlib import Path
 
 import polars as pl
 
-from . import data, reading
+from . import by_place, data, reading, types_file
 from . import portable as core
 from .parts import PACKED, contents
 from .portable import ROW, PipelineError
@@ -40,8 +40,8 @@ def look(
     """What a file holds, read with the settings of `data.import_table`. `types` are types chosen for some columns.
 
     `columns` have the type `found` and the one in use. `rows` are the first ones, with the values that do not fit
-    their type as written, named in `misfits`. `rows_in_file` is a number or, unless `exact`, an estimate. `questions`
-    have the `setting` that answers each of them and its likely answer, with which the rows are shown. Only a question
+    their type as written, named in `misfits`. There, `written` is another way of writing the type that fits better.
+    `rows_in_file` is a number or, unless `exact`, an estimate. `questions` have the `setting` that answers each of them and its likely answer, with which the rows are shown. Only a question
     about `types` leaves the file as it is until somebody answers. `settings` say
     for each one if it was found or chosen. `before` says which types a known table brings along, by the types found.
     `folder` is where a working copy may lie for a moment.
@@ -115,12 +115,21 @@ def _shown(
         ) from error
     if "header_row" not in settings and meta.get("header") and data._header_is_data(meta["header"], found):
         raise data._ask_names(meta["header"])
-    types = {**(before(found) if before else {}), **types}
-    settled = {d["note"] for d in doubts if d["column"] in types}
+    beside: dict[str, str] = {}
+    if not before and (said := types_file.read(path)):
+        fitting, about = types_file.fits(said, frame.lazy(), found)
+        beside = (fitting or {}).get("types", {})
+        found, notes = {**found, **beside}, notes + about
+    types = {**(before(found) if before else {}), **by_place.meant(types, names)}
+    settled = {d["note"] for d in doubts if d["column"] in types | beside}
     notes = [n for n in notes if n not in settled]
     chosen, unused = data._chosen_types({c: t for c, t in types.items() if c in found}, found)
     used = {**found, **chosen}
     misfits = core.cast_failures(frame.lazy(), {c: t for c, t in chosen.items() if t != found[c]}, 3)
+    for column, fault in misfits.items():
+        way = data.ways_in(frame.lazy(), column, chosen[column], True, found[column])["best"]
+        if way != chosen[column]:
+            fault["written"] = way
     first = frame.head(SHOWN)
     titles, codes = (meta["source"].get(k, {}) for k in ("titles", "codes"))
     if "count" in meta:
@@ -151,7 +160,7 @@ def _shown(
         ],
         "rows": _cells(first, used),
         "misfits": {c: {**f, "of": frame.height} for c, f in misfits.items()},
-        "questions": [*questions, *_type_questions(doubts, types, found, frame)][:MOST_QUESTIONS],
+        "questions": [*questions, *_type_questions(doubts, types | beside, found, frame)][:MOST_QUESTIONS],
         "settings": how,
         "notes": meta["notes"] + notes,
         "warnings": [],
@@ -201,7 +210,7 @@ def _type_questions(
 
 def _cells(first: pl.DataFrame, types: dict[str, str]) -> list[dict]:
     """The first rows as their types read them. A value that does not fit is `{"raw": …}`, as written."""
-    typed = core.cast_table(first.lazy(), types).collect().drop(ROW)
+    typed = core.cast_table(first.lazy(), types, exact=True).collect().drop(ROW)
     rows = data.json_rows(typed)
     # Only a blank can be a value that did not fit, and most columns have none in so few rows.
     doubtful = {c: t for c, t in types.items() if typed[c].null_count() > first[c].null_count()}

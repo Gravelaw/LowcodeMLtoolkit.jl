@@ -15,7 +15,7 @@ import lowcodeml as lc
 from lowcodeml import forecasting, registry, store_files
 from lowcodeml import portable_forecast as pf
 from lowcodeml.actions import set_task
-from lowcodeml.cli import main
+from lowcodeml.cli import main, show_split
 from lowcodeml.forecasting import _panel, forecast_view
 from lowcodeml.portable import PipelineError
 from lowcodeml.serve import create_app
@@ -86,6 +86,66 @@ def test_the_period_is_found_from_the_dates():
     assert pf.find_every(shops()["month"]) == "month"
     assert pf.find_every(pl.Series([first + timedelta(hours=i) for i in range(9)])) == "hour"
     assert pf.find_every(pl.Series([2001, 2002, 2003])) == "number"
+
+
+REAL_TIMES = [
+    (1, "second", "1 second"),
+    (5, "second", "5 seconds"),
+    (300, "second", "300 seconds (5 minutes)"),
+    (3661, "second", "3,661 seconds (1 hour 1 minute 1 second)"),
+    (6, "10 seconds", "60 seconds (1 minute)"),
+    (1, "15 minutes", "15 minutes"),
+    (5, "15 minutes", "75 minutes (1 hour 15 minutes)"),
+    (24, "hour", "24 hours (1 day)"),
+    (168, "hour", "168 hours (1 week)"),
+    (10, "day", "10 days"),
+    (14, "day", "14 days (2 weeks)"),
+    (7, "weekday", "7 weekdays"),
+    (10, "weekday", "10 weekdays (2 weeks)"),
+    (8, "week", "8 weeks"),
+    (18, "month", "18 months (1 year 6 months)"),
+    (6, "quarter", "6 quarters (1 year 2 quarters)"),
+    (2, "year", "2 years"),
+    (3, "number", "3 steps"),
+]
+
+
+@pytest.mark.parametrize(("count", "every", "said"), REAL_TIMES)
+def test_periods_are_told_in_real_time(count, every, said):
+    assert forecasting.real_time(count, every) == said
+
+
+def readings(rows: int = 3000) -> pl.DataFrame:
+    """One made-up reading of a machine per second."""
+    when = [datetime(2026, 3, 2, 8) + timedelta(seconds=i) for i in range(rows)]
+    return pl.DataFrame({"at": when, "power": 20 + np.sin(np.arange(rows) / 9)})
+
+
+def test_the_length_of_a_period_is_said_before_and_after_the_split(tmp_path):
+    p = start(tmp_path, readings(), "machine", power="target", at="time")
+    found = forecasting.find_period(p.store, "machine")
+    assert found == {"every": "second", "periods": 3000, "usual": 60}
+    assert p.split("machine")["settings"]["horizon"] == found["usual"]
+    longer = forecasting.find_period(p.store, "machine", every="minute", combine="mean")
+    assert longer == {"every": "minute", "periods": 50, "usual": 8}
+    assert p.split("machine", every="minute", combine="mean")["settings"]["horizon"] == longer["usual"]
+    split = p.split("machine", horizon=5)
+    said = "One period is one second. A forecast goes 5 periods = 5 seconds ahead. The locked test is the last 5 seconds."
+    assert split["ahead"] == said and said in show_split(split)
+    assert "locked" not in p.split("machine", horizon=5, test_size=0)["ahead"]
+
+
+def test_the_usual_number_of_periods_is_that_of_the_split_with_blanks_at_the_end(tmp_path):
+    df = readings(200).with_columns(
+        power=pl.when(pl.int_range(pl.len()) < 120).then("power")  # the last rows are a plan
+    )
+    p = start(tmp_path, df, "machine", power="target", at="time")
+    for more in ({}, {"gaps": "zero"}, {"combine": "sum"}):
+        found = forecasting.find_period(p.store, "machine", **more)
+        assert found["periods"] == 120
+        assert p.split("machine", **more)["settings"]["horizon"] == found["usual"] == 20
+    with pytest.raises(PipelineError, match="holds dates"):
+        forecasting.find_period(p.store, "machine", every="number")
 
 
 def test_rows_of_one_period_need_a_decision(tmp_path):

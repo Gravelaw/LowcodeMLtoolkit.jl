@@ -269,7 +269,7 @@ def test_lengths_of_time_keep_their_days(project, tmp_path, kind, formats):
     frame = project.frame("t")
     assert frame["slept"].to_list() == [26.5, 1.0, None]
     assert frame["away"].to_list() == [pytest.approx(1 / 60, abs=1e-6), 1.5, None]
-    assert [str(v)[:5] for v in frame["clock"].to_list()[:2]] == ["02:30", "00:01"]
+    assert [str(v)[:5] for v in project.frame("t", exact=True)["clock"].to_list()[:2]] == ["02:30", "00:01"]
     assert frame["month"].to_list() == [dt.date(2023, 5, 1)] * 3
     (note,) = [n for n in added["notes"] if "lengths of time" in n]
     assert note.startswith("away, slept:")

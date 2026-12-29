@@ -369,7 +369,8 @@ def near(
         )
     kinds = _asked(compare, guess, {id, own}, entry["roles"], lf)
     ways = [w if isinstance(w, dict) else {"column": w} for w in together or []]
-    df = lf.select(names).collect(engine="streaming")
+    exact = data.scoped_scan(store, table, exact=True)[0].select(names).collect(engine="streaming")
+    df = core.widened(exact)
     ids = df[id].to_list() if id else []
     answers = {k: before.get(k, []) for k in ANSWERS} if before.get("id") == id else {}
     at = {_text(v): i for i, v in enumerate(ids)}
@@ -399,7 +400,7 @@ def near(
         "name": own or "same_record",
         "note": scope["note"],
         "others": others,
-        "equal": _equal(df.select(others)) if id else 0,
+        "equal": _equal(exact.select(others)) if id else 0,
         "hidden": data.lock_of(store, table) is not None,
     }
     if (few := counted.least(store)) is not None:
@@ -407,7 +408,10 @@ def near(
         return {k: v for k, v in out.items() if k not in ("weights", "ways", "left", "answered", "others")}
     more = [c for c in names if c not in {*kinds, id, own}][:BESIDE]
     top = pairs.head(shown)
-    beside = [data.json_rows(df[top[side]].select([*kinds, *more])) for side in ("a", "b")]
+    types = data.table_types(store, table)
+    beside = [
+        data.json_rows(core.as_clocks(df[top[side]].select([*kinds, *more]), types)) for side in ("a", "b")
+    ]
     out["judged"] = [{"ids": list(p), "answer": k} for k in ANSWERS for p in answers.get(k, [])]
     out["pairs"] = [
         {

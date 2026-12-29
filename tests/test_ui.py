@@ -20,7 +20,7 @@ from conftest import PATIENCE, people, until
 from playwright.sync_api import Error, expect, sync_playwright
 from test_directions import sales
 from test_fill import filled_study
-from test_forecasting import bursts, shops
+from test_forecasting import REAL_TIMES, bursts, readings, shops
 from test_forecasting import start as start_forecast
 from test_known_ahead import promotions
 from test_late import customers, in_use
@@ -294,6 +294,24 @@ def test_two_columns_name_a_series_together(page, workbench, tmp_path):
     assert p.backtest(run)["names"][0].endswith((" / tea", " / milk"))
 
 
+def test_a_forecast_offers_to_make_one_date_of_two_columns(page, workbench, tmp_path):
+    rows = [f"{1 + i // 24:02} Jan 2022,{i % 24:02}:05:00,{10 + i % 24}" for i in range(24 * 28)]
+    (tmp_path / "meter.csv").write_text("\n".join(["Day,Clock,Used", *rows]), "utf-8")
+    p = lc.create(tmp_path / "projects" / "meter", task="forecasting")
+    p.add(tmp_path / "meter.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="meter").first.click()
+    page.get_by_role("link", name="Choose what to predict").click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("radio", name="Used").check()
+    box.get_by_role("button", name="Next").click()
+    expect(box).to_contain_text("Day has the date and Clock the time of day.")
+    box.get_by_role("button", name="Make one column of both").click()
+    expect(box.get_by_label("Column with the date")).to_have_value("Day_with_time")
+    expect(box.get_by_role("button", name="Make one column of both")).to_have_count(0)
+    page.screenshot(path=tmp_path / "dates.png")
+
+
 def test_a_date_and_a_time_of_day_become_the_date_of_a_forecast(page, workbench, tmp_path):
     rows = [f"{1 + i // 24:02} Jan 2022,{i % 24:02}:05:{i % 60:02},{10 + i % 24}" for i in range(24 * 28)]
     (tmp_path / "meter.csv").write_text("\n".join(["Day,Clock,Used", *rows]), "utf-8")
@@ -524,6 +542,57 @@ def test_arima_says_what_a_column_does_and_joins_an_average(page, workbench, tmp
     page.get_by_label("Orders (auto, or six numbers").fill("0,1,1,0,1,1")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Average of ARIMA and ridge regression")).to_be_visible()
+    assert not problems
+
+
+def test_every_number_of_periods_says_its_real_time(page, workbench, tmp_path):
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    start_forecast(tmp_path / "projects", readings(), "machine", power="target", at="time")
+    page.goto(workbench)
+    # The same words as in Python, for every length of a period.
+    pairs = [[count, every] for count, every, _ in REAL_TIMES]
+    say = "async (pairs) => { const { realTime } = await import('./core.js'); return pairs.map((p) => realTime(...p)); }"
+    assert page.evaluate(say, pairs) == [said for *_, said in REAL_TIMES]
+
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    every, ahead = page.get_by_label("One period is"), page.get_by_label("Periods to forecast")
+    expect(every.locator("option:checked")).to_have_text("one second, found from the dates")
+    expect(page.get_by_text("60 periods = 60 seconds (1 minute) ahead, a usual length")).to_be_visible()
+    ahead.fill("5")
+    expect(ahead).to_have_accessible_description(
+        "5 periods = 5 seconds ahead. The locked test is the last 5 seconds."
+    )
+    ahead.fill("300")
+    expect(page.get_by_text("300 periods = 300 seconds (5 minutes) ahead.")).to_be_visible()
+    every.select_option("minute")
+    page.get_by_label("Several rows in one period").select_option("mean")
+    ahead.fill("5")
+    expect(page.get_by_text("5 periods = 5 minutes ahead.")).to_be_visible()
+    page.get_by_text("More", exact=True).click()
+    page.get_by_label("How late does your data arrive?").fill("2")
+    expect(page.get_by_text("0: at once. 2 periods = 2 minutes.")).to_be_visible()
+    page.get_by_label("Periods in a season").fill("10, 60")
+    expect(page.get_by_text("10 periods = 10 minutes, 60 periods = 60 minutes (1 hour).")).to_be_visible()
+    page.get_by_label("Lock the last periods as a test").uncheck()
+    expect(page.get_by_text("The locked test is")).to_have_count(0)
+    every.select_option("number")
+    expect(page.get_by_text("'at' holds dates")).to_be_visible()
+    problems.clear()  # the browser notes the refused question by itself
+
+    every.select_option("")
+    page.get_by_label("Several rows in one period").select_option("")
+    page.get_by_label("How late does your data arrive?").fill("0")
+    page.get_by_label("Periods in a season").fill("")
+    page.get_by_label("Lock the last periods as a test").check()
+    page.get_by_role("button", name="Set aside").click()
+    expect(
+        page.get_by_text("5 seconds ahead, tried from 10 starts. One period is one second.")
+    ).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Data").click()
+    expect(page.get_by_text("last 5 seconds aside").first).to_be_visible()
     assert not problems
 
 
@@ -901,11 +970,11 @@ def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):
 
     measuring.get_by_role("button", name="Cancel").click()
     expect(page.locator("#main")).to_contain_text("Measuring was cancelled.")
-    expect(page.get_by_role("table")).not_to_contain_text("…")
+    expect(page.get_by_role("grid")).not_to_contain_text("…")
     cancelled.clear()
     held.clear()
     page.get_by_role("button", name="Measure the columns").click()
-    expect(page.get_by_role("table")).to_contain_text("999.5")
+    expect(page.get_by_role("grid")).to_contain_text("999.5")
     expect(measuring).to_have_count(0)
 
 
@@ -2846,7 +2915,7 @@ def test_a_model_that_is_no_use_is_not_scored_next(page, workbench, tmp_path):
     expect(page.get_by_role("link", name="Try another model")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     expect(page.get_by_role("button", name="Score test rows…")).not_to_have_class("main")
-    expect(page.get_by_role("cell", name="% worse").first).to_be_visible()
+    expect(page.get_by_role("gridcell", name="% worse").first).to_be_visible()
 
 
 def test_bold_chances_are_corrected_from_the_best_run(page, workbench, tmp_path):
@@ -3466,7 +3535,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     assert there.models()[0]["production"] == 2
     box.get_by_role("button", name="Cancel").click()
     expect(page.get_by_text("Version 2 was put back on")).to_contain_text(
-        "When it was promoted, 2 checks failed"
+        "When it was promoted, 2 checks did not pass"
     )
     page.get_by_role("navigation", name="Show").get_by_role("link", name="Use").click()
 
@@ -5230,8 +5299,9 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     page.wait_for_function(f"(was) => {wide} < was - 16 && {fits}", arg=was)
     expect(tip).to_be_visible()
     assert tip.inner_text() == read
+    narrow = page.evaluate(wide)  # before the page takes its new width, because the chart can follow at once
     page.set_viewport_size({"width": 1360, "height": 860})
-    page.wait_for_function(f"(narrow) => {wide} > narrow + 16 && {fits}", arg=page.evaluate(wide))
+    page.wait_for_function(f"(narrow) => {wide} > narrow + 16 && {fits}", arg=narrow)
     choose("Colour", "city")
     choose("Kind of chart", "cumulative")
     expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ = \w+ and \d+% for \w+ = \w+"))
@@ -5509,7 +5579,7 @@ def test_codes_get_names(page, workbench, tmp_path):
     page.get_by_role("button", name="Name them").click()
     box = page.get_by_role("dialog")
     box.get_by_text("Paste a list").click()
-    box.get_by_label("One code with its name in each line").fill("1, First\n2 = Second look\n9 Nothing")
+    box.get_by_label("One value with its name in each line").fill("1, First\n2 = Second look\n9 Nothing")
     box.get_by_role("button", name="Fill in the names").click()
     expect(box.get_by_text("2 names filled in. Not understood: 9 Nothing.")).to_be_visible()
     box.get_by_label("Name of 3").fill("Phase III")

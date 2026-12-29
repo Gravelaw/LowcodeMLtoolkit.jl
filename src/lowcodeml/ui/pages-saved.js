@@ -62,8 +62,9 @@ export function changesList(app, name, info, done, change) {
     return put(next);
   };
   const gone = (i) => (info.log[i] ? info.log[i].before - info.log[i].after : 0);
+  const usual = (i) => (info.log[i]?.rounded ?? []).filter((c) => !info.log[i - 1]?.rounded?.includes(c));
   return h("div", { class: "changes" },
-    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), info.log[i]?.not_done && h("small", { class: "warn" }, ` Changes nothing now: ${NOT_DONE[info.log[i].not_done](step)}`), info.log[i]?.apart > 0 && h("small", { class: "warn" }, ` ${plural(info.log[i].apart, "row")} ${info.log[i].apart === 1 ? "has" : "have"} no ID of ${info.log[i].apart === 1 ? "its" : "their"} own, so ${info.log[i].apart === 1 ? "it stands" : "each stands"} alone.`), step.saved && h("small", null, ` from ${stampWords(step.saved)}`), h("div", { class: "tools" },
+    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), info.log[i]?.not_done && h("small", { class: "warn" }, ` Changes nothing now: ${NOT_DONE[info.log[i].not_done](step)}`), info.log[i]?.apart > 0 && h("small", { class: "warn" }, ` ${plural(info.log[i].apart, "row")} ${info.log[i].apart === 1 ? "has" : "have"} no ID of ${info.log[i].apart === 1 ? "its" : "their"} own, so ${info.log[i].apart === 1 ? "it stands" : "each stands"} alone.`), usual(i).length > 0 && h("small", null, ` ${usual(i).join(", ")}: no exact decimals from here on, about 15 digits`), step.saved && h("small", null, ` from ${stampWords(step.saved)}`), h("div", { class: "tools" },
       i > 0 && button("Up", move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
       i < steps.length - 1 && button("Down", move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
       change && ["derive", "filter"].includes(step.op) && button("Change…", () => change(step, i), "text", { "aria-label": `Change step ${i + 1}` }),
@@ -130,7 +131,7 @@ export async function whereDialog(app, name, remove) {
   const path = (...parts) => [folder, ...parts].join(bit), place = (text, where) => [text, " ", h("code", null, where)], { any } = changesOf(info), made = source.inputs || source.copied;
   const { close } = dialog(`Where ${name} is saved`, [
     facts([
-      [made ? "Made from" : "Your file", made ? source.name : [info.place ? h("code", null, info.place.path) : source.name, ". The app reads it and never changes it."]],
+      source.remote ? ["From a database", `${source.name}, ${source.remote.where || "all rows"}. Asked on ${when(source.remote.started)}. The app only reads there.`] : [made ? "Made from" : "Your file", made ? source.name : [info.place ? h("code", null, info.place.path) : source.name, ". The app reads it and never changes it."]],
       ["The rows as imported", place("Kept in the project and never changed.", path("data", info.id))],
       ["Size", `${size(audit.sizes[name])}, with the copies that the app makes to read them faster`],
       ["Your changes", any ? place("Saved each time you press Save, as a list that is applied to those rows.", path("project.toml")) : "None yet. They would be saved as a list that is applied to those rows."],
@@ -141,6 +142,7 @@ export async function whereDialog(app, name, remove) {
       saveAsDialog(app, name);
     })),
     source.copied?.steps.length > 0 && [h("h3", null, "Fixes that were already in it"), list(source.copied.steps.map((s) => describeStep(s)))],
+    source.remote && fold("The query that the database got", h("pre", null, source.remote.query)),
     source.inputs && [h("h3", null, "Query"), h("pre", null, options.sql)],
     info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes.map(inWords))],
     h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),

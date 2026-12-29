@@ -7,9 +7,9 @@ import calendar
 import numpy as np
 import polars as pl
 
+from . import codes, store_files
 from . import data as tables
 from . import portable as core
-from . import store_files
 from .portable import FOLD, ROW, PipelineError
 from .project import Store
 
@@ -26,6 +26,7 @@ def preview(
     target_scale: dict | str | None = None,
     seed: int = 42,
     split_id: str | None = None,
+    meanings: dict[str, str] | str | None = None,
 ) -> dict:
     """What these settings would do, learned from all development rows. Nothing is trained or stored."""
     from . import training
@@ -47,6 +48,14 @@ def preview(
         model = "svm"
     if prep is None:
         prep = training.saved_prep(store, split["table"], chosen)
+    meant, said = codes.for_models(
+        store,
+        split["table"],
+        store_files.scan(tables.split_file(store, split["id"], "dev")),
+        chosen,
+        meanings,
+    )
+    notes += said
     spec = {
         "task": task,
         "target": split["target"],
@@ -54,7 +63,7 @@ def preview(
         "classes": split["classes"],
         "labels": split["labels"],
         "log_target": log_target,
-        "prep": core.check_prep(training.prep_settings(prep, chosen), chosen),
+        "prep": core.check_prep(codes.add_to(training.prep_settings(prep, chosen), meant), chosen),
     }
     df = store_files.read(
         tables.split_file(store, split["id"], "dev"), [ROW, FOLD, *core.answer_columns(spec), *chosen]
@@ -191,7 +200,7 @@ def suggest(store: Store, known: list[str] | None = None, split_id: str | None =
     path = tables.split_file(store, split["id"], "dev")
     types, roles = store_files.schema(path), store.table_entry(split["table"])["roles"]
     kinds = tables.types_after(split["steps"], split["types"])
-    texts = [c for c, t in kinds.items() if t == "text" and c in types and c not in roles]
+    texts = [c for c, t in kinds.items() if t in core.TEXT_TYPES and c in types and c not in roles]
     times = [c for c, r in roles.items() if r == "time" and c in types]
     asked = [
         c for c in dict.fromkeys([*chosen, *texts, *times]) if c not in (known or [])
@@ -399,6 +408,13 @@ def _words_for(s: dict, spec: dict) -> str:
         )
         return f"its {', '.join(named[:-1])}{' and ' if named[1:] else ''}{named[-1]}, {kept}"
     held = ", kept because the drawn network cannot do without it" if s.get("held") else ""
+    if s.get("place"):
+        return f"{len(s['levels'])} steps, as one number: 1 is {s['levels'][0]}, {len(s['levels'])} is {s['levels'][-1]}{held}"
+    if s.get("in_order") and kind != "codes":
+        steps = [*s["levels"], *([s["reference"]] if s["reference"] is not None else [])]
+        return f"{len(steps)} steps, a column for each{held}"
+    if s.get("ordered"):
+        return f"{len(s['levels'])} steps, split along their order{held}"
     if kind in ("onehot", "codes"):
         count = len(s["levels"]) + (s["reference"] is not None)
         blank = f", blanks count as {s['common']}" if s.get("common") is not None else ""

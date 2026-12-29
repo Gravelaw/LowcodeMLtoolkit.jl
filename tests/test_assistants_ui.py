@@ -13,7 +13,7 @@ from test_captions import faults
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import assistants, counted
+from lowcodeml import assistants, connections, counted
 
 
 def open_settings(page, workbench):
@@ -46,6 +46,16 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     assert line in assistants.how_to_connect(p.store.path.parent)
     for told in (assistants.how_to_connect(p.store.path.parent), assistants.in_words(p.assistants())):
         assert assistants.LIMITS in told and assistants.CONNECTED in told
+
+
+def test_the_page_says_what_can_be_read_in_a_database(page, workbench, tmp_path, monkeypatch):
+    p = lc.create(tmp_path / "projects" / "team")
+    open_settings(page, workbench)
+    expect(page.get_by_text(assistants.DATABASES)).to_be_hidden()
+    connections.save({"name": "shop", "kind": "clickhouse", "address": "db.test", "user": "reader"}, None)
+    page.reload()
+    expect(page.get_by_text(assistants.DATABASES)).to_be_visible()
+    assert assistants.DATABASES in assistants.in_words(p.assistants())
 
 
 def test_a_person_says_which_columns_name_people(page, workbench, tmp_path):
@@ -94,6 +104,19 @@ def test_a_person_says_which_columns_name_people(page, workbench, tmp_path):
     page.get_by_role("button", name="Save the choice").click()
     until(lambda: p.assistants()["people"] == ["shops.shop"])
     assert p.assistants()["things"] == ["staff.Werkster"]
+
+    # A newer file brings a column. Its name is confirmed with the next save, and the answers stay.
+    pl.DataFrame([{**r, "extra": r["pay"] / 7} for r in rows]).write_csv(tmp_path / "staff.csv")
+    p.add(tmp_path / "staff.csv", "staff")
+    page.reload()
+    new = page.get_by_text("New columns of staff: extra.")
+    expect(new).to_be_visible()
+    assert faults(page, '"#main"') == []
+    page.get_by_role("button", name="Save the choice").click()
+    expect(new).to_have_count(0)
+    found = p.assistants()
+    assert (found["people"], found["things"]) == (["shops.shop"], ["staff.Werkster"])
+    assert not counted.new_names(p.store, "staff")
 
 
 def test_the_choice_and_the_record(page, workbench, tmp_path):

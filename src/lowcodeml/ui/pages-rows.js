@@ -123,7 +123,7 @@ export function cellForm(context, start) {
     if (!found) refuse("Say first which row it is, and wait until its value is shown.");
     if (!reason.value.trim()) refuse("Say why the old value is wrong.");
     const value = now.value.trim();
-    return { op: "cell", id: id.value, is: found.is, column: column.value, ...(found.value == null ? {} : { old: found.value }), ...(value === "" ? {} : { new: kinds[column.value] !== "number" ? value : Number.isFinite(Number(value)) ? Number(value) : refuse(`"${value}" is not a number, and ${column.value} holds numbers.`) }), reason: reason.value.trim() };
+    return { op: "cell", id: id.value, is: found.is, column: column.value, ...(found.value == null ? {} : { old: found.value }), ...(value === "" ? {} : { new: kinds[column.value] !== "number" || /^\d{1,2}:\d\d/.test(value) ? value : Number.isFinite(Number(value)) ? Number(value) : refuse(`"${value}" is not a number, and ${column.value} holds numbers.`) }), reason: reason.value.trim() };
   };
   return [read, none, h("div", { class: "two" }, field("Which column names the row", id), field("Which row", which, "The value in that column.")), field("Wrong value in", column), row, field("Right value", now), field("Why", reason, "Such as: typing error, checked in the paper form. It stands in the log beside the old value."),
     h("small", null, "Only this row changes, and only while it is there once and still holds the old value. After an update of the table with other values, nothing changes and the list of changes says so.")];

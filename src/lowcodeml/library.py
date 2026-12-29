@@ -1,4 +1,5 @@
-"""What a user keeps for all projects: fixes with new columns, preparations, values to try, and blocks of networks.
+"""What a user keeps for all projects: fixes with new columns, preparations, values to try, blocks of networks, and
+reports as patterns.
 
 Each kind has a folder in the user's home folder, and each saved thing a folder in it: <kind>/<name>/0001.json, 0002.json
 and so on. The rule is the same for every kind:
@@ -199,7 +200,8 @@ def _check_fixes(content: dict) -> dict:
     }
 
 
-def _in_formula(formula: str) -> list:
+def in_formula(formula: str) -> list:
+    """The words and numbers that somebody typed into a formula."""
     tree = core._parse_formula(formula)
     names = {
         id(n.args[0])
@@ -219,7 +221,7 @@ def _in_formula(formula: str) -> list:
 def _values_of_fixes(content: dict) -> list[dict]:
     out = []
     for number, step in enumerate(content["steps"], 1):
-        found = [v for k in ("formula", "only_where") if k in step for v in _in_formula(step[k])]
+        found = [v for k in ("formula", "only_where") if k in step for v in in_formula(step[k])]
         given = step.get("values", [])
         found += [v for pair in given.items() for v in pair] if isinstance(given, dict) else given
         found += [step[k] for k in ("value", "below", "above") if k in step]
@@ -290,6 +292,18 @@ def _check_block(content: dict) -> dict:
     return {k: found[k] for k in ("nodes", "edges", "blocks")}
 
 
+def _check_report(content: dict) -> dict:
+    from .several import check_template
+
+    return check_template(content)
+
+
+def _values_of_report(content: dict) -> list[dict]:
+    from .several import typed_values
+
+    return typed_values(content)
+
+
 KINDS = {
     "fixes": Kind("fixes", "set of fixes", ("steps", "columns"), _check_fixes, _values_of_fixes),
     "preparation": Kind(
@@ -304,6 +318,9 @@ KINDS = {
     ),
     "block": Kind(
         "blocks", "block", ("nodes", "edges", "blocks"), _check_block, lambda content: [], note="about"
+    ),
+    "report": Kind(
+        "reports", "report pattern", ("title", "style", "entries"), _check_report, _values_of_report
     ),
 }
 

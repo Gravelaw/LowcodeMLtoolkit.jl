@@ -57,6 +57,13 @@ SENT: dict[str, dict[str, str]] = {
     "import_file": {GATE: "rows rows_before rows_after notes"},
     "import_together": {GATE: "rows rows_before rows_after notes"},
     "refresh_table": {GATE: "rows rows_before rows_after notes said"},
+    "list_databases": {SETTING: "**"},
+    "list_database_tables": {SETTING: "tables.rows more"},  # what the server has on record, rounded
+    "describe_database_table": {SETTING: "**"},
+    "copy_database_table": {GATE: "rows rows_before rows_after notes remote.*"},
+    "list_pipelines": {GATE: "pipelines.**"},
+    "make_pipeline": {GATE: "**"},
+    "refresh_pipeline": {GATE: "rows.**"},
     "look_at_file": {GATE: "rows parts.** questions.** columns.** does_not_fit", SETTING: "settings.**"},
     "look_at_new_file": {GATE: "rows before.** says", SETTING: "hangs.** units missing new fits"},
     "do_again": {GATE: "tables.** words", SETTING: "results.place results.changed moved.** fixed"},
@@ -170,7 +177,7 @@ SENT: dict[str, dict[str, str]] = {
     "split_data": {
         GATE: "rows.** outcome_rows.** excluded copies",
         ALL: "found.** related.** text notes warnings partners different",
-        SETTING: "settings.** test_size folds",
+        SETTING: "settings.** ahead test_size folds",
     },
     "model_options": {SETTING: "**"},
     "add_metric": {SETTING: "**"},
@@ -215,6 +222,9 @@ SENT: dict[str, dict[str, str]] = {
     "check_model": {ALL: "**"},
     "promote_model": {SETTING: "**"},
     "rollback_model": {SETTING: "**"},
+    "add_model": {SETTING: "**"},
+    "withdraw_model": {SETTING: "**"},
+    "put_back_model": {SETTING: "**"},
     "check_drift": {ALL: "**"},
     "model_in_use": {GATE: "**"},
     "add_outcomes": {ALL: "**"},
@@ -225,6 +235,7 @@ SENT: dict[str, dict[str, str]] = {
     "read_report": {GATE: "**"},
     "write_report": {GATE: "text"},
     "update_report": {GATE: "**"},
+    "report_from_saved": {SETTING: "**"},
     "save_report": {GATE: "holds", SETTING: "results"},
 }
 

@@ -82,7 +82,7 @@ DATE_FORMS = [
     ),
 ]
 QUARTER = r"(?:\d{4}[ /.-]?[Qq][1-4]|[Qq][1-4][ /.-]?\d{4})"
-CLOCK = r"^\s*\d{1,2}:\d{2}(:\d{2})?(\s*[AaPp][Mm])?\s*$"
+CLOCK = r"^\s*([01]?\d|2[0-3]):[0-5]\d(:[0-5]\d)?(\s*[AaPp][Mm])?\s*$"
 UNIX_NAMES = re.compile(
     r"(^|[^a-z])(at|on|ts|time|date|stamp|timestamp|epoch|unix|created|updated)([^a-z]|$)"
 )
@@ -91,9 +91,9 @@ SLICES = 100  # how many pieces the picture of the blanks cuts the rows into
 MOST_LINES = 12  # and how many groups of columns it shows
 
 
-def _rows(store: Store, table: str) -> tuple[pl.LazyFrame, str]:
+def _rows(store: Store, table: str, exact: bool = False) -> tuple[pl.LazyFrame, str]:
     """The rows to look at. Locked test rows stay out."""
-    lf, scope = tables.scoped_scan(store, table)
+    lf, scope = tables.scoped_scan(store, table, exact=exact)
     return lf, scope["note"]
 
 
@@ -124,7 +124,8 @@ def suggest(
     needed, beside = _needed_for(about, names, facts) if about else (set(names), set(names))
     apart = [c for c in tables.beside_rows(store, table) if c in schema]
     compared = [c for c in names if c not in apart]
-    repeated = _copies(lf, compared, facts, total) if compared and not about else 0
+    exact = _rows(store, table, True)[0]  # an hour apart in autumn is no copy
+    repeated = _copies(exact, compared, facts, total) if compared and not about else 0
     kind = equal_rows(store, table, repeated) if repeated else None
     if kind == "unsure":  # no `steps`: only somebody who knows the rows can say what they are
         found.append(
@@ -211,7 +212,7 @@ def suggest(
         elif values.dtype.is_numeric():
             found += _in_numbers(name, values)
     found += [_leave_out(kind, columns, total) for kind, columns in useless.items() if columns]
-    found += _dates(lf, schema, roles, about)
+    found += _dates(lf, schema, roles, imported, about)
     if blanks:
         found.append(_blanks(lf, blanks, total) | {"unused": unused})
     kinds = {c: _kind(schema[c]) for c in names}
@@ -549,6 +550,7 @@ def find_cell(store: Store, table: str, id: str, row: str | float, column: str) 
     schema = lf.collect_schema()
     _known([id, column], [c for c in schema if c != ROW])
     found = lf.filter(pl.col(id) == core._exactly(row, schema[id], id)).select(id, column).head(2).collect()
+    found = core.as_clocks(found, tables.table_types(store, table))
     if found.height != 1:
         said = "stands in more than one row. Choose a column that names each row"
         raise PipelineError(
@@ -717,9 +719,9 @@ def _in_labels(name: str, counts: pl.DataFrame, kind: str | None) -> list[dict]:
             }
         )
     known = counts.filter(~pl.col("same").is_in(list(words)))
-    if kind in ("text", "category") and (limits := _beyond_measuring(name, known)):
+    if kind in core.WORD_TYPES and (limits := _beyond_measuring(name, known)):
         return found + limits
-    if kind in ("text", "category") and (wrong := _nearly_numbers(known)):
+    if kind in core.WORD_TYPES and (wrong := _nearly_numbers(known)):
         found.append(
             {
                 "kind": "numbers as text",
@@ -796,16 +798,21 @@ def _short_and_long(name: str, known: pl.DataFrame) -> list[dict]:
     ]
 
 
-def _dates(lf: pl.LazyFrame, schema: pl.Schema, roles: dict, about: str | None = None) -> list[dict]:
+def _dates(
+    lf: pl.LazyFrame, schema: pl.Schema, roles: dict, types: dict[str, str], about: str | None = None
+) -> list[dict]:
     """Dates and times that the app does not see as such: a time of day beside its date, a date in an unusual form,
     and the seconds or milliseconds that computers count from 1970. Each comes with a new column that is a date."""
     names = [c for c in schema if c != ROW and roles.get(c) not in ("ignore", "target", "id")]
     days = [c for c in names if schema[c] == pl.Date]
     found = []
     for name in names:
-        if about not in (None, name) and not (about in days and schema[name] == pl.String):
+        clock = types.get(name) in core.CLOCK_TYPES
+        if about not in (None, name) and not (about in days and (clock or schema[name] == pl.String)):
             continue  # a time of day also names the date beside it
-        if schema[name].is_integer() or schema[name].is_float():
+        if clock:
+            found += _time_of_day(lf, name, days, list(schema), typed=True)
+        elif schema[name].is_integer() or schema[name].is_float():
             found += _computer_time(lf, name) or _odd_date(lf, name, schema)
         elif schema[name] == pl.String:
             first = _first(lf, name, 200)[name]
@@ -827,10 +834,11 @@ def _in_formula(name: str) -> str:
     return name if name.isidentifier() and name not in {*core.FUNCTIONS, "col"} else f"[{name}]"
 
 
-def _time_of_day(lf: pl.LazyFrame, name: str, days: list[str], order: list[str]) -> list[dict]:
-    fits, rows = (
-        lf.select(fits=pl.col(name).str.contains(CLOCK).all(), rows=pl.col(name).count()).collect().row(0)
-    )
+def _time_of_day(
+    lf: pl.LazyFrame, name: str, days: list[str], order: list[str], typed: bool = False
+) -> list[dict]:
+    all_fit = pl.lit(True) if typed else pl.col(name).str.contains(CLOCK).all()
+    fits, rows = lf.select(fits=all_fit, rows=pl.col(name).count()).collect().row(0)
     if not fits or not days:
         return []
     day = min(days, key=lambda d: abs(order.index(d) - order.index(name)))  # the nearest one
@@ -1303,7 +1311,7 @@ def preview_step(
         if at is not None:
             raise PipelineError("Undo the old name first, then give the new one.", "usage")
         return renames.plan(store, table, step["names"])
-    lf, note = _rows(store, table) if at is None else tables.rows_at(store, table, at)
+    lf, note = _rows(store, table, True) if at is None else tables.rows_at(store, table, at, exact=True)
     if step["op"] == "columns":
         return _columns_after(store, table, lf, before_it, step) | {"note": note}
     tables.check_merges(store, table, [step], before_it)
@@ -1324,16 +1332,20 @@ def preview_step(
     # An unknown column gets its message from the step itself.
     before = lf.select(ROW, *(used if reads or step.get("op") != "dedupe" else names)).collect()
     try:
+        seen = core.widened(before)
         if rule := step.get("formula") or step.get("only_where"):
-            core.check_kinds(rule, before.schema)
-        step = tables.keeps_type(step, before.schema)
-        after, _ = core.apply_steps(before, [step, *more])
+            core.check_kinds(rule, seen.schema)
+        step, types = tables.keeps_type(step, seen.schema), tables.table_types(store, table)
+        if at is None:
+            tables.check_replaced(step, seen.schema, types)
+        after, _ = core.steps_done(before, [step, *more], types)
     except PipelineError as error:
         raise PipelineError(str(error).removeprefix("Step 1: "), error.code, error.details) from error
+    repeats = _which_repeats(store, table, lf, before, step) if step["op"] == "dedupe" else {}
+    lf, before, after = core.widened(lf), core.widened(before), core.widened(after)
     out = {"note": note, "rows_before": before.height, "rows_after": after.height, "changed": []}
     if step["op"] in core.ROW_REMOVING:
-        if step["op"] == "dedupe":
-            out |= _which_repeats(store, table, lf, before, step)
+        out |= repeats
         if take := step.get("take"):
             stays = before.join(after.select(ROW), on=ROW, how="semi")
             now = after.sort(ROW)
@@ -1345,7 +1357,8 @@ def preview_step(
         reasons = used[:3] if step["op"] == "drop_missing" else used
         shown = [*reasons, *(c for c in names if c not in used)][:8]
         examples = lf.filter(pl.col(ROW).is_in(gone.implode())).select(shown).collect()
-        return out | {"examples": tables.json_rows(examples), "examples_are": "rows that go"}
+        examples = tables.json_rows(core.as_clocks(examples, types))
+        return out | {"examples": examples, "examples_are": "rows that go"}
     if step.get("only_where"):
         out["rows_meant"] = (
             core.filter_rows(before.lazy(), step["only_where"]).select(pl.len()).collect().item()
@@ -1369,7 +1382,8 @@ def preview_step(
         if main is None or rows > most:
             main, most, places = name, rows, differs
     if step["op"] in ("replace", "tidy", "letters"):
-        out |= _become_one(before, after, [c["column"] for c in out["changed"] if c["rows"]])
+        shown = (core.as_clocks(df, types) for df in (before, after))
+        out |= _become_one(*shown, [c["column"] for c in out["changed"] if c["rows"]])
     if step["op"] == "fill":
         out["still_blank"] = sum(after[c].null_count() for c in step["columns"])
         if step.get("how") == "same":
@@ -1386,7 +1400,10 @@ def preview_step(
         names = [step["name"], *made]
         rows = after.filter(pl.any_horizontal(pl.col(n).is_not_null() for n in names))
         shown = rows.select(*[c for c in used if c not in names][:3], *names).unique(maintain_order=True)
-        return out | {"examples": tables.json_rows(shown.head(EXAMPLES)), "examples_are": "new columns"}
+        return out | {
+            "examples": tables.json_rows(core.as_clocks(shown.head(EXAMPLES), types)),
+            "examples_are": "new columns",
+        }
     here = after.filter(places).select(*[c for c in used if c != main][:5], pl.col(main).alias("after"))
     if main in before.columns:
         here = here.with_columns(before.filter(places)[main].alias("before"))
@@ -1396,5 +1413,6 @@ def preview_step(
     pictures = {"after": _pictured(store, table, lf, after, main)}
     if main in before.columns:
         pictures["before"] = _pictured(store, table, lf, before, main)
-    examples = tables.json_rows(different.select(order))
+    named = {**types, **{c: types[main] for c in ("before", "after") if main in types}}
+    examples = tables.json_rows(core.as_clocks(different.select(order), named))
     return out | {"examples": examples, "examples_are": "values that change", "column": main, **pictures}

@@ -40,12 +40,12 @@ def compare(
     for one in (table, other):
         tables.wait_for_yes(store, one)
     progress("Reading both tables")
-    new, scope = tables.scoped_scan(store, table)
-    old, before = tables.scoped_scan(store, other)
-    there, then = new.collect_schema(), old.collect_schema()
+    scope, before = (tables.scoped_scan(store, t)[1] for t in (table, other))
+    there, then = _stored(store, table).collect_schema(), _stored(store, other).collect_schema()
     shared = [c for c in there if c in then and c != ROW]
     if not shared:
         raise PipelineError(f"{table} and {other} have no column with the same name.", "usage")
+    _one_clock(store, table, other, there, then)
     progress("Comparing the columns")
     columns = _columns(store, (table, there), (other, then), shared)
     progress("Matching the rows")
@@ -61,6 +61,26 @@ def compare(
         "notes": [note] if note else [],
     }
     return found | {"text": _in_words(found)}
+
+
+def _stored(store: Store, table: str) -> pl.LazyFrame:
+    """The rows to explore with their exact values and zones, for whatever is kept or compared value by value."""
+    path, hidden, _ = tables.scoped_file(store, table)
+    return store_files.scan(path, exact=True).drop(set(hidden) - {ROW})
+
+
+def _one_clock(store: Store, table: str, other: str, there: pl.Schema, then: pl.Schema) -> None:
+    """Refuse values that do not measure the same, see `data.same_measure`."""
+    same = [
+        c
+        for c in there
+        if c in then
+        and (
+            (there[c] == pl.Datetime and then[c] == pl.Datetime)
+            or (there[c].is_float() and then[c].is_float())
+        )
+    ]
+    tables.same_measure(store, (((table, c), (other, c)) for c in same))
 
 
 # ---------------------------------------------------------------- columns
@@ -79,6 +99,8 @@ class _Two:
 def _family(kind: pl.DataType) -> str:
     if kind == pl.Boolean:
         return "yes or no"
+    if kind == pl.Time:
+        return "times of day"
     return "numbers" if kind.is_numeric() else "dates" if kind.is_temporal() else "text"
 
 
@@ -332,11 +354,22 @@ def _dates(both: _Two, sure: float, entry: dict | None) -> dict:
 # ---------------------------------------------------------------- rows
 
 
-def _plain(there: pl.Schema, then: pl.Schema, column: str) -> pl.Expr:
-    """The same value reads the same in both tables, also when one of them holds 5 and the other 5.0."""
-    if there[column].is_numeric() and then[column].is_numeric():
-        return pl.col(column).cast(pl.Float64)
-    return pl.col(column) if there[column] == then[column] else pl.col(column).cast(pl.String)
+def _plain(there: pl.Schema, then: pl.Schema, own: pl.Schema, column: str) -> pl.Expr:
+    """The same value reads the same in both tables, also when one of them holds 5 and the other 5.0, a time as text, or
+    the same moment in another zone. `own` are the types of the table that is read."""
+    kinds, value = (there[column], then[column]), pl.col(column).alias(column)
+    if all(k.is_numeric() for k in kinds):
+        return value.cast(pl.Float64)
+    if kinds[0] == kinds[1]:
+        return value
+    if pl.Time in kinds and pl.String in kinds:
+        return core.clock(column, own[column]).alias(column)
+    zones = [getattr(k, "time_zone", None) for k in kinds]
+    if all(zones):
+        return value.dt.convert_time_zone(zones[0])
+    if any(zones) and zones[0 if own is there else 1]:
+        value = value.dt.replace_time_zone(None)
+    return value if all(isinstance(k, pl.Datetime) for k in kinds) else value.cast(pl.String)
 
 
 def _names_each(lf: pl.LazyFrame, columns: list[str]) -> bool:
@@ -367,7 +400,8 @@ def _key(store: Store, table: str, other: str, new, old, shared: list[str]) -> l
     for column in ids:
         if _names_each(new, [column]) and _names_each(old, [column]):
             return [column]
-    beside = [c for c in shared if c not in ids and c not in counters and not there[c].is_float()]
+    beside = [c for c in shared if c not in ids and c not in counters]
+    beside = [c for c in beside if not there[c].is_float() and not there[c].is_decimal()]
     for column in ids:
         for second in beside[:PAIRS]:
             if _names_each(new, [column, second]) and _names_each(old, [column, second]):
@@ -379,7 +413,7 @@ def _left_out(store: Store, table: str, key: list[str]) -> pl.LazyFrame | None:
     """The names of the rows of a table that no comparison may show: its locked test rows."""
     if not tables.lock_of(store, table):
         return None
-    whole = store_files.scan(tables.view_path(store, table))
+    whole = store_files.scan(tables.view_path(store, table), exact=True)
     return whole.join(tables.scoped_scan(store, table)[0].select(ROW), on=ROW, how="anti").select(key)
 
 
@@ -415,7 +449,7 @@ def _was(column: str) -> str:
 
 def _match(store: Store, table: str, other: str, by: list[str] | None) -> _Match | str:
     """Both tables with their rows by name, or why that cannot be."""
-    new, old = tables.scoped_scan(store, table)[0], tables.scoped_scan(store, other)[0]
+    new, old = _stored(store, table), _stored(store, other)
     there, then = new.collect_schema(), old.collect_schema()
     shared = [c for c in there if c in then and c != ROW]
     if by:
@@ -435,11 +469,11 @@ def _match(store: Store, table: str, other: str, by: list[str] | None) -> _Match
             "No column names each row in both tables, so new, gone and changed rows cannot be counted. Say which "
             "columns do."
         )
-    plain = [_plain(there, then, c).alias(c) for c in shared]
-    new, old = new.select(ROW, *plain), old.select(ROW, *plain)
+    new = new.select(ROW, *(_plain(there, then, there, c) for c in shared))
+    old = old.select(ROW, *(_plain(there, then, then, c) for c in shared))
     apart = [
-        lf.select(_plain(there, then, c).alias(c) for c in key)
-        for name in (table, other)
+        lf.select(_plain(there, then, own, c) for c in key)
+        for name, own in ((table, there), (other, then))
         if (lf := _left_out(store, name, key)) is not None
     ]
     gone = 0
@@ -532,11 +566,12 @@ def keep(store: Store, table: str, other: str, which: str, name: str, by: list[s
     name = check_name(name, "table name")
     if name in store.manifest()["tables"]:
         raise PipelineError(f"There is already a table named '{name}'. Choose another name.", "exists")
+    _one_clock(store, table, other, *(_stored(store, t).collect_schema() for t in (table, other)))
     match = _match(store, table, other, by)
     if isinstance(match, str):
         raise PipelineError(match, "usage")
     source = other if which == "gone" else table
-    whole = tables.scoped_scan(store, source)[0]
+    whole = _stored(store, source)
     if which == "changed":
         differs, pairs = match.differs(), match.pairs
         pairs = pairs.filter(pl.any_horizontal(differs.values()) if differs else pl.lit(False))
@@ -550,7 +585,7 @@ def keep(store: Store, table: str, other: str, which: str, name: str, by: list[s
                 names[c] += "_"
             taken.add(names[c])
         before = pairs.select(ROW, _old=pl.col(_was(ROW)))
-        old = tables.scoped_scan(store, other)[0].select(
+        old = _stored(store, other).select(
             pl.col(ROW).alias("_old"), *(pl.col(c).alias(n) for c, n in names.items())
         )
         rows = whole.join(before, on=ROW, how="inner").join(old, on="_old", how="inner").drop("_old")
@@ -575,7 +610,11 @@ def keep(store: Store, table: str, other: str, which: str, name: str, by: list[s
         return file, meta
 
     entry, types = store.table_entry(source), tables.table_types(store, source)
-    labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in kept.columns}
+    labels = {
+        c: t
+        for c, t in types.items()
+        if t in core.WORD_TYPES | core.YES_NO_TYPES | {*core.LENGTHS} and c in kept.columns
+    }
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in kept.columns}}
     defaults["codes"] = {c: e for c, e in entry.get("codes", {}).items() if c in kept.columns}
     made = tables.add_table(store, name, fetch, options={}, defaults=defaults)

@@ -2,7 +2,7 @@
 
 RULE: import nothing from lowcodeml here. This file is stored with every run and copied unchanged into
 every exported project, which is why the app and the exported script cannot give different answers.
-Only the standard library, numpy, polars, scipy, scikit-learn, lightgbm and (optionally) xgboost are allowed.
+Only the standard library, numpy, polars, scipy, scikit-learn, lightgbm and xgboost are allowed.
 
 Two kinds of step, never mixed:
   table steps  (derive, filter, replace, fill, blank, tidy, letters, drop_missing, dedupe, python) run before the split and learn nothing from data
@@ -31,15 +31,18 @@ import warnings
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import polars as pl
 
 FORMAT = 1
+MEANT = (
+    3  # the format of a model that follows what its columns mean, or reads types that older apps do not know
+)
 CORRECTED = 2  # the format of a model with a step that older apps do not know: they would give wrong answers
 ROW = "__row"
 FOLD = "__fold"
@@ -53,22 +56,244 @@ _NULL_SPELLINGS = sorted(
 _BLANKS = pl.lit(
     pl.Series(_NULL_SPELLINGS)
 ).implode()  # made once: a wide table asks for it thousands of times
-TYPES = {
-    "integer": "whole numbers",
-    "number": "decimal numbers",
-    "amount": "numbers written with symbols, such as $1,200.50 or 12%",
-    "amount_comma": "numbers with a decimal comma, such as 1.200,50 or € 12,5",
-    "boolean": "yes or no",
-    "date": "dates written year first, or with month names",
-    "date_dmy": "dates written day first, 31/12/2024",
-    "date_mdy": "dates written month first, 12/31/2024",
-    "datetime": "date and time; time zones are converted to UTC",
-    "category": "labels with a limited set of values",
-    "text": "free text or codes, kept exactly as written",
-}
-NUMERIC_TYPES = {"integer", "number", "amount", "amount_comma"}
 YES, NO = ("true", "t", "yes", "y", "1"), ("false", "f", "no", "n", "0")  # how files write a boolean column
-DATE_TYPES = {"date", "date_dmy", "date_mdy", "datetime"}
+
+
+class Type(NamedTuple):
+    """What the app knows of a column type. Its family says what can be done with it, the rest what it is called in the
+    libraries and how a file writes it. Types of one family are stored in the same way: the first one is `called` what
+    people choose, and the others only differ in how a file writes them, such as in the `example`."""
+
+    words: str
+    family: str
+    polars: pl.DataType
+    duckdb: str
+    written: str = ""
+    called: str = ""
+    example: str = ""
+    read_as: str = ""  # the type that models and tests see in its place
+
+
+ZONED = "datetime:"  # and the name of a time zone behind it, such as datetime:Europe/Berlin
+
+
+@lru_cache(maxsize=1000)
+def zone_of(kind: str) -> str | None:
+    """The time zone in the name of a type, if there is such a zone. Polars has a list of its own, also on Windows."""
+    zone = kind.removeprefix(ZONED) if isinstance(kind, str) and kind.startswith(ZONED) else None
+    if not zone or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_+/-]*", zone):
+        return None
+    try:
+        pl.select(pl.lit(0).cast(pl.Datetime("us", "UTC")).dt.convert_time_zone(zone))
+    except pl.exceptions.PolarsError:
+        return None
+    return zone
+
+
+def no_zone(kind: str) -> bool:
+    """Whether a type is a date and time of which nobody said where it was."""
+    return kind == ZONED[:-1]
+
+
+class _Named(dict):
+    """What is known by the name of a type. The types with a time zone are not listed, because there are hundreds."""
+
+    def __init__(self, known: dict, make: Callable[[str], Any]):
+        super().__init__(known)
+        self.make = make
+
+    def __contains__(self, kind: object) -> bool:
+        return super().__contains__(kind) or zone_of(kind) is not None
+
+    def __missing__(self, kind: str) -> Any:
+        if zone := zone_of(kind):
+            return self.make(zone)
+        raise KeyError(kind)
+
+
+class _Kinds(frozenset):
+    """Some types. One with a time zone is in it when `datetime` is."""
+
+    def __contains__(self, kind: object) -> bool:
+        return super().__contains__(kind) or (super().__contains__("datetime") and zone_of(kind) is not None)
+
+
+def _in_zone(zone: str) -> Type:
+    return Type(
+        f"date and time in {zone}",
+        *("moment", pl.Datetime("us", zone), "TIMESTAMP WITH TIME ZONE"),
+        called=f"Date and time in {zone}",
+    )
+
+
+# The one list of types. Code that asks what a type can do asks the sets below it, so a new type needs one line here.
+REGISTER: dict[str, Type] = {
+    "integer": Type("whole numbers", "whole", pl.Int64(), "BIGINT", called="Whole number"),
+    "number": Type(
+        "decimal numbers", "decimal", pl.Float64(), "DOUBLE", called="Decimal number", example="1200.50"
+    ),
+    "amount": Type(
+        "numbers written with symbols, such as $1,200.50 or 12%",
+        "decimal",
+        pl.Float64(),
+        "DOUBLE",
+        "symbols",
+        example="$1,200.50 or 12%",
+    ),
+    "amount_comma": Type(
+        "numbers with a decimal comma, such as 1.200,50 or € 12,5",
+        "decimal",
+        pl.Float64(),
+        "DOUBLE",
+        "decimal comma",
+        example="€ 1.200,50 or 12,5",
+    ),
+    "boolean": Type("yes or no", "yes or no", pl.Boolean(), "BOOLEAN", called="True or false"),
+    "date": Type(
+        "dates written year first, or with month names",
+        "date",
+        pl.Date(),
+        "DATE",
+        called="Date",
+        example="2024-12-31 or 31 Dec 2024",
+    ),
+    "date_dmy": Type(
+        "dates written day first, 31/12/2024", "date", pl.Date(), "DATE", "day first", example="31/12/2024"
+    ),
+    "date_mdy": Type(
+        "dates written month first, 12/31/2024",
+        "date",
+        pl.Date(),
+        "DATE",
+        "month first",
+        example="12/31/2024",
+    ),
+    "datetime": Type(
+        "date and time; time zones are converted to UTC",
+        "moment",
+        pl.Datetime("us"),
+        "TIMESTAMP",
+        called="Date and time",
+    ),
+    "category": Type("labels with a limited set of values", "label", pl.String(), "VARCHAR", called="Label"),
+    "text": Type(
+        "free text or codes, kept exactly as written", "text", pl.String(), "VARCHAR", called="Text"
+    ),
+}
+# Exact decimals, by the number of places. Ten times 0.10 is 1.00 in them, and 0.9999999999999999 in Float64. The digits
+# leave room for sixteen before the point with two places, and fit a whole number of 64 bits, which is fast.
+PLACES, DIGITS = range(1, 10), 18
+for _places in PLACES:
+    _exact = pl.Decimal(DIGITS, _places)
+    for _name, _new in (("number", "decimal"), ("amount", "amount"), ("amount_comma", "amount_comma")):
+        _like = REGISTER[_name]
+        REGISTER[f"{_new}_{_places}"] = Type(
+            f"{_like.words}, exact to {_places} place{'s' if _places > 1 else ''}",
+            *("exact", _exact, f"DECIMAL({DIGITS},{_places})", _like.written),
+            called="" if _like.written else f"Exact decimal, {_places} place{'s' if _places > 1 else ''}",
+            example=_like.example,
+            read_as=_name,
+        )
+# Smaller numbers, as other programs keep them. The app calculates in Int64 and Float64, because 100 + 100 is -56 in
+# Int8. The size says which values fit, and what a written file holds.
+for _dtype, _sql in (
+    *((pl.Int8(), "TINYINT"), (pl.Int16(), "SMALLINT"), (pl.Int32(), "INTEGER")),
+    *((pl.UInt8(), "UTINYINT"), (pl.UInt16(), "USMALLINT"), (pl.UInt32(), "UINTEGER")),
+):
+    _low, _high = pl.select(_dtype.min().alias("low"), _dtype.max().alias("high")).row(0)
+    REGISTER[str(_dtype).lower()] = Type(
+        f"whole numbers from {_low:,} to {_high:,}",
+        *("whole", _dtype, _sql),
+        called=f"Whole number, {_low:,} to {_high:,}",
+        read_as="integer",
+    )
+REGISTER["float32"] = Type(
+    "decimal numbers with about 7 digits",
+    *("decimal", pl.Float32(), "FLOAT"),
+    called="Decimal number, about 7 digits",
+    read_as="number",
+)
+SIZES = frozenset(n for n, t in REGISTER.items() if t.read_as and t.family != "exact")
+REGISTER["time"] = Type(
+    "times of day, such as 16:55",
+    *("clock", pl.Time(), "TIME"),
+    called="Time of day",
+    example="16:55",
+)
+# How long something took. The name says in what the app counts: the rows hold that number, and a written file has a
+# Duration, which DuckDB would read as a whole number without a word about its unit.
+LENGTHS = {
+    "duration_s": 1e6,
+    "duration_min": 6e7,
+    "duration_h": 3.6e9,
+    "duration_days": 8.64e10,
+}  # microseconds
+for _name, _unit in zip(LENGTHS, ("seconds", "minutes", "hours", "days"), strict=True):
+    REGISTER[_name] = Type(
+        f"lengths of time, in {_unit}",
+        *("length", pl.Duration("us"), "DOUBLE"),
+        called=f"Length of time in {_unit}",
+        example="36:15",
+    )
+REGISTER = _Named(REGISTER, _in_zone)
+TYPES = _Named({name: t.words for name, t in REGISTER.items()}, lambda zone: _in_zone(zone).words)
+
+
+FIRST_TYPES = frozenset(
+    {
+        *("integer", "number", "amount", "amount_comma", "boolean"),
+        *("date", "date_dmy", "date_mdy", "datetime", "category", "text"),
+    }
+)  # the ones that every version of the app knows
+
+
+def names_of_types() -> str:
+    """All names in one line, the exact decimals with 2 places standing for the others."""
+    return ", ".join(n for n, t in REGISTER.items() if t.family != "exact" or n.endswith("_2")) + (
+        f" (exact with {PLACES[0]} to {PLACES[-1]} places), datetime:Europe/Berlin (or another time zone)"
+    )
+
+
+def read_as(kind: str) -> str:
+    """The type in which models and tests read a column of this one."""
+    return REGISTER[kind].read_as or kind if kind in REGISTER else kind
+
+
+def types_of(*families: str) -> frozenset[str]:
+    return _Kinds(name for name, t in REGISTER.items() if t.family in families)
+
+
+def ways_of(kind: str) -> list[str]:
+    """The types that are stored like this one. The first is what people choose, the others are ways to write it."""
+    own = REGISTER[kind]
+    if own.family == "length" or zone_of(kind):
+        return [kind]
+    return [name for name, t in REGISTER.items() if (t.family, t.polars) == (own.family, own.polars)]
+
+
+def native(kind: str) -> str:
+    """The name of a type in Polars."""
+    dtype = REGISTER[kind].polars
+    if zone := zone_of(kind):
+        return f'Datetime("us", "{zone}")'
+    return f"Decimal({dtype.precision}, {dtype.scale})" if kind in EXACT_TYPES else type(dtype).__name__
+
+
+WHOLE_TYPES = types_of("whole")
+EXACT_TYPES = types_of("exact")
+CLOCK_TYPES = types_of("clock")
+NUMERIC_TYPES = types_of("whole", "decimal", "exact", "clock", "length")  # calculated with as numbers
+SIGNED_TYPES = frozenset(
+    n for n in NUMERIC_TYPES if REGISTER[n].written
+)  # may have a currency or percent sign
+COMMA_TYPES = frozenset(n for n in SIGNED_TYPES if REGISTER[n].written == "decimal comma")
+YES_NO_TYPES = types_of("yes or no")
+MOMENT_TYPES = types_of("moment")  # with a time of day
+DATE_TYPES = types_of("date", "moment")
+LABEL_TYPES = types_of("label")
+TEXT_TYPES = types_of("text")
+WORD_TYPES = types_of("label", "text")  # kept as they were written
+GROUP_TYPES = types_of("label", "yes or no")  # their values make groups
 
 
 class PipelineError(ValueError):
@@ -202,6 +427,11 @@ def _plain_number(value: pl.Expr, comma: bool) -> pl.Expr:
 
 
 SHORT_YEARS = ("%d/%m/%y", "%d-%m-%y", "%d.%m.%y")  # day first
+DATE_FORMS = {
+    "": ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"],
+    "day first": ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", *SHORT_YEARS],
+    "month first": ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d", "%m/%d/%y", "%m-%d-%y"],
+}
 
 
 def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
@@ -215,65 +445,306 @@ def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
     return _first_fit(value, [partial(as_date, f) for f in formats], pl.Date)
 
 
-def _parse_moments(value: pl.Expr) -> pl.Expr:
-    def plain(form: str, v: pl.Expr) -> pl.Expr:
+def there(value: pl.Expr, zone: str, which: Literal["earliest", "latest"] = "earliest") -> pl.Expr:
+    """What the clocks in a zone showed, as moments. An hour that came twice in autumn counts as the first one, and a
+    time that was left out in spring is no moment."""
+    return value.dt.replace_time_zone(zone, ambiguous=which, non_existent="null")
+
+
+def came_twice(name: str, zone: str, dtype: pl.DataType) -> pl.Expr:
+    """Whether a time without an offset lies in the hour that came twice in autumn, so that nobody can tell which it was."""
+    if dtype == pl.String:
+        first, second = (_parse_moments(clean_text(name), zone, w) for w in ("earliest", "latest"))
+    elif isinstance(dtype, pl.Datetime) and not dtype.time_zone:
+        first, second = (there(pl.col(name).cast(pl.Datetime("us")), zone, w) for w in ("earliest", "latest"))
+    else:
+        return pl.lit(False)
+    return (first != second).fill_null(False)
+
+
+def _parse_moments(
+    value: pl.Expr, zone: str | None = None, which: Literal["earliest", "latest"] = "earliest"
+) -> pl.Expr:
+    """Without an offset such as +02:00 a time is what the clocks showed, in the `zone` if there is one."""
+
+    def read(form: str, v: pl.Expr) -> pl.Expr:
         return v.str.to_datetime(form, strict=False, time_unit="us")
 
+    def plain(form: str, v: pl.Expr) -> pl.Expr:
+        return there(read(form, v), zone, which) if zone else read(form, v)
+
     def zoned(form: str, v: pl.Expr) -> pl.Expr:
-        moment = plain(form, v.str.replace(r"Z$", "+0000"))
-        return moment.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+        moment = read(form, v.str.replace(r"Z$", "+0000"))
+        return (
+            moment.dt.convert_time_zone(zone)
+            if zone
+            else moment.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+        )
 
     forms = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
     attempts = [partial(plain, f) for f in forms]
     attempts += [partial(zoned, f) for f in ("%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S%.f%z")]
-    attempts.append(lambda v: v.str.to_date("%Y-%m-%d", strict=False).cast(pl.Datetime("us")))
-    return _first_fit(value, attempts, pl.Datetime("us"))
+    attempts.append(partial(plain, "%Y-%m-%d"))
+    return _first_fit(value, attempts, pl.Datetime("us", zone))
 
 
-def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
-    """Turn a source column into `kind`. Values that do not fit become null; `cast_failures` counts them."""
+def _exact(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
+    """A column as an exact decimal. A value with more places or digits than that becomes null: Polars alone would cut
+    the places off without a word."""
+    to, source = REGISTER[kind].polars, pl.col(name)
+    if isinstance(dtype, pl.Decimal) or dtype.is_integer():
+        small = source.cast(to, strict=False)
+        return pl.when(small.cast(dtype, strict=False) == source).then(small)
+    if dtype.is_float():
+        source = source.cast(pl.Float64)
+        near = source.round(to.scale)
+        fits = (near == source) & (source.abs() < 10.0 ** (15 - to.scale))  # Float64 keeps fifteen digits
+        return pl.when(fits).then(near.cast(to, strict=False))
+    value = clean_text(name)
+    if REGISTER[kind].written:
+        value = _plain_number(value, comma=kind in COMMA_TYPES)
+    fits = value.str.contains(rf"^[+-]?(\d+(\.\d{{0,{to.scale}}}0*)?|\.\d{{1,{to.scale}}}0*)$")
+    return pl.when(fits).then(value.str.replace(rf"(\.\d{{{to.scale}}})0+$", "$1").cast(to, strict=False))
+
+
+def as_kept(df: pl.DataFrame, types: dict[str, str], before: pl.DataFrame | None = None) -> pl.DataFrame:
+    """Rows after the table steps, which calculate in Float64, with their exact types again: decimals, moments in a zone
+    and times of day. `before` has the exact rows under the names of today. What a step left alone comes from there, so
+    no digit is lost, and an hour that came twice in autumn stays the one it was.
+
+    A column that got more places than its type has, such as an average in place of a blank, stays as it is: rounding
+    would change it."""
+    was = None
+    if before is not None and ROW in df.columns and ROW in before.columns:
+        was = before
+        if not before[ROW].equals(df[ROW]):
+            was = df.select(ROW).join(before, on=ROW, how="left", maintain_order="left")
+    for column, kind in types.items():
+        dtype = df.schema.get(column)
+        if (zone := zone_of(kind)) and dtype == pl.Datetime("us"):
+            made = there(pl.col(column), zone)
+        elif kind in CLOCK_TYPES and dtype == pl.Float64:
+            made = clock(column, dtype)
+            made = pl.when(made.cast(pl.Int64) / 3.6e12 == pl.col(column)).then(made)
+        elif kind in EXACT_TYPES and dtype is not None and dtype.is_float():
+            made = _exact(column, kind, dtype)
+        else:
+            continue
+        source = df.select(column)
+        if was is not None and was.schema.get(column) == REGISTER[kind].polars:
+            source = source.with_columns(
+                was[column].alias("was"), widened(was.select(column))[column].alias("then")
+            )
+            made = pl.when(pl.col("then") == pl.col(column)).then("was").otherwise(made)
+        found = source.select(made.alias(column))[column]
+        if found.null_count() == df[column].null_count():
+            df = df.with_columns(found)
+    return df
+
+
+def steps_done(
+    df: pl.DataFrame, steps: list[dict], types: dict[str, str], **options: Any
+) -> tuple[pl.DataFrame, list]:
+    """`apply_steps` for rows with exact types. The steps calculate with usual numbers and with what the clocks showed, and
+    each value that they leave alone stays as exact as it was. Rows count as repeated only when their exact values are the
+    same. `rounded` in the log names the columns that hold about 15 digits after a step, `texts` those of them that became
+    text."""
+    if not any(_is_exact(t) for t in df.schema.values()):
+        return apply_steps(df, steps, **options)
+    log: list[dict] = []
+    for number, step in enumerate(steps, 1):
+        shorter: list[str] = []
+        if step.get("op") == "dedupe":
+            df, done = apply_steps(df, [step], first=number, **options)
+        else:
+            now = names_after([step], types) if step.get("op") == "rename" else {c: c for c in types}
+            types = {now[c]: t for c, t in types.items()}
+            exact = [c for c, t in df.schema.items() if _is_exact(t)]
+            before = df.select(
+                pl.col(c).alias(now.get(c, c)) for c in dict.fromkeys([ROW, *exact]) if c in df.columns
+            )
+            df, done = apply_steps(widened(df), [step], first=number, **options)
+            df = as_kept(df, types, before)
+            if step.get("op") == "derive":
+                read = [c for c in step_columns(step) if c in before.columns and c in exact]
+                shorter = [c for c in read if _loses_digits(before[c])]
+        usual = [
+            c
+            for c, t in types.items()
+            if t in EXACT_TYPES and c in df.columns and not isinstance(df.schema[c], pl.Decimal)
+        ]
+        if usual or shorter:
+            done[-1]["rounded"] = [*usual, *([step["name"]] if shorter and step["name"] not in usual else [])]
+        if texts := [c for c in usual if df.schema[c] == pl.String]:
+            done[-1]["texts"] = texts
+        log += done
+    return df, log
+
+
+def _loses_digits(values: pl.Series) -> bool:
+    """Whether usual numbers, which hold about 15 digits, cannot hold these exact decimals."""
+    if not isinstance(values.dtype, pl.Decimal):
+        return False
+    return not values.cast(pl.Float64).cast(values.dtype, strict=False).equals(values)
+
+
+def _is_exact(dtype: pl.DataType) -> bool:
+    return isinstance(dtype, pl.Decimal) or dtype == pl.Time or bool(getattr(dtype, "time_zone", None))
+
+
+def widened(lf: Any, clocks: bool = True) -> Any:
+    """Rows to calculate with: exact decimals as Float64, which is the number that reading the text gives, moments as
+    the clocks in their zone show them, so that a day is a day there, and times of day in hours. `clocks=False`
+    leaves times of day as they are, for people to read."""
+    change = []
+    for column, dtype in lf.lazy().collect_schema().items():
+        if isinstance(dtype, pl.Decimal):
+            change.append(pl.col(column).cast(pl.Float64))
+        elif isinstance(dtype, pl.Datetime) and dtype.time_zone:
+            change.append(pl.col(column).dt.replace_time_zone(None))
+        elif dtype == pl.Time and clocks:
+            change.append(pl.col(column).cast(pl.Int64) / 3.6e12)
+    return lf.with_columns(change) if change else lf
+
+
+def in_size(lf: pl.LazyFrame, types: dict[str, str], lengths: bool = True) -> pl.LazyFrame:
+    """Rows on their way into a file, with whole and decimal numbers in the size that was chosen for them. A step may
+    have made a value that is too large: then the column keeps the usual size. Without `lengths`, how long something
+    took stays a number, for files that know no lengths of time."""
+    schema = lf.collect_schema()
+    small = {
+        c: REGISTER[t].polars
+        for c, t in types.items()
+        if t in SIZES and c in schema and schema[c].is_numeric()
+    }
+    long = [
+        c for c, t in types.items() if lengths and t in LENGTHS and c in schema and schema[c].is_numeric()
+    ]
+    whole = {c: to for c, to in small.items() if to.is_integer()}
+    if whole:
+        fits = lf.select((pl.col(c).cast(to, strict=False) == pl.col(c)).all() for c, to in whole.items())
+        good = fits.collect(engine="streaming").row(0, named=True)
+        small = {c: to for c, to in small.items() if good.get(c, True)}
+    return lf.with_columns(
+        *(pl.col(c).cast(to) for c, to in small.items()),
+        *((pl.col(c) * LENGTHS[types[c]]).round().cast(pl.Int64).cast(pl.Duration("us")) for c in long),
+    )
+
+
+def _in_the_zone(name: str, zone: str, dtype: pl.DataType) -> pl.Expr:
+    source = pl.col(name)
+    if dtype == pl.Date or (isinstance(dtype, pl.Datetime) and not dtype.time_zone):
+        return there(source.cast(pl.Datetime("us")), zone)
+    if isinstance(dtype, pl.Datetime):
+        return source.dt.convert_time_zone(zone).dt.cast_time_unit("us")
+    return _parse_moments(clean_text(name), zone)
+
+
+def clock(name: str, dtype: pl.DataType) -> pl.Expr:
+    """A time of day, from text such as 16:55, 16:55:52 or 4:55 PM, or from a number of hours."""
+    source = pl.col(name)
+    if dtype == pl.Time:
+        return source
+    if isinstance(dtype, pl.Datetime):
+        return (source.dt.replace_time_zone(None) if dtype.time_zone else source).dt.time()
+    if dtype.is_numeric():
+        hours = source.cast(pl.Float64)
+        whole = (hours * 3.6e9).round().cast(pl.Int64, strict=False)
+        return (
+            pl.when(hours.is_between(0, 24, closed="left") & (whole < 86_400_000_000))
+            .then(whole * 1000)
+            .cast(pl.Time)
+        )
+    value = clean_text(name).str.to_uppercase()
+    return pl.coalesce(value.str.to_time(form, strict=False) for form in (*TIMES, "%H:%M:%S%.f"))
+
+
+def as_clocks(df: pl.DataFrame, types: dict[str, str]) -> pl.DataFrame:
+    """Times of day as a clock shows them, for people and for rows in JSON, in place of the hours that are calculated
+    with."""
+    hours = [
+        c for c, k in types.items() if k in CLOCK_TYPES and c in df.columns and df.schema[c].is_numeric()
+    ]
+    return df.with_columns(clock(c, df.schema[c]).alias(c) for c in hours) if hours else df
+
+
+def _length(name: str, unit: float, dtype: pl.DataType) -> pl.Expr:
+    """How long something took, as a number of these units: from 36:15, 1:30:05 or 2 days 01:30:00, or a number as it is."""
+    source = pl.col(name)
+    if isinstance(dtype, pl.Duration):
+        return source.dt.total_microseconds() / unit
+    if dtype.is_numeric():
+        value = source.cast(pl.Float64, strict=False)
+        return pl.when(value.is_finite()).then(value)
+    value = clean_text(name)
+    days = value.str.extract(r"^(-?\d+) days?(?: |$)").cast(pl.Float64, strict=False) * 86400e6 / unit
+    clocks = value.str.replace(r"^-?\d+ days?(?: |$)", "")
+    parts = clocks.str.extract_groups(r"^([+-]?)(\d+):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$")
+    hours, minutes, seconds = (parts.struct.field(str(i)).cast(pl.Float64, strict=False) for i in (2, 3, 4))
+    clock = (hours * 3600 + minutes * 60 + seconds.fill_null(0)) * 1e6 / unit
+    sign = pl.when(parts.struct.field("1") == "-").then(-1.0).otherwise(1.0)
+    number = value.cast(pl.Float64, strict=False)
+    whole = pl.when(clocks == "").then(days).otherwise(days + clock * sign)
+    return pl.coalesce(
+        whole, pl.when(days.is_null()).then(clock * sign), pl.when(number.is_finite()).then(number)
+    )
+
+
+def cast_expr(name: str, kind: str, dtype: pl.DataType, *, exact: bool = False) -> pl.Expr:
+    """Turn a source column into `kind`. Values that do not fit become null; `cast_failures` counts them. Exact
+    decimals come as Float64 to calculate with, unless `exact` asks for them as they are kept."""
     if kind not in TYPES:
-        raise PipelineError(f"Unknown type '{kind}' for column '{name}'. Use one of: {', '.join(TYPES)}.")
+        raise PipelineError(f"Unknown type '{kind}' for column '{name}'. Use one of: {names_of_types()}.")
+    if kind in EXACT_TYPES:
+        value = _exact(name, kind, dtype)
+        return (value if exact else value.cast(pl.Float64)).alias(name)
+    if zone := zone_of(kind):
+        value = _in_the_zone(name, zone, dtype)
+        return (value if exact else value.dt.replace_time_zone(None)).alias(name)
+    if kind in CLOCK_TYPES:
+        value = clock(name, dtype)
+        return (value if exact else value.cast(pl.Int64) / 3.6e12).alias(name)
+    if kind in LENGTHS:
+        return _length(name, LENGTHS[kind], dtype).alias(name)
+    if kind in SIZES:
+        value, to = cast_expr(name, read_as(kind), dtype), REGISTER[kind].polars
+        return pl.when(value.cast(to, strict=False).is_finite()).then(value).alias(name)
     source = pl.col(name)
     if dtype.is_numeric() and kind in NUMERIC_TYPES:
-        if kind == "integer":
+        if kind in WHOLE_TYPES:
             whole = source.cast(pl.Int64, strict=False)
             return pl.when(whole == source).then(whole).otherwise(None).alias(name)
         out = source.cast(pl.Float64, strict=False)
         return pl.when(out.is_finite()).then(out).otherwise(None).alias(name)
-    if dtype == pl.Boolean and kind == "boolean":
+    if dtype == pl.Boolean and kind in YES_NO_TYPES:
         return source
     if dtype == pl.Date and kind in DATE_TYPES:
-        return (source.cast(pl.Datetime("us")) if kind == "datetime" else source).alias(name)
+        return (source.cast(pl.Datetime("us")) if kind in MOMENT_TYPES else source).alias(name)
     if isinstance(dtype, pl.Datetime) and kind in DATE_TYPES:
         stamp = source
         if dtype.time_zone:
             stamp = stamp.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
         stamp = stamp.dt.cast_time_unit("us")
-        return (stamp if kind == "datetime" else stamp.dt.date()).alias(name)
+        return (stamp if kind in MOMENT_TYPES else stamp.dt.date()).alias(name)
 
     value = clean_text(name)
     if dtype.is_float():  # labels 1, 2, 3 become 1.0, 2.0, 3.0 in files where a blank forced decimals
         whole = (source == source.floor()) & (source.abs() < 2**53)
         value = pl.when(whole).then(source.cast(pl.Int64, strict=False).cast(pl.String)).otherwise(value)
-    if kind == "integer":
+    if kind in WHOLE_TYPES:
         out = value.cast(pl.Int64, strict=False)
     elif kind in NUMERIC_TYPES:
-        if kind != "number":
-            value = _plain_number(value, comma=kind == "amount_comma")
+        if kind in SIGNED_TYPES:
+            value = _plain_number(value, comma=kind in COMMA_TYPES)
         out = value.cast(pl.Float64, strict=False)
         out = pl.when(out.is_finite()).then(out).otherwise(None)
-    elif kind == "boolean":
+    elif kind in YES_NO_TYPES:
         lower = value.str.to_lowercase()
         out = pl.when(lower.is_in(YES)).then(True).when(lower.is_in(NO)).then(False).otherwise(None)
-    elif kind == "date":
-        out = _parse_dates(value, ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"])
-    elif kind == "date_dmy":
-        out = _parse_dates(value, ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", *SHORT_YEARS])
-    elif kind == "date_mdy":
-        out = _parse_dates(value, ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d", "%m/%d/%y", "%m-%d-%y"])
-    elif kind == "datetime":
+    elif kind in MOMENT_TYPES:
         out = _parse_moments(value)
+    elif kind in DATE_TYPES:
+        out = _parse_dates(value, DATE_FORMS[REGISTER[kind].written])
     else:
         out = value
     return out.alias(name)
@@ -319,10 +790,10 @@ def with_unread(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
     return lf.with_columns(cast_expr(c, spec["inputs"][c], pl.String()) for c in unread)
 
 
-def cast_table(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
+def cast_table(lf: pl.LazyFrame, types: dict[str, str], *, exact: bool = False) -> pl.LazyFrame:
     schema = lf.collect_schema()
     require_columns(schema, types)
-    return lf.select([pl.col(ROW), *(cast_expr(c, k, schema[c]) for c, k in types.items())])
+    return lf.select([pl.col(ROW), *(cast_expr(c, k, schema[c], exact=exact) for c, k in types.items())])
 
 
 def names_of_rows(steps: Iterable[dict]) -> dict[str, str]:
@@ -342,7 +813,7 @@ def cast_failures(lf: pl.LazyFrame, types: dict[str, str], limit: int = 20) -> d
     checks = {
         c: _had_value(c, schema[c]) & cast_expr(c, k, schema[c]).is_null()
         for c, k in types.items()
-        if k not in ("text", "category")
+        if k not in WORD_TYPES
     }
     if not checks:
         return {}
@@ -393,7 +864,7 @@ def signs_of(lf: pl.LazyFrame, columns: list[str]) -> dict[str, list[str]]:
 def amount_columns(spec: dict) -> list[str]:
     """The inputs that are read as amounts, by their type or by `amount(price)` in a step. Their sign is lost then."""
     inputs = read_inputs(spec)
-    found = {c for c, kind in inputs.items() if kind in ("amount", "amount_comma")}
+    found = {c for c, kind in inputs.items() if kind in SIGNED_TYPES}
     for at, step in enumerate(spec["steps"]):
         if step["op"] == "derive":
             before = names_before(spec["steps"][:at], inputs)
@@ -423,7 +894,7 @@ def describe_columns(typed: pl.LazyFrame, types: dict[str, str]) -> dict[str, di
     columns = [c for c in typed.collect_schema() if c in types]
     if not columns:
         return {}
-    labels = [c for c in columns if types[c] == "category"]
+    labels = [c for c in columns if types[c] in LABEL_TYPES]
     ask = [pl.len().alias("rows"), *(pl.col(c).null_count().alias(f"{i}") for i, c in enumerate(columns))]
     ask += [pl.col(c).drop_nulls().unique().implode().alias(f"{c}|labels") for c in labels]
     seen = typed.select(ask).collect(engine="streaming").row(0, named=True)
@@ -544,7 +1015,11 @@ def _read_date(value: pl.Expr, form: str) -> pl.Expr:
 def _with_time(day: pl.Expr, time: pl.Expr) -> pl.Expr:
     """`with_time(day, time)`: a date and a time of day such as 16:55:52 or 4:55 PM, as one moment."""
     clock = _text(time).str.strip_chars().str.to_uppercase()
-    read = pl.coalesce(clock.str.to_time(form, strict=False) for form in TIMES)
+    hours = clock.cast(pl.Float64, strict=False)  # a column with the type of its own
+    of_day = pl.when(hours.is_between(0, 24, closed="left")).then(
+        (hours * 3.6e6).round().cast(pl.Int64) * 1_000_000
+    )
+    read = pl.coalesce(*(clock.str.to_time(form, strict=False) for form in TIMES), of_day.cast(pl.Time))
     return day.cast(pl.Date).dt.combine(read, time_unit="us")
 
 
@@ -1259,7 +1734,7 @@ def _refuse_unread(df: pl.DataFrame, step: dict) -> None:
     shown = [" and ".join(str(v) for v in line) for line in wrong.select(names).head(20).iter_rows()]
     message = f"cannot be read by the fix that makes {step['name']}"
     details = [
-        {"row": r, "column": ", ".join(names), "message": message, "value": v}
+        {"row": r, "column": ", ".join(names), "message": message, "code": "unreadable", "value": v}
         for r, v in zip(rows.head(20).to_list(), shown, strict=True)
     ]
     raise PipelineError(
@@ -1418,6 +1893,9 @@ def rename_step(step: dict, names: dict[str, str]) -> dict:
             out[key] = [names.get(c, c) for c in step[key]]
     if given := step.get("order"):  # one column, or several
         out["order"] = names.get(given, given) if isinstance(given, str) else [names.get(c, c) for c in given]
+    out |= {
+        k: names.get(step[k], step[k]) for k in ("counts", "per", "weighs", "by") if k in step
+    }  # what a count is divided by
     if given := step.get("watched"):  # the answers about dates, see watched.py
         dates = ("start", "end", "until", "entry")
         out["watched"] = {k: names.get(v, v) if k in dates else v for k, v in given.items()}
@@ -1488,6 +1966,8 @@ def _merged(df: pl.DataFrame, step: dict, subset: list[str]) -> pl.DataFrame:
             )
         ways = {"filled": value.drop_nulls().first(), "highest": value.max(), "lowest": value.min()}
         ways |= {"average": value.mean()} if how == "average" else {}
+        if how == "average" and isinstance(dtype, pl.Decimal):  # it has more places than the column
+            dtype = pl.Float64()
         # A total of blanks alone is a blank, and no 0.
         ways |= {"total": pl.when(value.count() > 0).then(value.sum())} if how == "total" else {}
         made.append(ways[how].cast(dtype).alias(column))
@@ -1496,9 +1976,19 @@ def _merged(df: pl.DataFrame, step: dict, subset: list[str]) -> pl.DataFrame:
 
 
 def _exactly(value: Any, dtype: pl.DataType, column: str) -> pl.Expr:
-    """Like `_typed`, also for whole numbers of so many digits that a browser gets them as text."""
-    whole = dtype.is_integer() and isinstance(value, str) and re.fullmatch(r"-?\d+", value)
-    return _typed(int(value) if whole else value, dtype, column)
+    """Like `_typed`, also for whole numbers of so many digits that a browser gets them as text, and for times of day,
+    which steps see in hours."""
+    if dtype.is_integer() and isinstance(value, str) and re.fullmatch(r"-?\d+", value):
+        value = int(value)
+    if dtype.is_float() and is_clock(value):
+        value = pl.select(pl.lit(value).alias("at")).select(clock("at", pl.String()).cast(pl.Int64) / 3.6e12)
+        value = value.item()
+    return _typed(value, dtype, column)
+
+
+def is_clock(value: Any) -> bool:
+    """Whether somebody wrote a time of day, such as 16:55."""
+    return isinstance(value, str) and re.match(r"\s*\d{1,2}:\d{2}", value) is not None
 
 
 def cell_at(df: pl.DataFrame, step: dict) -> tuple[pl.Expr, str | None]:
@@ -1671,10 +2161,10 @@ def _replaced(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
         if not dtype.is_numeric():
             raise PipelineError(f"'{name}' does not hold numbers, so it cannot stay a number.")
         dtype = pl.Float64()
-    old = pl.select(_typed(v, dtype, name).alias(f"{i}") for i, v in enumerate(values)).row(0)
+    old = pl.select(_exactly(v, dtype, name).alias(f"{i}") for i, v in enumerate(values)).row(0)
     try:
         new = pl.select(
-            (pl.lit(None, dtype) if v in (None, "") else _typed(v, dtype, name)).alias(f"{i}")
+            (pl.lit(None, dtype) if v in (None, "") else _exactly(v, dtype, name)).alias(f"{i}")
             for i, v in enumerate(values.values())
         ).row(0)
     except PipelineError as error:
@@ -1835,13 +2325,14 @@ def apply_steps(
     code: Path | None = None,
     from_rows: bool = True,
     refuse_unread: bool = False,
+    first: int = 1,
 ):
-    """Run table steps in order. Returns the table and a before/after row count for each step.
+    """Run table steps in order, `first` being the number of the first one. Returns the table and a before/after row count for each step.
 
     Without `from_rows`, blanks of rows to score are not filled from the rows around them: an answer must not depend
     on which rows were sent together. With `refuse_unread`, a value that a formula cannot read is an error."""
     log = []
-    for number, step in enumerate(steps, 1):
+    for number, step in enumerate(steps, first):
         before, op, whole = df.height, step.get("op"), df
         try:
             if op not in STEPS:
@@ -1983,8 +2474,16 @@ STRATEGIES = {
 }
 
 
-def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
-    """Give each row a fold number, or TEST. Depends only on the data, the settings and the seed."""
+def assign_folds(
+    df: pl.DataFrame, split: dict, target: str, test: pl.Series | list[int] | None = None
+) -> np.ndarray:
+    """Give each row a fold number, or TEST. Depends only on the data, the settings and the seed. `test` are the numbers
+    of the test rows, when those of another table were kept."""
+    if test is not None:
+        held = df[ROW].is_in(pl.Series(test, dtype=df[ROW].dtype).implode()).to_numpy()
+        folds = np.full(df.height, TEST, dtype=np.int16)
+        folds[~held] = assign_folds(df.filter(pl.Series(~held)), {**split, "test_size": 0}, target)
+        return folds
     strategy, k, seed = split["strategy"], int(split["folds"]), int(split["seed"])
     share, n = float(split["test_size"]), df.height
     if strategy not in STRATEGIES:
@@ -2167,7 +2666,9 @@ DEFAULT_PREP = {
 # Settings that only stand in a preparation that uses them, so that older ones stay as they are.
 MORE_PREP = {
     "dates": "number",  # number | parts (also the hour, weekday and month, as far as the training rows differ in them)
+    "rare_from": 1,  # a label stands alone when at least this many training rows have it; rarer ones share "(other)"
     "separator": "",  # what stands between several answers in one cell; empty: found in the training rows
+    "new_labels": "average",  # average | refuse: what a row with a label that training never had gets, once the model is used
     "fewest": 2,  # an answer gets a column when at least this many training rows have it
     "max_answers": 50,  # and it is among the most common ones
     "piece_columns": 30,  # text=pieces: into how many columns the pieces of a text are reduced
@@ -2203,11 +2704,15 @@ PREP_CHOICES = {
     "text": ("auto", "words", "labels", "answers", "auto_answers", "pieces"),
     "dates": ("number", "parts"),
     "copies": ("keep", "drop"),
+    "new_labels": ("average", "refuse"),
+    "meaning": ("labels", "steps"),
+    "steps": ("columns", "place"),
 }
 PREP_LIMITS = {
     "max_categories": (1, 10_000),
     "max_words": (1, 5000),
     "interactions": (0, 50),
+    "rare_from": (1, 100_000),
     "fewest": (1, 1000),
     "max_answers": (1, 1000),
     "piece_columns": (1, 100),
@@ -2226,6 +2731,9 @@ COLUMN_PREP = (
     "bins",
     "categories",
     "text",
+    "meaning",  # labels | steps: what the values stand for, also when they are written as numbers
+    "order",  # the steps from the lowest to the highest
+    "steps",  # columns (one for each step) | place (1, 2, 3 as one number). Trees split along the order in any case
     *(name for name in MORE_PREP if name not in ("copies", "alike") and not name.startswith("squeeze")),
 )
 SEPARATORS = (";", "|", "\n", ",")  # the first that fits is taken
@@ -2300,6 +2808,10 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 continue
             elif name == "columns":
                 right, words = isinstance(value, dict), "settings per column"
+            elif name == "order":
+                right = isinstance(value, list) and 2 <= len(value) == len({str(v) for v in value})
+                words = "a list of at least two different steps"
+                settings = {**settings, name: [str(v) for v in value]} if right else settings
             elif name == "separator":
                 right, words = isinstance(value, str) and len(value) <= 10, "up to 10 signs, or empty"
             else:
@@ -2311,6 +2823,10 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
             raise PipelineError(
                 f"The shortest piece{where} has {shortest} letters and the longest {longest}. Swap piece_from and "
                 "piece_to."
+            )
+        if (settings.get("meaning") == "steps") != ("order" in settings):
+            raise PipelineError(
+                f"Steps{where} need meaning=steps and an order, the steps from the lowest to the highest."
             )
         if settings.get("text") == "answers" and settings.get("categories") == "target":
             raise PipelineError(
@@ -2591,9 +3107,10 @@ def _mark(label: str) -> str:
     return hashlib.sha256(label.encode()).hexdigest()[:10]
 
 
-def _rare(labels: pl.Series) -> dict:
+def _rare(labels: pl.Series, own: dict) -> dict:
     """What a new row needs to tell a label that is counted under "(other)" from one that training never had."""
-    return {"rare": sorted(map(_mark, labels))} if 0 < len(labels) <= MOST_RARE else {}
+    most = math.inf if own.get("new_labels") == "refuse" else MOST_RARE
+    return {"rare": sorted(map(_mark, labels))} if 0 < len(labels) <= most else {}
 
 
 def _new_labels(column: pl.Series, code: np.ndarray, s: dict) -> int:
@@ -3010,7 +3527,8 @@ def fit_prep(
             return {"name": name, "kind": "empty"}
         return _fit_number(column, own_of(name), tree, model, rng, fills.get(name), rows_of)
 
-    numbers = [name for name in features if _is_numeric(df.schema[name])]
+    said = {name for name in features if own_of(name).get("meaning")}  # labels, also when written as numbers
+    numbers = [name for name in features if _is_numeric(df.schema[name]) and name not in said]
     ways = {name: own_of(name)["numeric_missing"] for name in numbers}
     wanted = {c: how for c, how in ways.items() if how in ("auto", "estimate") and rows_of(c).null_count()}
     fills = {}
@@ -3041,6 +3559,8 @@ def fit_prep(
             state.append({"name": name, "kind": "empty"})
         else:
             found = separator = None
+            if name in said:
+                own, column = {**own, "text": "labels"}, column.cast(pl.String)
             if own["text"] == "answers":
                 separator = own.get("separator") or find_separator(column, sure=False)
             elif own["text"] == "auto_answers":  # never at a comma by itself
@@ -3071,6 +3591,9 @@ def fit_prep(
             if own["label_missing"] == "common":  # also without blanks here: a new row can have one
                 common = {"common": counts[name][0]}
                 column = column.cast(pl.String).fill_null(common["common"])
+            if own.get("order"):
+                state.append({"name": name, **common, **_fit_order(column, own, counts[name], tree, model)})
+                continue
             if own["categories"] == "target" or (own["categories"] == "auto" and counts.height > MANY_LABELS):
                 target = need_target("Replacing labels by the average target")
                 levels = counts.filter(pl.col("__rows") > 1)[name].head(10_000).to_list()
@@ -3086,13 +3609,15 @@ def fit_prep(
                         "values": average.tolist(),
                         "outcomes": outcomes if classes > 1 else None,
                         "other": counts.height > len(levels),
-                        **_rare(counts.filter(~pl.col(name).is_in(levels))[name]),
+                        **_rare(counts.filter(~pl.col(name).is_in(levels))[name], own),
                         "center": center.tolist(),
                         "spread": spread.tolist(),
                     }
                 )
                 continue
             cap = min(int(own["max_categories"]), 250 if tree else 10_000)
+            alone = int((counts["__rows"] >= own.get("rare_from", 1)).sum())
+            cap = min(cap, max(alone, 1))
             levels = counts[name].head(cap).to_list()
             coded = tree or model == "custom_network"
             state.append(
@@ -3103,7 +3628,7 @@ def fit_prep(
                     "levels": levels[1:] if model == "linear" else levels,
                     "reference": levels[0] if model == "linear" else None,
                     "other": counts.height > cap,
-                    **_rare(counts[name][cap:]),
+                    **_rare(counts[name][cap:], own),
                     "missing": column.null_count() > 0,
                 }
             )
@@ -3118,6 +3643,8 @@ def fit_prep(
     for s in state:  # a blank in a new row is a guess when the model has never met one
         told = s["how"] is not None if s["kind"] == "number" else s.get("missing", False)
         s["had_blanks"] = bool(told or (s["kind"] != "number" and rows_of(s["name"]).null_count()))
+        if "levels" in s and own_of(s["name"]).get("new_labels") == "refuse":
+            s["refuses"] = True
     same = prep.get("copies") == "drop"
     if (
         prep["select"] == "all"
@@ -3164,6 +3691,55 @@ def fit_prep(
         if prep["groups"] or prep["unusual"] or prep.get("squeeze"):
             extra += _fit_whole_rows(sample, state, prep, model, seed)
     return state + extra
+
+
+def _fit_order(column: pl.Series, own: dict, seen: pl.Series, tree: bool, model: str) -> dict:
+    """Labels with an order. Only steps that training rows have are known, so a new one is told like any new label.
+    `seen` are the labels of the training rows, the most common first."""
+    present = set(seen)
+    levels, beside = (
+        [v for v in own["order"] if v in present],
+        [v for v in seen if v not in set(own["order"])],
+    )
+    about = {"other": bool(beside), **_rare(pl.Series(beside, dtype=pl.String), own)}
+    code = _label_codes(column, levels)
+    if tree and levels:
+        return {"kind": "codes", "ordered": True, "levels": levels, "reference": None, **about} | {
+            "missing": column.null_count() > 0
+        }
+    if own.get("steps") == "place" and levels:
+        places = np.arange(1.0, len(levels) + 1)
+        middle = float(places[code[code > 1] - 2].mean())  # what is no step says nothing about the place
+        values = np.array([middle, middle, *places])[:, None]
+        center, spread = _unit(values[code], scale_of(own))
+        return {
+            "kind": "target",
+            "place": True,
+            "levels": levels,
+            "values": values.tolist(),
+            "outcomes": None,
+        } | {
+            **about,
+            "center": center.tolist(),
+            "spread": spread.tolist(),
+            "missing": column.null_count() > 0,
+        }
+    coded = model == "custom_network"
+    first = next((v for v in seen if v in set(levels)), None) if model == "linear" else None
+    entry = {
+        "kind": "codes" if coded else "onehot",
+        "levels": [v for v in levels if v != first],
+        "reference": first,
+        "in_order": True,
+        **about,
+        "missing": column.null_count() > 0,
+    }
+    if not coded and model not in PATTERNS:  # a value the model never met counts as the average row
+        code = _label_codes(column, [*entry["levels"], *([first] if first else [])])
+        places = [*range(2, len(entry["levels"]) + 2), *([0] if entry["other"] else [])]
+        places += [1] if entry["missing"] else []
+        entry["shares"] = [float(np.mean(code == place)) for place in places]
+    return entry
 
 
 def _give_back(state: list[dict], before: list[dict], needed: dict) -> None:
@@ -3679,7 +4255,13 @@ def prep_names(state: list[dict]) -> list[str]:
             names += [f"{name} (group)"] if s["ordinal"] else [f"{name} = {g}" for g in groups]
         elif kind == "target":
             names += (
-                [f"{name} (share of {o})" for o in s["outcomes"]] if s["outcomes"] else [f"{name} (average)"]
+                [f"{name} (place)"]
+                if s.get("place")
+                else (
+                    [f"{name} (share of {o})" for o in s["outcomes"]]
+                    if s["outcomes"]
+                    else [f"{name} (average)"]
+                )
             )
         elif kind == "words":
             names += [f"{name} has {w}" for w in s["words"]]
@@ -3816,7 +4398,7 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
                 j += 1
             continue
         if kind == "codes":
-            x[:, j] = code
+            x[:, j] = np.where(code > 1, code, np.nan) if s.get("ordered") else code
             j += 1
             continue
         for i in range(len(s["levels"])):
@@ -3831,6 +4413,60 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
             if strange.any():
                 x[strange, j - len(s["shares"]) : j] = s["shares"]
     return x, unseen
+
+
+def rows_with_new_labels(fitted: dict, df: pl.DataFrame, refused: bool = False) -> dict[str, np.ndarray]:
+    """By column, which rows have a label that was never in training. The counts come from the preparation itself; this
+    says where they are. `refused`: only of columns for which somebody chose to refuse such rows."""
+    out: dict[str, np.ndarray] = {}
+    for state in (s for part in members_of(fitted) or [fitted] for s in part.get("prep") or []):
+        if "levels" not in state or state["kind"] in ("empty", "dropped"):
+            continue
+        if refused and not state.get("refuses"):
+            continue
+        if state.get("other") and "rare" not in state:  # an older model, which did not keep its rare labels
+            continue
+        name = state["name"]
+        known = [*state["levels"], *([] if state.get("reference") is None else [state["reference"]])]
+        column = df[name]
+        if state.get("common") is not None:
+            column = column.cast(pl.String).fill_null(state["common"])
+        new = _label_codes(column, known) == 0
+        if state.get("other") and new.any():
+            texts = column.cast(pl.String).to_list()
+            rare = set(state["rare"])
+            new = np.array([bool(n) and _mark(t) not in rare for n, t in zip(new, texts, strict=True)])
+        if new.any():
+            out[name] = out.get(name, False) | new
+    return out
+
+
+def refusing(fitted: dict) -> list[str]:
+    """The columns for which somebody chose to refuse rows with a new label."""
+    states = [s for part in members_of(fitted) or [fitted] for s in part.get("prep") or []]
+    return list(dict.fromkeys(s["name"] for s in states if s.get("refuses")))
+
+
+NEW_LABEL = "has a label that was never seen in training"
+
+
+def refuse_new_labels(fitted: dict, df: pl.DataFrame) -> None:
+    """Stop when rows have a new label in a column for which somebody chose that. Else such a label counts as the
+    average, and a note says so."""
+    if not (found := rows_with_new_labels(fitted, df, refused=True)):
+        return
+    row = (df[ROW] if ROW in df.columns else pl.Series(range(df.height), dtype=pl.Int64)) + 1
+    details = [
+        {"row": r, "column": c, "message": NEW_LABEL, "code": "new_label"}
+        for c, rows in found.items()
+        for r in row.filter(pl.Series(rows)).to_list()
+    ]
+    told = "; ".join(f"{c}: {int(rows.sum()):,}" for c, rows in found.items())
+    raise PipelineError(
+        f"Some rows have a label that was never seen in training ({told}). This model refuses such rows.",
+        "new_label",
+        sorted(details, key=lambda one: one["row"]),
+    )
 
 
 def new_blanks(fitted: dict, df: pl.DataFrame) -> dict[str, int]:
@@ -3903,7 +4539,8 @@ def training_matrix(
     part uses the averages of the other four. `groups` (for these rows) keeps a group in one part.
     """
     x, _ = apply_prep(df, state, mask, _learning_type(df, state, mask))
-    if not any(s["kind"] == "target" for s in state):
+    averaged = [s["kind"] == "target" and not s.get("place") for s in state]
+    if not any(averaged):
         return x
     rng, n, j = np.random.default_rng([seed, 5]), x.shape[0], 0
     if groups is None:
@@ -3912,9 +4549,9 @@ def training_matrix(
         names, code = np.unique(groups.cast(pl.String).fill_null("").to_numpy(), return_inverse=True)
         part = (rng.permutation(len(names)) % 5)[code]
     keep_rows = None if mask is None else pl.Series(mask)
-    for s in state:
+    for s, own in zip(state, averaged, strict=True):
         width = len(prep_names([s]))
-        if s["kind"] == "target":
+        if own:
             column = df[s["name"]] if keep_rows is None else df[s["name"]].filter(keep_rows)
             if s.get("common") is not None:
                 column = column.cast(pl.String).fill_null(s["common"])
@@ -3929,7 +4566,7 @@ def training_matrix(
 
 # What a model tries to get right while it learns. The settings under "also" exist for one task only.
 _GOAL = {"objective": "squared", "quantile": 0.5}
-STEP_SIZES = {"adamw": 0.001, "sgd": 0.05}  # the usual learning_rate of each optimizer
+STEP_SIZES = {"adamw": 0.001, "sgd": 0.05, "muon": 0.001}  # the usual learning_rate of each optimizer
 OBJECTIVES = ["squared", "absolute", "percentage", "quantile", "poisson", "tweedie"]
 LOG_OBJECTIVES = ("poisson", "tweedie")  # the model adds up on a logarithm, so its answers are above 0
 TWEEDIE_POWER = 1.5  # between counts (1) and amounts without zeros (2)
@@ -4009,6 +4646,9 @@ MODELS: dict[str, dict] = {
             "momentum": 0.9,  # of SGD alone
             "gradient_limit": 1.0,  # 0: none
             "schedule": "careful",
+            "warm_up": 0,  # rounds until the steps have their full size
+            "average_weights": "no",  # answers with the average of the weights over about the last round
+            "second_memory": 0.999,  # of AdamW alone: how long it remembers the size of past gradients
             "refit": "auto",
             "device": "cpu",
             "rebuild_first": 0,  # rounds of learning to give the rows back, before the target is looked at
@@ -4023,8 +4663,9 @@ MODELS: dict[str, dict] = {
         # Usual values that follow another setting.
         "usual": {"learning_rate": {"optimizer": STEP_SIZES}},
         "choices": {
-            "optimizer": ["adamw", "sgd"],
+            "optimizer": ["adamw", "sgd", "muon"],
             "schedule": ["careful", "steady", "falling"],
+            "average_weights": ["no", "yes"],
             "refit": ["auto", "yes", "no"],
             "device": ["cpu", "auto", "cuda"],
             "noise_kind": ["swap", "blank"],
@@ -4122,6 +4763,7 @@ _TREE_LIMITS = {
     "quantile": (0.001, 0.999),
 }
 _WHOLE = {  # settings that count something
+    *("warm_up", "rebuild_first", "gaps", "length", "longest", "members", "window"),  # of networks
     *("n_estimators", "max_iter", "num_leaves", "max_depth", "min_child_samples", "layers", "units"),
     *(
         "max_trees",
@@ -4189,6 +4831,8 @@ _LIMITS = {  # lowest and highest value for each setting
         "patience": (1, 10_000),
         "momentum": (0, 0.99),
         "gradient_limit": (0, 100),
+        "warm_up": (0, 1000),
+        "second_memory": (0.5, 0.99999),
         "rebuild_first": (0, 10_000),
         "noise": (0, 0.9),
         "extreme_from": (0.1, 10),
@@ -4361,10 +5005,39 @@ def learned_weights(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None
     return row_weights(df, spec, mask) if spec.get("learn_weight", True) else None
 
 
+def with_counts(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
+    """For a model of a count for one day or one square metre: the number for one of them, and what each row counts,
+    where a file holds the columns to work them out."""
+    if not (per := spec.get("counted")):
+        return lf
+    schema = lf.collect_schema()
+    in_file = names_before(spec["steps"], schema)  # a file can have the names it always had
+    at = {k: c if c in schema else in_file.get(c) for k, c in per.items()}
+    number = lambda c: cast_expr(c, "number", schema[c]) if c in schema else None  # noqa: E731
+    size, count = number(at["over"]), number(at["count"])
+    made = {}
+    if size is not None:
+        size = pl.when(size > 0).then(size)
+        if count is not None and spec["target"] not in schema:
+            made[spec["target"]] = count / size
+        if at.get("weight") in schema and spec["weight"] not in schema:
+            made[spec["weight"]] = number(at["weight"]) * size
+    return lf.with_columns(**made) if made else lf
+
+
+def counts_by(spec: dict) -> list[str]:
+    """The columns that a file needs to say how much each row counts."""
+    per = spec.get("counted") or {}
+    return [c for c in (per.get("weight"), per.get("over")) if c] or [
+        c for c in (spec.get("once") or spec.get("weight"),) if c
+    ]
+
+
 def weights_of(lf: pl.LazyFrame, spec: dict) -> pl.Series | None:
     """The weights in a table to be scored, 1 on average, when it has that column. A weight that says nothing counts
     as an average one: here the rows are only counted, for drift and accuracy."""
     name, once = spec.get("weight"), spec.get("once")
+    lf = with_counts(lf, spec)
     schema = lf.collect_schema()
     if once and once not in schema:
         once = names_before(spec["steps"], schema).get(once)
@@ -4441,8 +5114,25 @@ def uneven(spec: dict) -> bool:
 # ---- one direction per column
 
 DIRECTIONS = {"up": 1, "down": -1}
-LEVEL_GOALS = ("absolute", "percentage", "quantile")  # LightGBM keeps no direction with these
+LEVEL_GOALS = (
+    "absolute",
+    "percentage",
+    "quantile",
+)  # LightGBM and XGBoost before 3.4 keep no direction with these
 DIRECTED = ("lightgbm", "xgboost", "random_forest")
+
+
+def xgboost_keeps_levels() -> bool:
+    """Whether this XGBoost keeps a direction for the goals of `LEVEL_GOALS`. Before 3.4 it set the answers of the
+    leaves anew after each tree and forgot the direction."""
+    return tuple(int(n) for n in xgboost().__version__.split(".")[:2]) >= (3, 4)
+
+
+def _no_direction(who: str) -> str:
+    return (
+        f"{who} cannot keep a direction per column while it aims for the middle, for small errors in percent or for a "
+        "level. XGBoost 3.4 can, with Python 3.12 or newer. Or aim for the average."
+    )
 
 
 def check_directions(
@@ -4494,7 +5184,7 @@ def _ways(spec: dict, state: list[dict]) -> list[int] | None:
             for n in s.get("of") or []
             if n in asked and s["kind"] in ("product", "component", "group", "unusual", "squeezed")
         ]
-        if inside or (name in asked and width and s["kind"] != "number"):
+        if inside or (name in asked and width and s["kind"] != "number" and not s.get("ordered")):
             how = {
                 "bins": "is put in groups",
                 "product": "is part of a product",
@@ -4683,7 +5373,7 @@ def fit_model(
         with threadpool_limits(1):
             return fit(params, classify, x.astype(np.float64, copy=False), y, seed, classes, inner, weight)
     names = prep_names(state)
-    categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes"]
+    categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes" and not s.get("ordered")]
     several = {"num_class": classes} if classes > 1 else {}
     if name == "random_forest":
         uneven = rows is not None
@@ -4700,10 +5390,7 @@ def fit_model(
         lgb = lightgbm()
 
         if ways and goal in LEVEL_GOALS:
-            raise PipelineError(
-                "LightGBM cannot keep a direction per column while it aims for the middle, for small errors in percent or "
-                "for a level. XGBoost can, or aim for the average."
-            )
+            raise PipelineError(_no_direction("LightGBM"))
 
         settings = {
             "objective": _cox_goal(y)
@@ -4777,6 +5464,8 @@ def fit_model(
     more |= {"tweedie_variance_power": TWEEDIE_POWER} if goal == "tweedie" else {}
     settings = {"objective": aim, **several, **more}
     if ways:
+        if goal in LEVEL_GOALS and not xgboost_keeps_levels():
+            raise PipelineError(_no_direction(f"XGBoost {xgboost().__version__}"))
         settings["monotone_constraints"] = f"({','.join(map(str, ways))})"
     if survival:  # it learns from our own slopes, so that both kinds of trees learn for the same goal
         settings["base_score"] = 0.0
@@ -5377,8 +6066,8 @@ def probe_cuda() -> str | None:
     """
     try:
         xgb = xgboost()
-    except ImportError:
-        return "XGBoost is not installed. Install Ithax-ML with its gpu extra."
+    except PipelineError as error:
+        return str(error)
     if not xgb.build_info().get("USE_CUDA"):
         return "This XGBoost build has no CUDA support."
     try:
@@ -5410,12 +6099,7 @@ def _fit_xgboost(
     own=None,
     odds=None,
 ):
-    try:
-        xgb = xgboost()
-    except ImportError as error:
-        raise PipelineError(
-            "XGBoost is not installed. Install Ithax-ML with its gpu extra, or use lightgbm."
-        ) from error
+    xgb = xgboost()
     requested, reason = str(params["device"]), None
     if requested not in ("cpu", "auto", "cuda"):
         raise PipelineError("device must be cpu, auto or cuda.")
@@ -5631,24 +6315,38 @@ def lightgbm() -> Any:
     try:
         import lightgbm
     except OSError as error:
-        fix = {
-            "darwin": "Run: brew install libomp",
-            "win32": "Install the Visual C++ Redistributable from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe",
-        }.get(sys.platform, "Install libgomp, such as with: sudo apt install libgomp1")
-        text = "Boosted trees and forests need OpenMP, which this computer does not have. "
-        raise PipelineError(f"{text}{fix}. Then start the app again.", "usage") from error
+        raise PipelineError(_no_openmp("Boosted trees and forests need"), "usage") from error
     return lightgbm
 
 
+def _no_openmp(who: str) -> str:
+    fix = {
+        "darwin": "Run: brew install libomp",
+        "win32": "Install the Visual C++ Redistributable from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe",
+    }.get(sys.platform, "Install libgomp, such as with: sudo apt install libgomp1")
+    return f"{who} OpenMP, which this computer does not have. {fix}. Then start the app again."
+
+
+def _with_pip(package: str, extra: str | None = None, again: bool = False) -> str:
+    return f"Install it with: pip install {package}"
+
+
+how_to_install = _with_pip  # in an export. The app puts its own way here: extras.py
+
+
 def xgboost() -> Any:
-    """The XGBoost package. The app installs it only when asked to."""
+    """The XGBoost package. It comes with the app, but an export may lack it, or a Mac the library it needs."""
     try:
         import xgboost
     except ModuleNotFoundError as error:
         if error.name != "xgboost":
             raise
-        text = "This model needs XGBoost. Install the app with its extra gpu, or run: pip install xgboost"
+        text = f"This model needs XGBoost, which is not installed. {how_to_install('xgboost')}"
         raise PipelineError(text, "usage") from error
+    except ValueError as error:  # its own error, when a library of the system is missing
+        if type(error).__name__ != "XGBoostError":
+            raise
+        raise PipelineError(_no_openmp("XGBoost needs"), "usage") from error
     return xgboost
 
 
@@ -6516,7 +7214,7 @@ def ask_under_way(fitted: dict, since: str, ahead: float | None = None) -> dict:
         raise PipelineError(
             f"'{since}' is what the model learned from. Choose the column with the time each new row has been there."
         )
-    if (kind := spec["inputs"].get(since)) and kind not in ("number", "integer"):
+    if (kind := spec["inputs"].get(since)) and kind not in NUMERIC_TYPES - SIGNED_TYPES:
         raise PipelineError(f"'{since}' is not a number, so it cannot say how long a row has been there.")
     if ahead > longest_watched(fitted):
         raise PipelineError(
@@ -6800,7 +7498,7 @@ def _fit_on_scale(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, state: 
     model = part["model"]
     model["target"] = {**target, "answer": "middle", "shift": 0.0}
     goal = goal_of(spec)[0] if spec["model"] != "stack" else None
-    if wanted["answer"] != "average" or goal == "quantile":
+    if wanted["answer"] != "average" or goal in ("quantile", "range"):
         return part
     model["target"]["answer"] = "average"
     if not held:
@@ -7660,7 +8358,7 @@ def fit_pipeline(
     if spec["task"] in PATTERN_TASKS:
         return fit_patterns(df, spec, mask)
     part = _fit_part(df, spec, mask, state)
-    fitted = {"format": format_of({"spec": spec, **part}), "spec": spec, **part}
+    fitted = with_format({"spec": spec, **part})
     if spec["task"] == "regression":  # to notice an answer far beyond anything learned
         real = np.abs(decode(real_values(df, spec, mask), spec))
         fitted |= {"largest": float(real.max()), "usual": float(np.median(real))}
@@ -7673,6 +8371,7 @@ RANGE_ROWS = 50_000  # validation rows that ranges are learned from, at most
 LEAST_RANGE_ROWS, LEAST_RANGE_GROUPS = 50, 20
 LEAST_SIZE = 0.2  # of the usual error: no row is so easy that its range has no width
 WIDTHS = ["row", "same"]
+LEARNED = "learned"  # the width that a network gives itself, when it learns both ends of the range
 OUTPUTS = ("label", "probability", "both", "range")
 _SIZE_PARAMS = {"n_estimators": 60, "learning_rate": 0.05, "num_leaves": 7, "min_child_samples": 20}
 
@@ -7693,6 +8392,7 @@ def check_range(asked: Any = 0.8, width: str = "row") -> dict | None:
             "A range should hold 50 to 99 percent of the real values, such as 0.8 or 80. For none, use off.",
             "usage",
         )
+    width = "row" if width == LEARNED else width  # taken over from such a network, for another model
     if width not in WIDTHS:
         raise PipelineError('The width of a range is "row" (wider for hard rows) or "same".', "usage")
     return {"share": round(share, 4), "width": width}
@@ -7737,6 +8437,8 @@ def learn_range(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | 
             None,
             "This model answers with a level, which is one end of a range already, so there is no range around it.",
         )
+    if wanted["width"] == LEARNED:
+        return {**wanted, "rows": int(np.isfinite(gaps).sum())}, None
     split, strategy = spec["split"], spec["split"]["strategy"]
     fold = np.full(df.height, -1)
     masks = [valid for _, valid in fold_masks(df[FOLD].to_numpy(), split)]
@@ -7796,6 +8498,8 @@ def range_ends(
     learned on, `values` in the units of the target. Both ends are turned back without the correction of the average,
     because half of the values stay half of the values on every scale, and an average does not."""
     found, spec = fitted["around"], fitted["spec"]
+    if found["width"] == LEARNED:
+        return tuple(range_of(fitted, df).T)
     size = np.ones(len(said))
     if found["width"] == "row":
         size = np.maximum(_answer(found["size"], _error_size(spec), df)[0], found["least"])
@@ -7805,6 +8509,13 @@ def range_ends(
     return np.minimum(low, values), np.maximum(high, values)
 
 
+def with_own_range(spec: dict) -> dict:
+    """The settings of a trial, with the range that its network learns by itself in place of the usual one."""
+    if spec["model"] != "custom_network" or goal_of(spec)[0] != "range":
+        return spec
+    return {**spec, "range": {"share": network_engine().loss_of(spec)["share"], "width": LEARNED}}
+
+
 def range_columns(spec: dict) -> list[str]:
     return [f"{spec['target']}_low", f"{spec['target']}_high"]
 
@@ -7812,10 +8523,19 @@ def range_columns(spec: dict) -> list[str]:
 def format_of(fitted: dict) -> int:
     """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
     parts = members_of(fitted) or [fitted]
-    fresh = any(s["kind"] in ("answers", "date", "pieces") for p in parts for s in p.get("prep") or [])
+    states = [s for p in parts for s in p.get("prep") or []]
+    if any(s.get("ordered") or s.get("in_order") or s.get("refuses") or s.get("place") for s in states):
+        return MEANT
+    if any(t not in FIRST_TYPES for t in fitted["spec"].get("inputs", {}).values()):
+        return MEANT
+    fresh = any(s["kind"] in ("answers", "date", "pieces") for s in states)
     fresh = fresh or "around" in fitted
     fresh = fresh or no_chances(fitted["spec"]) or any(p["model"].get("kind") == "steps" for p in parts)
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
+
+
+def with_format(fitted: dict) -> dict:
+    return {"format": format_of(fitted), **fitted}
 
 
 def needs_correction(model: dict) -> bool:
@@ -7890,6 +8610,42 @@ def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = N
         return _in_turn(df, fitted["prep"], mask, lambda x: predict_patterns(fitted["model"], x))
     values, unseen = _answer(fitted, fitted["spec"], df, mask)
     return decode(values, fitted["spec"], fitted["model"]), unseen
+
+
+def range_of(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = None) -> np.ndarray | None:
+    """The low and the high end for each row, from a network that learned a range. None for every other model."""
+    model, spec = fitted["model"], fitted["spec"]
+    if model["kind"] != "graph" or not network_engine().gives_range(model):
+        return None
+    ends = lambda x: network_engine().predict(model, x, whole=True)[:, [0, 2]]  # noqa: E731
+    return np.sort(decode(_in_turn(df, fitted["prep"], mask, ends)[0], spec, model), axis=1)
+
+
+def held_in(
+    actual: np.ndarray, ends: np.ndarray, middle: np.ndarray, weight: np.ndarray | None = None
+) -> dict:
+    """How many rows a range really held, all together and from the lowest fifth of the predictions to the highest."""
+    held = (actual >= ends[:, 0]) & (actual <= ends[:, 1])
+    much = np.ones(len(held)) if weight is None else weight
+    share = lambda at: float(np.average(held[at], weights=much[at])) if much[at].sum() > 0 else None  # noqa: E731
+    order = np.argsort(middle, kind="stable")
+    parts = [at for at in np.array_split(order, 5) if len(at)] if len(order) >= 50 else []
+    return {
+        "held": share(np.arange(len(held))),
+        "below": float(np.average(actual < ends[:, 0], weights=much)),
+        "above": float(np.average(actual > ends[:, 1], weights=much)),
+        "width": float(np.median(ends[:, 1] - ends[:, 0])),
+        "rows": len(held),
+        "parts": [
+            {
+                "from": float(middle[at].min()),
+                "to": float(middle[at].max()),
+                "held": share(at),
+                "rows": len(at),
+            }
+            for at in parts
+        ],
+    }
 
 
 def members_of(fitted: dict) -> list[dict]:
@@ -8484,6 +9240,7 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
         "fitted": fitted,
         "prep": fitted["prep"],
         "answers": decode(answers, spec, fitted["model"]),
+        "ends": range_of(fitted, df, valid),
         "members": members,
     }
 
@@ -8496,6 +9253,7 @@ def cross_validate(
     on_member=None,
     results=None,
     own: dict | None = None,
+    ends: dict | None = None,
     gaps: np.ndarray | None = None,
 ):
     """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit.
@@ -8504,6 +9262,7 @@ def cross_validate(
     For a stack, `on_member(fold, number, rows, share, predictions)` also gets what each member said.
     `results` gives what `fit_fold` found for each fold, when the folds are computed elsewhere.
     `own` holds the user's own scores, see `own_scores`. Without it they are read from the settings.
+    `ends` gets the low and the high end of each validation row under "rows", if the model gives a range.
     `gaps`, a number per row, gets how far the answers were off, see `learn_range`.
     """
     learned = {} if learned is None else learned
@@ -8517,6 +9276,8 @@ def cross_validate(
         found = next(results) if results else fit_fold(df, spec, number, learned.get(number))
         learned[number] = found["prep"]
         oof[valid] = found["answers"]
+        if ends is not None and found.get("ends") is not None:
+            ends.setdefault("rows", np.full((df.height, 2), np.nan))[valid] = found["ends"]
         if gaps is not None and "gaps" in found:
             gaps[valid] = found["gaps"]
         much = None if weight is None else weight[valid]
@@ -8542,11 +9303,14 @@ def probability_columns(spec: dict) -> list[str]:
     return [f"{spec['target']}_probability_{c}" for c in spec["classes"]]
 
 
-def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
+def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label", refuse: bool = True):
     """Prediction table for rows that already went through the table steps, in input order.
 
-    For a predicted number, `range` and `both` add the two ends of its range. Without one, `range` is refused."""
+    For a predicted number, `range` and `both` add the two ends of its range. Without one, `range` is refused.
+    Without `refuse`, rows with new labels get an answer also where the model refuses them."""
     spec, ends = fitted["spec"], ()
+    if refuse:
+        refuse_new_labels(fitted, df)
     if output == "range" or (output == "both" and "around" in fitted):
         if "around" not in fitted:
             raise PipelineError(
@@ -8566,7 +9330,7 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
         columns += _survival_table(fitted, df, values, output)
     elif spec["task"] == "classification":
         label = predicted_labels(values, spec)
-        if spec["target_type"] == "integer":
+        if spec["target_type"] in WHOLE_TYPES:
             label = label.cast(pl.Int64)
         if output in ("label", "both"):
             columns.append(label)
@@ -8700,7 +9464,7 @@ def rule_tests(rule: dict, schema: pl.Schema) -> tuple[pl.Expr, pl.Expr]:
     if rule.get("formula"):
         fits = _is_true(rule["formula"], schema, "rule")
     elif rule.get("unique"):
-        names = rule["unique"]
+        names = [_EXACT + c if _EXACT + c in schema else c for c in rule["unique"]]
         # Each value may stand once among the rows that count; blanks are not compared.
         there = pl.all_horizontal(pl.col(c).is_not_null() for c in names) & looked
         fits = ~there | (pl.struct([there.alias("__there"), *names]).is_first_distinct())
@@ -8735,9 +9499,20 @@ def rule_tests(rule: dict, schema: pl.Schema) -> tuple[pl.Expr, pl.Expr]:
     return (~fits).fill_null(False) & looked, looked
 
 
+_EXACT = "__exact "
+
+
+def _with_exact(lf: pl.LazyFrame, repeated: set[str]) -> pl.LazyFrame:
+    """Rows to calculate with, and beside them the exact values of the columns that a rule looks for repeats in. Two rows
+    an hour apart, in the night in which the clocks went back, are not the same."""
+    keep = [c for c, t in lf.collect_schema().items() if c in repeated and _is_exact(t)]
+    return widened(lf.with_columns(pl.col(c).to_physical().alias(_EXACT + c) for c in keep))
+
+
 def check_rules(lf: pl.LazyFrame, rules: list[dict], examples: int = 20) -> list[dict]:
     """How many rows break each rule, counted in one pass, with the first of them. A rule that cannot be checked on
     these columns says why. `broken` is true when more rows break it than its share allows."""
+    lf = _with_exact(lf, {c for r in rules for c in r.get("unique") or ()})
     schema, found, tests = lf.collect_schema(), [], {}
     for number, rule in enumerate(rules):
         one = {"rule": rule_words(rule), "level": rule.get("level", "warn"), "share": rule.get("share", 0)}
@@ -8786,6 +9561,7 @@ def refuse_broken(df: pl.DataFrame, spec: dict, together: bool) -> None:
             "row": e["row"],
             "column": ", ".join(r["columns"]),
             "message": f"breaks the rule {r['rule']}",
+            "code": "rule_broken",
             "value": ", ".join("blank" if v is None else str(v) for v in e["values"].values()),
         }
         for r in bad
@@ -8827,13 +9603,16 @@ def prepare_for_scoring(
     schema, inputs = lf.collect_schema(), spec["inputs"]
     require_columns(schema, inputs)
     # One pass gives the typed rows and how many values there were. A second look is only needed for the message.
-    checked = [c for c, k in inputs.items() if k not in ("text", "category")]
+    checked = [c for c, k in inputs.items() if k not in WORD_TYPES]
     present = lf.select(_had_value(c, schema[c]).sum().alias(c) for c in checked)
     df, *counts = pl.collect_all([_with_names(lf, spec), *([present] if checked else [])], engine="streaming")
     if any(df[c].count() != n for table in counts for c, n in table.row(0, named=True).items()):
         failures = cast_failures(lf, inputs)
         details = [
-            {"row": e["row"], "column": c, "message": f"does not fit type {inputs[c]}"}
+            {
+                **{"row": e["row"], "column": c, "message": f"does not fit type {inputs[c]}"},
+                **{"code": "wrong_type", "expected": TYPES[inputs[c]]},
+            }
             for c, f in failures.items()
             for e in f["examples"]
         ]
@@ -8868,7 +9647,8 @@ def training_table(
 ):
     """Typed rows after the table steps, without rows whose target (or `event`, for survival) is missing. `outcomes`
     are new names for the values of the target."""
-    df, log = apply_steps(cast_table(lf, types).collect(), steps, code=code)
+    df, log = steps_done(cast_table(lf, types, exact=True).collect(), steps, types, code=code)
+    df = widened(df)
     if outcomes:
         df = df.with_columns(rename_outcomes(df[target], outcomes))
     if target:
@@ -9049,9 +9829,9 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
     else:
         model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"], weight)
     if spec["task"] == "clustering":
-        return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
+        return with_format({"spec": {**spec, "params": params}, "prep": state, "model": model})
     if spec["share"] is None:  # only the order of the rows is asked for
-        return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
+        return with_format({"spec": {**spec, "params": params}, "prep": state, "model": model})
     share = float(spec["share"])
     if not 0 < share < 0.5:
         raise PipelineError("The share of unusual rows must be above 0 and below 0.5.")
@@ -9059,7 +9839,7 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
     count = min(max(1, round(len(scores) * share)), len(scores))
     threshold = float(np.partition(scores, len(scores) - count)[len(scores) - count])
     spec = {**spec, "params": params, "threshold": threshold}
-    return {"format": FORMAT, "spec": spec, "prep": state, "model": model}
+    return with_format({"spec": spec, "prep": state, "model": model})
 
 
 def _fit_pattern(

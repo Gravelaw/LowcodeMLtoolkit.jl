@@ -1,6 +1,6 @@
 // "Query with SQL": choices on the left write the query, the pad on the right shows it and can be typed in. Both
 // always say the same, or the page says why not. The rows below follow while somebody chooses.
-import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, post, problem, progress, section, select, split, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, post, problem, progress, section, select, split, table, tell, tick, toast, url, when, isType, byProject } from "./core.js";
 import { chart } from "./charts.js";
 import { builder, fresh } from "./builder.js";
 import { queryChart } from "./drawings.js";
@@ -11,12 +11,12 @@ import { columnsOf, placeColumn, placeTable, quoted, tablesIn, tidy } from "./sq
 const SHOWN = 200, KEPT = 50, CHARTED = 60, HITS = 60;
 const WIDE = 40; // columns drawn at first: hundreds would hold up every click and key
 // What was typed stays while the app is open, also when the page is drawn anew.
-const drafts = new Map();
+const drafts = byProject(new Map());
 let opened = 0; // queries that came from another page
 let known = null; // reserved words, functions and which summary fits what: the same for every project
 
 /** Queries that are also somewhere else: the one a page starts with, and those that were run or saved. */
-const safe = new Set(), nameOf = (id, sql) => JSON.stringify([id, sql.trim()]);
+const safe = byProject(new Set()), nameOf = (id, sql) => JSON.stringify([id, sql.trim()]);
 const isSafe = (id, sql) => !sql.trim() || safe.has(nameOf(id, sql)), makeSafe = (id, sql) => safe.add(nameOf(id, sql));
 const remember = (id, sql) => post(`projects/${url(id)}/actions/remember_query`, { text: sql }).then(() => makeSafe(id, sql)).catch(() => {});
 /** Whether closing the tab would lose a query. */
@@ -33,7 +33,7 @@ export function sqlFrom(app, sql, id = app.id) {
   location.hash === next ? app.reload() : (location.hash = next);
 }
 /** Results of queries that took long, for as long as the project stays the same. */
-const finished = new Map(), resultOf = (id, revision, sql) => JSON.stringify([id, revision, sql.trim()]);
+const finished = byProject(new Map()), resultOf = (id, revision, sql) => JSON.stringify([id, revision, sql.trim()]);
 /** A query that went on while the page was loaded again is ready. */
 export function queryDone(app, id, sql, result, revision) {
   finished.set(resultOf(id, revision, sql), result);
@@ -374,8 +374,8 @@ function examples(app, start, use) {
   const about = Object.keys(app.view.tables).find((t) => t === start) ?? start, box = h("div", { class: "form" });
   const { close } = dialog("Examples", [h("p", null, "Each one is a real question about your table. Choose the closest and change it."), h("label", { class: "field" }, h("span", null, "Table"), select(Object.keys(app.view.tables), about, list)), box], [closer("Cancel")]);
   function list(name) {
-    const { types } = app.view.tables[name], of = (...wanted) => wanted.flatMap((type) => Object.keys(types).filter((c) => types[c] === type && !namesRows(c)));
-    const [label] = of("category", "boolean"), [amount, second] = of("number", "amount", "amount_comma", "integer"), [day] = of("date", "date_dmy", "date_mdy", "datetime"), [any] = [amount, label, day].filter(Boolean);
+    const { types } = app.view.tables[name], of = (...wanted) => wanted.flatMap((family) => Object.keys(types).filter((c) => isType(types[c], family) && !namesRows(c)));
+    const [label] = of("label", "yes or no"), [amount, second] = of("decimal", "whole"), [day] = of("date", "moment"), [any] = [amount, label, day].filter(Boolean);
     const at = (c) => [name, c], count = { how: "rows", column: null }, average = amount && { how: "average", column: at(amount) };
     const found = [
       label && [`How many rows per ${label}?`, { show: "groups", groups: [{ column: at(label), per: null }], measures: [count], sort: [{ result: 1, down: true }] }],

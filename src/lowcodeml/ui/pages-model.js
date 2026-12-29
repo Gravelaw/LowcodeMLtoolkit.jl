@@ -1,15 +1,18 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
-import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, facts, field, fold, forget, form, get, h, inTen, input, jumps, kept, list, modelPick, more, namesRows, notice, num, openPanel, pct, plural, problem, range, rowsGone, section, select, split, table, tell, tick, toast, url, when } from "./core.js";
+import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, facts, field, fold, forget, form, get, h, inTen, input, jumps, kept, list, modelPick, more, namesRows, notice, num, openPanel, pct, plural, problem, range, rowsGone, section, select, split, table, tell, tick, toast, url, when, isType } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, intervals, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { excel } from "./chart-file.js";
+import { thenNext } from "./keys.js";
 import { handleField, limitPart, rareWords, shareOf } from "./limit.js";
 import { fillsNote, inputsOf, leakQuestions, reliesQuestion, vouched } from "./pages-target.js";
 import { endings, eventWords, hazardPart, riskOnly, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
+import { meaningChoices, withoutMeanings } from "./pages-codes.js";
 import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
+import { bendName } from "./network-canvas.js";
 import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
 import { pairPart } from "./pages-pair.js";
@@ -17,7 +20,7 @@ import { cardFields } from "./model-card.js";
 import { tryParts } from "./pages-try.js";
 import { fits, noteButton, star, tagsOf, written } from "./run-notes.js";
 import { fill, goOn, searchForm, searchResult, trialChoice, withAuto } from "./tuning.js";
-import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, guessed, higher, levelPart, makeScore, manageScores, metricName, scoreText, simplest, thresholdPart } from "./scores.js";
+import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, guessed, heldPart, higher, levelPart, makeScore, manageScores, metricName, scoreText, simplest, thresholdPart } from "./scores.js";
 
 const CHOICE = {
   cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", smote: "Made-up rows (SMOTE)", ...TRAINING_CHOICE, ...GOAL,
@@ -67,7 +70,7 @@ export async function modelPage(app) {
   const chosen = app.query.run && runs.some((r) => r.id === app.query.run) ? await get(`${app.home()}/runs/${app.query.run}`) : null;
   if (!name) return { ...page, body: [names.length ? empty(names.length > 1 ? "Which table holds the answer?" : "What do you want to predict?", h("p", null, names.length > 1 ? "Then you pick the column to predict, the columns to learn from and the test rows." : "Pick the column to predict, the columns to learn from and the test rows."), h("div", { class: "acts" }, names.map((n) => h("a", { href: app.address("data", { table: n, choose: "target" }) }, names.length > 1 ? n : "Choose what to predict…"))), names.length > 1 && filledTables(view.tables)) : empty("Add a table first", h("p", null, "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), ".")), ...(runs.length ? await ranking(app, runs, now, chosen) : [])] };
   const left = !now || now.stale || !view.tables[now.table]
-    ? [h("h2", null, now ? "Make a new split" : "Set test rows aside"), now && h("p", null, "The table changed after the split was made. Runs below stay valid for the rows they used."), splitForm(app, name, view.tables[name], async () => { await app.reload(); tell("The test rows are set aside."); })]
+    ? [h("h2", null, now ? "Make a new split" : "Set test rows aside"), now && h("p", null, "The table changed after the split was made. Runs below stay valid for the rows they used."), splitForm(app, name, view.tables[name], async () => { const next = thenNext(".go"); await app.reload(); tell("The test rows are set aside."); next(".panel form .go > .main"); })]
     : [settingsForm(app, now, !app.query.reuse ? null : app.query.job ? bestBefore(await get(`${app.home()}/jobs/${url(app.query.job)}`), view.tables[now.table]) : chosen)];
   const open = waiting(app, name);
   if (open) left.unshift(notice("warn", `${plural(open, "change")} in ${name} ${open === 1 ? "is" : "are"} not saved, so models do not use ${open === 1 ? "it" : "them"} yet. `, h("a", { href: app.address("data", { table: name }) }, "Go to the columns")));
@@ -94,7 +97,7 @@ function filledTables(tables) {
 function settingsForm(app, now, old) {
   const calmer = old && app.query.calmer ? old.calmer : null, advised = old && app.query.advised && Object.keys(old.training_advice?.change ?? {}).length ? old.training_advice : null;
   const wanted = old ? `${old.id}${calmer ? ", calmer" : advised ? ", advised" : ""}${app.query.handle ? `, handle ${app.query.handle}` : ""}${app.query.limits ? ", limits" : ""}` : null;
-  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, network: app.query.network, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, { calmer, advised }, (run) => (part.of = run.id))) });
+  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, network: app.query.network, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old, advised) : trainForm(app, now, info, old, { calmer, advised }, (run) => (part.of = run.id))) });
   const key = ["train", app.id, now.id, app.view.task, info];
   let part = kept(key, make);
   if (old && part.of !== wanted) {
@@ -119,20 +122,32 @@ export function splitForm(app, name, info, done) {
   const strategy = select([
     ["", "Recommended for these columns"], ["random", "Random rows"], ...(task === "classification" ? [["stratified", "Same share of each outcome in every fold"]] : task === "survival" ? [["stratified", "It happened equally often in every fold"]] : []),
     ...(has("group") ? [["group", "Keep groups together"]] : []), ...(has("time") ? [["time", "Learn from earlier rows, check on later rows"]] : []),
-  ], "");
+  ], "", () => whose());
+  const never = info.keepable.filter((o) => o.why), others = info.keepable.filter((o) => !o.why), from = select([...others.map((o) => [o.table, `Keep the test rows of ${o.table}`]), ["", "Draw new ones"]], others[0]?.table ?? "", () => whose());
   const folds = input(5, { type: "number", min: 2, max: 50 }), test = input(20, { type: "number", min: 0, max: 80 }), seed = input(42, { type: "number" });
   const positive = select([["", "The last one in alphabetical order"]], ""), event = task === "survival" && Object.keys(info.roles).find((c) => info.roles[c] === "event"), now = app.view.split?.table === name ? app.view.split.event : null, means = event && endings(app, name, `Value of ${event} that means it happened`, now), which = means?.node ?? field("Outcome to predict", positive, "The model gives the chance of this one.");
   which.hidden = true;
+  const share = field("Test rows (%)", test), source = field("Which test rows", from), said = h("p");
+  // Where the latest rows are the test, those of another table cannot be kept: models would learn from rows after them.
+  const kept = () => (strategy.value === "time" || (!strategy.value && has("time") && !has("group")) ? null : others.find((o) => o.table === from.value));
+  const whose = () => {
+    const one = kept(), many = info.keepable.map((o) => o.table).join(" and "), cannot = never.map((o) => ` The test rows of ${o.table} cannot be kept: ${o.why}`).join("");
+    source.hidden = !others.length || (!one && from.value !== "");
+    share.hidden = Boolean(one);
+    said.replaceChildren(!many ? "" : one ? `${num(one.rows)} of the ${num(one.of)} test rows of ${one.table} are in ${name} too. They stay the test rows, so the test scores of both tables can be compared. All other rows are to learn from.${one.few ? ` These are few of the ${plural(info.original.rows, "row")} here, so the score on them will be rough.` : ""}` : `Test rows of ${many} are in ${name} too. Models can learn from them here, and each run then says so.${cannot}`);
+    said.hidden = !many;
+  };
+  whose();
   if (task === "classification") outcomes(app, name, info, positive).then((two) => (which.hidden = !two), () => {});
   if (event) {
     which.hidden = false;
     means.show(event).catch((error) => which.replaceWith(problem(error)));
   }
   return form("Set aside", async (say) => {
-    const said = means ? means.read() : { happened: positive.value || null, ended_by: null };
-    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: said.happened, ended_by: said.ended_by, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
+    const ends = means ? means.read() : { happened: positive.value || null, ended_by: null };
+    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: ends.happened, ended_by: ends.ended_by, keep: kept()?.table ?? null, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
     if (made) done();
-  }, fillsNote(name, info), field("Test rows (%)", test), field("Method", strategy), which,
+  }, fillsNote(name, info), !info.keepable.length && info.aside_before && notice("warn", `${plural(info.aside_before.rows, "row")} of ${name} ${info.aside_before.rows === 1 ? "is a test row" : "are test rows"} already, set aside in ${info.aside_before.in.join(" and ")}. New ones are chosen here, and new models will learn from most of the old ones. So a new model can only be scored on the new test rows.`), source, said, share, field("Method", strategy), which,
   fold("More", h("div", { class: "two" }, field("Folds", folds, "Parts that take turns as the check while a model is chosen."), field("Seed", seed, "The same seed gives the same rows."))),
   app.view.split && h("small", null, "Runs on different splits cannot be ranked against each other."));
 }
@@ -140,7 +155,7 @@ export function splitForm(app, name, info, done) {
 /** Offer the two values of the target. Resolves with whether there are two. */
 async function outcomes(app, name, info, box) {
   const target = Object.keys(info.roles).find((c) => info.roles[c] === "target");
-  if (!target || info.types[target] === "number") return false;
+  if (!target || isType(info.types[target], "decimal")) return false;
   const { rows } = await app.act("summarize", { table: name, by: [target], how: "rows", limit: 4 }), values = rows.map((r) => r[target]).filter((v) => v != null);
   if (values.length === 2) { // the one that is taken when nobody chooses, the last in the alphabet, is named instead of explained
     const [other, usual] = values.toSorted((a, b) => (String(a) < String(b) ? -1 : 1)), words = (v) => (v === true ? "yes (true)" : v === false ? "no (false)" : String(v));
@@ -202,7 +217,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   };
   // Columns that may push the answer only one way. They are kept while the model changes, and used where they work.
   const DIRECTED = ["lightgbm", "xgboost", "random_forest"], AVERAGED = ["lightgbm", "xgboost", "auto"], WAYS = [["up", "Only up"], ["down", "Only down"]];
-  const directions = { ...spec?.directions }, wayRows = h("div", { class: "form" }), steady = usable.filter((c) => !["category", "text"].includes(info.types[c]));
+  const directions = { ...spec?.directions }, wayRows = h("div", { class: "form" }), steady = usable.filter((c) => !isType(info.types[c], "label", "text"));
   const drawWays = () => wayRows.replaceChildren(...Object.entries(directions).map(([name, way]) => h("div", { class: "row" }, field(name, select(WAYS, way, (v) => (directions[name] = v))), button("Remove", () => {
     delete directions[name];
     drawWays();
@@ -256,6 +271,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box, standard]) => [p, field(SETTINGS[p] ?? p, box, [h("span", { class: "mono" }, p), p === "n_estimators" && standard === "auto" && ": auto stops in time"])]));
     const of = Object.fromEntries(boxes), tidy = () => {
       if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd";
+      if (fields.second_memory) fields.second_memory.hidden = of.optimizer.value === "sgd";
       for (const p of ["noise", "noise_kind"]) if (fields[p]) fields[p].hidden = of.rebuild_first.value.trim() === "0"; // only then is anything hidden
     };
     // A usual value that follows another setting changes with it, unless somebody chose a value.
@@ -317,7 +333,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (key === "custom_network") {
       setter = own.boxes;
       metric.say();
-      const part = networkPart(app, { own, tip, stops, old, wanted: wantedNetwork, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(scaled ? scaled.read() : {}) }) });
+      const part = networkPart(app, { own, tip, stops, old, advised, wanted: wantedNetwork, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(scaled ? scaled.read() : {}) }) });
       read = part.read;
       ask = part.again;
       ran = part.ran;
@@ -426,12 +442,13 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     survival.within.node.addEventListener("change", grouped);
     grouped();
   }
-  const ranged = task === "regression" && rangeFields(spec);
+  const ranged = task === "regression" && !app.view.counted_over[now.table] && rangeFields(spec);
   const scaled = task === "regression" ? targetScale(app, now, spec, triedPreps(old)["target.scale"]) : null;
-  const prep = prepForm(app.info.prep, spec?.prep ?? info.prep, usable, async () => {
+  const before = withoutMeanings(spec?.prep ?? info.prep), meant = meaningChoices(app, now.table, usable, before.ways);
+  const prep = prepForm(app.info.prep, before.prep, usable, async () => {
     const title = "Preparation preview", shown = h("p", { role: "status" }, "Looking at the training rows…"), { box } = dialog(title, h("div", { class: "form" }, shown));
     try {
-      const seen = await app.run("preview_prep", { model: model.value === "auto" ? models[1][0] : model.value, prep: prep.read(), features: features.chosen, seed: Number(seed.value), ...(scaled ? scaled.read() : {}) }, title, { always: true });
+      const seen = await app.run("preview_prep", { model: model.value === "auto" ? models[1][0] : model.value, prep: prep.read(), features: features.chosen, ...meant.read(features.chosen), seed: Number(seed.value), ...(scaled ? scaled.read() : {}) }, title, { always: true });
       if (seen) shown.replaceWith(prepResult(seen, now.target, keepPrep(app, now.table, title, "Rows to learn from, without the test rows")));
       else box.close();
     } catch (error) {
@@ -446,8 +463,8 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
     const invented = setter?.class_weight?.value === SMOTE, beside = [...(asked.beside ?? []), ...(invented && besides.checked && !besides.parentElement.hidden ? ["weights"] : [])];
     const run = await app.run("train", {
-      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(!average.hidden && Number(averaged.value) !== 1 ? { seeds: Number(averaged.value) } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
-      prep: chosen, ...(now.weight ? { learn_weight: learnWeight.checked } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(advised && model.value === old.model ? { advice_from: old.id } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(!average.hidden && Number(averaged.value) !== 1 ? { seeds: Number(averaged.value) } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      prep: chosen, ...(model.value === "baseline" ? {} : meant.read(features.chosen)), ...(now.weight ? { learn_weight: learnWeight.checked } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
       ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : model.value === "baseline" ? {} : scaled.read()),
       ...(ranged ? ranged.read() : {}),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
@@ -457,7 +474,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
-  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, tries.node, ways, average,
+  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, meant.node, tries.node, ways, average,
   fold("More", field("Name of this run", name), several || survival || task !== "classification" ? null : !near && [say, handle.node], task === "classification" && correct, weighs, ranged && ranged.nodes, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;
@@ -474,8 +491,8 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   })).catch(() => {}); // only a hint: training says what is wrong with the table
   for (const part of [features, prep.node, ...(scaled ? [scaled.node] : [])]) part.addEventListener("change", later);
   recount = countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : { ...tries.grid(prep.read()), ...scaled?.grid() }) }), () => read().search?.trials);
-  const change = advised && Object.entries(advised.change).map(([p, v]) => `${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advised.now[p])}`).join(", ");
-  if (change) return [h("h2", null, "New run"), h("small", { class: "advised" }, `Settings copied from run ${old.id}, with ${change}. `, button("Put the old value back", () => app.go("model", { ...app.query, advised: null }), "text")), asForm];
+  const change = advised && insteadOf(app, advised, old.network.graph);
+  if (change) return [h("h2", null, "New run"), h("small", { class: "advised" }, `Settings copied from run ${old.id}, with ${change}. `, button("Put the old value back", () => app.go("model", { ...app.query, run: old.id, reuse: 1, advised: null }), "text")), asForm];
   return [h("h2", null, "New run"), old && h("small", null, `${old.stopped ? "The best settings from before the tuning was stopped" : `Settings copied from run ${old.id}`}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`, goesOn(app, old)), asForm];
 }
 
@@ -521,7 +538,7 @@ function goals(boxes, made, ready) {
 function rangeFields(spec) {
   const own = spec?.range, shares = [...new Set([0.5, 0.8, 0.9, 0.95, 0.99, ...(own ? [own.share] : [])])].sort();
   const share = select([...shares.map((v) => [v, `${inTen(v)} real values inside`]), ["off", "No range"]], own?.share ?? 0.8, () => (wide.hidden = share.value === "off"));
-  const width = select([["row", "Wider for rows that are hard to predict"], ["same", "The same for every row"]], own?.width ?? "row"), wide = field("Width of the range", width);
+  const width = select([["row", "Wider for rows that are hard to predict"], ["same", "The same for every row"]], own?.width === "same" ? "same" : "row"), wide = field("Width of the range", width);
   return { nodes: [field("Range around each answer", share, "Worked out from the errors on validation rows. It holds on average, not for a change that comes later."), wide], read: () => ({ range: share.value === "off" ? "off" : { share: Number(share.value), width: width.value } }) };
 }
 
@@ -639,7 +656,7 @@ function detail(app, run) {
   if (curves.classes) parts.push(...classParts(run, keep));
   if (curves.residuals) {
     const r = curves.residuals;
-    parts.push(levelPart(run, keep), ["Where it is wrong", { keep: keep("Errors against predictions", "Actual minus predicted."), svg: scatterPlot("Errors against predictions", r.predicted.map((x, i) => ({ x, y: r.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.predicted.map((predicted, i) => ({ predicted, residual: r.residual[i] })) }, note: "A curve or a funnel shape means the model misses something." }]);
+    parts.push(heldPart(run, keep), levelPart(run, keep), ["Where it is wrong", { keep: keep("Errors against predictions", "Actual minus predicted."), svg: scatterPlot("Errors against predictions", r.predicted.map((x, i) => ({ x, y: r.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.predicted.map((predicted, i) => ({ predicted, residual: r.residual[i] })) }, note: "A curve or a funnel shape means the model misses something." }]);
   }
   const names = [...Object.keys(app.view.tables[run.table]?.types ?? {}), ...(app.view.tables[run.table]?.derived ?? [])].filter((c) => c !== run.spec.target && c !== run.spec.event?.column && !tellsApart(app.view.tables[run.table], c)), groups = h("div", null);
   let latest = 0;
@@ -660,7 +677,7 @@ function detail(app, run) {
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
   const fair = names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups);
-  const found = searchFound(app, run, keep), net = run.network && h("div", { class: "pair" }, networkSection(app, run), howItLearned(app, run, keep));
+  const found = searchFound(app, run, keep), net = run.network && h("div", { class: "pair" }, networkSection(app, run, keep), howItLearned(app, run, keep));
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict new rows"),
@@ -668,7 +685,8 @@ function detail(app, run) {
     verdict(app, run),
     rowsGone(run),
     notesOf(run, app),
-    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning), rows.open && notice("info", rows.open),
+    !mine && run.open && notice("info", run.open),
+    mine && h("div", { class: "form" }, testVerdict(mine), mine.held_range && h("p", null, `The range held ${pct(mine.held_range.held)} of the test rows. It should hold ${pct(mine.held_range.share, 0)}.`), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning), run.open && notice("info", run.open),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),
@@ -839,7 +857,7 @@ function keyScores({ metric, groups }) {
 }
 
 /** Columns with a value of their own in almost every row. Scores by such a column would be scores of single rows. */
-const tellsApart = ({ roles, types }, c) => roles[c] === "id" || (!roles[c] && (namesRows(c) || types[c] === "text"));
+const tellsApart = ({ roles, types }, c) => roles[c] === "id" || (!roles[c] && (namesRows(c) || isType(types[c], "text")));
 
 /** What a search found, for models and forecasts. False for a run without a search. */
 export function searchFound(app, run, keep) {
@@ -889,16 +907,20 @@ function stackParts(run, keep) {
   ];
 }
 
+/** What an advice changes, such as "size of a step 0.0003 instead of 0.001". */
+export const insteadOf = (app, { change, now }, graph) => Object.entries(change).map(([p, v]) => `${(SETTINGS[p]?.split(",")[0] ?? networkSetting(app, graph, p)).toLowerCase()} ${networkValue(v)} instead of ${networkValue(now[p])}`).join(", ");
+const networkValue = (v) => (typeof v === "string" ? bendName(v) : plain(v));
 const plain = (v) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumSignificantDigits: 6 }) : String(v));
 
 /** How the training of a drawn network went: a verdict, one thing to try next, and its curves. Runs from before the verdict have only the first curve. */
 export function howItLearned(app, run, keep) {
-  const { learning, training_advice: advice } = run, tried = Object.entries(advice?.change ?? {}).map(([p, v]) => `Try ${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advice.now[p])}`).join(", "), [title, what] = learningPart(learning, (name, text, ...more) => keep(name, [advice?.said, tried && `${tried}.`, text].filter(Boolean).join(" "), ...more)), change = Object.entries(advice?.change ?? {});
+  const { learning, training_advice: advice } = run, tried = Object.entries(advice?.change ?? {}).map(([p, v]) => `Try ${(SETTINGS[p]?.split(",")[0] ?? networkSetting(app, run.network.graph, p)).toLowerCase()} ${networkValue(v)} instead of ${networkValue(advice.now[p])}`).join(", "), [title, what] = learningPart(learning, (name, text, ...more) => keep(name, [advice?.said, tried && `${tried}.`, text].filter(Boolean).join(" "), ...more)), change = Object.entries(advice?.change ?? {});
   const detail = (name, key, y, about) => {
     const points = learning[key].map((v, i) => ({ x: i + 1, y: v }));
     return chart({ title: name, keep: keep(name, about), svg: lines(name, [{ name, tone: "--c1", points }], { x: "Rounds through the training rows", y, head: (i) => `Round ${i}` }), data: { columns: [{ key: "round", label: "Round", num: true }, { key: "value", label: y, num: true }], rows: points.map((p) => ({ round: p.x, value: p.y })) }, note: about });
   };
   return h("div", { class: "form" }, h("h3", null, title),
+    run.because && h("p", null, "This run follows what ", h("a", { href: app.address("model", { run: run.because.run }) }, `run ${run.because.run}`), ` said: “${run.because.said}” It used ${insteadOf(app, run.because, run.network.graph)}.`),
     advice && h("p", null, advice.said),
     change.length > 0 && h("p", null, button(tried, () => {
       app.go("model", { run: run.id, reuse: 1, advised: 1 });
@@ -1135,6 +1157,7 @@ export function testVerdict(mine) {
 export function scoreTest(app, run, rows) {
   const by = person(), sure = checkbox(false, { required: true }), looks = rows.evaluations.length;
   const { close } = dialog("Score the test rows?", [
+    run.open && notice("warn", run.open),
     looks > 0 && notice("warn", `Test rows of this file were already used ${looks === 1 ? "once" : `${looks} times`}. Another look makes the score too optimistic.`),
     form("Score test rows", async (say) => {
       remember(by);
@@ -1164,9 +1187,20 @@ export function register(app, run) {
 
 export function exportRun(app, run) {
   const others = Object.keys(app.view.tables).filter((t) => t !== run.table || run.task === "forecasting"), made = h("div");
-  const scored = select([["", "Only the validation scores"], ...others.map((t) => [t, `Also predictions for "${t}"`])], "");
-  dialog(`Export run ${run.id} as Python`, [form("Export", async (say) => {
-    const result = await app.run("export", { run_id: run.id, score_table: scored.value || null }, `Export run ${run.id}`, { say, always: true });
-    if (result) made.replaceChildren(h("p", null, "Written to ", h("code", null, result.path), ". In that folder, run ", h("code", null, "uv run run.py"), "."));
-  }, h("p", null, "A small project that repeats this run without Ithax-ML and checks that the results match."), field("It reproduces", scored)), made]);
+  const scored = select([["", "Only the validation scores"], ...others.map((t) => [t, `Also predictions for "${t}"`])], ""), repeats = field("It reproduces", scored);
+  const ways = {
+    project: ["A Python project", "A small project that repeats this run without Ithax-ML and checks that the results match.", "uv run run.py"],
+    pytorch: ["PyTorch code with its weights", `The network to read, use and train further in PyTorch. ${run.task === "forecasting" ? "The columns have to be prepared first." : "It comes with a script that answers for new rows like the app, and a short one that goes on learning."}`, "python check.py"],
+    onnx: ["An ONNX file", "The network alone, for programs in other languages. The columns have to be prepared first, as the file beside it says."],
+  };
+  const about = h("p", null), way = select(Object.entries(ways).map(([k, [label]]) => [k, label]), "project", () => {
+    about.textContent = ways[way.value][1];
+    repeats.hidden = way.value !== "project";
+    made.replaceChildren();
+  });
+  about.textContent = ways.project[1];
+  dialog(run.network ? `Export run ${run.id}` : `Export run ${run.id} as Python`, [form("Export", async (say) => {
+    const format = way.value, result = await app.run("export", { run_id: run.id, score_table: (format === "project" && scored.value) || null, ...(format === "project" ? {} : { format }) }, `Export run ${run.id}`, { say, always: true });
+    if (result) made.replaceChildren(h("p", null, "Written to ", h("code", null, result.path), ".", ways[format][2] && [" In that folder, run ", h("code", null, ways[format][2]), "."]));
+  }, run.network && field("As", way), about, repeats), made]);
 }

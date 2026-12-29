@@ -1,14 +1,17 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeGroups, inList, inZone, zoneGroups, zoneOf, withPlaces, kindOfType, writtenAs, url, when, isType, byProject, onePeriod, realTime } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
+import { thenNext } from "./keys.js";
 import { addData } from "./pages-add.js";
 import { againDialog } from "./pages-again.js";
+import { updateCopy } from "./pages-connect.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
-import { mayName, namesOf, openNames, openNamesFile, saidOf, titleOf } from "./pages-codes.js";
+import { mayName, meaningOf, namesOf, openNames, openNamesFile, reasonsOf, saidOf, titleOf } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
 import { nearPage } from "./pages-near.js";
+import { address as pipelineAt, ago, keepUpdated, pipelinesPage } from "./pages-pipelines.js";
 import { reshapePage } from "./pages-reshape.js";
 import { cleanPage, openClean } from "./pages-quality.js";
 import { beforeAfter, changesList, changesOf, saveAsDialog, sinceImport, whereDialog } from "./pages-saved.js";
@@ -16,11 +19,13 @@ import { spacePage } from "./pages-space.js";
 import { fromWhere } from "./pages-refresh.js";
 import { sqlPage } from "./pages-sql.js";
 import { inputsOf, targetDialog, targetOf } from "./pages-target.js";
+import { testRowsQuestion } from "./test-rows.js";
 
 export async function dataPage(app) {
   const names = Object.keys(app.view.tables), add = (kind) => button([icon("plus"), "Add data…"], () => addData(app), kind);
   if (app.query.view === "space") return { title: "Disk space", about: "Files that no table uses any more, and what would be lost without them.", actions: h("a", { href: app.address("data") }, "Back to the tables"), body: await spacePage(app) };
-  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, JSON, Parquet, SQLite or DuckDB files, one or several at once. They are copied into the project, so the originals are never changed."), add("main")) };
+  if (app.query.view === "pipelines") return pipelinesPage(app);
+  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, JSON, Parquet, SQLite or DuckDB files, one or several at once, or a table of a database. They are copied into the project, so the originals are never changed."), add("main")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
@@ -89,6 +94,7 @@ export async function dataPage(app) {
     about: `${plural(info.rows, "row")} and ${count}${sinceImport(info)}`,
     actions: [combine, sql, button([icon("clean"), "Clean this table"], () => openClean(app, name), "main")],
     table: name,
+    skip: view === "rows" ? "Skip to the rows" : "Skip to the columns",
     body: [whoNotice(app), steps.node, h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
   };
 }
@@ -99,7 +105,7 @@ const whoNotice = (app) => app.view.who_is_who?.length > 0 && notice("warn", `Wh
 // ---- how the table is made
 
 /** Which step somebody opened or closed by hand, for as long as the same one is due. */
-const opened = new Map();
+const opened = byProject(new Map());
 
 /**
  * The steps of a table in one row, each with where it stands. Only the one that is still to do is open below, on a line
@@ -121,30 +127,34 @@ function made(app, name, info, things, inShort) {
   });
   const target = targetOf(info), choose = (at) => () => targetDialog(app, name, at), where = () => whereDialog(app, name, () => removeTable(app, name));
   const asked = mine?.related?.questions[0];
+  const updated = app.view.pipelines.filter((p) => p.tables.includes(name)), ends = updated.some((p) => p.table === name);
+  const kept = [updated.map((p) => h("a", { href: pipelineAt(app, p.name) }, `Kept up to date by ${p.name}${p.last_good ? `, ${ago(p.last_good)}` : ""}`)), !ends && info.refreshable && button("Keep this table up to date…", () => keepUpdated(app, name), "text")];
   const steps = [
-    { title: shape ? "Reshaped table" : said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : differs.length ? `${plural(differs.length, "difference")} from ${info.compared.with}` : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
+    { title: shape ? "Reshaped table" : said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : from.remote ? "Database" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : differs.length ? `${plural(differs.length, "difference")} from ${info.compared.with}` : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
       !info.place && h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
       info.options.in_time && h("p", null, info.options.in_time),
       differs.length > 0 && h("div", { class: "form", style: { flex: "1 0 100%" } }, h("h3", null, `Compared with ${info.compared.with}`), list(differs.slice(0, 3)), differs.length > 3 && fold(`${differs.length - 3} more`, list(differs.slice(3))),
         lost.length > 0 && h("small", null, `Changing the type of ${lost.length === 1 ? lost[0] : "these columns"} shows the values again.`)),
+      from.remote && !updated.length && button("Get the rows of now", () => updateCopy(app, name)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update), button("Update everything…", () => againDialog(app, info.outdated.find((t) => app.view.tables[t]) ?? name, true), said ? "text" : "", { title: "Also the other tables, charts, results and, if you like, models that hold the old rows" })),
-      from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), ...fromWhere(app, name, info, [!from.inputs && !from.copied && !from.made_from && !from.run && button("Do it again with a new file…", () => againDialog(app, name), "text", { title: "Next month's file, for example: everything made from this table is made again" }), button("Details…", where, "text")])] },
+      from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), kept, ...fromWhere(app, name, info, [!from.inputs && !from.copied && !from.made_from && !from.run && !from.remote && button("Do it again with a new file…", () => againDialog(app, name), "text", { title: "Next month's file, for example: everything made from this table is made again" }), button("Details…", where, "text")])] },
     { title: "Clean", now: inShort, body: [things, any && beforeAfter(info), any && changes,
       h("a", { href: app.address("data", { table: name, view: "clean", show: "found" }) }, "See what to clean"),
       count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),
       any && button("Save as a new table or file…", () => saveAsDialog(app, name), "text"),
       h("small", null, any ? "Saved in this project. " : "Changes are saved in this project. ", `${from.inputs || from.copied ? "The rows it was made from stay" : `${from.name} stays`} as ${from.inputs || from.copied ? "they are" : "it is"}. `, button("Where?", where, "text", { "aria-label": `Where is ${name} saved?` }))] },
-    models && { title: "Target and test rows", now: !target ? "not chosen yet" : `${target}, ${mine ? (mine.settings.strategy === "horizon" ? (mine.rows.test ? `last ${plural(mine.settings.horizon, "period")} aside` : "no test") : `${num(mine.rows.test)} aside`) : "no test rows yet"}`, gold: mine?.warnings.length > 0 || Boolean(asked), body: [
+    models && { title: "Target and test rows", now: !target ? "not chosen yet" : `${target}, ${mine ? (mine.settings.strategy === "horizon" ? (mine.rows.test ? `last ${realTime(mine.settings.horizon, mine.settings.every)} aside` : "no test") : `${num(mine.rows.test)} aside`) : info.question ? "a question about its test rows" : "no test rows yet"}`, gold: Boolean(info.question) || mine?.warnings.length > 0 || Boolean(asked), body: [
+      info.question && testRowsQuestion(app, info.question),
       target ? h("p", null, "Predict ", h("b", null, target), app.view.task === "forecasting" ? "" : ` from ${plural(inputsOf(info).length, "column")}`) : h("p", null, "What do you want to predict, and from which columns?"),
-      mine ? h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`) : target && h("small", null, "No test rows yet. They keep the final score honest."),
+      mine ? h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${realTime(mine.settings.horizon, mine.settings.every)} aside, one period being ${onePeriod(mine.settings.every)}` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside${mine.settings.keep ? `, those of ${mine.settings.keep}` : ""}${mine.repeats ? `, with ${plural(mine.repeats, "row")} that your steps left out and that repeat them` : ""}, ${mine.settings.folds} folds, ${mine.settings.strategy} split`) : target && !info.question && h("small", null, "No test rows yet. They keep the final score honest."),
       mine?.event && h("small", null, `It happened when ${eventWords(mine.event)}. Other rows count as not yet, until the end of their time.`),
       mine?.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
       mine?.outcome_rows && outcomeShares(mine),
       mine?.warnings.length > 0 && notice("warn", mine.warnings.join(" ")),
       asked && notice("warn", info.roles[asked.column] === asked.use ? `${asked.column} is used now, but not yet for these test rows. Set them aside again.` : `${asked.question} ${asked.text}`, info.roles[asked.column] !== asked.use && button("Answer…", choose("inputs"))),
       target && button(app.view.task === "forecasting" ? "Change target…" : "Change target or columns…", choose("target"), "text"),
-      target ? button(mine ? "Change split…" : "Set test rows aside…", choose("rows"), mine ? "text" : "") : button("Choose what to predict…", choose("target"))] },
+      target ? !info.question && button(mine ? "Change split…" : "Set test rows aside…", choose("rows"), mine ? "text" : "") : button("Choose what to predict…", choose("target"))] },
     ["classification", "regression", "survival"].includes(app.view.task) && { title: "Prepare for models", now: info.prep_from ? prepWords(app, info)[0] : prepWords(app, info)[0].toLowerCase(), body: [
       h("p", null, prepWords(app, info)[1]), button("Scale, fill, encode…", () => prepDialog(app, name), "text")] },
   ].filter(Boolean);
@@ -218,7 +228,7 @@ function outcomeShares({ outcome_rows: outcomes, labels, classes, settings }) {
 }
 
 /** Where somebody was in the rows of a table, and how they are sorted, for a page that is drawn again. */
-const turned = new Map();
+const turned = byProject(new Map());
 const WIDE = 40; // columns of the rows that are drawn at first: hundreds take a second and nobody reads them all
 async function rowsView(app, name) {
   const holder = h("div"), many = 100, imported = app.query.as === "imported", { count } = changesOf(app.view.tables[name]);
@@ -300,9 +310,9 @@ const FINDING = ({ kind }) => FINDINGS[kind] ?? (CARD_WORDS[kind] ? CARD_WORDS[k
 const SHOWN = 300;
 export const QUICK = 2_000_000; // larger tables are only measured and looked through when somebody asks
 // Profiles take time on large tables, so one is kept per table state while the page is open.
-const profiles = new Map(), measuring = new Map(), recounted = new Set();
+const profiles = byProject(new Map()), measuring = byProject(new Map()), recounted = byProject(new Set());
 /** What somebody changed in the list of columns and did not save yet, how it is sorted and what was searched, per table. */
-const lists = new Map();
+const lists = byProject(new Map());
 const listOf = (app, name) => {
   const key = JSON.stringify([app.id, name]);
   if (!lists.has(key)) lists.set(key, { edits: new Map(), open: new Set(), order: {}, find: "", only: false });
@@ -331,8 +341,7 @@ export async function factsOf(app, name, say) {
 
 const CHANGED = { class: "changed", "aria-description": "changed, not saved" };
 /** What a column holds, at a glance. The words are in the Type column. */
-const KINDS = { category: "Ab", text: "T", boolean: "Y/N" };
-export const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith("date") ? "31" : "12"));
+export const kindOf = (type) => (type == null ? "fx" : isType(type, "label") ? "Ab" : isType(type, "text") ? "T" : isType(type, "yes or no") ? "Y/N" : isType(type, "date", "moment") ? "31" : "12");
 
 /** The findings of a column under its name. Two of one kind, such as sure and likely spellings, are said once. */
 const findingWords = (findings) => [...new Set(findings.map(FINDING))].map((words, i, all) => h("small", { class: "warn", title: findings.filter((w) => FINDING(w) === words).map((w) => w.evidence).join("\n") }, words, i < all.length - 1 && ", "));
@@ -341,7 +350,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   const model = app.view.task !== "analysis";
   const all = [...Object.entries(info.types).map(([column, type]) => ({ column, type })), ...info.derived.map((column) => ({ column, type: null }))];
   const key = stateOf(app, name);
-  const mine = listOf(app, name), { edits, open, order } = mine, ticked = new Set();
+  const mine = listOf(app, name), { edits, open, order } = mine, ticked = new Set(), unsure = (mine.unsure ??= new Set()); // columns whose values fit two ways of writing
   if (app.query.find) {
     mine.find = app.query.find;
     open.add(app.query.find);
@@ -375,11 +384,33 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   const words = !model ? ROW_WORDS : ({ forecasting: SERIES_WORDS, survival: EVENT_WORDS })[app.view.task] ?? (Object.values(info.roles).includes("event") ? { ...ROLE_WORDS, event: "Event: only for time until something happens" } : ROLE_WORDS);
   const apart = (c) => info.left_out[c.column];
-  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows", "table name": "names the table" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
+  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : isType(now(c).type, "text") ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows", "table name": "names the table" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
   /** A use that this kind of project does not offer, such as one set from Python, is still shown where a column has it. */
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words), ...[now(c).role].filter((r) => r && !words[r]).map((r) => [r, EVERY_WORD[r] ?? r])];
   const inPercent = new Set(percents(info));
-  const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
+  /** The way of writing, when it is not the usual one, or the question when two ways fit. */
+  const written = (c) => {
+    const { type } = now(c), { base, example } = kindOfType(type), ways = unsure.has(c.column);
+    if (info.came_twice[c.column]) return h("small", null, `${plural(info.came_twice[c.column], "time")} in the hour that came twice in autumn: counted as the first one, in summer time`);
+    if (type === "datetime" && info.offsets.includes(c.column)) return h("div", null, h("small", null, "Days are counted in UTC: "), button("Choose the time zone", () => { open.add(c.column); again(c); }, "text", { "aria-label": `Choose the time zone of ${c.column}` }));
+    if (zoneOf(type)) return h("div", null, h("small", null, zoneOf(type).replaceAll("_", " ")));
+    return ways ? h("div", null, h("small", null, "Fits more than one way of writing: "), button("Choose", () => { open.add(c.column); again(c); }, "text", { "aria-label": `Choose how ${c.column} is written` })) : base !== type && h("div", null, h("small", null, `written ${example}`));
+  };
+  /** Another type. How the file writes it is found from the values, and asked when two ways fit. */
+  const retype = (some, type) => {
+    for (const c of some) {
+      edit(c, { type });
+      unsure.delete(c.column);
+      again(c);
+      if (writtenAs(type).length) app.act("ways_written", { table: name, column: c.column, kind: type, places: true }).then((r) => {
+        if (now(c).type !== type) return; // changed again in the meantime
+        edit(c, { type: r.best });
+        r.open ? unsure.add(c.column) : unsure.delete(c.column);
+        again(c);
+        drawBar();
+      }).catch((error) => toast(error.message, true));
+    }
+  };
 
   const draw = () => steady(grid, drawAll);
   redrawn(() => profile && draw()); // something was found in the values since
@@ -410,18 +441,19 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       { key: "column", label: "Column", sort: true, head: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
-      }, "text", { "aria-expanded": String(open.has(c.column)) })), saidOf(app, name, c.column), findingWords(found.get(c.column) ?? [])] },
-      { key: "type", label: "Type", render: (c) => c.type ? [select([...typeOptions, ...(["text", "category"].includes(now(c).type) ? [["units", "Numbers with units…"]] : [])], now(c).type, (type) => {
-        if (type !== "units") edit(c, { type });
-        type === "units" ? openClean(app, name, [c.column], "units") : again(c);
-      }, { "aria-label": `Type of ${c.column}`, style: { "max-width": "var(--type-width, 128px)" }, ...(edits.get(c.column)?.type ? CHANGED : {}) }), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },
+      }, "text", { "aria-expanded": String(open.has(c.column)), "aria-description": `used as: ${roleOptions(c).find(([key]) => key === now(c).role)?.[1] ?? now(c).role}`, title: c.column.length > 24 ? c.column : null })), saidOf(app, name, c.column), findingWords(found.get(c.column) ?? [])] },
+      { key: "type", label: "Type", render: (c) => c.type ? [select([...typeGroups(), ...(isType(now(c).type, "text", "label") ? [["units", "Numbers with units…"]] : [])], inList(now(c).type), (type) => {
+        if (type !== "units") return retype([c], type);
+        again(c);
+        openClean(app, name, [c.column], "units");
+      }, { "aria-label": `Type of ${c.column}`, style: { "max-width": "var(--type-width, 188px)" }, ...(edits.get(c.column)?.type ? CHANGED : {}) }), written(c), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },
       { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { const target = () => all.find((o) => now(o).role === "target"), before = target(); edit(c, { role }); target() === before ? again(c) : draw(); }, { "aria-label": `${c.column} is used as`, ...(edits.get(c.column)?.role != null ? CHANGED : {}), class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (now(c).role === "id" ? h("i", null, "names the row") : f.histogram ? [histogram("", f.histogram, "", true), h("span", { class: "unseen" }, `${num(f.min ?? f.histogram.edges[0])} to ${num(f.max ?? f.histogram.edges.at(-1))}`)] : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
       { key: "missing", label: "Blank", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
       { key: "unique", label: "Different", num: true, sort: value((f) => f.unique), render: (c) => fact(c, (f) => num(f.unique)) },
       { key: "average", label: "Average", num: true, render: (c) => fact(c, (f) => num(f.mean)) },
       profile?.target && { key: "link", label: `Goes with ${profile.target}`, num: true, sort: (c) => link.get(c.column) ?? null, render: (c) => (link.has(c.column) ? link.get(c.column).toFixed(2) : "–") },
-    ], rows.slice(0, SHOWN), { label: `Columns of ${name}`, order, picked: (c) => ticked.has(c.column), more: (c) => open.has(c.column) && facts.has(c.column) && detail(app, profile, facts.get(c.column), found.get(c.column), c, edit, draw, info) });
+    ], rows.slice(0, SHOWN), { label: `Columns of ${name}`, each: "columns", order, picked: (c) => ticked.has(c.column), more: (c) => open.has(c.column) && facts.has(c.column) && detail(app, profile, facts.get(c.column), found.get(c.column), c, edit, draw, info, c.type && { type: now(c).type, write: (type) => { unsure.delete(c.column); edit(c, { type }); again(c); } }) });
     grid.replaceChildren(lines);
     if (rows.length > SHOWN) grid.append(h("p", null, h("small", null, `The first ${SHOWN} of ${num(rows.length)} columns. Use Find column for the others.`)));
     drawTop(rows, found);
@@ -429,10 +461,10 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   function drawTop(rows, found) {
     const chosen = all.filter((c) => ticked.has(c.column));
-    const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { for (const c of chosen) if (key === "role" || c.type) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
+    const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { if (key === "type") retype(chosen.filter((c) => c.type), v); else for (const c of chosen) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
     if (document.activeElement !== find) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove(); // the button for the full screen comes last again below
-    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => [app.view.task === "forecasting" ? "ahead" : "feature", "until_now", "fixed", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
+    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeGroups(), "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => [app.view.task === "forecasting" ? "ahead" : "feature", "until_now", "fixed", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
       : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), button("Names from a file", () => openNamesFile(app, name), "text", { title: "Say what codes such as 1, 2 and 3 stand for" }), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]), whole);
   }
   function drawBar() {
@@ -448,6 +480,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       Object.keys(types).length > 0 && tick("Turn values that do not fit into blanks", blanks),
       button(["Save", h("kbd", { "aria-hidden": "true" }, "Ctrl S")], async () => {
         let saved = "";
+        const next = thenNext(".savebar"); // with Ctrl+S the focus stays in the list
         try {
           if (Object.keys(types).length) {
             await app.act("types", { table: name, types, accept_blanks: blanks.checked, revision: app.view.revision });
@@ -456,7 +489,8 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
           if (Object.keys(roles).length) await app.act("roles", { table: name, roles, ...(saved ? {} : { revision: app.view.revision }) });
           edits.clear();
           toast(`Saved in ${name}. Your file stays as it is.`);
-          app.reload();
+          await app.reload();
+          next();
         } catch (error) {
           if (error.code === "stale" && !saved) { // the edits stay, as they do after a visit to another page
             await app.reload(); // the message comes when Save works again
@@ -513,23 +547,32 @@ export function columnPicture(app, p, f, { pick, choose } = {}) {
   const title = `${f.name} in ${p.table}`;
   const keep = (extra) => app.keep({ from: p, title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
   const ends = f.histogram && binEnds(f.histogram.edges);
+  // Codes and steps look the way somebody said: a bar for each value, with its name, in its order.
+  const entry = app.view.codes?.[p.table]?.[f.name], each = entry?.said && ["steps", "labels", "yes_no"].includes(entry.kind);
+  const values = !each ? null : !f.histogram ? f.top ?? [] : ends.every(([from, to]) => from === to) ? f.histogram.counts.map((count, i) => ({ value: String(ends[i][0]), count })).filter((t) => t.count) : null;
+  if (values?.length) {
+    const place = (t) => { const at = entry.order?.indexOf(String(t.value)) ?? -1; return at < 0 ? values.length : at; };
+    f = { ...f, ...(f.histogram && { kind: "codes", min: null }), histogram: undefined, top: [...values].sort((a, b) => place(a) - place(b)).map((t) => ({ ...t, value: entry.names[t.value] ?? t.value })) };
+  }
   const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: ends[i][0], to: ends[i][1], rows: n }))
     : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count, pick: pick?.top(t.value) })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
   return h("div", { class: "pair" },
       !rows.length ? h("p", null, "Every value is blank.") : f.histogram
         ? chart({ title, keep, choose, svg: histogram(title, pick ? { ...f.histogram, pick: pick.bin } : f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })
         : chart({ title, keep, choose, svg: bars(title, rows), data: { columns: [{ key: "label", label: f.name }, { key: "value", label: "rows", num: true }], rows } }),
-      facts([["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], ["Different values", num(f.unique)],
+      facts([meaningOf(app, p.table, f.name) && ["Means", meaningOf(app, p.table, f.name)], ["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], reasonsOf(app, p.table, f.name) && ["Counted as blank", reasonsOf(app, p.table, f.name)], ["Different values", num(f.unique)],
         ...(f.kind === "number" ? [["Average", num(f.mean)], ["Median", num(f.quantiles["50%"])], ["Middle half", `${num(f.quantiles["25%"])} to ${num(f.quantiles["75%"])}`], ["Spread (SD)", num(f.sd)], ["Zeros", num(f.zeros)]] : []),
         f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]]));
 }
 
-function detail(app, p, f, warnings = [], c, edit, draw, info) {
-  const unused = info.roles[c.column] === "ignore";
+function detail(app, p, f, warnings = [], c, edit, draw, info, how) {
+  const unused = info.roles[c.column] === "ignore", kept = how && kindOfType(how.type);
   return h("div", { class: "form" },
     warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
-    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(namesOf(app, p.table, f.name) ? `Change the names of ${f.name}` : `Name the codes of ${f.name}`, () => openNames(app, p.table, f.name))),
-    columnPicture(app, p, f), whereFrom(app, p.table, c.column));
+    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(`What ${f.name} means`, () => openNames(app, p.table, f.name))),
+    how && writtenAs(how.type).length > 0 && h("div", { class: "row" }, field("Written as", select(writtenAs(how.type), how.type, how.write), "How the file writes these values. It does not change how they are kept."), kept.places != null && field("Places", select(Array.from({ length: 9 }, (_, i) => [String(i + 1), String(i + 1)]), String(kept.places), (n) => how.write(withPlaces(how.type, n))), "Places after the point. A value with more places does not fit.")),
+    how && isType(how.type, "moment") && h("div", { class: "row" }, field("Time zone", select([["", "None: as the file writes them"], ...zoneGroups(zoneOf(how.type))], zoneOf(how.type), (zone) => how.write(inZone(zone))), "Days, weeks and hours are counted there. Times with an offset such as +02:00 are converted, others are what the clocks there showed.")),
+    columnPicture(app, p, f), how && h("p", null, h("small", null, `Kept as ${kept.native} in Polars and as ${kept.sql} in SQL.${kept.places != null ? " Sums are exact. Models read it as a usual decimal number." : kept.length ? " The rows hold the number, and written files have a Duration." : how.type === "time" ? " Charts and models read it as hours since midnight." : kept.size ? " Written files have this size. The app calculates with the usual one, so nothing overflows." : ""}`)), whereFrom(app, p.table, c.column));
 }
 
 /** Where a column comes from, in one sentence, and what uses it. */

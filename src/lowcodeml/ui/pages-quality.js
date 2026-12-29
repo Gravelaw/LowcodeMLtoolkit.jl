@@ -1,7 +1,7 @@
 // Cleaning one table on a page of its own. Left: the ticked columns and what to do with them. Right: every column with
 // its quality, where columns are ticked, and what a fix would change. The fixes themselves are in pages-clean.js.
 import { blankBar, shortly, valuesOf } from "./column-list.js";
-import { button, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, room, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
+import { button, byProject, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, room, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
 import { blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
@@ -14,7 +14,7 @@ import { beforeAfter, changesList, changesOf, saveAsDialog, savedFixes, savedWor
 import { strip } from "./strip.js";
 
 /** What somebody ticked, searched and opened, per table. It outlives a saved fix, which draws the page again. */
-const states = new Map();
+const states = byProject(new Map());
 const stateOf = (app, name) => {
   const key = JSON.stringify([app.id, name]);
   if (!states.has(key)) states.set(key, { ticked: new Set(), rows: new Map(), open: new Set(), order: {}, find: "", show: "", together: true, tab: "columns", said: "", asked: null });
@@ -41,6 +41,7 @@ export function cleanPage(app, name) {
   part.arrive();
   return {
     title: `Clean ${name}`,
+    skip: "Skip to the columns",
     about: `${plural(info.rows, "row")} and ${plural(Object.keys(info.types).length + info.derived.length, "column")}${sinceImport(info)}`,
     actions: [h("a", { href: app.address("data", { table: name }) }, `Back to ${name}`), button("Save as a new table or file…", () => saveAsDialog(app, name))],
     table: name,
@@ -454,7 +455,7 @@ function cleaning(app, name, mine) {
         const [one] = here, counts = here.map((o) => o.rows), [low, high] = [Math.min(...counts), Math.max(...counts)];
         return [low === high ? num(low) : `${num(low)} to ${num(high)}`, here.length === 1 && one.low != null && h("small", { class: one.apart ? null : "warn" }, `others ${num(one.low)} to ${num(one.high)}`)].filter(Boolean);
       } },
-    ], rows, { label: `Columns of ${name}`, order: mine.order, sorting, picked: (row) => row.all.some((c) => ticked.has(c)), more: (row) => row.c && mine.open.has(row.c) && facts.has(row.c) && h("div", { class: "form" }, findingsOf(row.c).map(([, why]) => notice("warn", why)), h("div", { class: "row" }, button("Rename…", () => edit("rename", { columns: [row.c] }), "", { "aria-label": `Rename ${row.c}` }), facts.get(row.c).missing > 0 && facts.get(row.c).count > 0 && button("Choose the rows with a blank", () => rowsHere.add(row.c, { blank: true }), "", { "aria-label": `Choose the rows with a blank in ${row.c}` })),
+    ], rows, { label: `Columns of ${name}`, each: "columns", order: mine.order, sorting, picked: (row) => row.all.some((c) => ticked.has(c)), more: (row) => row.c && mine.open.has(row.c) && facts.has(row.c) && h("div", { class: "form" }, findingsOf(row.c).map(([, why]) => notice("warn", why)), h("div", { class: "row" }, button("Rename…", () => edit("rename", { columns: [row.c] }), "", { "aria-label": `Rename ${row.c}` }), facts.get(row.c).missing > 0 && facts.get(row.c).count > 0 && button("Choose the rows with a blank", () => rowsHere.add(row.c, { blank: true }), "", { "aria-label": `Choose the rows with a blank in ${row.c}` })),
       columnPicture(app, profile, facts.get(row.c), { pick: marksOf(facts.get(row.c), context.kinds[row.c]), choose: Object.assign((one) => rowsHere.add(row.c, one), { said: (one) => `Choose these rows: ${one.words ?? one.is}` }) })) });
     steady(list, () => list.replaceChildren(rows.length ? lines : h("p", null, "No column matches.")));
     drawTop(canTick, listed, grown);
@@ -566,7 +567,7 @@ function cleaning(app, name, mine) {
       level("Hardly blank", "Less than 5% is blank. Leaving it as it is does little harm.", 0, 0.05))];
   }
   const changesPane = () => [beforeAfter(live()), changesList(app, name, live(), changed, (step, at) => edit(step.op === "derive" ? "derive" : "where", { step, at })) ?? h("p", null, "Nothing yet."),
-    h("p", null, h("small", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `Your file ${info.source.name} never changes.`}`)),
+    h("p", null, h("small", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `${info.source.remote ? "The table" : "Your file"} ${info.source.name} never changes.`}`)),
     changesOf(info).count > 0 && h("p", null, h("a", { href: app.address("data", { table: name, view: "rows", as: "imported" }) }, "See it as imported")),
     live().steps.length > 0 && h("p", null, button("Save them for all projects…", openSaved, "text"))].filter(Boolean);
 

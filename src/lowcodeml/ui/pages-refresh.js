@@ -8,7 +8,7 @@ const day = (iso) => new Date(iso).toLocaleDateString([], { dateStyle: "medium" 
  *  `rest` are the buttons after those. */
 export function fromWhere(app, name, info, rest) {
   const { place, source } = info, said = h("div", { role: "status", style: { flex: "1 0 100%" } });
-  if (source.inputs || source.copied) return rest;
+  if (source.inputs || source.copied || source.remote) return rest;
   const byHand = (file, words) => button(words, () => addData(app, { as: name, file }), "text");
   if (!place) return [byHand(null, "Update from a newer file…"), ...rest];
   const update = button("Update", async () => {

@@ -154,7 +154,7 @@ def _maybe_codes(facts: list[dict], roles: dict) -> list[str]:
     return [
         f["name"]
         for f in facts
-        if f["type"] == "integer"
+        if f["type"] in core.WHOLE_TYPES
         and f["kind"] == "number"
         and 3 <= f["unique"] <= min(20, f["count"] / 20)
         and roles.get(f["name"]) in (None, "feature")
@@ -375,6 +375,13 @@ def leakage_warnings(
     if df.height < 30:
         return []
     found = _for_each(both, df, names, roles)
+    if len(both) == 1:  # as after training, so it is asked before a model learns
+        inputs = [c for c in names if roles.get(c) not in ("id", "group", "time")]
+        within = next((c for c, role in roles.items() if role == "group"), None)
+        told = {w["column"] for w in found if w["kind"] == "answer"}
+        added = {c: e for c, e in _add_up(df, target, inputs, within).items() if c not in told}
+        found = [w for w in found if w["column"] not in added]
+        found += [{"column": c, "kind": "answer", "evidence": e} for c, e in added.items()]
     if scoring_table:
         found += _scoring_differences(store, lf, schema, names, scoring_table)
     return found
@@ -413,7 +420,12 @@ def _add_up(df: pl.DataFrame, target: str, names: list[str], within: str | None)
     if not df[target].dtype.is_numeric() or df[target].n_unique() <= MOST_OUTCOMES:
         return {}
     numbers = [c for c in names if df[c].dtype.is_numeric() and df[c].null_count() <= 0.5 * df.height][:60]
-    rows = df.select(target, *numbers).drop_nulls().head(2000)
+    rows = df.select(target, *numbers).drop_nulls()
+    # Many rows at the lowest or highest value: the target may have been cut there, such as at most 130 days left.
+    low, high = rows[target].min(), rows[target].max()
+    cut = [v for v in (low, high) if (rows[target] == v).mean() >= HEAPED] if low != high else []
+    at_ends = rows.filter(pl.col(target).is_in(cut)).head(2000)
+    rows = rows.filter(~pl.col(target).is_in(cut)).head(2000)
     if len(numbers) < 2 or rows.height < max(50, 3 * len(numbers)):
         return {}
     y = core._as_float(rows[target])
@@ -421,7 +433,8 @@ def _add_up(df: pl.DataFrame, target: str, names: list[str], within: str | None)
     spread = x.std(axis=0)
     if not np.isfinite(x).all() or not np.isfinite(y).all() or not y.std():
         return {}
-    x = (x - x.mean(axis=0)) / np.where(spread > 0, spread, 1.0)
+    middle, unit = x.mean(axis=0), np.where(spread > 0, spread, 1.0)
+    x = (x - middle) / unit
     goal = (y - y.mean()) / y.std()
 
     def exact(kept: list[int]) -> bool:
@@ -436,6 +449,15 @@ def _add_up(df: pl.DataFrame, target: str, names: list[str], within: str | None)
             kept = rest
     if len(kept) < 2:
         return {}
+    if cut:  # there the sum has to lie beyond the value where it was cut, or be that value
+        there = np.column_stack([core._as_float(at_ends[numbers[i]]) for i in kept])
+        gives = ((there - middle[kept]) / unit[kept]) @ np.linalg.lstsq(x[:, kept], goal)[0]
+        limit = (core._as_float(at_ends[target]) - y.mean()) / y.std()
+        beyond = np.where(at_ends[target].to_numpy() == high, gives - limit, limit - gives)
+        if not (beyond > -2e-3).all():
+            return {}
+        if (beyond < 2e-3).all():
+            cut = []
     called = asked = [numbers[i] for i in kept]
     if within in df.columns:
         steady = df.group_by(within).agg(pl.col(called).drop_nulls().n_unique()).select(called).max().row(0)
@@ -443,8 +465,11 @@ def _add_up(df: pl.DataFrame, target: str, names: list[str], within: str | None)
     else:  # without a group: one that holds still over many rows while another one moves on
         moves = df.select((pl.col(c) != pl.col(c).shift()).mean() for c in called).row(0)
         asked = [c for c, m in zip(called, moves, strict=True) if m <= 0.5 * max(moves)] or called
+    ends = listed([{low: "lowest", high: "highest"}[v] for v in cut])
+    at_end = f", except where {target} was cut at its {ends} value" if cut else ""
     said = {
-        c: f"Together with {listed([o for o in called if o != c])} it gives {target} exactly, by adding and subtracting."
+        c: f"Together with {listed([o for o in called if o != c])} it gives {target} exactly, by adding and subtracting"
+        f"{at_end}."
         for c in asked
     }
     for i in set(range(len(numbers))) - set(
@@ -529,6 +554,7 @@ def answer_warnings(df: pl.DataFrame, target: str, names: list[str], roles: dict
     return found
 
 
+HEAPED = 0.05  # of the rows at the lowest or highest value of a target: it may have been cut there
 MOST_OUTCOMES = 20  # with more, one of them is told apart by chance too easily
 
 
@@ -653,7 +679,7 @@ def _shape_warnings(facts: list[dict], roles: dict, total: int) -> list[dict]:
         elif (
             role == "feature"
             and f["unique"] > 0.9 * total
-            and (f["kind"] == "category" or (f["type"] == "integer" and tables.names_rows(f["name"])))
+            and (f["kind"] == "category" or (f["type"] in core.WHOLE_TYPES and tables.names_rows(f["name"])))
         ):
             found.append(
                 {"column": f["name"], "kind": "identifier", "evidence": "Almost every row has its own value."}

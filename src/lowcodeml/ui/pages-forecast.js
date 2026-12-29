@@ -1,7 +1,7 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
-import { aged, button, closer, copyText, del, dialog, get, post, put, size, toast, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
+import { aged, button, closer, copyText, del, dialog, get, post, put, size, toast, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong, isType, onePeriod, realTime } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { countFits, exportRun, goesOn, howItLearned, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
+import { countFits, exportRun, goesOn, howItLearned, insteadOf, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { columnPicker } from "./columns.js";
 import { TRAINING_CHOICE, networkPart, networkSection } from "./pages-network.js";
 import { fillsNote } from "./pages-target.js";
@@ -20,7 +20,9 @@ const KNOWN = { ahead: "Known in advance", until_now: "Known only afterwards", f
 /** Which columns a forecast may use, in a sentence for each way. */
 const knownWords = (known, events = 0) => [...Object.entries(KNOWN).map(([use, words]) => [words, Object.keys(known).filter((c) => known[c] === use)]).filter(([, names]) => names.length).map(([words, names]) => `${words}: ${names.join(", ")}.`), events > 0 && `${plural(events, "date")} of holidays and events.`].filter(Boolean).join(" ") + (Object.keys(known).length || events ? " " : "");
 const wholeOrNull = (box) => (box.value.trim() === "" ? null : Number(box.value));
-const periodChoices = (app) => [["", "Find it from the dates"], ...Object.keys(app.info.periods).map((p) => [p, p === "number" ? "one step (whole numbers)" : `one ${p}`.replace(/^one (\d)/, "$1")])];
+const periodChoices = (app) => [["", "Find it from the dates"], ...Object.keys(app.info.periods).map((p) => [p, p === "number" ? "one step (whole numbers)" : onePeriod(p)])];
+/** The first line of that list: what the dates say, once it is known. */
+const sayFound = (every, found) => (every.options[0].textContent = found ? `${onePeriod(found)}, found from the dates` : "Find it from the dates");
 
 // ---- windows, also used on the Data page
 
@@ -29,20 +31,59 @@ export function forecastSplitForm(app, name, info, done) {
   if (!by.time) return h("p", null, "A forecast needs a date. Set the column with the date to Time on the ", h("a", { href: app.address("data", { table: name }) }, "Data page"), ".");
   const horizon = input(old.horizon ?? "", { type: "number", min: 1 }), every = select(periodChoices(app), old.every ?? ""), combine = select(COMBINE, old.combine ?? ""), gaps = select(GAPS, old.gaps ?? "missing");
   const folds = input("", { type: "number", min: 2, max: 50 }), season = input("", { inputmode: "numeric" }), test = checkbox(true);
+  const near = h("span"), length = h("span"), others = [];
   const step = input("", { type: "number", min: 1 }), delay = input(old.delay ?? 0, { type: "number", min: 0 }), level = select([0.5, 0.6, 0.7, 0.8, 0.9, 0.95].map((l) => [l, `${pct(l, 0)} of the values`]), old.level ?? 0.8);
   const kept = old.events ?? { days: [], before: 0, after: 0 }, events = h("textarea", { rows: 4, placeholder: "2024-12-25 Christmas", value: kept.days.map((d) => d.join(" ")).join("\n") });
   const around = ["before", "after"].map((side) => input(kept[side], { type: "number", min: 0, max: 30 }));
   // Only columns above the series can be added up by: not the target, the date or the series itself.
   const above = [...Object.keys(info.types), ...info.derived].filter((c) => ![by.target, by.time, by.group].includes(c)), totals = by.group && above.length > 0 && columnPicker("Also show totals by", above, (old.levels ?? []).filter((c) => above.includes(c)), { hint: "Such as the region of each shop. The parts are forecast and added up, and each total gets a range of its own. The total of all series comes along." });
-  return form("Set aside", async (say) => {
+  // Every number of periods says what it is in real time.
+  let one = null, turn = 0;
+  const covers = (n) => `${plural(n, "period")} = ${realTime(n, one.every)}`, whole = (text, least) => /^\d+$/.test(text.trim()) && Number(text) >= least && Number.isSafeInteger(Number(text) * 1e6);
+  const tell = () => {
+    const typed = horizon.value.trim(), n = !one ? null : typed === "" ? one.usual : whole(typed, 1) ? Number(typed) : null;
+    near.replaceChildren(...(n == null ? ["How far ahead you need to know. Empty: a usual length for these dates."] : [h("b", null, covers(n)), ` ahead${typed ? "" : ", a usual length for these dates"}.${test.checked ? ` The locked test is the last ${realTime(n, one.every)}.` : ""}`]));
+    for (const [box, node] of others) {
+      const parts = box.value.split(",");
+      node.textContent = one && parts.every((p) => whole(p, 1)) ? ` ${parts.map((p) => covers(Number(p))).join(", ")}.` : "";
+    }
+  };
+  const ask = async () => {
+    const mine = ++turn, look = (every) => app.act("find_period", { table: name, every, combine: combine.value || null, gaps: gaps.value });
+    try {
+      const got = await look(every.value || null);
+      if (mine !== turn) return;
+      one = got;
+      if (!every.value) sayFound(every, got.every);
+      length.textContent = "Every number of periods here counts this length.";
+    } catch (error) {
+      if (mine !== turn) return;
+      one = null;
+      length.textContent = error.message;
+    }
+    tell();
+  };
+  const inReal = (box, words) => {
+    const node = h("span");
+    others.push([box, node]);
+    return h("span", null, words, node);
+  };
+  const again = () => { ask(); };
+  for (const list of [every, combine, gaps]) list.addEventListener("change", again);
+  const node = form("Set aside", async (say) => {
     const made = await app.run("split", { table: name, horizon: wholeOrNull(horizon), every: every.value || null, combine: combine.value || null, gaps: gaps.value, folds: wholeOrNull(folds), season: season.value.trim() || null, step: wholeOrNull(step), delay: Number(delay.value || 0), level: Number(level.value) === 0.8 ? null : Number(level.value), events: events.value.trim() || null, before_events: Number(around[0].value || 0), after_events: Number(around[1].value || 0), levels: totals ? totals.chosen : [], test_size: test.checked ? 0.2 : 0, move_fills: info.fills_ahead.length > 0 }, "Set the last periods aside", { say });
     if (made) done();
-  }, fillsNote(name, info, true), field("Periods to forecast", horizon, "How far ahead you need to know. Empty: a usual length for these dates."), field("One period is", every), field("Several rows in one period", combine, by.group ? `Per "${by.group}".` : "To forecast several series, give the column that names them the use Group."), field("Periods without rows are", gaps),
+  }, fillsNote(name, info, true), field("Periods to forecast", horizon, near), field("One period is", every, length), field("Several rows in one period", combine, by.group ? `Per "${by.group}".` : "To forecast several series, give the column that names them the use Group."), field("Periods without rows are", gaps),
   h("small", null, knownWords(Object.fromEntries(Object.entries(info.roles).filter(([, r]) => KNOWN[r])), kept.days.length) || "No other column is used. ", h("a", { href: app.address("data", { table: name, choose: "inputs" }) }, "Say which columns you know in advance")),
   fold("Holidays and events", field("One per line, with the date first", events, "Past ones, so that the model learns what they do, and those to come. Give a day the same name every year."), h("div", { class: "two" }, field("Days before each", around[0]), field("Days after each", around[1]))),
   totals && fold("Totals that add up", totals),
-  fold("More", field("How late does your data arrive?", delay, "Periods between the last known value and the first one you need. 0: at once."), field("Starts to try from", folds, "From each one, a forecast as long as yours is compared with what happened. Empty: as many as fit, up to 10."), field("Periods between two starts", step, "Empty: a little more than the forecast is long, so that not every start is at the same hour or month."), field("Periods in a season", season, "Empty: 12 for months, 7 for days, 24 and 168 for hours. 1 for none. Two seasons: 24, 168."), field("The range holds", level, "A high share needs many starts or series."), tick("Lock the last periods as a test", test)),
-  h("small", null, "The test is the last periods. Every forecast knows only what came before its start."));
+  fold("More", field("How late does your data arrive?", delay, inReal(delay, "Periods between the last known value and the first one you need. 0: at once.")), field("Starts to try from", folds, "From each one, a forecast as long as yours is compared with what happened. Empty: as many as fit, up to 10."), field("Periods between two starts", step, inReal(step, "Empty: a little more than the forecast is long, so that not every start is at the same hour or month.")), field("Periods in a season", season, inReal(season, "Empty: 12 for months, 7 for days, 24 and 168 for hours. 1 for none. Two seasons: 24, 168.")), field("The range holds", level, "A high share needs many starts or series."), tick("Lock the last periods as a test", test)),
+  h("small", null, "Every forecast knows only what came before its start."));
+  node.addEventListener("input", tell);
+  tell();
+  length.textContent = "Reading the dates…";
+  ask();
+  return node;
 }
 
 // ---- training
@@ -88,7 +129,9 @@ function pretrainedPart() {
   return part;
 }
 
-export function forecastTrainForm(app, now, old) {
+/** `advised`: what the training of `old` speaks for. The form then begins with that change. */
+export function forecastTrainForm(app, now, run, advised) {
+  const old = advised ? { ...run, spec: { ...run.spec, params: { ...run.spec.params, ...advised.change } } } : run;
   const all = app.info.forecasters, spec = old?.spec, holder = h("div", { class: "form" });
   let boxes = {};
   const metric = chooseBy(app, app.info.metrics.forecasting, app.query.choose ?? old?.metric ?? "mae", { model: () => ({
@@ -156,6 +199,7 @@ export function forecastTrainForm(app, now, old) {
     }
     const tidy = () => {
       fields.momentum.hidden = boxes.optimizer.value !== "sgd";
+      fields.second_memory.hidden = boxes.optimizer.value === "sgd";
       aims.quantile.hidden = boxes.objective.value !== "quantile";
       aims.extreme_from.hidden = boxes.objective.value !== "huber";
     };
@@ -212,6 +256,7 @@ export function forecastTrainForm(app, now, old) {
     level();
     metric.say();
     const several = LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination."), own = rows.length ? [h("div", { class: "two" }, rows.map(([p]) => fields[p])), several].filter(Boolean) : [];
+    if (key === "past_network" && app.info.networks.missing) own.unshift(notice("warn", app.info.networks.missing));
     if (!app.info.search.spaces.forecasting[key] || !LEARNERS.has(key)) return holder.replaceChildren(...own);
     const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words, saved: { params: () => plain().params, apply: (params) => fill(boxes, params) } }), spot = h("div", { hidden: true }), plain = read;
     const ordinary = () => Object.keys(app.info.search.spaces.forecasting[key]).forEach((p) => (fields[p].hidden = false));
@@ -235,10 +280,10 @@ export function forecastTrainForm(app, now, old) {
   };
   const first = app.query.network ? "custom_network" : all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show);
   show(first);
-  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}.`, goesOn(app, old)), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, tried from ${settings.folds} starts.`)),
+  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}${advised ? `, with ${insteadOf(app, advised, old.network.graph)}` : ""}.`, goesOn(app, old)), h("p", null, h("small", null, `${realTime(settings.horizon, settings.every)} ahead, tried from ${settings.folds} starts. One period is ${onePeriod(settings.every)}.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
-      const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
+      const run = await app.run("train", { model: model.value, ...read(), ...(advised && model.value === old.model ? { advice_from: old.id } : {}), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
       if (run) app.go("model", { run: run.id, reuse: 1 }, trained(run));
     }, model.node, leaves, fetched, holder, metric.node, zeros, tick("Work with the logarithm (when swings grow with the level)", log), h("small", null, "Forecasts then stand for the middle, so sums over many periods come out a little low."), fold("More", field("Name of this run", name), field("Seed", seed)))];
   recount = countFits(parts.at(-1), settings.folds, () => read().grid ?? {}, () => read().search?.trials);
@@ -275,7 +320,7 @@ const seriesList = (r, change, first = []) => {
 export const picker = (r, change) => r.names.length > 1 && h("div", { class: "row" }, h("span", null, "Series"), seriesList(r, change));
 
 export function forecastDetail(app, run, metric) {
-  const { split_info: rows, explanation: why, curves } = run, { settings } = rows, mine = rows.evaluations.find((e) => e.run === run.id && e.scores), unit = periodWords(settings.every);
+  const { split_info: rows, explanation: why, curves } = run, { settings } = rows, mine = rows.evaluations.find((e) => e.run === run.id && e.scores), unit = periodWords(settings.every), real = (n) => realTime(n, settings.every);
   const keep = (title, text) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, run: run.id, text, notes: run.notes, scope: `Validation windows of split ${run.split.slice(0, 8)}`, method: `${run.label}, ${plural(run.folds.length, "window")}`, ...extra });
   const windows = h("div", { class: "form" });
   const draw = async (series) => windows.replaceChildren(...backtestChart(run, await app.act("backtest_view", { run_id: run.id, series }), draw, keep));
@@ -307,7 +352,7 @@ export function forecastDetail(app, run, metric) {
   }
   if (why.related) {
     const { names, lags, changes, periods } = why.related;
-    parts.push(["Forecast together", [h("p", null, `${names.join(", ")}: each from the last ${plural(lags, "value")} of all ${names.length}${changes ? ", learned from the changes between periods, because the levels drift" : ""}. Learned from ${plural(periods, "period")}.`), h("p", null, h("small", null, `${settings.group ? "" : `Only ${run.spec.target} is scored. The columns are forecast along, because nobody knows them in advance. `}That one series helps to forecast another does not prove that it is the cause.`))]]);
+    parts.push(["Forecast together", [h("p", null, `${names.join(", ")}: each from the last ${plural(lags, "value")} of all ${names.length}${changes ? ", learned from the changes between periods, because the levels drift" : ""}. Learned from ${realTime(periods, settings.every)}.`), h("p", null, h("small", null, `${settings.group ? "" : `Only ${run.spec.target} is scored. The columns are forecast along, because nobody knows them in advance. `}That one series helps to forecast another does not prove that it is the cause.`))]]);
   }
   if (why.orders) {
     const orders = (r) => (r.why ? `none: ${r.why}` : `(${r.orders.slice(0, 3).join(", ")})${r.season > 1 ? ` (${r.orders.slice(3).join(", ")}) every ${r.season}` : ""}${r.waves.length ? `, waves of ${r.waves.join(" and ")}` : ""}`);
@@ -331,14 +376,15 @@ export function forecastDetail(app, run, metric) {
     worth(app, run),
     rowsGone(run),
     notesOf(run),
-    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning), rows.open && notice("info", rows.open),
+    !mine && run.open && notice("info", run.open),
+    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on the last ${realTime(settings.horizon, settings.every)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning), run.open && notice("info", run.open),
       table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), mine.simple && T("simple", `${Simple}, test periods`, { render: (r) => num(r.simple) }), T("validation", "Validation", { render: (r) => num(r.validation) })].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })))),
     h("div", { class: "form" }, h("h3", null, "Forecast against what happened"), windows,
       run.totals && h("p", null, `Added up over all starts: forecast ${num(run.totals.forecast)}, really ${num(run.totals.real)}.${mine?.totals ? ` In the test: forecast ${num(mine.totals.forecast)}, really ${num(mine.totals.real)}.` : ""}`),
       h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. ${curves.range_right === false ? "Chance does not explain that, so do not rely on the range. " : curves.range_right === null ? "There are too few separate starts to say if the range is right. " : ""}`, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}. ` : "",
         curves.level?.share != null && run.spec.params.objective === "quantile" && `The forecast aims for the value that ${pct(run.spec.params.quantile, 0)} of the real ones stay below. In validation it was ${pct(curves.level.share, 0)}.`)),
     h("div", { class: "pair" }, parts.map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), what))),
-    run.network && h("div", { class: "pair" }, networkSection(app, run), howItLearned(app, run, keep)),
+    run.network && h("div", { class: "pair" }, networkSection(app, run, keep), howItLearned(app, run, keep)),
     tried && fold(`Tried from ${tried.starts.length} starts`, table([{ key: "from", label: "First period" }, T("score", `${metricName(run.metric)}, this run`, { render: (r) => scoreText(run.metric, r.score) }), T("guess", Simple, { render: (r) => scoreText(run.metric, r.guess) })], tried.starts, { label: "Scores per start" })),
     run.guess && run.guess.all.length > 1 && fold("Simple guesses", table([{ key: "label", label: "Guess" }, T("score", metricName(run.metric), { render: (r) => (r.score == null ? "" : scoreText(run.metric, r.score)) })], run.guess.all, { label: "Simple guesses", picked: (r) => r.label === run.guess.label }), run.guess.too_short_for.length > 0 && h("small", null, `The history before the first start is too short for: ${run.guess.too_short_for.join(", ")}.`)),
     allScores(run, Simple),
@@ -346,7 +392,7 @@ export function forecastDetail(app, run, metric) {
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, T("coefficient", "Coefficient", { sort: true })], why.coefficients)),
     searchFound(app, run, keep),
     run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, (({ node, column }) => [node, table([column, ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), T("mean", metricName(run.metric), { sort: true }), T("sd", "±")], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })])(trialChoice(app, run))),
-    fold("Settings, time and memory", facts([["Table", run.table], ["Date", settings.time], settings.group && ["Series", settings.group], settings.levels && ["Totals by", settings.levels.join(", ")], ["Windows", `${settings.folds} of ${settings.horizon} ${unit}, ${settings.step ?? settings.horizon} apart, season of ${settings.season}${settings.second_season ? ` and ${settings.second_season}` : ""}`], (settings.known || settings.events) && ["Other columns", knownWords(settings.known ?? {}, settings.events?.days.length)], settings.delay > 0 && ["Data arrives late by", `${settings.delay} ${periodWords(settings.every, settings.delay)}`], ["Rows in one period", settings.combine ?? "one"], ["Periods without rows", settings.gaps], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, log: run.spec.log_target }, null, 1))));
+    fold("Settings, time and memory", facts([["Table", run.table], ["Date", settings.time], settings.group && ["Series", settings.group], settings.levels && ["Totals by", settings.levels.join(", ")], ["One period", onePeriod(settings.every)], ["Windows", `${settings.folds} of ${real(settings.horizon)}, ${real(settings.step ?? settings.horizon)} apart`], ["Season", settings.season > 1 ? [settings.season, settings.second_season].filter(Boolean).map(real).join(" and ") : "none"], (settings.known || settings.events) && ["Other columns", knownWords(settings.known ?? {}, settings.events?.days.length)], settings.delay > 0 && ["Data arrives late by", real(settings.delay)], ["Rows in one period", settings.combine ?? "one"], ["Periods without rows", settings.gaps], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, log: run.spec.log_target }, null, 1))));
 }
 
 function backtestChart(run, r, draw, keep) {
@@ -367,7 +413,7 @@ export async function futureChart(app, about, source, series = null, holder = h(
   const r = await app.act("forecast_view", { source, ...about, series, plan }), title = `Forecast of ${r.target}${r.names.length ? `, ${r.series}` : ""}`;
   const [times, at] = axis(r.history, r.not_shown, r.forecast), end = r.history.findLast((p) => p.value != null);
   const ranged = r.forecast.some((p) => p.low != null), first = r.forecast[0];
-  const text = r.forecast.length === 1 ? `${axis([first])[0][0]}: ${num(first.predicted)}${first.low == null ? "" : `, with a range from ${num(first.low)} to ${num(first.high)}`}.` : `The next ${r.forecast.length} ${periodWords(r.every, r.forecast.length)}.`;
+  const text = r.forecast.length === 1 ? `${axis([first])[0][0]}: ${num(first.predicted)}${first.low == null ? "" : `, with a range from ${num(first.low)} to ${num(first.high)}`}.` : `The next ${realTime(r.forecast.length, r.every)}.`;
   // What was found out about the model when it was trained goes along when the forecast is kept.
   const [name, version] = (about.model ?? "").split("@"), versions = app.view.models.find((m) => m.name === name)?.versions ?? [];
   const known = app.view.runs.find((one) => one.id === (about.run ?? versions.find((v) => (Number(version) ? v.version === Number(version) : v.production))?.run))?.notes ?? [];
@@ -409,7 +455,7 @@ export function accuracyResult(app, r, model, source) {
 
 export function trendForm({ app, name, columns, holder }) {
   const info = app.view.tables[name], role = (r) => Object.keys(info.roles).find((c) => info.roles[c] === r);
-  const dates = [...new Set([role("time"), ...columns.dates, ...Object.keys(info.types).filter((c) => info.types[c] === "integer")].filter(Boolean))];
+  const dates = [...new Set([role("time"), ...columns.dates, ...Object.keys(info.types).filter((c) => isType(info.types[c], "whole"))].filter(Boolean))];
   if (!dates.length || !columns.numbers.length) return h("p", null, "This needs a column with dates and a column with numbers.");
   const target = role("target"), value = select(columns.numbers, columns.numbers.includes(target) ? target : columns.numbers.find((c) => c !== dates[0])), time = select(dates, dates[0]), group = select([["", "All rows together"], ...columns.labels.filter((c) => c !== dates[0])], role("group") ?? "");
   const every = select(periodChoices(app), ""), combine = select([COMBINE[2], COMBINE[1], COMBINE[3]], (app.view.split?.table === name && app.view.split.settings.combine) || "mean"), gaps = select(GAPS, "missing"), where = input("", { class: "mono", placeholder: 'country == "NO"' });
@@ -419,6 +465,7 @@ export function trendForm({ app, name, columns, holder }) {
     let shown;
     try {
       const r = await app.act("time_pattern", { table: name, value: value.value, time: time.value, group: group.value || null, series: group.value ? series : null, every: every.value || null, combine: combine.value, gaps: gaps.value, where: where.value.trim() || null });
+      if (mine === latest) sayFound(every, every.value ? null : r.every);
       shown = patternResult(app, name, r, (next, byHand) => {
         const was = series;
         series = next || null;
