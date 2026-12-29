@@ -41,6 +41,7 @@ from . import (
     features,
     forecasting,
     formulas,
+    from_base,
     insight,
     keep_running,
     library,
@@ -57,6 +58,7 @@ from . import (
     overview_again,
     own_code,
     parts,
+    past_answers,
     patterns,
     pipelines,
     places,
@@ -252,10 +254,12 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision: int | 
 def remove_table(store: Store, table: str) -> dict:
     """Take a table out of the project. Its files stay until `space.free_space`, because runs may need them."""
     store.table_entry(table)
-    held = locked.without(store, table)
+    held, known = locked.without(store, table), past_answers.before_removal(store, table)
 
     def change(manifest: dict) -> None:
         del manifest["tables"][table]
+        for name, said in known.items():
+            manifest["tables"][name]["past"] = said
         data.unlock(manifest, table)
         locked.lock(manifest, held)
         matches.forget(manifest, table)
@@ -527,6 +531,7 @@ BACKGROUND: dict[str, Callable] = {
     "compare_tables": versus.compare,
     "keep_differences": versus.keep,
     "preview_step": clean.preview_step,
+    "change_columns": from_base.change_columns,
     "check_rules": table_rules.check_table,
     "similar": similar.similar,
     "blank_map": clean.blank_map,

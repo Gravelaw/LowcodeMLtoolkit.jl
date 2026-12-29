@@ -30,7 +30,7 @@ ZENSICAL = "zensical==0.1.8"
 COMMANDS = {
     "Projects": "ui create practice storage save-all space delete log runs saved again code",
     "Data": "add connect refresh pipeline accept-rows query combine reshape types roles names measures steps origin formula rules save clean blanks "
-    "fills compare-tables profile check contract",
+    "fills change compare-tables profile check contract",
     "Explore": "overview about stands-out chart dashboard describe test clustermap groups unusual "
     "unusual-side-by-side make-list lists read-list name-groups pattern watched survival",
     "Train and compare": "outcomes split prepare prepared target train metric network models compare weak slices "
@@ -44,7 +44,7 @@ COMMANDS = {
 METHODS = {
     "Data": "look add refresh update keep_updated pipeline accept_rows query save_query combine suggest_names unmatched stack match_fixes reshape frame types roles independent count_over names rename "
     "measures steps preview_step origin check_formula rules check save_copy save_file save_tables storage",
-    "Clean": "suggest_cleaning similar_spellings blanks suggest_fills usual_space compare_tables keep_differences "
+    "Clean": "suggest_cleaning similar_spellings blanks suggest_fills usual_space change compare_tables keep_differences "
     "related_rows",
     "Explore": "profile overview overview_since about relate stands_out explain_change summarize one_number "
     "averages histogram boxes density grouped_bars clustermap time_pattern look_again may_explore",

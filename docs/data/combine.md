@@ -6,6 +6,7 @@ On **Data**, press **Combine tables**.
 | --- | --- | --- |
 | more facts about the same people or things | Add columns from other tables | results next to players |
 | more rows of the same kind | Put tables under each other | a file per year |
+| what was known from the rows before | [Add columns from earlier rows](earlier-rows.md) | the last value of the same patient |
 
 1. Choose the table to start from. Its rows are the rows of the result.
 2. Tick the tables to add. Each appears as a box, with a suggested line to the column it shares.

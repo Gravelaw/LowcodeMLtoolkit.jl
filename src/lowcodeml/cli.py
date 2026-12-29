@@ -693,7 +693,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p = command("combine", "Put tables together: add columns from another table, or stack rows")
-    p.add_argument("tables", nargs="+", metavar="table", help="the table to start from, then what to add")
+    p.add_argument(
+        "tables",
+        nargs="+",
+        metavar="table",
+        help="the table to start from, then what to add; the same table twice adds figures from its earlier rows",
+    )
     p.add_argument("--stack", action="store_true", help="put the tables under each other instead")
     p.add_argument(
         "--on",
@@ -709,7 +714,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         type=_pair,
         metavar="column=average,highest",
-        help="how to summarize a column when several rows match",
+        help="how to summarize a column when several rows match: average, total, lowest, highest, median, spread, "
+        "different, most_common, share (of yes) or share=LABEL; by time also last, first, slope, change, average_of, "
+        "rows_back and days_since",
     )
     p.add_argument(
         "--rename",
@@ -774,6 +781,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         metavar="N",
         help="put the last N rows before each row side by side, as speed_back_1",
+    )
+    p.add_argument(
+        "--average-of",
+        type=int,
+        metavar="N",
+        help="for the measure average_of: the average over the last N rows before each row (default: 3)",
     )
     p.add_argument(
         "--same-day",
@@ -928,6 +941,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
     p.add_argument("file", nargs="?")
+
+    p = command("change", "One new column for each of many: its change against a base column")
+    p.add_argument("table")
+    p.add_argument("base", help="the column that the others are compared with, such as hb_v1")
+    p.add_argument(
+        "columns", nargs="+", metavar="column", help="such as hb_v2 hb_v3; hb_v* takes all of these"
+    )
+    p.add_argument("--percent", action="store_true", help="in percent of the base; a base of 0 gives a blank")
+    p.add_argument("--many", action="store_true", help="allow more than 200 new columns")
+    p.add_argument("--save", action="store_true", help="keep them as steps of the table")
 
     p = command("origin", "Say where a column comes from, and what uses it")
     p.add_argument("table")
@@ -2426,16 +2449,17 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "same": dict(args.same) or None,
             }
             time = {k: _span(getattr(args, k)) for k in ("back", "delay")}
-            time |= {k: getattr(args, k) for k in ("known_by", "dated", "until", "rows_back")} | {
-                "same_day": args.same_day
-            }
+            time |= {
+                k: getattr(args, k) for k in ("known_by", "dated", "until", "rows_back", "average_of")
+            } | {"same_day": args.same_day}
             time["back_of"] = {c: _span(v) for c, v in args.back_of} or None
             if args.in_time:
                 recipe["repeats"] = "summary" if args.in_time == "before" else args.in_time
             if args.time_only:
                 recipe["on"] = []
                 recipe["repeats"] = recipe["repeats"] or "latest"
-            asked = {k: v for k, v in time.items() if v or (k == "rows_back" and v is not None)}
+            counted = ("rows_back", "average_of", "delay")  # a 0 says something there
+            asked = {k: v for k, v in time.items() if v or (k in counted and v is not None)}
             if args.like:
                 others = [v for k, v in recipe.items() if k not in ("base", "tables", "keep")]
                 if any(others) or asked or args.matching or args.time_only:
@@ -2462,6 +2486,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             or args.delay
             or args.same_day
             or args.rows_back is not None
+            or args.average_of is not None
             or args.like
             or args.fill
             or args.same
@@ -2567,6 +2592,17 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
             ), 0
         return store.table_entry(args.table)["steps"], 0
+    if name == "change":
+        from . import from_base
+
+        there = [c for c in data.scoped_scan(store, args.table)[0].collect_schema() if c != data.ROW]
+        made = tuple(
+            name.format("") for name in from_base.NAMES.values()
+        )  # hb_v* means the visits, not their changes
+        fresh = [c for c in there if not c.endswith(made)]
+        columns = [c for asked in args.columns for c in (fnmatch.filter(fresh, asked) or [asked])]
+        more = {"percent": args.percent, "many": args.many, "save": args.save}
+        return from_base.change_columns(store, args.table, args.base, columns, **more), 0
     if name == "origin":
         from . import origin
 
@@ -4380,6 +4416,8 @@ def show(result: Any) -> str:
         return show_list(result)
     if "by_hand" in result and "names" in result:
         return show_names(result)
+    if "base_zero" in result:
+        return show_changes(result)
     if "made_from" in result and "suggested" in result:
         return show_chart(result)
     if "charts" in result and "filters" in result:
@@ -5469,6 +5507,18 @@ def show_metrics(result: dict) -> str:
         wrong = wrong or ("" if own.get("ready", True) else "  (metrics.py is not allowed to run here)")
         lines.append(f"  {name}: {own['kind']} {what}, {own['better']} is better{wrong}")
     return "\n".join(lines)
+
+
+def show_changes(result: dict) -> str:
+    lines = [result["sentence"]]
+    width = max(len(c["name"]) for c in result["changes"])
+    for one in result["changes"]:
+        average = "no value" if one["average"] is None else f"on average {one['average']:+,.4g}"
+        lines.append(f"  {one['name']:<{width}}  {average} in {one['rows']:,} rows")
+    lines += [f"note: {text}" for text in result["notes"]]
+    return "\n".join(
+        [*lines, "Saved." if result["saved"] else "Nothing is saved yet. Add --save to keep them."]
+    )
 
 
 def show_names(result: dict) -> str:

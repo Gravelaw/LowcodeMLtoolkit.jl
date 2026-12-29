@@ -7,7 +7,7 @@ duckdb, and `portable.py` beside it.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -25,6 +25,9 @@ EQUAL = (
     "one of them."
 )
 MOMENT = "rows at the same moment"  # under which `put_together` says what `moment_words` found
+EARLIER = (
+    "__earlier"  # the name inside a query of a table that is read once more, for the earlier rows of each row
+)
 TIED = "<same place>"  # as in one_row.py
 MONTHS = [
     "January",
@@ -367,11 +370,56 @@ def _when(at: float, dates: bool) -> str:
     return f"{moment.day} {MONTHS[moment.month - 1]} {moment.year}{clock}"
 
 
+def with_new_rows(
+    recipe: dict, files: dict[str, Path], tables: dict[str, pl.LazyFrame | Path], folder: Path
+) -> dict[str, str]:
+    """The new rows of a table are earlier rows for each other, so they join those that came before. A row that is there
+    already counts once: the one with the same match and the same moment. Returns what to know when the two leave a gap."""
+    out, first = {}, recipe["first"]
+    for name, about in recipe.get("earlier", {}).items():
+        before = pl.read_parquet(files[name], glob=False, memory_map=False)
+        before = before.drop([core.ROW], strict=False)
+        new = tables[first]
+        if isinstance(new, Path):
+            new = pl.read_parquet(new, glob=False, memory_map=False).drop([core.ROW], strict=False)
+        else:  # with the fixes that remove rows, because such a row counted for nobody
+            spare = {**recipe["spare"], name: recipe["spare"].get(first, [])}
+            new = read_table(name, new, {**recipe, "spare": spare})
+        fresh = new.select(before.columns).join(
+            before.select(about["same"]).unique(), on=about["same"], how="anti", nulls_equal=True
+        )
+        path = folder / f"{files[name].stem}-and-new.parquet"
+        times = [t for t in recipe.get("times", []) if t["tables"] == [name] and "quiet" in t]
+        for time in times if fresh.height and before.height else ():
+            begins, end = fresh[time["dated"]].min(), before[time["dated"]].max()
+            if begins is None or end is None:
+                continue
+            gap = (begins - end).total_seconds() if time["dates"] else begins - end
+            if gap > time["quiet"]:
+                out[name] = (
+                    f"The earlier rows of {about['of']} end on {_said(end)}, and the new ones begin on {_said(begins)}. If "
+                    f"there were any in between, the figures from earlier rows are out of date. Give a file of {name} "
+                    "that has them."
+                )
+        pl.concat([before, fresh.cast(dict(before.schema))]).write_parquet(path)
+        files[name] = path
+    return out
+
+
+def _said(moment: object) -> str:
+    if not isinstance(moment, date):
+        return f"{moment:,.10g}"
+    clock = f", {moment:%H:%M}" if isinstance(moment, datetime) and (moment.hour or moment.minute) else ""
+    return f"{moment.day} {MONTHS[moment.month - 1]} {moment.year}{clock}"
+
+
 def late_words(recipe: dict, files: dict[str, Path]) -> dict[str, str]:
     """A sentence for each table that was matched by time and does not reach from the oldest to the newest new row. Rows
     then find something, but not all that there is."""
     out: dict[str, list[str]] = {}
     for time in recipe.get("times", []):
+        if time["tables"][0] in recipe.get("earlier", {}):  # `with_new_rows` speaks for them
+            continue
         there = _moments(files, time["tables"], time["dated"])
         now = _moments(files, [time["to"]], time["known_by"])
         if there.is_empty() or now.is_empty():
@@ -420,6 +468,15 @@ def match_words(
         if not rows or not of:
             continue
         usual, share = (before + 1) / (of + 2), count / rows
+        if name in recipe.get("earlier", {}):
+            chance = (usual * (1 - usual) * (1 / rows + 1 / of)) ** 0.5
+            if share - usual > max(0.05, 3 * chance):
+                out[name] = (
+                    f"{count:,} of {rows:,} rows of {first} have no earlier row: {share:.0%}, and at training "
+                    f"{before / of:.0%}. If they are not the first ones, the history is missing. Give a file of {name} that "
+                    "has it."
+                )
+            continue
         if count >= rows and usual**rows < 0.01:
             if late and name in late:
                 raise PipelineError(f"No row of {first} finds anything in {name}. {late[name]}", "sources")
@@ -463,6 +520,7 @@ def put_together(
                 said |= sign_words(recipe, name, given)
             given = path
         files[name] = given
+    apart = with_new_rows(recipe, files, tables, folder)
     out = folder / "together.parquet"
     combine(recipe, files, out)
     if recipe.get("each") and pl.scan_parquet(out, glob=False).select(pl.len()).collect().item() != rows:
@@ -480,4 +538,6 @@ def put_together(
         for name, words in match_words(recipe, unmatched(recipe, files, out, rows), rows, late).items():
             late[name] = f"{late[name]} {words}" if name in late else words
         said |= late
+        for name, words in apart.items():
+            said[name] = f"{said[name]} {words}" if name in said else words
     return out

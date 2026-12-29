@@ -156,6 +156,7 @@ def looks(column: str) -> list[tuple[str, dict]]:
         ("similar_spellings", {**T, "column": c}),
         ("check_formula", {**T, "formula": f"[{c}]"}),
         ("check_formula", {**T, "formula": f"{c} * 2"}),
+        ("change_from_base", {**T, "base": c, "columns": ["hours", "kids"], "percent": True, "save": False}),
         ("preview_table_step", {**T, "step": {"op": "derive", "name": "twin", "formula": f"{c} * 1"}}),
         ("preview_table_step", {**T, "step": {"op": "derive", "name": "twin", "formula": c}}),
         ("preview_table_step", {**T, "step": {"op": "drop_missing", "columns": [c]}}),

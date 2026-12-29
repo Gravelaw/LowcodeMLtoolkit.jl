@@ -341,7 +341,7 @@ def _find(
         chosen = _without_known(store, table, schema, source, case["column"], chosen, features, notes)
     notes += tables.outdated_note(store, table)
     if mark:
-        prep, said = reuse.for_columns(prep, mark, chosen, table)
+        prep, said = reuse.for_columns(prep, mark, chosen, table, list(schema))
         notes += said
         # It names every setting. Those left as they are for models are left as they are here.
         prep = {k: v for k, v in prep.items() if v != core.DEFAULT_PREP.get(k)}
@@ -355,6 +355,8 @@ def _find(
     weight = _weighed(source, method, chosen, learn_weight, notes)
     once = source["once"] if weight else None
     core.check_prep(prep, chosen)
+    core.check_compared(schema, chosen, prep)
+    [prep], chosen = core.read_groups([prep], chosen)
     id_column = next((c for c, r in store.table_entry(table)["roles"].items() if r == "id"), None)
     inputs, steps = scoring_plan(
         source["steps"], {*chosen, *filter(None, [id_column])}, source["types"], source["target"] or ""

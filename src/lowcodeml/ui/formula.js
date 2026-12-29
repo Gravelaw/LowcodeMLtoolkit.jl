@@ -1,5 +1,5 @@
 // The box for a formula: colours, suggestions for columns and functions, and after a short pause what it gives.
-import { button, field, fold, h, num, plural, problem, table } from "./core.js";
+import { button, field, fold, h, notice, num, plural, problem, table } from "./core.js";
 import { pad } from "./pad.js";
 
 const PIECES = /(\s+)|("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$))|(\[[^[\]"']+\])|(\d+(?:\.\d*)?|\.\d+)|([\p{L}_][\p{L}\p{N}_]*)|([\s\S])/gu;
@@ -68,7 +68,10 @@ export function formulaBox(context, start, { label, hint, written, filters = fal
         return answer.replaceChildren(h("p", { class: "warn" }, found.wrong), found.wrong.includes("Combine tables") && h("p", null, h("a", { href: app.address("data", { view: "combine" }) }, "Combine tables")) || "");
       }
       return answer.replaceChildren(h("p", null, `Gives ${found.kind}. `, h("small", null, found.blank ? `Blank in ${num(found.blank)} of the first ${plural(found.looked_at, "row")}.` : `No blanks in the first ${plural(found.looked_at, "row")}.`)),
-        table(Object.keys(found.examples[0] ?? {}).map((key) => ({ key, label: key === "result" ? "Result" : key, num: typeof found.examples[0][key] === "number", render: (r) => (r[key] == null ? h("span", { class: "missing" }, "blank") : String(r[key])) })), found.examples));
+        h("div", { class: "form" }, (found.notes ?? []).map((n) => notice("warn", n)), found.asks && notice("warn", found.asks.text, button("Swap them", () => {
+          paper.set(found.asks.formula);
+          look();
+        }, "text"))), table(Object.keys(found.examples[0] ?? {}).map((key) => ({ key, label: key === "result" ? "Result" : key, num: typeof found.examples[0][key] === "number", render: (r) => (r[key] == null ? h("span", { class: "missing" }, "blank") : String(r[key])) })), found.examples));
     } catch (error) {
       return mine === asked && answer.replaceChildren(problem(error));
     }

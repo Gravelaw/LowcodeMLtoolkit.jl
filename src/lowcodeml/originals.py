@@ -31,6 +31,7 @@ TRIED = 200  # rows of the first table that are put together whole and in two ha
 PAIRS = 5  # for each column, so many times two rows with the same value, one for each half
 LOOKED = 50_000  # rows of the first table in which such pairs are looked for
 FORMAT = 3  # before, some queries that look across rows were offered
+WITH_EARLIER = 4  # with the earlier rows of the first table, which older versions would not put together with the new ones
 SAMPLE = 2000  # rows of the first table that tell how many usually find nothing in the others
 
 
@@ -58,6 +59,7 @@ def about(recipe: dict) -> list[dict]:
             "file": t["file"],
             "imported": t["imported"],
             "columns": [c for c in t["types"] if c not in recipe["spare"].get(name, [])],
+            **({"earlier": recipe["earlier"][name]["of"]} if name in recipe.get("earlier", {}) else {}),
         }
         for name, t in recipe["tables"].items()
     ]
@@ -153,14 +155,43 @@ def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
         "moments": _moments(meta["options"].get("combine") or {}, first),
         "times": _times(meta["options"].get("combine") or {}),
     }
-    return recipe, versions
+    return _with_earlier(recipe, versions, meta["options"].get("combine") or {})
+
+
+def _links(combined: dict) -> list[dict]:
+    return combined.get("links", [combined] if combined.get("how") == "columns" else [])
+
+
+def _with_earlier(recipe: dict, versions: dict, combined: dict) -> tuple[dict, dict]:
+    """A table that was combined with its own earlier rows gives two parts: the new rows, and those before them. The new
+    rows count as earlier ones for each other too, see `ps.with_new_rows`."""
+    first = recipe["first"]
+    if not (own := [link for link in _links(combined) if link["tables"] == [combined["base"]]]):
+        return recipe, versions
+    name = f"earlier_{first}"
+    while name in recipe["tables"]:
+        name += "_rows"
+    says = {c for link in own for c in (*(b for _, b in link["on"] or []), link["dated"])}
+    tables_of = lambda found: [x | {"tables": [name]} if x["tables"] == [first] else x for x in found]  # noqa: E731
+    return {
+        **recipe,
+        "format": WITH_EARLIER,
+        "query": recipe["query"].replace(f"{ps.quoted(first)} AS {ps.quoted(ps.EARLIER)}", ps.quoted(name)),
+        "tables": {**recipe["tables"], name: recipe["tables"][first]},
+        "moments": tables_of(recipe["moments"]),
+        "times": tables_of(recipe["times"]),
+        "earlier": {name: {"of": first, "same": sorted(says)}},
+    }, {**versions, name: versions[first]}
 
 
 def _moments(settings: dict, first: str) -> list[dict]:
     """The matches by time in which the order of two rows of the same moment decides, see `ps.same_moment`."""
     out = []
-    for link in settings.get("links", [settings] if settings.get("how") == "columns" else []):
-        side = [c for c, m in (link.get("measures") or {}).items() if {"last", "rows_back"} & {*m}]
+    for link in _links(settings):
+        whole = {"rows_back", "average_of"}  # these count a blank too
+        side = [
+            c for c, m in (link.get("measures") or {}).items() if {"last", "first", "change", *whole} & {*m}
+        ]
         if not link.get("dated") or (link["repeats"] == "summary" and not side):
             continue
         # None: every column that the tables have then
@@ -173,7 +204,7 @@ def _moments(settings: dict, first: str) -> list[dict]:
                 "on": link["on"] or [],
                 "dated": link["dated"],
                 "columns": columns,
-                "skips": [c for c in side if "rows_back" not in link["measures"][c]],
+                "skips": [c for c in side if not whole & {*link["measures"][c]}],
                 "to": link.get("to") or first,
                 "loose": bool(link.get("loose")),
                 "later": link["repeats"] == "summary",
@@ -185,7 +216,7 @@ def _moments(settings: dict, first: str) -> list[dict]:
 def _times(combined: dict) -> list[dict]:
     """How tables were matched by time, to notice a new file that ends before the new rows."""
     out = []
-    for link in combined.get("links", [combined] if combined.get("how") == "columns" else []):
+    for link in _links(combined):
         if link.get("repeats") and in_time.used(link):
             out.append(
                 {
@@ -316,7 +347,10 @@ def _try(
     def imported(name: str) -> pl.LazyFrame:
         return tables.source_rows(store, versions[name]["id"])
 
-    current = {n for n, meta in versions.items() if meta["id"] == store.table_entry(n)["snapshot"]}
+    named = {n: e["of"] for n, e in recipe.get("earlier", {}).items()}
+    current = {
+        n for n, meta in versions.items() if meta["id"] == store.table_entry(named.get(n, n))["snapshot"]
+    }
     rows, half = _tried(imported(first).head(LOOKED).collect().drop(ROW))
     ready: dict[str, Any] = {}
     for at, name in enumerate(n for n in recipe["tables"] if n != first):
@@ -324,7 +358,7 @@ def _try(
             ready[name] = imported(name)
             continue
         ready[name] = folder / f"ready-{at}.parquet"  # the project may keep its rows in another form
-        stored.scan(tables.view_path(store, name), exact=True).sink_parquet(ready[name])
+        stored.scan(tables.view_path(store, named.get(name, name)), exact=True).sink_parquet(ready[name])
 
     def result(some: pl.DataFrame, recipe: dict = recipe, blank: dict | None = None) -> pl.DataFrame:
         given = {**ready, first: some.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64)).lazy()}
@@ -364,6 +398,7 @@ def _try(
             if not isinstance(rows_of_it, Path):
                 files[name] = work / f"table-{at}.parquet"
                 ps.read_table(name, rows_of_it, recipe).write_parquet(files[name])
+        ps.with_new_rows(recipe, files, given, work)
         ps.combine(recipe, files, work / "together.parquet")
         recipe = {**recipe, "times": _learned_times(recipe, files)}
         missed = ps.unmatched(recipe, files, work / "together.parquet", some.height)
@@ -475,7 +510,7 @@ def recipe_of(folder: Path) -> dict:
             "the original tables could be wrong. Train it again, or give one file with all columns.",
             "sources",
         )
-    if recipe.get("format") != FORMAT or recipe["first"] not in recipe["tables"]:
+    if recipe.get("format") not in (FORMAT, WITH_EARLIER) or recipe["first"] not in recipe["tables"]:
         raise PipelineError(
             "The recipe of the tables is from an incompatible version of Ithax-ML.", "integrity"
         )
@@ -511,8 +546,10 @@ def open_originals(
             "usage",
         )
     given = {n: str(given[n]) if given.get(n) else None for n in recipe["tables"]}
+    # The earlier rows of a table are those that the project has of it.
+    own = {n: recipe["earlier"][n]["of"] if n in recipe.get("earlier", {}) else n for n in recipe["tables"]}
     for name in recipe["tables"]:
-        if not given[name] and (name == recipe["first"] or name not in known):
+        if not given[name] and (name == recipe["first"] or own[name] not in known):
             raise PipelineError(f"Give the new rows of {name}: a file, or a table of the project.", "usage")
 
     def rows(work: Path) -> tuple[pl.LazyFrame, dict]:
@@ -520,7 +557,7 @@ def open_originals(
 
         found, sources, notes = {}, {}, []
         for at, (name, source) in enumerate(given.items()):
-            table = source or name
+            table = source or own[name]
             if table in known:
                 meta = tables.table_meta(store, table)
                 part = recipe["tables"][name]
@@ -535,7 +572,8 @@ def open_originals(
                     origin = {**origin, "fixes": shown.fixes}
                 if not source:
                     day = str(meta.get("imported") or "")[:10]
-                    notes.append(f"{name} is the table in the project{f', imported {day}' if day else ''}.")
+                    what = f"{name} is" if name == table else f"The earlier rows are those of {table},"
+                    notes.append(f"{what} the table in the project{f', imported {day}' if day else ''}.")
             else:
                 (work / f"in-{at}").mkdir()
                 found[name], origin = open_source(Path(table), work / f"in-{at}", options or {})

@@ -40,6 +40,7 @@ MAY_ASK = {
         "_under_each_other", "compared",
     },
     "in_time.py families of types of DuckDB": {"__init__"},
+    "past_rows.py families of types of DuckDB": {"check_measures"},
     "queries.py families of types of Polars": {"_outputs", "_test", "_constant", "tidy"},
     "sql_words.py families of types of DuckDB": {"_wrong_kind", "_compared"},
     "describe.py families of types of Polars": {"_measures", "_part"},

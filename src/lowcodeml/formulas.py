@@ -12,6 +12,7 @@ from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store
+from .words import plural
 
 LOOK_AT = 1000  # rows, so that the answer comes while somebody types
 SHOWN = 5
@@ -29,6 +30,10 @@ HELP = {
     "day": ("day({date})", "the day of the month"),
     "day_of_year": ("day_of_year({date})", "the day of the year, 1 to 366"),
     "days_between": ("days_between({date}, {date2})", "days from the first date to the second"),
+    "distance_km": (
+        "distance_km({latitude}, {longitude}, 48.8566, 2.3522)",
+        "kilometres between two places, in a straight line over the surface: latitude and longitude of each, in degrees",
+    ),
     "ends_with": ('ends_with({text}, "a")', "whether the text ends with these letters"),
     "exp": ("exp({number})", "e to the power of the number"),
     "extract": ('extract({text}, "([A-Za-z]+)")', "the part of the text that a pattern finds in brackets"),
@@ -107,6 +112,10 @@ def functions(store: Store, table: str) -> dict[str, dict]:
     for column, kind in columns.items():
         have.setdefault(kind, []).append(column)
     have["date"] = [*have.get("date", []), *have.get("time", [])]
+    numbers = have.get("number", [])
+    have |= {
+        word: [c for c in numbers if c.lower().startswith(word[:3])] for word in ("latitude", "longitude")
+    }
 
     def fill(found: re.Match) -> str:
         kind, second = found[1].rstrip("2"), found[1].endswith("2")
@@ -185,9 +194,47 @@ def check_formula(
         "reads": reads,
         "blank": result.null_count(),
         "looked_at": rows.height,
+        **places(formula, rows),
         "examples": tables.json_rows(first),
         "note": note,
     }
+
+
+NO_PLACE = "a latitude beyond 90 or a longitude beyond 180. The distance is blank there."
+
+
+def places(formula: str, rows: pl.DataFrame) -> dict:
+    """What is wrong with the places of a distance: how many are none, and whether the two numbers are swapped."""
+    tree, outside, swapped = core._parse_formula(formula), 0, False
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "distance_km"):
+            continue
+        if len(node.args) != 4:
+            continue
+        found = rows.select(
+            core.compile_formula(ast.unparse(a), rows.schema).cast(pl.Float64).alias(str(i))
+            for i, a in enumerate(node.args)
+        )
+        size = [pl.col(str(i)).abs() for i in range(4)]
+        off = pl.any_horizontal(
+            (s > most).fill_null(False) for s, most in zip(size, (90, 180) * 2, strict=True)
+        )
+        outside += int(found.select(off.sum()).item() or 0) if found.height else 0
+        for at in (0, 2):  # as a latitude it is none, as a longitude it would be one
+            turned = (size[at] > 90) & (size[at] <= 180) & (size[at + 1] <= 90)
+            if found.select((turned.sum() * 2 > size[at].count()).fill_null(False)).item():
+                node.args[at], node.args[at + 1] = node.args[at + 1], node.args[at]
+                swapped = True
+    out: dict = {}
+    if outside:
+        out["notes"] = [f"{plural(outside, 'row')} {'has' if outside == 1 else 'have'} {NO_PLACE}"]
+    if swapped:
+        other = re.sub(r"\bcol\('([^'\"\[\]\\]+)'\)", r"[\1]", ast.unparse(tree))
+        out["asks"] = {
+            "text": "Most of these latitudes can only be longitudes. Are the two swapped?",
+            "formula": other,
+        }
+    return out
 
 
 def _names(formula: str) -> list[str]:

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 ONE = ("latest", "nearest", "period")  # ways that give each row one row of the other table
 SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age", "rows_back")
 ORIGINAL = dict.fromkeys(SETTINGS) | {"same_day": False, "age": True}
+MORE = ("average_of",)  # settings that are only in a recipe that uses them
 USUAL_BACK = 20  # readings side by side when nobody says how many
 MOST_BACK = 100
 NR = '"__nr"'  # no column of a table can start with two underscores
@@ -61,7 +62,7 @@ def counted(n: int, word: str = "row") -> str:
 
 def checked(repeats: str | None, given: dict) -> dict:
     """The settings of time as they were given, or why they make no sense. Which columns exist is checked later."""
-    if unknown := given.keys() - ORIGINAL.keys():
+    if unknown := given.keys() - ORIGINAL.keys() - {*MORE}:
         raise PipelineError(f"Unknown setting: {', '.join(sorted(unknown))}.")
     out = ORIGINAL | {k: v for k, v in given.items() if v is not None}
     asked = [k for k in SETTINGS if k != "age" and out[k]]
@@ -83,6 +84,12 @@ def checked(repeats: str | None, given: dict) -> dict:
         number = out["rows_back"]
         if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= MOST_BACK:
             raise PipelineError(f"rows_back is a whole number from 1 to {MOST_BACK}. Got: {number!r}.")
+    if "average_of" in out:
+        number = out["average_of"]
+        if repeats != "summary":
+            raise PipelineError("average_of counts rows before each row, so it belongs to repeats='summary'.")
+        if isinstance(number, bool) or not isinstance(number, int) or not 2 <= number <= MOST_BACK:
+            raise PipelineError(f"average_of is a whole number from 2 to {MOST_BACK}. Got: {number!r}.")
     spans = [("back", out["back"]), ("delay", out["delay"]), *(out["back_of"] or {}).items()]
     for name, span in spans:
         if isinstance(span, str) and not _SPAN.fullmatch(span):
@@ -129,14 +136,20 @@ def rounded(seconds: float) -> str:
     return rough(next((n for n in _ROUND if n >= seconds * 0.999), seconds))
 
 
-def _place(how: str | None) -> int:
+def place(how: str | None) -> int:
     """3 for the measures "rows_back 3" and "age 3" of rows side by side, 0 for all others."""
-    return int((how or "").partition(" ")[2] or 0)
+    way, _, number = (how or "").partition(" ")
+    return int(number) if number and way in ("rows_back", "age") else 0
 
 
 def ordered(added: list) -> bool:
     """Whether a summary asks which row came last. Then the order in the file decides between equal moments."""
-    return any(how == "last" or _place(how) for *_, how in added)
+    return any(how in ("last", "first", "change", "average_of") or place(how) for *_, how in added)
+
+
+def _with_moments(added: list) -> bool:
+    """Whether a summary needs the moment of each row."""
+    return ordered(added) or any(how in ("slope", "days_since") for *_, how in added)
 
 
 def almost_the_target(column: str, other: str, target: str, where: str, alike: float) -> str:
@@ -227,6 +240,9 @@ def _compared(same: str, number: str, column: str) -> str:
         "(SELECT max(n) FROM (SELECT count(*) AS n FROM p GROUP BY s))) / "
         "nullif(count(*) - (SELECT max(n) FROM (SELECT count(*) AS n FROM p GROUP BY s)), 0) FROM q"
     )
+
+
+from . import past_rows  # noqa: E402  it uses the names above
 
 
 class InTime:
@@ -596,9 +612,10 @@ class InTime:
         mine, theirs = link.keys(0, f"{first}."), link.keys(1)
         names = [f"key{i}" for i in range(1, len(mine) + 1)]
         used = {c: None for _, c, _ in added if c is not None}
-        if any(_place(how) for *_, how in added):
+        if any(place(how) for *_, how in added):
             used[self.recipe["dated"]] = None
-        order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}", NR] if ordered(added) else []
+        order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}"] if _with_moments(added) else []
+        order += [NR] if ordered(added) else []
         # Strictly before is the same as a microsecond later and not after. A window that ends with the row itself takes
         # a third less time than one that ends before it.
         later = self.strict and self.dates
@@ -610,9 +627,9 @@ class InTime:
         asking = [f"{k} AS {n}" for k, n in zip(mine, names, strict=True)]
         asking += [f"{now} AS {_AT}", f"{first}.{NR} AS nr"]
         lines = [
-            f"{'count(' + _ONE + ')' if column is None else link.calculated(column, measure)} OVER earlier AS v{i}"
+            f"{f'count({_ONE}) OVER earlier' if column is None else link.calculated(column, measure, over=' OVER earlier')} AS v{i}"
             for i, (_, column, measure) in enumerate(added)
-            if not _place(measure)
+            if not place(measure)
         ]
         lines += [line.replace(" AS latest", " OVER earlier AS latest") for line in self._latest(added)]
         far = "UNBOUNDED" if reach == math.inf else f"to_microseconds({round(reach * 1e6) - later})"
@@ -634,7 +651,7 @@ class InTime:
         )
         now, then = self._now(first), self._then(f"o.{dated}")
         more = "" if self.back is None else f", unnest([0, 1]) AS {quoted('__s')}"
-        more += f", {self._moment(dated)} AS {THEN}" if ordered(added) else ""
+        more += f", {self._moment(dated)} AS {THEN}" if _with_moments(added) else ""
         when = [keys, f"{now} {'>' if self.strict else '>='} {self._known(f'o.{dated}')}"]
         if self.back is not None:
             when.append(f"{self._bucket(now)} = {self._bucket(then)} + o.{quoted('__s')}")
@@ -642,7 +659,7 @@ class InTime:
             when.append(f"{now} {apart} {then} + {self._span(self.back)}")
         lines = [f"{first}.{NR} AS nr"]
         for i, (_, column, measure) in enumerate(added):
-            if not _place(measure):
+            if not place(measure):
                 value = "count(*)" if column is None else link.calculated(column, measure, "o.")
                 lines.append(f"{value} AS v{i}")
         lines += self._latest(added, "o.")
@@ -749,13 +766,18 @@ class InTime:
                     f"more column.{instead}",
                     "too_large",
                 )
-            self.facts["unused"] = self.unused()
+            self.facts["unused"] = 0 if link.other.again else self.unused()
             numbered = f"SELECT row_number() OVER () AS {NR}, * FROM {link.table.source}"
             source = f"WITH __l AS ({numbered}), __b AS ({self.before('__l', link.from_other(), added=[])})"
             case += "WHEN b.nr IS NULL THEN 'early' ELSE 'matched' END"
             gaps = self.gaps(link.table, self.recipe["known_by"], link.keys(0))
             self.facts["gaps"] = gaps and gaps | {"suggest": self._usual(gaps)}
             joins, more = f"LEFT JOIN __b b ON b.nr = l.{NR}", "NULL, NULL"
+            if k := self.recipe.get("average_of"):
+                rows = f"({self.before('__l', link.from_other(), added=[('n', None, None)])})"
+                self.facts["fewer"] = db.execute(
+                    f"WITH __l AS ({numbered}) SELECT count(*) FROM {rows} WHERE v0 < {k}"
+                ).fetchall()[0][0]
         else:
             found = '"__a"'
             source = f"WITH __l AS (SELECT * FROM {link.table.source}), {', '.join(self.parts('__a'))}"
@@ -843,7 +865,8 @@ class InTime:
         # Where the last value before goes on, a blank takes no place of a value. "last" skips blanks too.
         skips = self.gappy
         if self.how == "summary":
-            skips = {c for c in columns if not any(b == c and _place(how) for _, b, how in link.wanted())}
+            whole = [b for _, b, how in link.wanted() if place(how) or how == "average_of"]
+            skips = {c for c in columns if c not in whole}
         differ = " OR ".join(
             f"count(DISTINCT v{i}) > 1"
             + ("" if c in skips else f" OR count(v{i}) BETWEEN 1 AND count(*) - 1")
@@ -881,7 +904,7 @@ class InTime:
     def _latest(self, added: list, alias: str = "") -> list[str]:
         """The latest rows before each row, the last one first. A blank keeps its place, so that every new column shows
         the same row at the same place."""
-        if not (columns := {c for _, c, how in added if _place(how)}):
+        if not (columns := {c for _, c, how in added if place(how)}):
             return []
         kept = ", ".join(
             f"{quoted(c)} := {alias}{quoted(c)}" for c in sorted(columns | {self.recipe["dated"]})
@@ -892,13 +915,21 @@ class InTime:
 
     def beside(self, column: str, how: str, first: str, joined: str) -> str:
         """One of the latest rows: what it holds in a column, or how long before the row it was."""
-        value = f"{joined}.latest[{_place(how)}].{quoted(column)}"
+        value = f"{joined}.latest[{place(how)}].{quoted(column)}"
         if not how.startswith("age"):
             return value
         now, then = self._now(first), self._then(value)
         if not self.dates:
             return f"{now} - {then}"
         unit, parts = ("day", "") if self.by_day else ("millisecond", " / 3600000.0")
+        return f"date_diff('{unit}', {then}, {now}){parts}"
+
+    def since(self, first: str, last: str) -> str:
+        """The days from a moment to the row. With times, a part of a day counts too."""
+        now, then = self._now(first), self._then(last)
+        if not self.dates:
+            return f"{now} - {then}"
+        unit, parts = ("day", "") if self.by_day else ("millisecond", " / 86400000.0")
         return f"date_diff('{unit}', {then}, {now}){parts}"
 
     def rule(self) -> str:
@@ -979,10 +1010,12 @@ class InTime:
 
     def notes(self) -> list[str]:
         recipe, facts, other = self.recipe, self.facts, self.link.other.label
-        dated, known_by, out = recipe["dated"], recipe["known_by"], []
+        dated, known_by, out = recipe["dated"], recipe["known_by"], past_rows.notes(self.link)
         others = [c for c in self.moments(self.link)[1] if c not in (dated, recipe["until"])]
         told = bool(_REPORTED.search(dated))  # the name says that the value was there by then
-        if self.how in ("latest", "summary") and others and not told:
+        if self.link.other.again:
+            pass  # its rows count from their own date
+        elif self.how in ("latest", "summary") and others and not told:
             out.append(
                 f"A row of {other} counts from {dated}. It also has {few(others)}. Choose the date on which the value was "
                 "there, not the one on which a sample was taken."
@@ -1024,7 +1057,9 @@ class InTime:
                 f"same {'day' if self.by_day else 'moment'} does not count here, whatever is ticked."
             )
         if self.by_day and self.how in ("latest", "summary"):
-            days = [c for c, day in ((known_by, self.day_here), (dated, self.day_there)) if day]
+            days = list(
+                dict.fromkeys(c for c, day in ((known_by, self.day_here), (dated, self.day_there)) if day)
+            )
             then = (
                 "A row counts from the start of its own day, also where it came later that day."
                 if recipe["same_day"]
@@ -1037,7 +1072,7 @@ class InTime:
             out.append(facts["ties"])
         if facts["undated"]:
             out.append(f"{counted(facts['undated'])} of {other} have no {dated}, so they are left out.")
-        if facts.get("unused"):
+        if facts.get("unused") and not self.link.other.again:  # the last row of everybody has none after it
             why = "after" if recipe["back"] is None else "after, or too long before,"
             one = facts["unused"] == 1
             out.append(

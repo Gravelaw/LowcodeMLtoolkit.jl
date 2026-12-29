@@ -78,6 +78,16 @@ SETUPS = {
     ),
     "blanks estimated, components": ("two", {"prep": {"numeric_missing": "estimate", "pca": 3}}, "random"),
     "numbers in groups": ("two", {"prep": {"bins": 5}}, "random"),
+    "a number against its own group": (
+        "numbers",
+        {"prep": {"columns": {"income": {"against": "city", "against_rows": 3}}}},
+        "random",
+    ),
+    "a number against a group that is no input": (
+        "three",
+        {"prep": {"select": "auto", "columns": {"income": {"against": "client"}}}},
+        "random",
+    ),
     "columns with new names, units and rules": ("two", {}, "cleaned"),
     "what columns mean": ("two", {"prep": {"rare_from": 5}}, "meant"),
     "steps as one number": ("three", {"meanings": {"plan": "place"}}, "meant"),
@@ -368,6 +378,9 @@ def missing_from(setups):
         for choice in choices
         if (name, choice) not in tried | usual
     ]
+    missing += [
+        f"prep.columns.{name}" for name in ("against", "against_rows") if name not in {n for n, _ in tried}
+    ]
     names = {name for o in options for name in o}
     missing += [
         name for name in inspect.signature(training.train).parameters if name not in names | set(NO_SETUP)
@@ -440,9 +453,12 @@ def walk(shop, run, folder, model, options):
     )
     for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)
-    own = options["prep"]["columns"] if "columns" in options.get("prep", {}) else {}
-    if own.get("city", {}).get("text") == "pieces" and not options["prep"].get("text"):
-        fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text())
+    prep = options.get("prep") if isinstance(options.get("prep"), dict) else {}  # or "auto"
+    own = prep.get("columns", {})
+    fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text())
+    compared = {name: s["against"] for name, s in own.items() if "against" in s}
+    assert {s["of"][0]: s["of"][1] for s in fitted["prep"] if s["kind"] == "against"} == compared
+    if own.get("city", {}).get("text") == "pieces" and not prep.get("text"):
         assert {s["name"] for s in fitted["prep"] if s["kind"] == "pieces"} == {"city"}
     seen["out of fold"] = shop.out_of_fold(run).columns
     seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]

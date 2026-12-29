@@ -6,6 +6,10 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b3 (soon)
 
+- **Columns from earlier rows** of the same patient, shop or machine: the last value, an average of the last few, the change, and how long ago. Only what came before a row counts, for new rows too. If you take earlier answers, a split that would give answers away is refused.
+- **Compare a number within its group,** such as a value with the average of its hospital, in every kind of model.
+- **Change against a base column** for tables with one column per visit, as a difference or in percent.
+- **Distances** between two places in formulas, with `distance_km`.
 - **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
 - **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
 

@@ -56,6 +56,7 @@ from . import (
     data,
     doors,
     formulas,
+    from_base,
     holds,
     library,
     locked,
@@ -189,6 +190,11 @@ def lineage(tables: dict, split: dict | None, runs: list[dict], models: list[dic
         }
         out[name] = {k: v for k, v in out[name].items() if v}
     return out
+
+
+def _without_count(found: dict) -> dict:
+    """How many rows have no real place may be about a few people, so an assistant hears only that there are some."""
+    return found | {"notes": [f"Some rows have {formulas.NO_PLACE}"]} if "notes" in found else found
 
 
 def brief(value: Any, items: int) -> Any:
@@ -607,6 +613,12 @@ class InTime(BaseModel):
             "that read in order"
         ),
     ] = None
+    average_of: Annotated[
+        int | None,
+        Field(
+            description="For the measure average_of: how many of the last rows before each row it takes, 2 to 100"
+        ),
+    ] = None
 
 
 class Link(InTime):
@@ -651,7 +663,10 @@ class Recipe(InTime):
     tables: Annotated[
         list[str],
         Field(
-            description="The other tables. Tables of one kind, such as one per year, are put under each other first"
+            description="The other tables. Tables of one kind, such as one per year, are put under each other first. Only "
+            "base itself: each row gets figures from its earlier rows, such as the visits before of the same patient. Then "
+            "`on` says who a row is about, known_by the date, and measures what to take. For earlier values of the target "
+            "ask the user after how long they are known (delay)"
         ),
     ] = []
     on: Annotated[
@@ -674,7 +689,9 @@ class Recipe(InTime):
     measures: Annotated[
         dict[str, list[str]] | None,
         Field(
-            description=f"With summary, column to a list of: {', '.join(combine.SUMMARIES)}. last and rows_back need known_by and dated"
+            description=f"With summary, column to a list of: {', '.join(combine.SUMMARIES)}. For the share of "
+            "one label write share=LABEL. days_since belongs to the date itself. last, rows_back, first, slope (change per "
+            "day), change (the last value minus the one before), average_of and days_since need known_by and dated"
         ),
     ] = None
     columns: Annotated[list[str] | None, Field(description="With each: columns to add; all if left out")] = (
@@ -2403,7 +2420,7 @@ def _projects_and_data(app: Server) -> None:
         ctx: Context,
     ) -> dict:
         """What one more step would change: rows, values and examples. Nothing is saved."""
-        return await app.job(ctx, project, "preview_step", table=table, step=step)
+        return _without_count(await app.job(ctx, project, "preview_step", table=table, step=step))
 
     @app.tool("Set the preparation")
     def set_preparation(project: Project, table: Table, prep: Prep) -> dict:
@@ -2481,6 +2498,32 @@ def _projects_and_data(app: Server) -> None:
         the next file may have the old names. Tell the user what `by_hand` lists: it still uses the old names."""
         approved(answer)
         return app.act(project, "rename", table=table, names=names, tidy=tidy, save=save)
+
+    @app.tool("Work out changes against a base column")
+    def change_from_base(
+        project: Project,
+        table: Table,
+        base: Annotated[str, Field(description="The column that the others are compared with")],
+        columns: Annotated[list[str], Field(description="Every column that gets a change of its own")],
+        percent: Annotated[bool, Field(description="In percent of the base, not as a difference")] = False,
+        many: Annotated[
+            bool, Field(description=f"The user agreed to more than {from_base.MOST} new columns")
+        ] = False,
+        save: Annotated[bool, Field(description="false: only the names of the new columns")] = True,
+    ) -> dict:
+        """One new column for each of many, such as every later visit minus the first one: hb_v2_change. They are
+        ordinary steps of the table. In percent, a base of 0 gives a blank."""
+        found = app.act(
+            project,
+            "change_columns",
+            table=table,
+            base=base,
+            columns=columns,
+            percent=percent,
+            many=many,
+            save=save,
+        )
+        return {k: found[k] for k in ("sentence", "names", "saved")}
 
     @app.tool("Write a table to a file")
     async def write_table(
@@ -5064,7 +5107,7 @@ def _operations(app: Server) -> None:
         to change. Nothing is saved. A formula sees one row at a time."""
         if not formula.strip():
             return {"functions": formulas.functions(app.store(project), table)}
-        return app.act(project, "check_formula", table=table, formula=formula)
+        return _without_count(app.act(project, "check_formula", table=table, formula=formula))
 
     @app.tool("Check the rules of a table", reads=True)
     async def check_rules(project: Project, table: Table, ctx: Context, rules: Rules | None = None) -> dict:
