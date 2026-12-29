@@ -15,6 +15,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **Lists in Parquet and JSON files** can be imported, and get a row or a column for each entry.
 - **Swap rows and columns** on "Combine tables", and order or leave out columns on "Clean this table".
 - **Columns from earlier rows** of the same patient, shop or machine: the last value, an average of the last few, the change, and how long ago. Only what came before a row counts, for new rows too. If you take earlier answers, a split that would give answers away is refused.
+- **Model names begin with their library,** such as "LightGBM - Random forest" or "XGBoost - Gradient-boosted trees". "Ithax-ML" in front means that the app calculates the model with code of its own. Earlier runs and registered models show the new names too. Names you gave yourself stay, and so do the short names in commands and Python.
 - **Compare a number within its group,** such as a value with the average of its hospital, in every kind of model.
 - **Change against a base column** for tables with one column per visit, as a difference or in percent.
 - **Distances** between two places in formulas, with `distance_km`.
@@ -31,14 +32,18 @@ A project made with one version opens in every later one. It may not open in an 
 - **Search the questions on Explore,** by their words or by the name of a test or chart, such as t-test, chi-squared or Kaplan-Meier.
 - **Steadier reasons for an answer (SHAP values)** for models where they are estimated: support vector machines, neural networks, stacks and some others. In trials on five tables, single values were off by 40 to 60% less. A chart of them takes about twice as long. Earlier runs and registered models keep the reasons they had; train again to get the new ones.
 
-**Do again**
-
-- **Tests of two labels with two values each, and few rows:** until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you. Choose the exact test if you want it.
-- **Regressions with a label that has a single row, or lies in one cluster only:** its p-value could be far too small. Such labels are now left out and named.
-
 **Repaired**
 
+- Tables matched by time compared what the clock showed, not the moment, if their dates have a time zone. In the night when the clocks go back, a row could get a value from up to an hour later, and lengths of time over a change of the clocks were an hour off.
+- Setting the last rows aside by such a date had the same fault: if the cut between two parts fell into that hour, a few rows to learn from could be up to an hour later than the first test rows. Now the whole hour stays in one part.
 - After you removed another table, the first press on "Save" could say that the project was changed somewhere else.
+
+**Do again**
+
+- If you combined tables by dates with a time zone in 0.2.0b2, combine them again and train again what learned from them. Dates without a time zone were right.
+- If you set rows aside by such a date, and the table has rows from the night when the clocks go back, set them aside again and train again.
+- **Tests of two labels with two values each, and few rows:** until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you. Choose the exact test if you want it.
+- **Regressions with a label that has a single row, or lies in one cluster only:** its p-value could be far too small. Such labels are now left out and named.
 
 ## 0.2.0b2
 

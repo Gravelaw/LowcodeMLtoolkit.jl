@@ -81,7 +81,10 @@ def test_the_best_kinds_are_tried_together_at_the_end(split):
     assert set(last["params"]["models"]) == {"logistic", "lightgbm"}
     assert last["mean"] is not None
     if run["model"] == "stack":
-        assert run["tuning"]["against"]["name"] in ("Logistic regression", "LightGBM")
+        assert run["tuning"]["against"]["name"] in (
+            "Ithax-ML - Logistic regression",
+            "LightGBM - Gradient-boosted trees",
+        )
 
 
 def test_a_search_works_without_the_test_rows(split):
@@ -355,7 +358,10 @@ def test_the_goal_is_asked_once_for_all_kinds():
     assert plan.fixed_of("lightgbm") == {"objective": "quantile", "quantile": 0.9}
     assert plan.fixed_of("quantile") == {"quantile": 0.9}
     assert plan.unfit == [
-        {"model": "ridge", "why": "Ridge regression has no goal to choose, so it cannot aim for quantile."}
+        {
+            "model": "ridge",
+            "why": "scikit-learn - Ridge regression has no goal to choose, so it cannot aim for quantile.",
+        }
     ]
     refused = [
         ({"class_weight": "balanced"}, {"stack": True}, "cannot aim for class_weight"),

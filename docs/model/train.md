@@ -28,6 +28,8 @@ p.compare(a, b)
 | `stack` | the last bit of accuracy | slow, and harder to explain |
 | `custom_network` | [a network that you draw](networks.md) | needs PyTorch |
 
+The app names a model by the library that trains it, then by its type: **LightGBM - Random forest**, **XGBoost - Gradient-boosted trees**, **scikit-learn - Ridge regression**. **Ithax-ML** in front means that the app calculates the model with code of its own, such as logistic regression and Cox regression. A stack, an average and the simple guesses have no library in front. In commands and Python the short names of the table stay.
+
 Not sure? [Let the app find the best one](tune.md).
 
 Trees stop growing by themselves when left-out rows no longer improve. You can still set `n_estimators=200`.

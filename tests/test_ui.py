@@ -407,11 +407,11 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
 
     take(page, "Model", "Stack of several models")
-    page.get_by_label("LightGBM (gradient-boosted trees)", exact=True).uncheck()
-    page.get_by_label("Support vector machine", exact=True).check()
-    page.get_by_text("Settings: Random forest", exact=True).click()
+    page.get_by_label("LightGBM - Gradient-boosted trees", exact=True).uncheck()
+    page.get_by_label("scikit-learn - Support vector machine", exact=True).check()
+    page.get_by_text("Settings: LightGBM - Random forest", exact=True).click()
     field("Trees").fill("20")
-    page.get_by_text("Settings: Support vector machine", exact=True).click()
+    page.get_by_text("Settings: scikit-learn - Support vector machine", exact=True).click()
     field("Shape of the border").select_option("linear")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
@@ -545,7 +545,7 @@ def test_arima_says_what_a_column_does_and_joins_an_average(page, workbench, tmp
     expect(page.get_by_role("checkbox", name="ARIMA (past values and errors)")).to_be_checked()
     page.get_by_role("checkbox", name="Exponential smoothing").uncheck()
     page.get_by_role("checkbox", name="Ridge regression on past values").check()
-    page.get_by_text("Settings: ARIMA (past values and errors)").click()
+    page.get_by_text("Settings: Ithax-ML - ARIMA (past values and errors)").click()
     page.get_by_label("Orders (auto, or six numbers").fill("0,1,1,0,1,1")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Average of ARIMA and ridge regression")).to_be_visible()
@@ -1197,7 +1197,9 @@ def test_from_no_file_to_a_first_model_with_practice_data(page, workbench):
     box.get_by_role("button", name=re.compile("^Set .*aside")).click()
     page.get_by_role("navigation", name="Pages").get_by_role("link", name="Model").click()
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001, Logistic regression")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001, Ithax-ML - Logistic regression")).to_be_visible(
+        timeout=60_000
+    )
     expect(page.get_by_text("Made-up data for practice")).to_be_visible()
     # With a project there, the page is about the projects, and none of them is made again.
     page.goto(f"{workbench.split('#')[0]}#/")
@@ -2307,7 +2309,7 @@ def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
     field("Extreme numbers").select_option("iqr")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
-    expect(page.get_by_role("button", name="Model: Random forest")).to_be_visible()
+    expect(page.get_by_role("button", name="Model: LightGBM - Random forest")).to_be_visible()
     expect(field("Trees")).to_have_value("37")
     expect(field("Extreme numbers")).to_have_value("iqr")
     scores_by = page.get_by_label("Column", exact=True).first
@@ -2436,7 +2438,7 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="homes").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    take(page, "Model", "LightGBM")
+    take(page, "Model", "LightGBM - Gradient-boosted trees")
     page.get_by_text("Settings of this model", exact=True).click()
     field("Trees").fill("10")
     field("Leaves per tree").fill("2, 3, 4, 8, 16")
@@ -3096,7 +3098,7 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
         page.get_by_role("navigation").get_by_role("link", name=name).click()
 
     goto("numbers", "Model")
-    take(page, "Model", "LightGBM")
+    take(page, "Model", "LightGBM - Gradient-boosted trees")
     expect(page.get_by_label("Level (0.9: 9 in 10 stay below)")).to_be_hidden()
     choose("Choose by", "quantile_90")
     page.get_by_role("button", name="Use it").click()
@@ -3106,7 +3108,7 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
     expect(level).to_contain_text("Aim: 90%")
 
     goto("forecasts", "Model")
-    take(page, "Model", "LightGBM")
+    take(page, "Model", "LightGBM - Gradient-boosted trees")
     choose("Choose by", "quantile_90")
     page.get_by_role("button", name="Use it").click()
     page.get_by_role("button", name="Train", exact=True).click()
@@ -3979,7 +3981,8 @@ def test_a_query_and_a_combination_are_not_lost_without_a_question(page, workben
     assert page.evaluate(unsaved)
     page.get_by_role("button", name="Run", exact=True).click()
     expect(page.get_by_role("columnheader", name="id")).to_have_count(0)
-    assert not page.evaluate(unsaved)
+    # The answer can already be there from before Run, which first reads the query back and then remembers it.
+    page.wait_for_function(unsaved.removeprefix("!"))
     page.reload()
     page.get_by_role("button", name="Saved and recent…").click()
     expect(page.get_by_role("dialog")).to_contain_text("SELECT v FROM two")
@@ -4204,11 +4207,13 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.get_by_text("Kinds of models", exact=True).click()
     for kind in ("XGBoost", "Random forest", "Support vector machine", "Neural network"):
         page.get_by_role("checkbox", name=re.compile(kind)).uncheck()
-    page.get_by_text("LightGBM", exact=True).last.click()
-    page.get_by_label("LightGBM, Leaves per tree: to").fill("20")
-    page.get_by_label("LightGBM, Share of rows per tree", exact=True).select_option("usual")
-    page.get_by_label("LightGBM, Size of a step", exact=True).select_option("fix")
-    page.get_by_label("LightGBM, Size of a step: value").fill("0.1")
+    page.get_by_text("LightGBM - Gradient-boosted trees", exact=True).last.click()
+    page.get_by_label("LightGBM - Gradient-boosted trees, Leaves per tree: to").fill("20")
+    page.get_by_label("LightGBM - Gradient-boosted trees, Share of rows per tree", exact=True).select_option(
+        "usual"
+    )
+    page.get_by_label("LightGBM - Gradient-boosted trees, Size of a step", exact=True).select_option("fix")
+    page.get_by_label("LightGBM - Gradient-boosted trees, Size of a step: value").fill("0.1")
     page.get_by_label("How much outcomes count, for all of them").select_option("balanced")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
@@ -4225,7 +4230,7 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     kinds = page.locator(".form", has=page.get_by_role("figure", name="Score by kind of model")).last
     kinds.get_by_role("button", name="Add to report").click()
 
-    take(page, "Model", "LightGBM")
+    take(page, "Model", "LightGBM - Gradient-boosted trees")
     page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
     page.get_by_label("Trials, at most").fill("10")
     page.get_by_text("Where to look").click()
@@ -4284,7 +4289,7 @@ def test_a_forecast_finds_its_model(page, workbench, tmp_path):
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(page.get_by_role("heading", name="What the search found in 8 trials")).to_be_visible()
     expect(page.get_by_role("figure", name="Score by kind of model")).to_be_visible()
-    take(page, "Model", "LightGBM")
+    take(page, "Model", "LightGBM - Gradient-boosted trees")
     trees = page.locator('label.field:has(> span:text-is("Trees"))')
     expect(trees).to_be_visible()
     page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
@@ -4635,7 +4640,7 @@ def test_a_direction_per_column_from_the_form(page, workbench, tmp_path):
     ways = form.get_by_text("One direction per column", exact=True)
     expect(form.get_by_role("button", name="Train", exact=True)).to_be_visible()
     expect(ways).to_be_hidden()  # a straight line cannot keep to it
-    take(page, "Model", "LightGBM")
+    take(page, "Model", "LightGBM - Gradient-boosted trees")
     ways.click()
     form.locator("details", has_text="a higher price never sells more").get_by_label(
         "Column of numbers"
@@ -4669,7 +4674,7 @@ def test_several_models_are_averaged_from_the_form(page, workbench, tmp_path):
     several = form.get_by_text("Average several models", exact=True)
     expect(form.get_by_role("button", name="Train", exact=True)).to_be_visible()
     expect(several).to_be_hidden()  # a straight line does not depend on luck
-    take(page, "Model", "LightGBM")
+    take(page, "Model", "LightGBM - Gradient-boosted trees")
     several.click()
     form.get_by_label("Models to average").fill("3")
     form.get_by_label("Models to average").press("Tab")
@@ -5850,7 +5855,7 @@ def test_networks_forecast_from_the_model_page(page, workbench, tmp_path, torch)
     page.get_by_text("Settings of the training").click()
     page.locator('label.field:has(> span:text-is("Rounds, at most")) input').fill("5")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002, Network mine, version 1")).to_be_visible()
+    expect(page.get_by_role("heading", name="Run 0002, PyTorch - Network mine, version 1")).to_be_visible()
     expect(page.get_by_role("heading", name="The network: mine, version 1")).to_be_visible()
     assert p.runs()[-1]["model"] == "custom_network"
     page.get_by_role("link", name="Reuse settings").or_(

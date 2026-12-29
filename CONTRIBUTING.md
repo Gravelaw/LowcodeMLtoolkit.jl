@@ -147,6 +147,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `share_tests.py`, `shares.py` | one share against an expected one, and shares of the same people at several moments; the numbers behind all tests of shares and the ranges of effect sizes |
 | `visits.py` | two arms over several visits: the mixed model (REML, Satterthwaite) and what it refuses |
 | `cluster.py` | clustermaps, and which columns say much the same |
+| `model_names.py` | the names of models in projects made before a name began with its library |
 | `insight.py` | why a model gives its answers: SHAP values, importance, partial dependence |
 | `features.py` | what the preparation did, as numbers for charts, and its preview |
 | `scoring.py`, `stream.py`, `serve.py` | batch, stream and HTTP scoring, one code path |
