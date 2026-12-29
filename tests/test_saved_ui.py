@@ -120,7 +120,7 @@ def test_a_preparation_and_values_to_try_are_used_in_another_project(page, workb
         params={"n_estimators": 15},
     )
     at(page, workbench, "second/model")
-    take(page, "Model", "LightGBM")
+    take(page, "Model", "LightGBM - Gradient-boosted trees")
     page.get_by_text("Preparation", exact=True).click()
     button("Saved…").click()
     button("Use calm").click()
@@ -165,12 +165,12 @@ def test_values_for_each_kind_of_model_are_kept_and_used(page, workbench, two): 
         return page.get_by_role("button", name=name, exact=True)
 
     def leaves(end):
-        return page.get_by_label(f"LightGBM, Leaves per tree: {end}")
+        return page.get_by_label(f"LightGBM - Gradient-boosted trees, Leaves per tree: {end}")
 
     def form():
         take(page, "Model", "Find the best model")
         page.get_by_text("Kinds of models", exact=True).click()
-        page.get_by_text("LightGBM", exact=True).last.click()
+        page.get_by_text("LightGBM - Gradient-boosted trees", exact=True).last.click()
 
     given = {
         "search": {
@@ -188,8 +188,10 @@ def test_values_for_each_kind_of_model_are_kept_and_used(page, workbench, two): 
     button("Use few kinds").click()
     expect(page.get_by_text("From few kinds, version 1.")).to_be_visible()
     expect(leaves("to")).to_have_value("9")
-    expect(page.get_by_label("LightGBM, Size of a step: value")).to_have_value("0.2")
-    expect(page.get_by_label("LightGBM, Share of rows per tree", exact=True)).to_have_value("usual")
+    expect(page.get_by_label("LightGBM - Gradient-boosted trees, Size of a step: value")).to_have_value("0.2")
+    expect(
+        page.get_by_label("LightGBM - Gradient-boosted trees, Share of rows per tree", exact=True)
+    ).to_have_value("usual")
     expect(page.get_by_label("How much outcomes count, for all of them")).to_have_value("balanced")
     expect(page.get_by_role("checkbox", name=re.compile("Random forest"))).not_to_be_checked()
     button("Train").click()

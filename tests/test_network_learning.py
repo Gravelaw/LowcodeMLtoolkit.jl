@@ -243,17 +243,55 @@ def test_averaged_weights_change_less_from_round_to_round(torch):
     assert jumps[1] < 0.5 * jumps[0]
 
 
-def test_muon_moves_only_the_weights_between_layers(torch, monkeypatch):
+def test_muon_moves_only_the_weights_between_layers(torch):
     values = {k: torch.nn.Parameter(torch.randn(4, 4)) for k in ("between", "other")}
     groups = [{"params": list(values.values()), "weight_decay": 0.0, "speed": 0.5}]
     params = {"learning_rate": 0.001, "optimizer": "muon"}
     adam, muon = pn._movers(torch, params, groups, {id(values["between"])})
     assert isinstance(adam, torch.optim.AdamW) and adam.param_groups[0]["params"][0] is values["other"]
-    assert isinstance(muon, torch.optim.Muon) and muon.param_groups[0]["params"][0] is values["between"]
+    assert isinstance(muon, pn._Muon) and muon.param_groups[0]["params"][0] is values["between"]
     assert muon.param_groups[0]["speed"] == 0.5
-    monkeypatch.delattr(torch.optim, "Muon")
-    with pytest.raises(PipelineError, match=r"needs PyTorch 2\.9"):
-        pn._movers(torch, params, groups, set())
+
+
+@pytest.mark.parametrize("shape", [(6, 6), (12, 5), (5, 12)])
+def test_muon_makes_the_steps_of_pytorch(torch, shape, monkeypatch):
+    if not hasattr(torch.optim, "Muon"):
+        pytest.skip("needs PyTorch 2.9 to compare with")
+    # Theirs with numbers of 32 bits: with 16 it could end Python on some computers, which is why we have our own.
+    monkeypatch.setattr(torch, "bfloat16", torch.float32)
+    torch.manual_seed(3)
+    ours, theirs = (torch.nn.Parameter(v) for v in [torch.randn(shape)] * 2)
+    theirs.data = theirs.data.clone()
+    one = pn._Muon(torch, [{"params": [ours], "weight_decay": 0.1}], 0.01)
+    two = torch.optim.Muon([theirs], lr=0.01, weight_decay=0.1, adjust_lr_fn="match_rms_adamw")
+    for _ in range(5):
+        ours.grad = torch.randn(shape)
+        theirs.grad = ours.grad.clone()
+        one.step()
+        two.step()
+    np.testing.assert_allclose(ours.detach().numpy(), theirs.detach().numpy(), atol=1e-5)
+
+
+@pytest.mark.parametrize("optimizer", ["adamw", "sgd", "muon"])
+def test_learning_never_uses_numbers_of_16_bits(torch, optimizer):
+    """On Windows, PyTorch ends the whole program with them where the processor has a matrix unit (AMX)."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    seen = set()
+
+    class Look(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+            seen.update(
+                v.dtype for v in (out if isinstance(out, (list, tuple)) else [out]) if hasattr(v, "dtype")
+            )
+            return out
+
+    _, _, _, fit = plain_fit(NET, max_epochs=2, optimizer=optimizer)
+    with Look():
+        fit()
+    assert torch.float32 in seen
+    assert not seen & {torch.bfloat16, torch.float16}
 
 
 @pytest.mark.parametrize("kind", ["two", "three"])

@@ -362,11 +362,14 @@ def learn_times(times: list[dict], files: dict[str, Path]) -> list[dict]:
     return out
 
 
-def _when(at: float, dates: bool) -> str:
+def _when(at: float, dates: bool, zone: str | None = None) -> str:
     if not dates:
         return f"{at:,.10g}"
     moment = datetime(1970, 1, 1) + timedelta(seconds=at)
-    clock = f", {moment:%H:%M}" if at % 86400 else ""
+    if zone:  # what the clocks showed there
+        there = pl.Series([moment]).dt.replace_time_zone("UTC").dt.convert_time_zone(zone)
+        moment = there.dt.replace_time_zone(None)[0]
+    clock = f", {moment:%H:%M}" if moment.hour or moment.minute or moment.second else ""
     return f"{moment.day} {MONTHS[moment.month - 1]} {moment.year}{clock}"
 
 
@@ -425,6 +428,8 @@ def late_words(recipe: dict, files: dict[str, Path]) -> dict[str, str]:
         if there.is_empty() or now.is_empty():
             continue
         name, to, dates = " and ".join(time["tables"]), time["to"], time["dates"]
+        kind = pl.read_parquet_schema(files[time["tables"][0]])[time["dated"]]
+        zone = kind.time_zone if isinstance(kind, pl.Datetime) else None
         ends = _moments(files, time["tables"], time["until"], open_end=True) if time.get("until") else there
         end, summary = max(ends[-1], there[-1]), time["repeats"] == "summary"
         result = "their figures may be too low" if summary else "what they get may be out of date"
@@ -436,7 +441,7 @@ def late_words(recipe: dict, files: dict[str, Path]) -> dict[str, str]:
             many = f"All {rows:,} rows" if count == rows else f"{count:,} of {rows:,} rows"
             many = f"The row of {to} is" if rows == 1 else f"{many} of {to} are"
             out.setdefault(time["tables"][0], []).append(
-                f"{name} ends on {_when(end, dates)}. {many} later, so {result}. Give a file of {name} that reaches up "
+                f"{name} ends on {_when(end, dates, zone)}. {many} later, so {result}. Give a file of {name} that reaches up "
                 "to the newest row."
             )
         # The last value needs only one earlier row. A summary needs all of them.
@@ -447,12 +452,12 @@ def late_words(recipe: dict, files: dict[str, Path]) -> dict[str, str]:
         needed = max(needed, time["begins"])
         if there[0] - needed > time["quiet"]:
             why = (
-                f"rows from {_when(needed, dates)} on are needed"
+                f"rows from {_when(needed, dates, zone)} on are needed"
                 if summary
                 else f"some rows of {to} are older"
             )
             out.setdefault(time["tables"][0], []).append(
-                f"{name} begins on {_when(there[0], dates)}, but {why}, so {'some figures may be too low' if summary else 'they may get nothing'}."
+                f"{name} begins on {_when(there[0], dates, zone)}, but {why}, so {'some figures may be too low' if summary else 'they may get nothing'}."
             )
     return {name: " ".join(dict.fromkeys(words)) for name, words in out.items()}
 
