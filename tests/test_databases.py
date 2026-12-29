@@ -237,13 +237,16 @@ def test_every_difficult_value_arrives_as_it_is(odd, project):
         "tab\there",
     ]
     notes = " ".join(done["notes"])
-    assert "'moment' has times with an offset" in notes
+    types = project.store.manifest()["tables"]["odd"]["types"]
     if odd.kind == "postgresql":
+        assert "'moment' has times with an offset" in notes
         assert df.schema["stamp"] == pl.Datetime("us"), "a time without a zone stays without one"
         assert df["raw"].to_list()[0] == "00ff"
         assert "'Free': 1 value was not a number" in notes
         assert "'day': 1 date was without an end" in notes
     else:
+        assert types["moment"] == "datetime:Asia/Kolkata", "the server names the zone, so nobody is asked"
+        assert "'moment' has times" not in notes and "'second' has times with an offset" in notes
         assert df["huge"].to_list()[0] == 18446744073709551615
         assert df["kind"].to_list()[0] == "small"
     # What is kept about the copy: enough to make it again, nothing about the server.
