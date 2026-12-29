@@ -392,6 +392,9 @@ def check_fitted(fitted: dict) -> None:
                         _finite(entry[name], (size,))
                     if size != entry["columns"]:
                         raise ValueError("the squeezed columns do not fit")
+                if entry["kind"] == "against":
+                    _finite(entry["values"], (len(entry["levels"]) + 2,))
+                    _finite([entry["center"], entry["spread"]], (2,))
                 if entry["kind"] == "pieces":
                     _finite(core._unpack(entry["matrix"]), (len(entry["pieces"]), entry["columns"]))
                     _finite(entry["idf"], (len(entry["pieces"]),))

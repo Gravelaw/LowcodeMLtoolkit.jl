@@ -38,6 +38,7 @@ nav = [
       "data/combine.md",
       "data/reshape.md",
       "data/match-by-time.md",
+      "data/earlier-rows.md",
     ] },
     { "Look behind it" = [
       "data/origin.md",

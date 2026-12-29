@@ -49,6 +49,22 @@ A column of free text must be used as [Input](test-rows.md#say-what-each-column-
 - `answers` splits a cell such as "asthma; diabetes" into one column per answer.
 - `pieces` compares pieces of letters, so "Jonson" is close to "Johnson". Good for names and product codes. The model file then holds pieces of real names.
 
+## Compare a number within its group
+
+A haemoglobin of 12 can be high in one hospital and low in another. Under **Compare a number within its group**, choose the number and the group. The model gets one more column: the number minus the average of its group. The number itself stays.
+
+```python
+p.train("logistic", prep={"columns": {"hb": {"against": "hospital"}}})
+```
+
+```
+ithax-ml train logistic --prep hb:against=hospital
+```
+
+- The averages are learned from the training rows only, and kept in the run. **Show what this does** shows them.
+- Small groups are drawn to the average of all, as if 10 more rows of each had that one. `against_rows` changes the 10.
+- A hospital that the model never saw gets the average of all. If all rows of a hospital stay on one side of the split, every hospital in the test is new, and the column only repeats the number. The run says so.
+
 ## Keep the settings, or try several
 
 `p.prep("passengers", "auto")` stores the preparation with the table, for all new runs.

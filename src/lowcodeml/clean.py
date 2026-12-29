@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import counted, renames, store_files
+from . import counted, formulas, renames, store_files
 from . import data as tables
 from . import portable as core
 from .measures import LIMIT
@@ -1210,6 +1210,8 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
         raise PipelineError(str(error).removeprefix("Step 1: "), error.code, error.details) from error
     lf, before, after = core.widened(lf), core.widened(before), core.widened(after)
     out = {"note": note, "rows_before": before.height, "rows_after": after.height, "changed": []}
+    if step["op"] == "derive":
+        out |= formulas.places(step["formula"], before)
     if step["op"] in core.ROW_REMOVING:
         gone = before.select(ROW).join(after.select(ROW), on=ROW, how="anti")[ROW].sort().head(EXAMPLES)
         # A few of the blank columns are enough; the others say which rows these are.

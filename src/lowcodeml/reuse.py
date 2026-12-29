@@ -56,7 +56,8 @@ def preparation_of(store: Store, table: str, prep: dict | str | None = None) -> 
         core.AUTO_PREP if prep == "auto" else entry.get("prep", {}) if prep is None else prep
     )
     schema = tables.scoped_scan(store, table)[0].collect_schema()
-    kinds = {c: kind_of(schema[c]) if c in schema else ANY for c in settings["columns"]}
+    named = [*settings["columns"], *core.compared_with(settings, settings["columns"]).values()]
+    kinds = {c: kind_of(schema[c]) if c in schema else ANY for c in dict.fromkeys(named)}
     return {"prep": settings, "columns": kinds}
 
 
@@ -422,15 +423,39 @@ def fitting(settings: dict, columns: list[str]) -> tuple[dict, list[str]]:
     return {**settings, "columns": own}, absent
 
 
-def for_columns(settings: dict, mark: dict, columns: list[str], table: str) -> tuple[dict, list[str]]:
-    """The settings of a saved preparation for a model with these inputs, and what its notes say about them."""
+def comparable(settings: dict, there: list[str]) -> tuple[dict, dict[str, str]]:
+    """Settings of a saved preparation without comparisons within a group that is no column here, and these: the
+    number with the column that is missing."""
+    lost = {
+        c: s["against"]
+        for c, s in settings.get("columns", {}).items()
+        if s.get("against") and s["against"] not in there
+    }
+    own = {
+        c: {k: v for k, v in s.items() if c not in lost or k not in ("against", "against_rows")}
+        for c, s in settings.get("columns", {}).items()
+    }
+    return {**settings, "columns": {c: s for c, s in own.items() if s or c not in lost}}, lost
+
+
+def for_columns(
+    settings: dict, mark: dict, columns: list[str], table: str, there: list[str]
+) -> tuple[dict, list[str]]:
+    """The settings of a saved preparation for a model with these inputs, and what its notes say about them. `there`:
+    all columns of the table."""
     settings, absent = fitting(settings, columns)
+    settings, lost = comparable(settings, there)
     notes = [f"Used the saved preparation {mark_words(mark)}."]
     if absent:
         notes.append(
             f"The saved preparation {mark['name']} has settings for {', '.join(absent)}, which "
             f"{'is not an input' if len(absent) == 1 else 'are no inputs'} from {table} here. They were left out."
         )
+    notes += [
+        f"The saved preparation {mark['name']} compares {number} with others of the same {group}. {table} has no "
+        f"column {group}, so {number} is not compared."
+        for number, group in lost.items()
+    ]
     return settings, notes
 
 

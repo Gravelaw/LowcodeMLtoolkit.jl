@@ -44,9 +44,9 @@ function pages(columns, rows, label) {
   return box;
 }
 
-/** The three things this page can do, with a small picture of each. */
+/** The four things this page can do, with a small picture of each. */
 export const wants = (now, onchange) => h("fieldset", { class: "pictured", "aria-label": "What do you want?" },
-  [["columns", "Add columns from other tables", "More facts about the same people or things"], ["rows", "Put tables under each other", "More rows, such as a file per year"],
+  [["columns", "Add columns from other tables", "More facts about the same people or things"], ["earlier", "Add columns from earlier rows", "The last value of the same patient or shop"], ["rows", "Put tables under each other", "More rows, such as a file per year"],
     ["reshape", "Turn columns into rows, or back", "One table, such as visit_1 to visit_40"]].map(([how, label, hint]) =>
     h("label", { class: "pick" }, h("input", { type: "radio", name: "how", checked: now === how, onchange: () => onchange(how) }), h("b", null, label), " ", h("small", null, hint), picture(how))));
 
@@ -56,6 +56,7 @@ function picture(how) {
   const lines = (x, y, rows, tone, width = 24) => Array.from({ length: rows }, (_, i) => block(x, y + i * 7, width, 5, tone));
   return s("svg", { viewBox: "0 0 120 40", width: 120, height: 40, "aria-hidden": "true" },
     how === "columns" ? [lines(0, 7, 4, "--c1"), lines(30, 7, 4, "--c2"), lines(70, 7, 4, "--c1"), lines(95, 7, 4, "--c2")]
+      : how === "earlier" ? [lines(0, 7, 4, "--c1", 40), lines(70, 7, 4, "--c1", 28), Array.from({ length: 3 }, (_, i) => block(101, 14 + i * 7, 18, 5, "--c2"))]
       : how === "reshape" ? [["--c1", "--c2", "--c3"].map((tone, i) => lines(i * 18, 14, 2, tone, 15)), ["--c1", "--c2", "--c3"].map((tone, i) => lines(83, i * 14, 2, tone))]
       : [lines(0, 0, 2, "--c1"), lines(0, 24, 2, "--c2"), lines(83, 7, 2, "--c1"), lines(83, 21, 2, "--c2")],
     s("path", { d: "M58,20h6m-3,-3l3,3l-3,3", stroke: "var(--soft)", fill: "none", "stroke-width": 1.5 }));
@@ -64,8 +65,9 @@ function picture(how) {
 export function combinePage(app) {
   const { tables } = app.view, names = Object.keys(tables);
   if (names.length < 2) return empty("One more table is needed", h("p", null, "This needs two tables. Press “Add data…” in the menu, where you can add several files at once, then come back."),
-    h("p", null, h("a", { href: app.address("data", { view: "combine", how: "reshape", table: names[0] }) }, "Turn columns into rows, or back"), " needs only one."));
+    h("p", null, h("a", { href: app.address("data", { view: "combine", how: "reshape", table: names[0] }) }, "Turn columns into rows, or back"), " and ", h("a", { href: app.address("data", { view: "combine", how: "earlier", table: names[0] }) }, "Add columns from earlier rows"), " need only one."));
   const from = tables[app.query.from]?.options.combine ? app.query.from : null;
+  if (from && tables[from].options.combine.links?.some((l) => l.tables.includes(tables[from].options.combine.base))) return empty("This table was combined on the command line or in Python", h("p", null, `${from} takes columns from its own earlier rows and from other tables at once. This page can do only one of the two at a time, so change it where it was made.`), h("p", null, h("a", { href: app.address("data", { table: from }) }, `Back to ${from}`)));
   const under = (app.query.under ?? "").split(",").filter((n) => tables[n]); // files that were just added together
   const key = JSON.stringify([app.id, from, under]);
   const inUse = (one) => (one.how === "rows" ? one.tables : [one.base, ...one.links.flatMap((l) => l.tables)]);
@@ -645,7 +647,7 @@ export function combinePage(app) {
   drawDiagram();
   return split([
     h("div", { class: "part" }, step(1, "What do you want?", wanting), wants(state.how, (how) => {
-      if (how === "reshape") return app.go("data", { view: "combine", how, table: state.base });
+      if (how === "reshape" || how === "earlier") return app.go("data", { view: "combine", how, table: state.base });
       change({ how, tables: [], links: [], sample: { ...state.sample, column: null, values: [] } }, true);
       drawPick();
     })),

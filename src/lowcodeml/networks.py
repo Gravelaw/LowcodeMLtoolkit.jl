@@ -853,7 +853,10 @@ def look(
     meant, _ = codes.for_models(
         store, split["table"], store_files.scan(tables.split_file(store, split["id"], "dev")), names, meanings
     )
-    settings = core.check_prep(codes.add_to(training.prep_settings(prep, names), meant), names)
+    settings = core.check_prep(
+        codes.add_to(training.prep_settings(prep, names, training.columns_there(store, split)), meant), names
+    )
+    [settings], names, _ = training.with_groups(store, split, [settings], names)
     numbers = store.manifest()["task"] == "regression"
     log_target = bool(log_target) and numbers
     scale = (core.check_target_scale(target_scale) or {}).get("scale", "none") if numbers else "none"

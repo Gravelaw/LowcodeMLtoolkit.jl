@@ -63,16 +63,17 @@ const BY_HAND = "by/hand", ORIGINALS = "original/tables"; // no table can have t
 /** New rows of the tables that were put together for the model: one choice for each. `read` gives {name then: table}. */
 function originalTables(app, run) {
   const { tables } = app.view, names = Object.keys(tables), { first, tables: parts } = run.originals;
+  const own = (part) => part.earlier ?? part.name; // the earlier rows of a table are those that the project has of it
   const lacks = (part, n) => ((has) => part.columns.filter((c) => !has.has(c)))(new Set(Object.keys(tables[n].original.types)));
   const picked = parts.map((part) => {
-    const fits = names.filter((n) => !lacks(part, n).length), newer = part.name in tables && tables[part.name].original.imported !== part.imported, stays = part.name !== first && fits.includes(part.name);
+    const fits = names.filter((n) => !lacks(part, n).length), newer = own(part) in tables && tables[own(part)].original.imported !== part.imported, stays = part.name !== first && fits.includes(own(part));
     // New rows come in a table like the original one: never the table it learned from, and rather one with few other columns.
     const others = (n) => Object.keys(tables[n].original.types).filter((c) => !part.columns.includes(c)).length;
-    const fresh = fits.filter((n) => (n !== part.name || newer) && n !== run.table).sort((a, b) => others(b) - others(a)), start = part.name === first ? fresh.at(-1) ?? "" : stays ? part.name : fresh.at(-1) ?? "";
-    const label = (n) => (n === run.table ? `${n} (it learned from this one)` : n !== part.name ? n : n === first && !newer ? `${n} (it learned from this one)` : `${n}, as it is in the project, imported ${when(tables[n].original.imported ?? part.imported)}`);
+    const fresh = fits.filter((n) => (n !== own(part) || newer) && n !== run.table).sort((a, b) => others(b) - others(a)), start = part.name === first ? fresh.at(-1) ?? "" : stays ? own(part) : fresh.at(-1) ?? "";
+    const label = (n) => (n === run.table ? `${n} (it learned from this one)` : n !== own(part) ? n : n === first && !part.earlier && !newer ? `${n} (it learned from this one)` : `${n}, as it is in the project, imported ${when(tables[n].original.imported ?? part.imported)}`);
     const pick = select([...(start ? [] : [["", fits.length ? "Choose a table" : "No table has its columns"]]), ...fits.map((n) => [n, label(n)])], start);
     pick.required = true;
-    return { part, pick, node: field(part.name === first ? `New rows of ${part.name}` : `Rows of ${part.name}`, pick, `Like ${part.file}, with ${brief(part.columns)}.`) };
+    return { part, pick, node: field(part.name === first ? `New rows of ${part.name}` : part.earlier ? `Earlier rows of ${part.earlier}` : `Rows of ${part.name}`, pick, part.earlier ? `What came before the new rows. The new rows also count for each other.` : `Like ${part.file}, with ${brief(part.columns)}.`) };
   });
   return {
     node: h("div", { class: "form" }, h("p", null, h("small", null, `Every row of ${first} gets an answer. The tables are cleaned and put together as they were for training.`)), picked.map((p) => p.node)),

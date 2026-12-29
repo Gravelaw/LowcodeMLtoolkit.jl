@@ -38,6 +38,7 @@ from . import (
     originals,
     outcomes,
     own_code,
+    past_answers,
     portable_network,
     rare,
     related,
@@ -71,6 +72,7 @@ from .target import advice as target_advice
 from .target import words as target_words
 from .tuning import MAX_TRIALS
 from .watched import FEW_WATCHED, input_checks, older_note
+from .words import listed
 
 RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
 SMALL_TABLE = 10_000  # rows
@@ -186,6 +188,7 @@ def make_split(
 
     from . import origin  # it reads runs, which are made here
 
+    past_answers.check_split(store, table, by_role, strategy)
     if fills := tables.fills_ahead(store.table_entry(table)["steps"], task):
         if not move_fills:
             raise _fills_first(table, fills)
@@ -980,6 +983,40 @@ def feature_choice(
     return chosen, notes + _found_notes([c for c in chosen if c in found])
 
 
+def columns_there(store: Store, split: dict) -> list[str]:
+    return list(store_files.schema(tables.split_file(store, split["id"], "dev")))
+
+
+def with_groups(
+    store: Store, split: dict, preps: list[dict], chosen: list[str]
+) -> tuple[list[dict], list[str], list[str]]:
+    """The settings, the inputs with the columns that only say which rows are compared, and notes about them."""
+    answers = [split["target"], *([split["event"]["column"]] if split.get("event") else [])]
+    pairs = {c: g for p in preps for c, g in core.compared_with(p, chosen).items()}
+    schema = store_files.schema(tables.split_file(store, split["id"], "dev")) if pairs else {}
+    for one in preps:
+        core.check_compared(schema, chosen, one)
+    for column, group in pairs.items():
+        if group in (*answers, split.get("weight")):
+            what = "the target" if group in answers else "the weight of the rows"
+            raise PipelineError(
+                f"'{column}' cannot be compared within '{group}': that is {what}. Choose a column that is known for "
+                "new rows, such as the hospital."
+            )
+    apart = split["settings"].get("group") if split["settings"]["strategy"] == "group" else None
+    alone = [c for c, g in pairs.items() if g == apart]
+    notes = []
+    if alone:
+        it = f"'{alone[0]}'" if len(alone) == 1 else "those columns"
+        notes.append(
+            f"{listed(alone)}: compared with the average of the same '{apart}', but the test rows are of "
+            f"'{apart}' that training never sees. There the new column only repeats {it}, so the scores do not show "
+            "what the comparison is worth."
+        )
+    preps, chosen = core.read_groups(preps, chosen)
+    return preps, chosen, notes
+
+
 def features_of_cells(store: Store, split: dict, column: str) -> bool:
     """Whether the cells of a text column clearly hold several answers each. Automatic never goes by a comma."""
     rows = store_files.scan(tables.split_file(store, split["id"], "dev")).select(column)
@@ -1081,9 +1118,12 @@ def _tried(spec: dict) -> dict:
     )
 
 
-def prep_settings(prep: dict | str | None, chosen: list[str] | None = None) -> dict:
+def prep_settings(
+    prep: dict | str | None, chosen: list[str] | None = None, there: list[str] | None = None
+) -> dict:
     """The settings of a preparation: "auto", settings by name, or a saved one. With `chosen`, a saved one goes without
-    its settings for columns that are not inputs here."""
+    its settings for columns that are not inputs here, and with `there`, all columns of the table, without comparisons
+    within a group that is not among them."""
     if prep == "auto":
         return dict(core.AUTO_PREP)
     from . import reuse
@@ -1091,6 +1131,8 @@ def prep_settings(prep: dict | str | None, chosen: list[str] | None = None) -> d
     settings, mark = reuse.split_prep(prep)
     if mark and chosen is not None:
         settings, _ = reuse.fitting(settings, chosen)
+        if there:
+            settings, _ = reuse.comparable(settings, there)
     return settings or {}
 
 
@@ -1098,7 +1140,12 @@ WHOLE = "prep"  # in a grid: whole preparations to try, each as in `prep`
 
 
 def _whole_preps(
-    prep_grid: dict[str, list], prep: Any, chosen: list[str], table: str, again_so: bool = False
+    prep_grid: dict[str, list],
+    prep: Any,
+    chosen: list[str],
+    table: str,
+    there: list[str],
+    again_so: bool = False,
 ) -> tuple[list, list[str]]:
     """The preparations that trials start from, as (settings, stamp, words), and notes about them. `again_so`: they
     come from an earlier run, so their stamps stay as they are."""
@@ -1116,7 +1163,7 @@ def _whole_preps(
             settings = dict(core.AUTO_PREP)
         words = "auto" if one == "auto" else f"settings {number}"
         if mark:
-            settings, said = reuse.for_columns(settings, mark, chosen, table)
+            settings, said = reuse.for_columns(settings, mark, chosen, table, there)
             words = f"{mark['name']}@{mark['version']}"
             notes += said
         out.append((core.check_prep(settings or {}, chosen), mark, words))
@@ -1524,6 +1571,10 @@ def train(
             "usage",
         )
     chosen, notes = feature_choice(store, split, features, prep)
+    how = split["settings"]  # the uses of the columns can have changed since the test rows were set aside
+    uses = {"target": split["target"], "event": (split.get("event") or {}).get("column")}
+    uses |= {r: how.get(r) for r in ("time", "group")}
+    past_answers.check_split(store, split["table"], uses, how["strategy"], chosen)
     meant, said = ({}, [])
     if model != "baseline":
         rows = store_files.scan(tables.split_file(store, split["id"], "dev"))
@@ -1555,7 +1606,9 @@ def train(
         kept_mark = store.table_entry(split["table"]).get("prep_from")
         came = f", which came from {reuse.mark_words(kept_mark)}" if kept_mark else ""
         notes.append(f"Used the preparation saved for '{split['table']}'{came}.")
-    bases, said = _whole_preps(prep_grid, prep, chosen, split["table"], bool(link))
+    bases, said = _whole_preps(
+        prep_grid, prep, chosen, split["table"], columns_there(store, split), bool(link)
+    )
     notes += said
     bases = [(codes.add_to(settings, meant), mark, words) for settings, mark, words in bases]
     request["meanings"] = "off"  # they are in the preparation now
@@ -1604,6 +1657,9 @@ def train(
             same["threshold"] = None
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
         started, clock = now(), time.perf_counter()  # their time is not that of this run
+    only, chosen, said = with_groups(store, split, [p for p, _ in preps], chosen)
+    preps, prep = [(p, scale) for p, (_, scale) in zip(only, preps, strict=True)], only[0]
+    notes += said
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")
     event = split.get("event")

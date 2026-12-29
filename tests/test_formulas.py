@@ -93,6 +93,7 @@ def test_the_other_functions():
 def test_every_function_has_help_that_works(people):
     assert set(formulas.HELP) == set(portable.FUNCTIONS)
     words = {"number": 1.5, "number2": 2.5, "text": "11/02/2024", "date": date(2024, 2, 1)}
+    words |= {"latitude": 52.5, "longitude": 13.4}
     words |= {"date2": date(2024, 5, 1)}
     for name, (example, _) in formulas.HELP.items():
         df = pl.DataFrame({k: [v] for k, v in words.items()}).with_columns(
@@ -111,6 +112,8 @@ def test_a_function_gives_one_row_the_same_as_a_table():
         {
             "number": [i * 1.37 - 9 for i in range(n)],
             "number2": [None if i % 7 == 0 else float(i) for i in range(n)],
+            "latitude": [None if i % 9 == 0 else i * 4.0 - 70 for i in range(n)],
+            "longitude": [i * 9.0 - 175 for i in range(n)],
             "text": [["11/02/2024", "52 kg", "$1.50", "  Ab c", None][i % 5] for i in range(n)],
             "date": [date(2023, 12, 28) + timedelta(days=i * 11) for i in range(n)],
             "date2": [date(2024, 2, 29) for _ in range(n)],
@@ -222,3 +225,84 @@ def test_what_does_not_go_together_is_said_in_one_sentence(people):
                 {"op": "derive", "name": "both", "formula": "total(town, left)"},
             ],
         )
+
+
+# ---- distance between two places
+
+
+@pytest.mark.parametrize(
+    ("places", "km"),
+    [
+        ((48.8566, 2.3522, 51.5074, -0.1278), 343.6),  # Paris to London
+        ((48.8566, 2.3522, 48.8566, 2.3522), 0),
+        ((0.0, 0.0, 0.0, 180.0), math.pi * 6371.0088),  # opposite points
+        ((90.0, 10.0, -90.0, 70.0), math.pi * 6371.0088),
+        ((10.0, 179.5, 10.0, -179.5), 109.5),  # over the date line, and not once around
+    ],
+)
+def test_the_distance_between_two_places(places, km):
+    names = dict(zip("abcd", places, strict=True))
+    assert value("distance_km(a, b, c, d)", **names) == pytest.approx(km, abs=0.1)
+    fixed = value(f"distance_km(a, b, {places[2]}, {places[3]})", **names)
+    assert fixed == value("distance_km(a, b, c, d)", **names)
+    assert value("distance_km(c, d, a, b)", **names) == pytest.approx(fixed)
+
+
+def test_many_distances_agree_with_another_formula():
+    rng = random.Random(4)
+    rows = [[f(rng) for f in (lat, lon, lat, lon)] for _ in range(500)]
+    df = pl.DataFrame(rows, schema=list("abcd"), orient="row")
+    got = df.select(portable.compile_formula("distance_km(a, b, c, d)", df.schema)).to_series()
+
+    def on_a_ball(lat, lon):
+        a, b = math.radians(lat), math.radians(lon)
+        return math.cos(a) * math.cos(b), math.cos(a) * math.sin(b), math.sin(a)
+
+    want = [
+        6371.0088
+        * math.acos(
+            max(-1, min(1, sum(map(math.prod, zip(on_a_ball(*r[:2]), on_a_ball(*r[2:]), strict=True)))))
+        )
+        for r in rows
+    ]
+    assert got.to_list() == pytest.approx(want, abs=1e-3)
+
+
+def lat(rng):
+    return rng.uniform(-90, 90)
+
+
+def lon(rng):
+    return rng.uniform(-180, 180)
+
+
+def test_places_that_are_none_are_blank_and_counted(tmp_path):
+    p = lc.create(tmp_path / "p")
+    df = pl.DataFrame(
+        {
+            "lat": [40.0, 91.0, None, 40.0, 41.0, 42.0, 43.0, 44.0],
+            "lon": [-100.0, 5.0, 5.0, 181.0, -99.0, -98.0, -97.0, -96.0],
+            "shop lat": [41.0] * 8,
+            "shop lon": [-101.0] * 8,
+        }
+    )
+    df.write_csv(tmp_path / "stops.csv")
+    p.add(tmp_path / "stops.csv")
+    right = "distance_km(lat, lon, [shop lat], [shop lon])"
+    found = formulas.check_formula(p.store, "stops", right)
+    assert found["blank"] == 3 and found["notes"][0].startswith("2 rows have a latitude beyond 90")
+    assert "asks" not in found
+    turned = formulas.check_formula(p.store, "stops", "distance_km(lon, lat, [shop lon], [shop lat])")
+    assert turned["asks"]["formula"] == right
+    step = {"op": "derive", "name": "km", "formula": right}
+    seen = p_preview(p, step)
+    assert "2 rows" in seen["notes"][0]
+    assert formulas.functions(p.store, "stops")["distance_km"]["example"].startswith("distance_km(lat, lon,")
+    with pytest.raises(PipelineError, match="needs two places"):
+        portable.check_kinds("distance_km(lat, lon)", df.schema)
+
+
+def p_preview(p, step):
+    from lowcodeml import clean
+
+    return clean.preview_step(p.store, "stops", step)
