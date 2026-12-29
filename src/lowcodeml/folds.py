@@ -73,7 +73,7 @@ def fitting_threads(model: str) -> int:
     """Threads for one fit at a time. The threads of these two wait for each other at every step, so one other
     busy program on one of the cores doubles their time. They leave it a core."""
     cores = usable_cores()
-    return cores - 1 if cores > 2 and model in ("lightgbm", "xgboost", "step_trees") else cores
+    return cores - 1 if cores > 2 and model in (*core.BOOSTED, "step_trees") else cores
 
 
 def usable_cores() -> int:
@@ -399,7 +399,7 @@ def _more_memory(specs: list[dict], columns: int, rows: int, types: pl.Schema | 
         for name, value in spec["params"].items():
             if name.endswith("num_leaves"):
                 leaves.append(int(value))
-            elif name.endswith("max_depth") and spec["model"] == "xgboost":
+            elif name.endswith("max_depth") and spec["model"] in ("xgboost", "catboost"):
                 leaves.append(2 ** min(int(value), 30))
         more = _most_columns(spec, types) - _most_columns(specs[0], types) if types else 0
         wide = columns + max(0, more)

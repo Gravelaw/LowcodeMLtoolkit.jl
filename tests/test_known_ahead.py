@@ -88,7 +88,7 @@ def test_a_promotion_known_in_advance_halves_the_error(tmp_path):
 
 
 @pytest.mark.parametrize("delay", [0, 3])
-@pytest.mark.parametrize("model", ["ridge", "lightgbm", "neural_network"])
+@pytest.mark.parametrize("model", ["ridge", "lightgbm", "catboost", "neural_network"])
 def test_values_from_after_the_start_change_no_forecast(tmp_path, model, delay):
     p = start(tmp_path, promotions(3, 150), promo="ahead", visitors="until_now")
     split = p.split("sales", horizon=7, folds=3, delay=delay)

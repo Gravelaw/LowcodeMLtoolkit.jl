@@ -106,8 +106,8 @@ def test_equal_models_are_named(shops):
     p = shops["sold"]
     plain = {"n_estimators": 20, "subsample": 1.0, "colsample_bytree": 1.0}
     same = "models are the same"
-    assert any(same in n for n in p.train(BOOSTED[-1], params=plain, seeds=2)["notes"])
-    assert not any(same in n for n in p.train(BOOSTED[-1], params=DRAWN, seeds=2)["notes"])
+    assert any(same in n for n in p.train("xgboost", params=plain, seeds=2)["notes"])
+    assert not any(same in n for n in p.train("xgboost", params=DRAWN, seeds=2)["notes"])
 
 
 def test_a_search_averages_only_the_best_trial(shops):
@@ -132,7 +132,7 @@ def test_a_search_averages_only_the_best_trial(shops):
     ("model", "options", "words"),
     [
         ("random_forest", {"seeds": 3}, "average of many trees already"),
-        ("logistic", {"seeds": 3}, "LightGBM and XGBoost"),
+        ("logistic", {"seeds": 3}, "LightGBM, XGBoost and CatBoost"),
         ("stack", {"seeds": 3}, "Leave seeds out"),
         ("lightgbm", {"seeds": 0}, "from 1 to 20"),
         ("lightgbm", {"seeds": 21}, "from 1 to 20"),

@@ -176,7 +176,7 @@ export const SETTINGS = {
 
 const WHY = {
   step_trees: "When something matters more early than late, such as early failures beside wear. Slower than the others.", cox: "Says how much each column speeds it up or slows it down. A good first model.", linear: "A straight line through the data.", ridge: "A straight line that copes with many columns. A good first model.", logistic: "Simple and fast. A good first model.",
-  random_forest: "Many small trees that vote.", svm: "For smaller tables with curved patterns.", neural_network: "For many rows and curved patterns.", custom_network: "You put the layers together, or begin with a ready-made one.", lightgbm: "Often the strongest on tables.", glm: "For counts and amounts that are never below 0.", quantile: "Predicts a low or high level instead of the average.", stack: "Combines the models you pick.",
+  random_forest: "Many small trees that vote.", svm: "For smaller tables with curved patterns.", neural_network: "For many rows and curved patterns.", custom_network: "You put the layers together, or begin with a ready-made one.", lightgbm: "Often the strongest on tables.", catboost: "Worth a try when columns hold labels, such as towns or products.", glm: "For counts and amounts that are never below 0.", quantile: "Predicts a low or high level instead of the average.", stack: "Combines the models you pick.",
 };
 
 /** `calmer`: values to try instead of those of `old`, whose chances are too bold. `advised`: what the curves of its training speak for. */
@@ -216,7 +216,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     throw new Error(typeof standard === "string" ? `"${text}" is neither a number nor "${standard}".` : `"${text}" is not a number.`);
   };
   // Columns that may push the answer only one way. They are kept while the model changes, and used where they work.
-  const DIRECTED = ["lightgbm", "xgboost", "random_forest"], AVERAGED = ["lightgbm", "xgboost", "auto"], WAYS = [["up", "Only up"], ["down", "Only down"]];
+  const DIRECTED = ["lightgbm", "xgboost", "catboost", "random_forest"], AVERAGED = ["lightgbm", "xgboost", "catboost", "auto"], WAYS = [["up", "Only up"], ["down", "Only down"]];
   const directions = { ...spec?.directions }, wayRows = h("div", { class: "form" }), steady = usable.filter((c) => !isType(info.types[c], "label", "text"));
   const drawWays = () => wayRows.replaceChildren(...Object.entries(directions).map(([name, way]) => h("div", { class: "row" }, field(name, select(WAYS, way, (v) => (directions[name] = v))), button("Remove", () => {
     delete directions[name];
@@ -228,7 +228,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     drawWays();
   });
   drawWays();
-  const forestWays = h("small", { hidden: true }, "A random forest usually gets less exact with a direction. LightGBM and XGBoost lose less.");
+  const forestWays = h("small", { hidden: true }, "A random forest usually gets less exact with a direction. LightGBM, XGBoost and CatBoost lose less.");
   const ways = fold("One direction per column", h("small", null, "For what you know to be true, such as: a higher price never sells more. While all other inputs stay the same, the answer then never moves the other way."), field("Column of numbers", addWay), wayRows, forestWays);
   if (Object.keys(directions).length) ways.open = true;
   const averaged = input(spec?.seeds ?? 1, { type: "number", min: 1, max: 20 }), average = fold("Average several models", field("Models to average", averaged, "The same settings with other seeds. 10 models take about ten times as long. This helps most with a rare outcome. Models only differ when each tree gets a part of the rows or columns, so both shares become 0.8 when they are 1."));
@@ -285,11 +285,12 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     of.optimizer?.addEventListener("change", tidy);
     of.rebuild_first?.addEventListener("input", tidy);
     tidy();
+    const goalsOf = boxes.some(([p]) => SETTING[p]) ? h("div", { class: "form" }, goals(boxes.filter(([p]) => SETTING[p]), !front && made, () => (besides.parentElement.hidden = alone))) : "", absent = app.info.models[key].missing;
     return {
       fields,
       tidy,
       boxes: Object.fromEntries(boxes),
-      goals: boxes.some(([p]) => SETTING[p]) ? h("div", { class: "form" }, goals(boxes.filter(([p]) => SETTING[p]), !front && made, () => (besides.parentElement.hidden = alone))) : "",
+      goals: absent ? h("div", { class: "form" }, notice("warn", absent), goalsOf) : goalsOf,
       nodes: boxes.length ? [h("div", { class: boxes.length > 1 ? "two" : null }, Object.entries(fields).filter(([p]) => !("max_trees" in fields) || !RARE.includes(p)).map(([, one]) => one)),
         "max_trees" in fields && fold("When the trees stop", h("small", null, "With auto, some training rows are left out while the trees are added. It stops when the error on them no longer falls, then learns from all rows with that number of trees."), h("div", { class: "two" }, RARE.map((p) => fields[p])))].filter(Boolean) : [h("small", null, "Nothing to set.")],
       add(params, grid) {

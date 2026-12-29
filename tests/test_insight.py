@@ -26,7 +26,7 @@ def logit(p):
     return np.log(p / (1 - p))
 
 
-@pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost"])
+@pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost", "catboost"])
 def test_the_parts_add_up_to_the_prediction(split, model):
     run = split.train(model, params=TREES if model != "logistic" else {})
     dev = split.frame("people")
@@ -217,7 +217,7 @@ def games(tmp_path):
     return p
 
 
-@pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost"])
+@pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost", "catboost"])
 def test_each_of_three_classes_adds_up(games, model):
     run, dev = games.train(model, params=SMALL[model]), games.frame("medals")
     chances = core.predict_pipeline(model_of(games, run), dev)[0]
@@ -264,7 +264,7 @@ def test_a_class_without_training_rows_is_named(games):
 # ---- many rows, importance, registered models
 
 
-@pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost"])
+@pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost", "catboost"])
 def test_many_rows_agree_with_one_row(split, model):
     run = split.train(model, params=TREES if model != "logistic" else {})
     many = split.explain_rows(run, rows=50)

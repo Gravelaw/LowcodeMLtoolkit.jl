@@ -22,13 +22,14 @@ p.compare(a, b)
 | `logistic`, `linear`, `ridge` | a first model that can be read | sees only straight lines |
 | `random_forest` | a sturdy model with little tuning | can't go beyond the values it saw |
 | `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model |
+| `catboost` | columns with labels, such as towns or products | an [optional part](../start/install.md#optional-parts); usually slower |
 | `glm`, `quantile` | counts and amounts; a level such as 90% | straight lines too; see [Scores](scores.md#let-the-model-learn-for-the-score) |
 | `svm` | smooth curves with a few thousand rows | at most 20,000 training rows, unless `kernel=linear` |
 | `neural_network` | smooth curves with many rows | slightly different on another computer |
 | `stack` | the last bit of accuracy | slow, and harder to explain |
 | `custom_network` | [a network that you draw](networks.md) | needs PyTorch |
 
-The app names a model by the library that trains it, then by its type: **LightGBM - Random forest**, **XGBoost - Gradient-boosted trees**, **scikit-learn - Ridge regression**. **Ithax-ML** in front means that the app calculates the model with code of its own, such as logistic regression and Cox regression. A stack, an average and the simple guesses have no library in front. In commands and Python the short names of the table stay.
+The app names a model by the library that trains it, then by its type: **LightGBM - Random forest**, **XGBoost - Gradient-boosted trees**, **CatBoost - Gradient-boosted trees**, **scikit-learn - Ridge regression**. **Ithax-ML** in front means that the app calculates the model with code of its own, such as logistic regression and Cox regression. A stack, an average and the simple guesses have no library in front. In commands and Python the short names of the table stay.
 
 Not sure? [Let the app find the best one](tune.md).
 
@@ -62,7 +63,7 @@ ithax-ml train stack --param models=logistic+random_forest+svm
 
 **An average of several.** One boosted tree model depends a little on luck. `--seeds 10` averages ten, which helps most with a rare outcome and takes ten times as long. Set `subsample` and `colsample_bytree` to 0.8, or they hardly differ.
 
-**One direction per column.** If a higher price never sells more, say so, and the model can't learn the opposite from chance: `--direction price=down`. Works with LightGBM, XGBoost and the random forest. For the middle, for small errors in percent or for a level it needs XGBoost and Python 3.12 or newer.
+**One direction per column.** If a higher price never sells more, say so, and the model can't learn the opposite from chance: `--direction price=down`. Works with LightGBM, XGBoost, CatBoost and the random forest. For the middle, for small errors in percent or for a level it needs CatBoost, or XGBoost with Python 3.12 or newer.
 
 ## Rows that count more or less
 

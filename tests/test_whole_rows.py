@@ -75,7 +75,7 @@ def test_they_are_learned_from_the_training_rows_only():
     assert learned(frame, mask=mask) == learned(frame[:400])
 
 
-@pytest.mark.parametrize("model", ["linear", "logistic", "lightgbm", "random_forest"])
+@pytest.mark.parametrize("model", ["linear", "logistic", "lightgbm", "catboost", "random_forest"])
 def test_the_matrix_says_which_group_and_how_unusual(model):
     frame = islands().with_columns(spend=pl.when(pl.col("id") == 7).then(60.0).otherwise("spend"))
     state = learned(frame, model=model)

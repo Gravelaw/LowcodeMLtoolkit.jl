@@ -14,7 +14,7 @@ import pytest
 from lowcodeml import portable as core
 from lowcodeml import portable_network, portable_sources
 
-ALLOWED = {"numpy", "polars", "scipy", "sklearn", "lightgbm", "xgboost", "threadpoolctl"}
+ALLOWED = {"numpy", "polars", "scipy", "sklearn", "lightgbm", "xgboost", "catboost", "threadpoolctl"}
 
 
 def imported_modules(path: str, neighbour: str) -> set[str]:
@@ -61,7 +61,7 @@ def test_it_works_as_a_loose_file(tmp_path):
     assert subprocess.run([sys.executable, "-c", code], cwd=tmp_path).returncode == 0
 
 
-@pytest.mark.parametrize("model", ["logistic", "lightgbm"])
+@pytest.mark.parametrize("model", ["logistic", "lightgbm", "catboost"])
 def test_a_row_gets_the_same_answer_alone_or_in_a_batch(model):
     rng = np.random.default_rng(0)
     df = pl.DataFrame(

@@ -73,6 +73,7 @@ print(run["summary"]["roc_auc"])
 | --- | --- |
 | `uv tool install "ithax-ml[mcp]"` | Letting Claude or another assistant that speaks [MCP](https://modelcontextprotocol.io) work with your projects |
 | `uv tool install "ithax-ml[postgres]"` | Copying tables from PostgreSQL or TimescaleDB, and keeping passwords in the password store of your system |
+| `uv tool install "ithax-ml[catboost]"` | Training CatBoost models |
 | `uv tool install "ithax-ml[pyod]"` | Four more ways to find unusual rows, from the library PyOD |
 | `uv tool install --torch-backend auto "ithax-ml[networks]"` | Training neural networks that you draw |
 

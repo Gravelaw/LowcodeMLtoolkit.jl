@@ -1526,7 +1526,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         metavar="N",
-        help="LightGBM and XGBoost: average N models with other seeds (2 to 20); takes N times as long",
+        help="LightGBM, XGBoost and CatBoost: average N models with other seeds (2 to 20); takes N times as long",
     )
     p.add_argument(
         "--seed",

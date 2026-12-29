@@ -47,7 +47,7 @@ A period is as long as the usual gap between your dates, unless you set another 
 | `baseline`, `last_value`, `season_average` | simple guesses that others have to beat |
 | `ets` | smooths level, trend and season; a good first model |
 | `arima` | past values and errors, a season, and columns known in advance |
-| `ridge`, `lightgbm`, `xgboost`, `neural_network` | one model for all series, with other columns |
+| `ridge`, `lightgbm`, `xgboost`, `catboost`, `neural_network` | one model for all series, with other columns; `catboost` is an [optional part](../start/install.md#optional-parts) |
 | `related` | 2 to 10 series together, such as income and spending |
 | `past_network` | reads the past in order; for hundreds of series or long ones; needs [PyTorch](networks.md#install-pytorch) |
 | `pretrained` | has learned from made-up series and needs no training; good for short histories |

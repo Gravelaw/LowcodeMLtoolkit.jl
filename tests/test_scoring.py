@@ -269,7 +269,7 @@ def test_service_answers_strange_requests(model, new_rows):
         assert 'requests_total{status="500"} 1' in client.get("/metrics").text
 
 
-@pytest.mark.parametrize("kind", ["logistic", "lightgbm"])
+@pytest.mark.parametrize("kind", ["logistic", "lightgbm", "catboost"])
 def test_service_explains_its_predictions(split, new_rows, kind):
     run = split.train(kind)
     split.register(run, "why")
@@ -302,7 +302,7 @@ def test_a_linear_model_registered_earlier_says_what_to_do(split, new_rows):
     assert answer.status_code == 422 and "register its run again" in answer.json()["title"]
 
 
-@pytest.mark.parametrize("kind", ["logistic", "lightgbm"])
+@pytest.mark.parametrize("kind", ["logistic", "lightgbm", "catboost"])
 def test_reasons_beside_the_predictions(split, new_rows, tmp_path, kind):
     run, out = split.train(kind), tmp_path / "out.csv"
     done = split.predict(run, new_rows[0], out, reasons=2, run_key="a")

@@ -10,7 +10,7 @@ from lowcodeml import portable as core
 from lowcodeml.model_names import today
 from lowcodeml.portable_forecast import FORECASTERS
 
-LIBRARIES = ("scikit-learn", "LightGBM", "XGBoost", "PyTorch", "Chronos", "PyOD", core.OWN)
+LIBRARIES = ("scikit-learn", "LightGBM", "XGBoost", "CatBoost", "PyTorch", "Chronos", "PyOD", core.OWN)
 # A mix of several models, and guesses that learn nothing.
 WITHOUT = {"baseline", "stack", "average", "last_value", "season_average"}
 

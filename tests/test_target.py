@@ -5,7 +5,7 @@ import json
 import numpy as np
 import polars as pl
 import pytest
-from test_trust import BOOSTED, project
+from test_trust import project
 
 from lowcodeml import cli, target, watch
 from lowcodeml import portable as core
@@ -40,11 +40,11 @@ def answers(model, scale, train, new, params=None):
 AVERAGE, MIDDLE = {"scale": "log", "answer": "average"}, {"scale": "log", "answer": "middle"}
 SOME = {
     "ridge": {}, "svm": {}, "lightgbm": {"n_estimators": 60}, "random_forest": {"n_estimators": 60},
-    **({"xgboost": {"n_estimators": 40}} if "xgboost" in BOOSTED else {}), "stack": {"models": ["ridge", "lightgbm"]},
+    "xgboost": {"n_estimators": 40}, "catboost": {"n_estimators": 60}, "stack": {"models": ["ridge", "lightgbm"]},
 }  # fmt: skip
 
 
-@pytest.mark.parametrize("model", ["ridge", "svm", "lightgbm"])
+@pytest.mark.parametrize("model", ["ridge", "svm", "lightgbm", "catboost"])
 def test_averages_keep_the_sum_and_the_middle_has_the_smaller_error(model):
     off, error = {"average": [], "middle": []}, {"average": [], "middle": []}
     for seed in range(6):
