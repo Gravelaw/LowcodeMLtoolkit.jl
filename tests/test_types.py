@@ -52,6 +52,8 @@ MAY_ASK = {
     "reuse.py what a saved fix needs": {"_fits"},
     "units.py amount() of a formula": {"_made"},
     "cli.py an entry of an answer": {"show"},
+    "over_time.py periods that are numbers": {"time_trend"},
+    "plans.py the time until something happens, a kind of plan": {"plan_rows", "_sentence", "_notes"},
     "across.py what a value of a database becomes": {"_type"},
 }  # fmt: skip
 ALLOWED = {(where.split()[0], function) for where, functions in MAY_ASK.items() for function in functions}

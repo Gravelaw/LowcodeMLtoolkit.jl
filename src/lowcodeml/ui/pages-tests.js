@@ -1,5 +1,5 @@
 // Three questions on Explore: do raters or instruments agree, what does a survey say about everybody, does it rise or fall over time.
-import { checkbox, field, fold, form, h, select, tick } from "./core.js";
+import { checkbox, field, fold, form, h, isType, select, tick } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { drawAnswer } from "./drawings.js";
 import { whereField } from "./pages-charts.js";
@@ -57,7 +57,7 @@ export function surveyForm({ app, name, columns, was = {}, ...rest }, answer) {
 }
 
 export function risingForm({ app, name, columns, was = {}, ...rest }, answer) {
-  const { roles, types } = app.view.tables[name], role = (r) => Object.keys(roles).find((c) => roles[c] === r), dates = [...new Set([role("time"), ...columns.dates, ...Object.keys(types).filter((c) => types[c] === "integer")].filter(Boolean))];
+  const { roles, types } = app.view.tables[name], role = (r) => Object.keys(roles).find((c) => roles[c] === r), dates = [...new Set([role("time"), ...columns.dates, ...Object.keys(types).filter((c) => isType(types[c], "whole"))].filter(Boolean))];
   if (!dates.length || !columns.numbers.length) return h("p", null, "This needs a column with dates and a column with numbers.");
   const given = { value: was.value ?? app.query.a, time: was.time ?? app.query.time, every: was.every ?? app.query.every, combine: was.combine ?? app.query.combine, gaps: was.gaps ?? app.query.gaps, group: was.group ?? app.query.group, series: was.series ?? app.query.series };
   const time = select(dates, dates[0]), value = select(columns.numbers, columns.numbers.find((c) => c !== dates[0])), every = select(periodChoices(app), ""), combine = select([COMBINE[2], COMBINE[1], COMBINE[3]], "mean"), gaps = select(GAPS, "missing");

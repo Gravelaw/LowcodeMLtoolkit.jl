@@ -176,7 +176,7 @@ def together(
     order = np.argsort(groups, kind="stable")
     # Amounts in the billions that differ by a few are as good as small ones once their middle is taken off.
     middle, unit = 0.0, 1.0
-    if kind == "number" and np.ptp(y) > 0:
+    if kind not in ("yes", "count") and np.ptp(y) > 0:
         unit = float(y.std())
         middle = float(y.mean()) if np.ptp(x[:, 0]) == 0 and x[0, 0] else 0.0
     model = sm.GEE(
