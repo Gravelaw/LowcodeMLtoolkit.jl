@@ -48,7 +48,7 @@ OTHERWISE = {
             "name_groups",
             "outcomes_arrive",
         ),
-        *("save_for_all_projects", "use_saved_fixes", "plan_rows"),
+        *("use_saved_fixes", "plan_rows"),
     },
     "it is about single rows, so it is refused, which tests/test_gate.py checks": {
         *("explain_prediction", "largest_errors", "rows_to_handle", "suggest_names"),
