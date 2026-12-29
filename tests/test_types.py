@@ -51,10 +51,11 @@ MAY_ASK = {
     "reuse.py what a saved fix needs": {"_fits"},
     "units.py amount() of a formula": {"_made"},
     "cli.py an entry of an answer": {"show"},
+    "across.py what a value of a database becomes": {"_type"},
 }  # fmt: skip
 ALLOWED = {(where.split()[0], function) for where, functions in MAY_ASK.items() for function in functions}
 # What a value of a database becomes is said in families of its own, such as "moment" and "exact" (`sources.Rule`).
-OF_DATABASES = {"sources.py", "source_helper.py"}
+OF_DATABASES = {"sources.py", "source_helper.py", "planner.py"}
 FACTS = {
     "kind",
     "every",
