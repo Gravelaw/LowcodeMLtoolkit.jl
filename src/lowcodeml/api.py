@@ -412,9 +412,10 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 "no_network": installed(),
             },
             "patterns": {
-                name: {k: m.get(k, {}) for k in ("label", "task", "params", "choices")}
+                name: {k: m.get(k, {}) for k in ("label", "task", "params", "choices", "needs")}
                 for name, m in PATTERNS.items()
             },
+            "pyod": {"missing": core.pyod_missing()},
         }
 
     @app.get("/api/gpu")

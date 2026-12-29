@@ -548,7 +548,7 @@ def _check_model(model: dict, width: int | None) -> None:
         _finite(model["whiten"], (width, width))
     elif kind == "centers":
         _finite(model["centers"], (None, width))
-    elif kind == "mixture":
+    elif kind in ("mixture", "density"):
         groups = len(_finite(model["weights"], (None,)))
         _finite(model["centers"], (groups, width))
         _finite(model["whiten"], (groups, width, width))
@@ -558,6 +558,22 @@ def _check_model(model: dict, width: int | None) -> None:
             _finite(model[name], (count,))
         if not isinstance(model["neighbours"], int) or not 1 <= model["neighbours"] <= count:
             raise ValueError("the number of neighbours is wrong")
+    elif kind == "tails":
+        rows, fewest = model["rows"], model["fewest"]
+        if len(model["columns"]) != width or min(rows, fewest) <= 0:
+            raise ValueError("the tails do not fit the columns")
+        for tail in (c[side] for c in model["columns"] for side in ("below", "above")):
+            values = _finite(tail["values"], (None,))
+            counts = _finite(tail["rows"], (len(values),))
+            if (np.diff(values) <= 0).any() or (np.diff(counts) < 0).any() or (counts <= 0).any():
+                raise ValueError("a tail is not in order")
+            if (counts > rows).any():
+                raise ValueError("a tail has more rows than the table")
+    elif kind == "bins":
+        edges = _finite(model["edges"], (width, None))
+        _finite(model["scores"], (width, edges.shape[1] - 1))
+        if edges.shape[1] < 3 or (np.diff(edges) <= 0).any() or _finite(model["margin"], ()) < 0:
+            raise ValueError("the bars are not in order")
     elif kind == "forest":
         _finite(model["usual"], ())
         if not model["trees"]:

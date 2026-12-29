@@ -48,6 +48,9 @@ databases = ["keyring>=25.7"]  # keeps passwords in the store of the system; Cli
 postgres = ["duckdb-core-ext-postgres>=2.0", "keyring>=25.7"]  # its version has to be the one of duckdb
 oracle = ["oracledb>=26.0", "keyring>=25.7"]
 delta = ["duckdb-core-ext-delta>=2.0"]  # for this one, too
+# More ways to look for unusual rows. Only to learn; answers need nothing of it. Without a lowest numba, an old one that
+# no Python since 3.12 can run is taken whenever numba does not know the newest numpy yet.
+pyod = ["pyod>=3.6,<4", "numba>=0.61"]
 
 [project.scripts]
 ithax-ml = "lowcodeml.cli:main"
@@ -74,6 +77,8 @@ dev = [
     "playwright>=1.66.1",
     "psycopg[binary]>=3.2",
     "pyarrow>=27.0.0",
+    "numba>=0.61",
+    "pyod>=3.6,<4",
     "pytest>=8.3",
     "ruff>=0.8",
 ]

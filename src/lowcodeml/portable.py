@@ -9344,6 +9344,34 @@ PATTERNS: dict[str, dict] = {
         "choices": {"noise_kind": ["swap", "blank"], "over_time": ["auto", "yes", "no"]},
         "measure": "score",
     },
+    "ecod": {
+        "label": "PyOD - Extreme in its columns (ECOD)",
+        "task": "anomaly",
+        "params": {},
+        "measure": "score",
+        "needs": "pyod",
+    },
+    "hbos": {
+        "label": "PyOD - Rare values, added up (HBOS)",
+        "task": "anomaly",
+        "params": {"bins": 10},
+        "measure": "score",
+        "needs": "pyod",
+    },
+    "gmm": {
+        "label": "PyOD - Fits no kind of usual row (Gaussian mixture)",
+        "task": "anomaly",
+        "params": {"kinds": None},
+        "measure": "score",
+        "needs": "pyod",
+    },
+    "mcd": {
+        "label": "PyOD - Far from the most alike half (MCD)",
+        "task": "anomaly",
+        "params": {},
+        "measure": "score",
+        "needs": "pyod",
+    },
 }
 MAX_GROUPS = 50
 FIT_ROWS = 200_000  # groups and distances are learned from at most this many rows; every row gets an answer
@@ -9356,6 +9384,10 @@ BLOCK = 65_536
 NEAR_ROWS = 2_000  # fewest rows for comparing a row with its neighbours
 NEAR_BLOCK = 8_192
 AVERAGES, ROWS_PER_AVERAGE, FEWEST_AVERAGED = 2_000, 20, 10
+MCD_ROWS, KINDS_ROWS = 20_000, 50_000  # these two get slow on more, and hardly better
+MOST_KINDS, SMALLEST_KIND = 6, 0.05  # tried when nobody says how many; a smaller kind is what is looked for
+TAIL_STEPS = 400
+TRIED_ROWS = 20_000
 
 
 def check_pattern(name: str, task: str, params: dict) -> dict:
@@ -9374,7 +9406,7 @@ def check_pattern(name: str, task: str, params: dict) -> dict:
     params = {**defaults, **params}
     limits = {"groups": (2, MAX_GROUPS), "trees": (10, 2000), "rows_per_tree": (16, 65_536)}
     limits |= {"neighbours": (10, 200), "middle": (1, 512), "batch_size": (0, 1_000_000)}
-    limits |= {"max_epochs": (1, 10_000), "patience": (1, 10_000)}
+    limits |= {"max_epochs": (1, 10_000), "patience": (1, 10_000), "bins": (3, 200), "kinds": (1, 20)}
     shares = {"noise": (0, 0.9), "learning_rate": (1e-7, 1), "weight_decay": (0, 100)}
     for key, value in params.items():
         if key == "layers":
@@ -9394,7 +9426,7 @@ def check_pattern(name: str, task: str, params: dict) -> dict:
                 raise PipelineError(f"{key} must be a number from {low} to {high}.")
             continue
         low, high = limits[key]
-        if key == "groups" and value is None:  # chosen from the data before the fit
+        if key in ("groups", "kinds") and value is None:  # chosen from the data
             continue
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise PipelineError(f"{key} must be a whole number from {low:,} to {high:,}.")
@@ -9428,7 +9460,12 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
             f"{len(x):,} rows are too few to compare each with its neighbours. At least {NEAR_ROWS:,} are needed. "
             "Use the distance from the average row instead."
         )
-    if spec["model"] in ("gaussian_mixture", "distance", "neighbours") and x.shape[1] > WIDE:
+    if spec["model"] == "mcd" and mask is None and len(x) < 5 * x.shape[1]:
+        raise PipelineError(
+            f"{len(x):,} rows are too few for {x.shape[1]:,} columns after encoding: this method needs 5 for each. "
+            "Compare by fewer columns, or use the distance from the average row."
+        )
+    if spec["model"] in ("gaussian_mixture", "distance", "neighbours", "gmm", "mcd") and x.shape[1] > WIDE:
         raise PipelineError(
             f"These inputs become {x.shape[1]:,} columns after encoding; this method takes at most {WIDE}. "
             "Leave out columns with many labels, or use k-means or an isolation forest."
@@ -9442,6 +9479,8 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
         model = _fit_rebuilder({**spec, "params": params}, x, state)
     else:
         model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"], weight)
+    if spec["model"] == "gmm":
+        params = {**params, "kinds": len(model["weights"])}
     if spec["task"] == "clustering":
         return with_format({"spec": {**spec, "params": params}, "prep": state, "model": model})
     if spec["share"] is None:  # only the order of the rows is asked for
@@ -9482,6 +9521,8 @@ def _fit_pattern(
             }
         if name == "neighbours":
             return _fit_neighbours(params, rows, seed)
+        if PATTERNS[name].get("needs") == "pyod":
+            return _fit_pyod(name, params, rows, seed, caught)
         k = params["groups"]
         if k is None:
             raise PipelineError("Choose the number of groups.")
@@ -9626,6 +9667,140 @@ def _fit_neighbours(params: dict, x: np.ndarray, seed: int) -> dict:
     }
 
 
+def pyod_missing() -> str | None:
+    """None when PyOD is there, otherwise what to do. Only learning needs it."""
+    import importlib.util
+
+    if importlib.util.find_spec("pyod") and importlib.util.find_spec("numba"):
+        return None
+    return f"This method needs PyOD, which is not installed. {how_to_install('pyod', 'pyod')}"
+
+
+def _fit_pyod(name: str, params: dict, x: np.ndarray, seed: int, caught: list) -> dict:
+    """Learn with PyOD, and keep only the numbers that answer for a row: no row, and nothing that needs PyOD again."""
+    if why := pyod_missing():
+        raise PipelineError(why, "missing_package")
+    if name == "ecod":
+        from pyod.models.ecod import ECOD, skew
+
+        found, n = ECOD(), len(x)
+        found.fit(x)
+        left, right = (np.rint(np.exp(-u) * n).astype(np.int64) for u in (found.U_l, found.U_r))
+        columns = [
+            {
+                "below": _tail(x[:, j], left[:, j]),
+                "above": _tail(-x[:, j], right[:, j]),
+                "both": bool(lean == 0),  # the same shape on both sides: both count
+            }
+            for j, lean in enumerate(skew(x))
+        ]
+        return {"kind": "tails", "rows": n, "fewest": FEWEST_AVERAGED, "columns": columns, "notes": []}
+    if name == "hbos":
+        from pyod.models.hbos import HBOS
+
+        found = HBOS(n_bins=params["bins"]).fit(x)
+        return {
+            "kind": "bins",
+            "edges": found.bin_edges_.T.tolist(),
+            "scores": (-np.log2(found.hist_ + found.alpha)).T.tolist(),
+            "margin": found.tol,
+            "notes": [],
+        }
+    if name == "gmm":
+        return _fit_kinds(params["kinds"], x[some_rows(len(x), KINDS_ROWS, seed)], seed, caught)
+    from pyod.models.mcd import MCD
+    from scipy.linalg import eigh, rq
+
+    found = MCD(random_state=seed).fit(x[some_rows(len(x), MCD_ROWS, seed)])
+    # The distance is a sum of squares over an upper triangle, as for the plain distance.
+    sizes, ways = eigh(found.precision_)
+    whiten = np.triu(rq(ways * np.sqrt(np.maximum(sizes, 0)))[0])
+    notes = []
+    if any("Determinant" in str(w.message) for w in caught):
+        notes.append(
+            "Which half of the rows is the most alike was not clear here, so another seed can give another answer. "
+            "Compare with a second method."
+        )
+    return {"kind": "distance", "center": found.location_.tolist(), "whiten": whiten.tolist(), "notes": notes}
+
+
+def _tail(values: np.ndarray, rows: np.ndarray) -> dict:
+    """How many rows lie at or below a value, at up to `TAIL_STEPS` values, dense at the end. `rows` is the exact number
+    for each row. The outermost rows stay unnamed: none of the values has fewer than `FEWEST_AVERAGED` rows behind it."""
+    order = np.argsort(values, kind="stable")
+    values, rows = values[order], rows[order]
+    first = min(FEWEST_AVERAGED, len(values))
+    places = np.unique(np.geomspace(first, len(values), TAIL_STEPS).round().astype(np.int64)) - 1
+    if len(different := np.flatnonzero(np.diff(values, append=np.inf))) <= TAIL_STEPS:
+        places = different[rows[different] >= first]
+    kept, at = np.unique(values[places], return_index=True)
+    return {"values": kept.tolist(), "rows": rows[places][at].tolist()}
+
+
+def _tail_score(tail: dict, values: np.ndarray, rows: int, fewest: int) -> np.ndarray:
+    """How rare it is to lie so far out: minus the logarithm of the share of rows at least as far."""
+    count = np.array([min(fewest, rows), *tail["rows"]], dtype=np.float64)
+    return -np.log(count / rows)[np.searchsorted(np.array(tail["values"]), values, side="right")]
+
+
+def _tail_scores(model: dict, x: np.ndarray) -> np.ndarray:
+    """ECOD: for each column how rare a value is on its rarer side. Added up."""
+    total = np.zeros(len(x))
+    for j, column in enumerate(model["columns"]):
+        low = _tail_score(column["below"], x[:, j], model["rows"], model["fewest"])
+        high = _tail_score(column["above"], -x[:, j], model["rows"], model["fewest"])
+        total += low + high if column["both"] else np.maximum(low, high)
+    return total
+
+
+def _bin_scores(model: dict, x: np.ndarray) -> np.ndarray:
+    """HBOS: for each column, how thinly the bar of the histogram is filled that a value falls in. Added up."""
+    total = np.zeros(len(x))
+    for j, (edges, scores) in enumerate(zip(model["edges"], model["scores"], strict=True)):
+        edges, values = np.array(edges), x[:, j]
+        near = edges[0] - model["margin"] * (edges[1] - edges[0])
+        far = edges[-1] + model["margin"] * (edges[-1] - edges[-2])
+        at = np.clip(np.searchsorted(edges, values, side="left") - 1, 0, len(scores) - 1)
+        total += np.where((values < near) | (values > far), max(scores), np.array(scores)[at])
+    return total
+
+
+def _fit_kinds(kinds: int | None, x: np.ndarray, seed: int, caught: list) -> dict:
+    """A Gaussian mixture: each kind of usual row has its own middle, spread and links between columns."""
+    from pyod.models.gmm import GMM
+
+    def fit(k: int, rows: np.ndarray) -> Any:
+        if len(rows) < 10 * k:
+            return None
+        return GMM(k, reg_covar=0.01, random_state=seed).fit(rows).detector_
+
+    tried = []
+    if kinds is None:
+        few = x[some_rows(len(x), TRIED_ROWS, seed)]
+        for k in range(1, MOST_KINDS + 1):
+            if found := fit(k, few):
+                tried.append(
+                    {"kinds": k, "bic": float(found.bic(few)), "smallest": float(found.weights_.min())}
+                )
+        fair = [t for t in tried if t["smallest"] >= SMALLEST_KIND]
+        if not fair:
+            raise PipelineError("There are too few rows to look for kinds of usual rows.")
+        kinds = min(fair, key=lambda t: t["bic"])["kinds"]
+    found = fit(kinds, x)
+    if found is None:
+        raise PipelineError(f"{len(x):,} rows are too few for {kinds} kinds of usual rows. Use fewer.")
+    order = np.argsort(-found.weights_, kind="stable")
+    late = any("converge" in str(w.message) for w in caught)
+    return {
+        "kind": "density",
+        "weights": found.weights_[order].tolist(),
+        "centers": found.means_[order].tolist(),
+        "whiten": found.precisions_cholesky_[order].tolist(),
+        "tried": tried,
+        "notes": ["The kinds of usual rows did not fully settle. Try fewer."] if late else [],
+    }
+
+
 def _nearest(x: np.ndarray, centers: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
     """Distance to and number of the `k` nearest centres, nearest first.
 
@@ -9676,13 +9851,25 @@ def _predict_block(model: dict, x: np.ndarray) -> np.ndarray:
         return np.sqrt(_squares(x, model["center"], model["whiten"]))
     if model["kind"] == "centers":
         return -np.sqrt(np.column_stack([_squares(x, c, None) for c in model["centers"]]))
+    if model["kind"] == "tails":
+        return _tail_scores(model, x)
+    if model["kind"] == "bins":
+        return _bin_scores(model, x)
+    logs = _log_chances(model, x)
+    if model["kind"] == "density":
+        top = logs.max(axis=1)
+        return -(top + np.log(np.exp(logs - top[:, None]).sum(axis=1)))
+    odds = np.exp(logs - logs.max(axis=1, keepdims=True))
+    return odds / odds.sum(axis=1, keepdims=True)
+
+
+def _log_chances(model: dict, x: np.ndarray) -> np.ndarray:
+    """Logarithm of how likely a row is under each part of a mixture."""
     logs = []
     for weight, center, whiten in zip(model["weights"], model["centers"], model["whiten"], strict=True):
         spread = float(np.sum(np.log(np.diag(whiten)))) - 0.5 * len(center) * math.log(2 * math.pi)
         logs.append(math.log(max(weight, 1e-300)) + spread - 0.5 * _squares(x, center, whiten))
-    logs = np.column_stack(logs)
-    odds = np.exp(logs - logs.max(axis=1, keepdims=True))
-    return odds / odds.sum(axis=1, keepdims=True)
+    return np.column_stack(logs)
 
 
 def _squares(x: np.ndarray, center: list, whiten: list | None) -> np.ndarray:
