@@ -33,9 +33,7 @@ def of(store: Store, table: str) -> dict[str, str]:
     meta, entry = data.table_meta(store, table), store.table_entry(table)
     found = {c: signs[0] for c, signs in (meta.get("signs") or {}).items() if len(signs) == 1}
     types = {**meta["types"], **entry["types"]}
-    texts = {
-        c for c in found if types.get(c) not in ("amount", "amount_comma")
-    }  # read later, by `amount(price)`
+    texts = {c for c in found if types.get(c) not in core.SIGNED_TYPES}  # read later, by `amount(price)`
     units = {c: u for c, u in found.items() if c not in texts}
     signs = {c: found[c] for c in texts}
     for step in entry["steps"]:

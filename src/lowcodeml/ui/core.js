@@ -28,6 +28,11 @@ const WORDS_IN_ID = /(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|r
 const inSmall = (column) => ((word) => Boolean(word) && !WORDS_IN_ID.test(word))(column.match(/(?:^|[^A-Za-z])([a-z]+id)$/)?.[1]);
 export const namesRows = (column) => (/(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) || inSmall(column)) && !/^(number_of|different|average|total|median|spread)_/.test(column);
 
+/** A column with a time of day and the nearest one with a date, which are one moment together, or nothing. `columns`: [{name, type}]. `day_beside` in data.py finds the same. */
+export const dayAndClock = (columns) => {
+  const at = columns.findIndex((c) => c.type === "time"), far = (c) => Math.abs(columns.indexOf(c) - at), days = columns.filter((c) => isType(c.type, "date"));
+  return at < 0 || !days.length ? null : { day: days.reduce((a, b) => (far(b) < far(a) ? b : a)).name, clock: columns[at].name };
+};
 /** Columns that a fix made as dates. The other new columns do not say what they hold. */
 export const madeDates = (info) => info.steps.filter((s) => s.op === "derive" && /^\s*(with_time|read_date|from_unix)\(/.test(s.formula) && info.derived.includes(s.name)).map((s) => s.name);
 
@@ -158,9 +163,49 @@ export const size = (bytes) =>
   bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 /** For a run whose rows were deleted under Disk space. */
 export const rowsGone = (run) => run.rows_deleted && notice("warn", "The rows behind this run were deleted to free up disk space. Its scores stay and it can still predict. Explanations from its own rows, the test score, registering and exporting may no longer work.");
-const SPELLED = { date_dmy: "date such as 25/07/2024", date_mdy: "date such as 07/25/2024", amount_comma: "amount such as 1.200,50" };
-/** The type of a column in words. */
-export const typeWords = (type) => SPELLED[type] ?? type.replaceAll("_", " ");
+let families = {}, kinds = {};
+/** The families of the column types, as the server lists them. */
+export const learnTypes = (known, named) => ([families, kinds] = [known, named]);
+const ZONED = "datetime:"; // and a time zone behind it
+/** The time zone of a type, or nothing. */
+export const zoneOf = (type) => (type?.startsWith(ZONED) ? type.slice(ZONED.length) : "");
+/** Date and time in this zone, or without one. */
+export const inZone = (zone) => (zone ? ZONED + zone : "datetime");
+/** Every zone that the browser knows, by continent, with the one of this computer first. */
+export const zoneGroups = (now) => {
+  const all = Intl.supportedValuesOf?.("timeZone") ?? [], first = [...new Set([now, Intl.DateTimeFormat().resolvedOptions().timeZone].filter(Boolean))], groups = new Map();
+  for (const zone of all) groups.set(zone.split("/")[0], [...(groups.get(zone.split("/")[0]) ?? []), zone]);
+  return [["Nearest", first], ...groups].map(([group, zones]) => ({ group, options: zones.filter((z) => group === "Nearest" || !first.includes(z)).map((z) => [z, z.replaceAll("_", " ")]) }));
+};
+const plainType = (type) => (zoneOf(type) ? "datetime" : type);
+/** Whether a column type belongs to one of these families: whole, decimal, yes or no, date, moment, label, text. */
+export const isType = (type, ...wanted) => wanted.includes(families[plainType(type)]);
+/** The type of a column in words, with the way it is written when that is not the usual one. */
+export const typeWords = (type) => {
+  const kind = kinds[plainType(type)];
+  if (zoneOf(type)) return `${kind.called.toLowerCase()} in ${zoneOf(type).replaceAll("_", " ")}`;
+  return !kind ? type : `${kind.called.toLowerCase()}${kind.base === type ? "" : ` such as ${kind.example}`}`;
+};
+/** What a type is stored as: `base` without its way of writing, `native` in Polars and `sql` in DuckDB. */
+export const kindOfType = (type) => (zoneOf(type) ? { ...kinds.datetime, base: type, native: `Datetime("us", "${zoneOf(type)}")`, sql: "TIMESTAMP WITH TIME ZONE" } : kinds[type]);
+const GROUPS = [["Numbers", "whole", "decimal"], ["Yes or no", "yes or no"], ["Time", "date", "moment", "of time"], ["Words", "label", "text"]];
+const EXACT = "decimal_2"; // stands for every number of places in the list
+/** The type in the list that a type belongs to, without its way of writing and its places. */
+export const inList = (type) => (zoneOf(type) ? "datetime" : kinds[type].places == null ? kinds[type].base : EXACT);
+/** The types that a person can choose, in groups, each with its name in Polars. */
+export const typeGroups = () => {
+  const listed = Object.keys(kinds).filter((k) => inList(k) === k);
+  const named = (k) => { const { called, native, places } = kinds[k]; return [k, places != null ? "Exact decimal (Decimal)" : called === native ? called : `${called} (${native})`]; };
+  const family = (k) => (kinds[k].length || k === "time" ? "of time" : families[k]); // numbers for a chart, but time for whoever chooses
+  return [...GROUPS.map(([group, ...wanted]) => ({ group, options: listed.filter((k) => wanted.includes(family(k)) && !kinds[k].size).map(named) })), { group: "Other sizes, for other programs", options: listed.filter((k) => kinds[k].size).map(named) }];
+};
+/** An exact decimal with another number of places, written in the same way. */
+export const withPlaces = (type, places) => type.replace(/\d$/, places);
+/** The ways to write a type, as choices, or none when there is only one. */
+export const writtenAs = (type) => {
+  const ways = Object.keys(kinds).filter((k) => kinds[k].base === kinds[type]?.base);
+  return ways.length > 1 ? ways.map((k) => [k, kinds[k].example]) : [];
+};
 /** A note from the import, with the types called as in the lists. */
 export const inWords = (note) => note.replace(/\b(date_dmy|date_mdy|amount_comma)\b/g, (type) => `"${typeWords(type)}"`);
 export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
@@ -655,10 +700,12 @@ export const tick = (label, box) => h("label", { class: "check" }, box, h("span"
 export const checkbox = (checked = false, more = {}) => h("input", { type: "checkbox", checked, ...more });
 export function select(options, value, onchange, more = {}) {
   const node = h("select", { ...more, onchange: onchange && (() => onchange(node.value)) });
-  for (const o of options) {
+  const add = (to, o) => {
+    if (o.options) return to.append(o.options.reduce((part, one) => (add(part, one), part), h("optgroup", { label: o.group })));
     const [key, label] = Array.isArray(o) ? o : [o, o];
-    node.append(h("option", { value: key, selected: key === value }, label));
-  }
+    to.append(h("option", { value: key, selected: key === value }, label));
+  };
+  for (const o of options) add(node, o);
   if (options.length > MANY) searchable(node);
   return node;
 }
@@ -1088,12 +1135,13 @@ export async function follow(project, job, title, say = () => {}) {
   }
   throw new ApiError({ title: [state.error?.message ?? "The job stopped before it was done.", state.kept?.said].filter(Boolean).join(" "), code: state.error?.code, details: state.error?.details });
 }
-/** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. */
-export async function upload(project, file, say) {
+/** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. `beside`: the
+ * upload whose types this file holds. */
+export async function upload(project, file, say, beside = null) {
   const id = crypto.randomUUID(), entry = { title: `Upload ${file.name}`, stage: "", share: 0, project };
   jobs.going.set(id, entry); // the top bar shows it too, for when the dialog is closed
   try {
-    return await sendFile(`projects/${url(project)}/uploads?name=${url(file.name)}`, file, (share, cancel) => {
+    return await sendFile(`projects/${url(project)}/uploads?name=${url(file.name)}${beside ? `&beside=${url(beside)}` : ""}`, file, (share, cancel) => {
       // Everything has left, but the app is still writing it down.
       const stage = share < 1 ? `Uploading ${file.name} (${size(file.size)})` : `Saving ${file.name}`;
       Object.assign(entry, { stage: size(file.size), share, cancel });

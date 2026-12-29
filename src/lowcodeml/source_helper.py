@@ -33,42 +33,29 @@ import psutil
 from . import new_rows
 from .passwords import scrub
 from .portable import PipelineError
-from .sources import EXACT, Rule, checked, clickhouse_rule, local_conditions, postgres_rule, query
+from .source_base import (
+    CONNECT,
+    MOST_BEHIND,
+    MOST_TABLES,
+    NOT_ALLOWED,
+    Problem,
+    engine,
+    header,
+    listed,
+    reach,
+    receive,
+    text,
+    watched,
+    web_problem,
+)
+from .source_delta import Delta
+from .source_influx import Influx
+from .source_oracle import Oracle
+from .sources import EXACT, Rule, checked, clickhouse_rule, finer, local_conditions, postgres_rule, query
 
 MEMORY = 1 << 30  # bytes for this whole process, because DuckDB doesn't count what drivers use
-CONNECT = 8  # seconds until a server that doesn't answer counts as not there
 LARGE_FILE = 2_000_000_000  # bytes that arrive before the copy stops to ask
 FULL = 50_000_000  # bytes of free space below which this disk counts as full
-MOST_TABLES = 20_000
-NOT_ALLOWED = "this account may not read it"
-
-
-class Problem(Exception):
-    """What went wrong, by a code that `connections.words` turns into a sentence. The text comes from the server."""
-
-    def __init__(self, code: str, text: str = ""):
-        super().__init__(text)
-        self.code = code
-
-
-def engine(folder: Path | None = None) -> duckdb.DuckDBPyConnection:
-    """A DuckDB of our own, which downloads nothing and keeps nothing."""
-    config: dict[str, Any] = {
-        "autoinstall_known_extensions": "false",
-        "autoload_known_extensions": "false",
-        "allow_persistent_secrets": "false",
-        "memory_limit": "600MB",
-        "threads": min(4, os.cpu_count() or 1),
-    }
-    if folder:
-        config["temp_directory"] = str(folder)
-    connection = duckdb.connect(config=config)
-    connection.execute("set timezone='UTC'")
-    return connection
-
-
-def text(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
 
 
 # ---- PostgreSQL
@@ -255,7 +242,7 @@ class Postgres:
         for schema, name, kind, about, rows, size in found:
             rows = hyper.get((schema, name), rows)
             rows = None if kind == "v" or rows is None else int(rows)
-            out.append(_table(schema, name, about, rows, size, kinds.get(kind, "table")))
+            out.append(listed(schema, name, about, rows, size, kinds.get(kind, "table")))
         return out
 
     def columns(self, table: dict) -> tuple[list[Rule], dict]:
@@ -288,6 +275,43 @@ class Postgres:
                 key.append((place_, name))
         return rules, {"key": [n for _, n in sorted(key)]}
 
+    def whose(self) -> str:
+        """The same for every way to reach this database: another user, another address, a tunnel."""
+        return self.ask(
+            """select system_identifier::text || '/' || (select oid::text from pg_database
+            where datname = current_database()) as id from pg_control_system()"""
+        )[0][0]
+
+    def behind(self, table: dict) -> list[list[str]] | None:
+        """The tables whose rows this one shows: those of a view, through other views, and the parts of a table. For a
+        partition also the whole table, which stands for all of them. None when that can't be told: the view uses a
+        function that somebody wrote, or the rows lie on another server."""
+        place = f"{_pg_text(table['schema'])}, {_pg_text(table['name'])}"
+        found = self.ask(
+            f"""with recursive t(oid) as (select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace
+              where (n.nspname, c.relname) = ({place})
+              union select x.oid from t cross join lateral (select d.refobjid as oid from pg_rewrite r join pg_depend d
+                on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_class'::regclass
+                where r.ev_class = t.oid
+                union all select inhrelid from pg_inherits i join pg_class c on c.oid = i.inhrelid
+                where i.inhparent = t.oid and (not c.relispartition or c.relkind in ('f', 'p'))
+                union all select inhparent from pg_inherits i join pg_class c on c.oid = i.inhrelid
+                where i.inhrelid = t.oid and c.relispartition) x)
+            select n.nspname, c.relname, c.relkind::text, c.relispartition, exists(select from pg_rewrite r join pg_depend d
+              on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_proc'::regclass
+              where r.ev_class = c.oid) as calls
+            from t join pg_class c on c.oid = t.oid join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname !~ '^_timescaledb_internal' limit {MOST_BEHIND + 1}"""
+        )
+        self.parts = any(part for _, _, _, part, _ in found)
+        if len(found) > MOST_BEHIND or any(kind == "f" or calls for _, _, kind, _, calls in found):
+            return None
+        return [[schema, name] for schema, name, *_ in found]
+
+    def hold(self, tables: list[dict]) -> None:
+        """From now on every query of this connection sees the rows of one moment."""
+        self.db.execute("begin")  # repeatable read, and read only, on the server too
+
     def estimate(self, sql: str, values: dict, table: dict) -> tuple[int | None, int | None]:
         plan = json.loads(self.ask(f"explain (format json) {sql}", 60, mode="PLAIN_QUERY_TEXT")[0][0])[0][
             "Plan"
@@ -295,7 +319,7 @@ class Postgres:
         return int(plan["Plan Rows"]), int(plan["Plan Rows"] * plan["Plan Width"])
 
     def fetch(self, sql: str, values: dict, to: Path, seconds: float, progress) -> None:
-        with _watched(to, progress):
+        with watched(to, progress):
             try:
                 self.db.execute(
                     f"copy (select * from {self._call(sql, seconds)}) to {text(str(to))} (format parquet, compression zstd)"
@@ -373,30 +397,6 @@ class ClickHouse:
         self.settings = self.readonly != "1"  # such an account may set nothing, not even a time limit
         self.version = self.ask("select version()")[0][0]
 
-    def _connect(self, seconds: float) -> http.client.HTTPConnection:
-        c = self.connection
-        host, port, how = c["address"], int(c["port"]), c.get("encryption", "checked")
-        proxy = urllib.parse.urlsplit(c["proxy"]) if c.get("proxy") else None
-        at = (proxy.hostname, proxy.port or 8080) if proxy else (host, port)
-        if how == "off":
-            made = http.client.HTTPConnection(*at, timeout=CONNECT)
-        else:
-            context = (
-                ssl.create_default_context(cafile=self.trusted)
-                if how == "checked"
-                else ssl._create_unverified_context()
-            )
-            made = _Https(*at, timeout=CONNECT, context=context)
-            made.called = c.get("certificate_name") or host
-        if proxy:
-            made.set_tunnel(host, port)
-        try:
-            made.connect()
-        except Exception as error:
-            raise _web_problem(error) from None
-        made.sock.settimeout(seconds + 5)
-        return made
-
     def _send(
         self,
         sql: str,
@@ -419,7 +419,7 @@ class ClickHouse:
             }
             if self.readonly != "2":  # with 2 it only reads as well, and may not say so again
                 asked["readonly"] = 1
-        made = self._connect(seconds)
+        made = reach(self.connection, self.trusted, seconds)
         if not kills:
             self.id, self.running = asked["query_id"], made
             if self.stopped:  # it came a moment before, when there was nothing to stop
@@ -431,8 +431,8 @@ class ClickHouse:
                 "/?" + urllib.parse.urlencode(asked),
                 body=sql.encode(),
                 headers={
-                    "X-ClickHouse-User": _header(self.connection.get("user") or "default"),
-                    "X-ClickHouse-Key": _header(self.password),
+                    "X-ClickHouse-User": header(self.connection.get("user") or "default"),
+                    "X-ClickHouse-Key": header(self.password),
                     "Content-Type": "text/plain; charset=utf-8",
                 },
             )
@@ -449,7 +449,7 @@ class ClickHouse:
             raise self._broken(error) from None
 
     def _broken(self, error: Exception) -> Problem:
-        return Problem("stopped") if self.stopped else _web_problem(error, sent=True)
+        return Problem("stopped") if self.stopped else web_problem(error, sent=True)
 
     def ask(
         self, sql: str, seconds: float = 20, values: dict | None = None, bare: bool = False
@@ -517,7 +517,7 @@ class ClickHouse:
         )
         number = lambda v: None if v is None else int(v)  # noqa: E731
         return [
-            _table(s, n, about, number(rows), number(size), "view" if engine.endswith("View") else "table")
+            listed(s, n, about, number(rows), number(size), "view" if engine.endswith("View") else "table")
             for s, n, about, rows, size, engine in found
         ]
 
@@ -544,6 +544,38 @@ class ClickHouse:
             "versions": versions,
         }
 
+    def whose(self) -> str:
+        return self.ask("select toString(serverUUID())")[0][0]
+
+    def behind(self, table: dict) -> list[list[str]] | None:
+        """The tables whose rows this one shows, through other views. None when that can't be told, such as for a view
+        over a file or another server."""
+        found = {
+            (s, n): (engine, text)
+            for s, n, engine, text in self.ask("select database, name, engine, as_select from system.tables")
+        }
+        out, waiting = [], [(table["schema"], table["name"])]
+        while waiting:
+            one = waiting.pop()
+            if one in out:
+                continue
+            out.append(one)
+            engine, sql = found.get(one, ("", ""))
+            if engine.endswith("MergeTree") or engine in ("Memory", "Log", "TinyLog", "StripeLog"):
+                continue
+            if not sql or len(out) > MOST_BEHIND:
+                return None
+            # The server writes every table of a view with its database in front.
+            sql = re.sub(r"'(?:[^'\\]|\\.)*'", "''", sql)
+            names = [tuple(p.strip("`") for p in pair) for pair in _CH_NAMES.findall(sql)]
+            waiting += [n for n in names if n in found]
+            after = [tuple(p.strip("`") for p in pair) for pair in _CH_AFTER.findall(sql)]
+            if len(after) < len(re.findall(r"\b(?:FROM|JOIN)\b(?!\s*\(\s*(?:SELECT|WITH)\b)", sql)) or any(
+                n not in found for n in after
+            ):
+                return None
+        return [list(one) for one in out]
+
     def estimate(self, sql: str, values: dict, table: dict) -> tuple[int | None, int | None]:
         at = {"param_s": _param(table["schema"]), "param_t": _param(table["name"])}
         whole = self.ask(
@@ -567,16 +599,8 @@ class ClickHouse:
             "output_format_parquet_compression_method": "zstd",
         }
         made, answer = self._send(f"{sql} format Parquet", seconds, values, **more)
-        arrived, last = 0, time.monotonic()
         try:
-            with open(to, "wb") as handle:
-                while piece := answer.read(1 << 20):
-                    handle.write(piece)
-                    arrived += len(piece)
-                    if time.monotonic() - last > 0.3:
-                        last = time.monotonic()
-                        progress(arrived)
-            progress(arrived)
+            arrived = receive(answer, to, progress)
         except (OSError, http.client.HTTPException) as error:
             if isinstance(error, OSError) and error.errno == 28:
                 raise Problem("disk") from None
@@ -596,26 +620,12 @@ class ClickHouse:
             raise _clickhouse_problem(found[0].decode("utf-8", "replace"), 500) if found else Problem("lost")
 
 
+_CH_NAME = r"(`(?:[^`\\]|\\.)+`|\w+)\.(`(?:[^`\\]|\\.)+`|\w+)"
+_CH_NAMES = re.compile(_CH_NAME)
+_CH_AFTER = re.compile(rf"\b(?:FROM|JOIN)\s+{_CH_NAME}")
 _CH_READS = re.compile(
     r"(SELECT|SHOW|CHECK|dictGet|displaySecrets|INTROSPECTION|addressTo|demangle|CLUSTER|KILL QUERY)\b"
 )
-
-
-class _Https(http.client.HTTPSConnection):
-    """Checks the name `called` on the certificate, which is another one than the address behind a tunnel."""
-
-    called = ""
-
-    def connect(self) -> None:
-        http.client.HTTPConnection.connect(self)
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.called)
-
-
-def _header(value: str) -> str:
-    """Text in a header: the server reads bytes as UTF-8, and Python writes them as Latin-1."""
-    if "\n" in value or "\r" in value:
-        raise Problem("password")
-    return value.encode().decode("latin-1")
 
 
 def _param(value: str) -> str:
@@ -639,61 +649,6 @@ def _clickhouse_problem(said: str, status: int) -> Problem:
     return Problem("not_this_kind", f"HTTP {status}")
 
 
-def _web_problem(error: Exception, sent: bool = False) -> Problem:
-    if isinstance(error, ssl.SSLCertVerificationError):
-        return Problem(
-            "certificate_name" if error.verify_code in (62, 64) else "certificate", error.verify_message
-        )
-    if isinstance(error, ssl.SSLError):
-        return Problem("lost" if sent else "no_encryption", str(error.reason or ""))
-    if isinstance(error, socket.gaierror):
-        return Problem("unknown_host")
-    if isinstance(error, ConnectionRefusedError):
-        return Problem("refused")
-    if isinstance(error, TimeoutError) or "timed out" in str(error):
-        return Problem("slow" if sent else "no_answer")
-    if isinstance(error, http.client.BadStatusLine) and not isinstance(error, http.client.RemoteDisconnected):
-        return Problem("not_this_kind")
-    if isinstance(error, OSError) and error.errno in (101, 113, 10051, 10065):
-        return Problem("no_answer")
-    if isinstance(error, OSError) and "Tunnel connection failed" in str(error):
-        return Problem("proxy")
-    return Problem("lost", type(error).__name__)
-
-
-# ---- what both do
-
-
-def _table(schema: str, name: str, about: str | None, rows: int | None, size: int | None, kind: str) -> dict:
-    return {
-        "schema": schema,
-        "name": name,
-        "about": (about or "")[:500],
-        "rows": rows,
-        "bytes": size,
-        "kind": kind,
-    }
-
-
-@contextlib.contextmanager
-def _watched(path: Path, progress):
-    """Tell how much of a file has arrived while DuckDB writes it."""
-    done = threading.Event()
-
-    def look() -> None:
-        while not done.wait(0.3):
-            with contextlib.suppress(OSError):
-                progress(path.stat().st_size)
-
-    thread = threading.Thread(target=look, daemon=True)
-    thread.start()
-    try:
-        yield
-    finally:
-        done.set()
-        thread.join()
-
-
 def called(columns: list[str]) -> dict[str, str]:
     """What each column is called here. A server may tell `id` from `ID`; a query here can't, so the second gets a number."""
     used, out = {c.lower() for c in columns}, {}
@@ -709,6 +664,23 @@ def called(columns: list[str]) -> dict[str, str]:
     return out
 
 
+def _no_rows(raw: Path, columns: list[str], rules: dict[str, Rule], where: list[dict]) -> None:
+    """Some servers send nothing at all when no row fits. Then the empty table is made here."""
+    if any(raw.glob("*.parquet")) if raw.is_dir() else raw.stat().st_size:
+        return
+    names = [*columns, *(c for c in dict.fromkeys(one["column"] for one in where) if c not in columns)]
+    kinds = {"integer": "bigint", "number": "double", "boolean": "boolean", "date": "date"}
+    parts = [
+        f"null::{'timestamp' if rules[c].extra.get('utc') else 'varchar' if rules[c].extra.get('cast') else kinds.get(rules[c].target, 'varchar')}"
+        f' as "c{i}"'
+        for i, c in enumerate(names)
+    ]
+    db = engine()
+    to = raw / "000000.parquet" if raw.is_dir() else raw
+    db.execute(f"copy (select {', '.join(parts)} where false) to {text(str(to))} (format parquet)")
+    db.close()
+
+
 def finish(
     raw: Path,
     to: Path,
@@ -717,12 +689,15 @@ def finish(
     where: list[dict],
     key: list[str],
     named: dict[str, str],
+    sort: bool = True,
 ) -> dict:
     """The rows that arrived, as they go into the project: true types, all conditions checked, always in one order, and
     each column under the name that `named` gives it.
 
-    A server may send the same rows in another order each time. So they are sorted by the key, or by every column."""
-    source, notes = f"read_parquet({text(str(raw))}, binary_as_string = true)", []
+    A server may send the same rows in another order each time. So they are sorted by the key, or by every column.
+    Without `sort` they stay as they came, for rows that only a query reads."""
+    parts = str(raw / "*.parquet") if raw.is_dir() else str(raw)
+    source, notes = f"read_parquet({text(parts)}, binary_as_string = true)", []
     names = [*columns, *(c for c in dict.fromkeys(one["column"] for one in where) if c not in columns)]
     at = {c: f'"c{i}"' for i, c in enumerate(names)}
     with tempfile.TemporaryDirectory(dir=to.parent, prefix="sort-", ignore_cleanup_errors=True) as work:
@@ -738,9 +713,11 @@ def finish(
                 rule, c = rules[column], at[column]
                 if rule.target == EXACT:
                     looks += [
-                        f"max(length(regexp_extract({c}, '^-?0*(\\d*)', 1)))",
+                        # 1E+125 is how Oracle writes what has more digits than its text can hold.
+                        f"max(case when contains({c}, 'E') then 99 else length(regexp_extract({c}, '^-?0*(\\d*)', 1)) end)",
                         f"max(length(rtrim(regexp_extract({c}, '\\.(\\d*)$', 1), '0')))",
-                        f"count(*) filter ({c} is not null and not regexp_full_match({c}, '-?\\d+(\\.\\d+)?'))",
+                        f"count(*) filter ({c} is not null and not regexp_full_match({c}, '-?\\d+(\\.\\d+)?(E[+-]\\d+)?'))",
+                        f"count(*) filter (not contains({c}, 'E') and length(regexp_extract({c}, '^-?0*(\\d*)', 1)) > 15)",
                     ]
                 elif rule.target in ("date", "datetime", "moment"):
                     kind = (
@@ -750,22 +727,37 @@ def finish(
                         if rule.target == "moment"
                         else "timestamp"
                     )
-                    looks += [f"count(*) filter (isinf({c}::{kind}))", "0", "0"]
+                    looks += [f"count(*) filter (isinf({c}::{kind}))", "0", "0", "0"]
                 elif rule.target == "text":
-                    looks += [f"count(*) filter (contains({c}, chr(65533)))", "0", "0"]
+                    looks += [f"count(*) filter (contains({c}, chr(65533)))", "0", "0", "0"]
                 else:
-                    looks += ["0", "0", "0"]
+                    looks += ["0", "0", "0", "0"]
             seen = db.execute(f"select count(*), {', '.join(looks)} from {source}").fetchall()[0]
             arrived = seen[0]
             for i, column in enumerate(names):
                 rule, c = rules[column], at[column]
-                one, two, three = (n or 0 for n in seen[1 + 3 * i : 4 + 3 * i])
+                one, two, three, long = (n or 0 for n in seen[1 + 4 * i : 5 + 4 * i])
                 exprs[column] = c
                 if rule.target == EXACT:
-                    if one + two > 38 or (two == 0 and one > 18):
+                    if one + two > 38 and (two or one == 99) and not long and rule.extra.get("round"):
+                        exprs[column] = f"try_cast({c} as double)"
+                        notes.append(
+                            f"'{column}' has numbers with more than 38 digits. They are rounded to about 16."
+                        )
+                    elif one + two > 38 or (two == 0 and one > 18):
                         exprs[column] = f"nullif(nullif(nullif({c}, 'NaN'), 'Infinity'), '-Infinity')"
-                        what = "whole numbers too large" if two == 0 else "numbers with too many digits"
+                        what = (
+                            "whole numbers too large"
+                            if two == 0 and one < 99
+                            else "numbers with too many digits"
+                        )
                         notes.append(f"'{column}' has {what} to calculate with exactly. It came as text.")
+                        notes[-1] += (
+                            " So its order and its largest value go by the characters. Write "
+                            f"{q(named[column])}::DOUBLE for a number without the last digits."
+                            if column in named
+                            else ""
+                        )
                     else:
                         whole = two == 0
                         exprs[column] = (
@@ -777,7 +769,9 @@ def finish(
                         )
                 elif rule.target in ("datetime", "moment", "date"):
                     kind = {"date": "date", "datetime": "timestamp", "moment": "timestamptz"}[rule.target]
-                    if not rule.type.startswith(("DateTime64(7", "DateTime64(8", "DateTime64(9")):
+                    if rule.extra.get("utc"):  # it says no zone, and means UTC
+                        exprs[column] = f"({c} at time zone 'UTC')"
+                    elif not finer(rule):
                         exprs[column] = f"{c}::{kind}"
                     if one:
                         exprs[column] = f"case when isfinite({c}::{kind}) then {exprs[column]} end"
@@ -789,6 +783,8 @@ def finish(
                     notes.append(
                         f"'{column}': a character could not be read in {one:,} of the texts. It is shown as �."
                     )
+                elif rule.extra.get("cast"):
+                    exprs[column] = f"try_cast({c} as {rule.extra['cast']})"
                 if rule.note and column in columns:
                     notes.append(f"'{column}': {rule.note}.")
                 if rule.target == "moment" and column in columns:
@@ -800,12 +796,12 @@ def finish(
             ]
             tests = local_conditions(rules, where, at)
             inner = ", ".join(f"{exprs[c]} as {at[c]}" for c in names)
-            order = _order(columns, key)
+            order = f"order by {', '.join(at[c] for c in _order(columns, key))}" if sort else ""
             new_rows.run(
                 db,
                 f"copy (select {', '.join(f'{at[c]} as {q(named[c])}' for c in columns)} from "
                 f"(select {inner} from {source}) "
-                f"{'where ' + ' and '.join(tests) if tests else ''} order by {', '.join(at[c] for c in order)}) "
+                f"{'where ' + ' and '.join(tests) if tests else ''} {order}) "
                 f"to {text(str(to))} (format parquet, compression zstd)",
             )
             rows = db.execute(f"select count(*) from read_parquet({text(str(to))})").fetchall()[0][0]
@@ -835,7 +831,13 @@ def q(name: str) -> str:
 
 
 STOPPING: list[duckdb.DuckDBPyConnection] = []  # what else is working now, for `stop`
-SOURCES = {"postgresql": Postgres, "clickhouse": ClickHouse}
+SOURCES = {
+    "postgresql": Postgres,
+    "clickhouse": ClickHouse,
+    "influxdb": Influx,
+    "oracle": Oracle,
+    "delta": Delta,
+}
 
 
 class Helper:
@@ -843,6 +845,7 @@ class Helper:
         self.connection, self.password, self.say = first["connection"], first["password"], say
         self.trusted = _trusted(first["folder"], self.connection)
         self.source: Any = None
+        self.held: Any = None  # one more connection, for a question that reads several times
         self.stopping = False
         self.over = threading.Event()  # the request that was running has ended
         self.halting: list[threading.Thread] = []
@@ -878,12 +881,55 @@ class Helper:
         found, facts = self.open().columns(table)
         return {
             "columns": [
-                {k: getattr(r, k) for k in ("name", "type", "target", "about", "note")} for r in found
+                {k: getattr(r, k) for k in ("name", "type", "target", "about", "note", "size", "sent")}
+                for r in found
             ],
             **facts,
+            **self._where_from(table),
         }
 
-    def estimate(self, table: dict, columns: list[str] | None = None, where: list[dict] = ()) -> dict:
+    def _where_from(self, table: dict) -> dict:
+        """What the same rows are recognised by on another way to them. Not every account may know that."""
+        out: dict = {"whose": None, "behind": None}
+        self.source.parts = False
+        for one, ask in (("whose", self.source.whose), ("behind", lambda: self.source.behind(table))):
+            with contextlib.suppress(Problem):
+                out[one] = ask()
+        # Whether one of them is a partition: then the whole table stands for it, and for the other partitions, too.
+        return {**out, "parts": getattr(self.source, "parts", False)}
+
+    def hold(self, tables: list[dict]) -> dict:
+        """Begin a question that reads several times: with `held`, all of it is from this moment. Not every kind of server
+        can do that. A connection of its own does it, so that no other work here is stuck in that moment."""
+        self.held = None
+        if hasattr(self.open(), "hold"):
+            made = SOURCES[self.connection["kind"]](self.connection, self.password, self.trusted)
+            made.hold(tables)
+            self.held = made
+        return {"held": self.held is not None}
+
+    def release(self) -> dict:
+        self.held = None
+        return {}
+
+    @contextlib.contextmanager
+    def _moment(self, held: bool):
+        before = self.open()
+        if held and self.held is None:
+            raise Problem("lost")
+        self.source = self.held if held else before
+        try:
+            yield
+        finally:
+            self.source = before
+
+    def estimate(
+        self, table: dict, columns: list[str] | None = None, where: list[dict] = (), held: bool = False
+    ) -> dict:
+        with self._moment(held):
+            return self._estimate(table, columns, where)
+
+    def _estimate(self, table: dict, columns: list[str] | None, where: list[dict]) -> dict:
         table, rules, wanted, where = self._asked(table, columns, where)
         sql, values, left = query(self.source.kind, table, rules, wanted, where)
         rows, size = self.source.estimate(sql, values, table)
@@ -902,10 +948,22 @@ class Helper:
         ids: list[str] = (),
         clock: bool = False,
         named: dict[str, str] | None = None,
+        sort: bool = True,
+        held: bool = False,
+        exact: bool = False,
     ) -> dict:
         """Copy the wanted rows into the file `to`, which only gets its name once it is complete. With `old`, the copy from
         before, it counts what is new, changed and gone. `ids` are names of here, and `named` says what each column is called
-        here. `clock` asks for the time on the server first."""
+        here. `clock` asks for the time on the server first. Rows for one query need no `sort`. For `held` see `hold`; a
+        fault ends that moment, so numbers that may be "not a number" are read as text from the start with `exact`."""
+        with self._moment(held):
+            return self._fetch(
+                table, to, columns, where, limit, seconds, most, old, ids, clock, named, sort, held, exact
+            )
+
+    def _fetch(
+        self, table, to, columns, where, limit, seconds, most, old, ids, clock, named, sort, held, exact
+    ) -> dict:
         if self.stopping:
             raise Problem("stopped")
         now = self.open().clock() if clock else None
@@ -917,6 +975,7 @@ class Helper:
         target = Path(to)
         raw, made = target.with_name(f"{target.name}.raw"), target.with_name(f"{target.name}.made")
         self.files = (raw, made)
+        self.source.long = any(rules[c].extra.get("long") for c in rules if c in wanted)
         too_much = threading.Event()
 
         def arrived(size: int) -> None:
@@ -925,6 +984,14 @@ class Helper:
                 too_much.set()
                 self.halt()
 
+        def as_text() -> None:
+            for rule in rules.values():
+                if rule.type.startswith("numeric") and rule.target == "number":
+                    rule.target, rule.read = EXACT, f"{rule.read}::text"
+
+        if exact:
+            as_text()
+            sql, values, left = query(self.source.kind, table, rules, wanted, where, limit)
         started = time.time()
         try:
             try:
@@ -934,18 +1001,19 @@ class Helper:
                     raise Problem("large") from None
                 if problem.code == "disk_there" and shutil.disk_usage(target.parent).free < FULL:
                     raise Problem("disk") from None
-                if problem.code != "nan":
+                if problem.code != "nan" or held:
                     raise
                 # Some number is "not a number". Read these columns as text, so that they can be counted.
-                for rule in rules.values():
-                    if rule.type.startswith("numeric") and rule.target == "number":
-                        rule.target, rule.read = EXACT, f"{rule.read}::text"
+                as_text()
                 sql, values, left = query(self.source.kind, table, rules, wanted, where, limit)
                 self.source.fetch(sql, values, raw, seconds, arrived)
             if self.stopping:
                 raise Problem("stopped")
+            _no_rows(raw, wanted, rules, where)
             self.say({"stage": "Checking the values"})
-            done = finish(raw, made, wanted, rules, where, table.get("key", []), named)
+            done = finish(raw, made, wanted, rules, where, table.get("key", []), named, sort)
+            if self.source.kind == "oracle" and any(rules[c].target == "text" for c in wanted):
+                done["notes"].append("Oracle keeps an empty text as a blank, so both arrive as blanks.")
             if old and (ids or key):
                 self.say({"stage": "Comparing with the copy from before"})
                 with self._working(target.parent) as db:
@@ -962,6 +1030,7 @@ class Helper:
             "types": {named[c]: rules[c].type for c in wanted},
             "named": {named[c]: c for c in wanted if named[c] != c},
             "left": left,
+            "table_version": table.get("version"),
             "started": started,
             "version": self.source.about_version()
             if hasattr(self.source, "about_version")
@@ -1082,6 +1151,8 @@ class Helper:
 
     def leave_no_files(self) -> None:
         for path in self.files:
+            if path.is_dir():  # what comes in parts
+                shutil.rmtree(path, ignore_errors=True)
             path.unlink(missing_ok=True)
 
     def halt(self) -> threading.Thread:
@@ -1105,15 +1176,15 @@ class Helper:
             self.halting.pop().join(10)
         self.over.clear()
         self.stopping = False
-        if isinstance(self.source, ClickHouse):
+        if hasattr(self.source, "stopped"):
             self.source.stopped = False
 
     def stop(self) -> None:
         self.stopping = True
         for db in list(STOPPING):
             db.interrupt()
-        if self.source is not None:
-            self.source.stop()
+        if (source := self.source) is not None:
+            source.stop()
 
 
 def _trusted(folder: str, connection: dict) -> str:
@@ -1125,6 +1196,8 @@ def _trusted(folder: str, connection: dict) -> str:
         if not Path(named).is_file():
             raise Problem("certificate_file")
         return named
+    if not connection.get("address"):
+        return ""
     context, places = ssl.create_default_context(), ssl.get_default_verify_paths()
     # Many Linux systems have a folder with a file for each certificate, which Python only looks into while it connects.
     for file in Path(places.capath).iterdir() if places.capath else ():

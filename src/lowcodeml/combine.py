@@ -19,6 +19,7 @@ import duckdb
 import polars as pl
 
 from . import data, in_time, matches, origin, renames, sql
+from . import portable as core
 from .explore import doubts
 from .portable import PipelineError
 from .project import ACTOR, Store
@@ -143,6 +144,8 @@ def check(
                 recipe = _apart(connection, recipe)
             plan = _plan(store, connection, recipe)
             found = plan.look(say)
+            data.same_measure(store, plan.compared())
+            found["warnings"] += _shorter(store, connection, plan.compared())
             found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
             if how == "rows":
                 found["warnings"] += _names_under(store, plan.names, plan.renamed)[1]
@@ -180,7 +183,9 @@ def try_sample(store: Store, sample: dict, progress: Progress | None = None, **r
     with sql.workspace(store) as folder:
         names = _names(recipe)
         with sql.session(store, names, Path(folder)) as (connection, _, _):
-            return _shown(connection, _plan(store, connection, recipe), sample, Path(folder))
+            plan = _plan(store, connection, recipe)
+            data.same_measure(store, plan.compared())
+            return _shown(connection, plan, sample, Path(folder))
 
 
 def _plan(store: Store, connection: duckdb.DuckDBPyConnection, recipe: dict) -> _Rows | _Columns:
@@ -665,7 +670,7 @@ def _defaults(store: Store, found: dict) -> dict:
     types, roles, codes, titles = {}, {}, {}, {}
     for column, (table, source) in found["came_from"].items():
         kind = data.table_types(store, table).get(source)
-        if kind in ("category", "text"):
+        if kind in core.WORD_TYPES or kind in core.LENGTHS or core.zone_of(kind or ""):
             types[column] = kind
         role = store.table_entry(table)["roles"].get(source)
         if role and table == found["main"] and not (role == "id" and found["multiplied"]):
@@ -908,6 +913,12 @@ class _Rows:
             "multiplied": True,  # an identifier of one table can come back in the next
         }
 
+    def compared(self) -> list[tuple]:
+        """The dates and the numbers that come under each other, each as (table, column)."""
+        return [
+            ((a, self._own(a, x)), (b, self._own(b, y))) for (a, x), (b, y) in _under_each_other(self.kinds)
+        ]
+
     def _without_values(self, column: str, having: list[str], kinds: dict[str, str]) -> None:
         """A column that is blank in all rows of a table counts as text there. It has no say in what the column is."""
         for name in [n for n in having if kinds[n] == "text"]:
@@ -1117,6 +1128,35 @@ class _Rows:
                 )
         names = [n for one in out for n in (one["column"], one["other"])]
         return [one for one in out if names.count(one["column"]) == names.count(one["other"]) == 1]
+
+
+def _shorter(store: Store, connection: duckdb.DuckDBPyConnection, pairs: list[tuple]) -> list[str]:
+    """Notes about exact decimals that become usual numbers, because the column beside them holds these."""
+    kinds = {t: data.table_types(store, t) for pair in pairs for t, _ in pair}
+    said = {}
+    for pair in pairs:
+        for (table, column), (other, theirs) in (pair, pair[::-1]):
+            exact = [k in core.EXACT_TYPES for k in (kinds[table].get(column), kinds[other].get(theirs))]
+            if (
+                exact == [True, False]
+                and (table, column) not in said
+                and sql.shortened(connection, table, column)
+            ):
+                said[table, column] = (
+                    f"{column} is an exact decimal in {table} and a usual number in {other}. Together they are usual "
+                    "numbers, which hold about 15 digits, so longer values are rounded. To keep every digit, give both "
+                    "the same exact type on the Data page first."
+                )
+    return [*said.values()]
+
+
+def _under_each_other(kinds: dict[str, dict[str, str]]) -> list[tuple]:
+    found: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for name, columns in kinds.items():
+        for column, kind in columns.items():
+            if kind in ("date", "number"):
+                found.setdefault((column.lower(), kind), []).append((name, column))
+    return [pair for same in found.values() for pair in itertools.combinations(same, 2)]
 
 
 def _words(text: str) -> str:
@@ -1385,6 +1425,9 @@ class _Link:
         self.db, self.recipe, self.table, self.other = table.db, recipe, table, other
         self.base = table.label
         self.copies: list[str] = []
+        self.compared: dict[
+            str, tuple[int, int]
+        ] = {}  # columns that both have: blanks to fill, and other values
         self.added: list[tuple[str, str | None, str | None]] = []
         self.codes: list[str] = []  # numbers that look like names, so their most common value was suggested
         self.suggested = self.repeated = self.before = False
@@ -2027,7 +2070,6 @@ class _Link:
             used |= self.time.not_added()
         mine = {c.lower(): c for c in self.left}
         twice = [c for c in self.right if c not in used and c.lower() in mine]
-        self.compared: dict[str, tuple[int, int]] = {}
         if not twice:
             return
         if self.time:
@@ -2389,6 +2431,30 @@ class _Columns:
         """The tables here that this one was linked to in a combination that was kept, the first table first."""
         here = [t.names for t in (self.root, *self.others) if t is not other]
         return [a for names in here for a in names for b in other.names if matches.between(self.before, a, b)]
+
+    def compared(self) -> list[tuple]:
+        """The dates and the numbers that are compared or fill each other, each as (table, column)."""
+        out = []
+        for table in [self.root, *self.others]:
+            if len(table.names) > 1:
+                out += _under_each_other(
+                    {
+                        n: {c: _kind(t) for c, t in zip(r.columns, r.types, strict=True)}
+                        for n in table.names
+                        for r in [self.db.table(quoted(n))]
+                    }
+                )
+        for link in self.found.values():
+            spec = link.recipe
+            both = [*(spec["on"] or []), *((c, link.fills[c]) for c in spec["fill"] or [] if c in link.fills)]
+            if link.time:
+                both += [(spec["known_by"], spec[k]) for k in ("dated", "until") if spec[k]]
+            for a, b in both:
+                here, there = link.table.origin.get(a), link.other.origin.get(b)
+                kinds = (link.left.get(a), link.right.get(b) or link.other.kinds.get(b))
+                if here and there and kinds in (("date", "date"), ("number", "number")):
+                    out.append((here, there))
+        return out
 
     def _renew_up_to(self, table: _Table) -> None:
         """A table got new columns to pass on. Those between it and the first table have to know."""

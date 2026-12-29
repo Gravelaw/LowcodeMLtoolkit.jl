@@ -185,18 +185,22 @@ class Project:
 
         return Pipeline(self.store, pipelines.find(self.store, name))
 
-    def query(self, sql: str) -> pl.DataFrame:
-        """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""
+    def query(self, sql: str, large: bool = False, fresh: bool = False) -> pl.DataFrame:
+        """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out.
+
+        Tables of a connected database can stand beside them as `shop.orders` or `shop.public.orders`. Only the columns
+        and rows that the query needs are fetched, and kept for the next question; `fresh` asks the database again. More
+        than 10 million rows or 2 GB of one table are refused, unless `large` is set."""
         from .sql import frame
 
-        return frame(self.store, sql)
+        return frame(self.store, sql, large, fresh)
 
     def save_query(self, sql: str, name: str, like: str | None = None, **options: Any) -> dict:
         """Keep the result of a query as a table. `like` reuses types, roles and steps of another table.
-        Options: accept_blanks and own_types, as for `add`."""
+        Options: accept_blanks and own_types, as for `add`, and large and fresh, as for `query`."""
         from .sql import save_query
 
-        return save_query(self.store, sql, name, like, **options)
+        return save_query(self.store, sql, name, like, consent=True, **options)
 
     def combine(
         self,
@@ -328,7 +332,8 @@ class Project:
 
         out = codes.from_file(self.store, table, file) if file else {}
         if columns:
-            codes.set_names(self.store, table, columns)
+            done = codes.set_names(self.store, table, columns)
+            out |= {k: done[k] for k in ("notes",) if k in done}
         return out | {"codes": codes.codes_of(self.store, table)}
 
     def measures(self, table: str, **columns: str | bool | None) -> dict:
@@ -564,11 +569,15 @@ class Project:
 
         return use_fixes(self.store, table, name, columns, **options)
 
-    def frame(self, table: str, scope: str = "auto") -> pl.DataFrame:
-        """The typed table as a polars DataFrame. After a split the test rows are left out."""
+    def frame(self, table: str, scope: str = "auto", exact: bool = False) -> pl.DataFrame:
+        """The typed table as a polars DataFrame. After a split the test rows are left out.
+
+        All of it can be calculated with, as in the charts and models: decimals are Float64, moments are what the clocks
+        in their zone showed, and times of day are hours. With `exact` they keep their own types: pl.Decimal,
+        pl.Datetime with a zone and pl.Time."""
         from .data import scoped_scan
 
-        return scoped_scan(self.store, table, scope)[0].collect()
+        return scoped_scan(self.store, table, scope, exact=exact)[0].collect()
 
     def save_tables(self, kind: str = "parquet") -> dict:
         """Write every table to a file of its own, in a new folder of the exports: "parquet", "csv" or "duckdb"."""

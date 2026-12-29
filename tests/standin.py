@@ -146,6 +146,10 @@ class StandIn:
             return [[str(table[2].height), str(table[2].height * 40)]] if table else []
         if "engine, sorting_key" in sql:
             return [["MergeTree", "id"]]
+        if "serverUUID" in sql:
+            return [[f"server at {self.port}"]]
+        if "as_select" in sql:
+            return [[s, n, "MergeTree", ""] for s, n in TABLES]
         if "from system.tables" in sql:
             return [
                 [s, n, about, str(df.height), str(df.height * 40), "MergeTree"]

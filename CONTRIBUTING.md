@@ -73,6 +73,10 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `passwords.py` | where passwords are looked for, and how they stay out of everything else |
 | `sources.py` | the SQL for each kind of database, and how each of its types arrives here |
 | `source_helper.py` | the process of its own that talks to a database. It gets the password over standard input and ends its query there when it ends |
+| `source_base.py` | what the sources share: encryption, web requests, problems by a code, a DuckDB that downloads nothing |
+| `source_oracle.py`, `source_influx.py`, `source_delta.py` | one source each, all inside the process of `source_helper.py` |
+| `planner.py` | which columns and rows of each database table a query needs; imports nothing of the package |
+| `across.py` | one query over databases and the project: fetches these parts, keeps them for the next time, hides test rows |
 | `remote.py` | looking round in a database, and copying a table into the project |
 | `draft.py` | several new tables made ready out of sight, and put in place in one step or not at all |
 | `pipelines.py` | all that leads to a finished table, made again and replaced at once; its runs and earlier versions |
@@ -157,6 +161,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/network-canvas.js` | the canvas for networks: boxes, arrows, moving, zoom, keys, and its picture |
 | `ui/pages-network.js` | the page around the canvas, and what the Model page shows about a network |
 | `ui/pages-sql.js` | "Query with SQL": `builder.js` has the choices, `pad.js` the text field, `sql-text.js` where names land, suggestions and layout |
+| `ui/sources.js` | what the databases sent for a query |
 | `ui/charts.js` | one function per kind of chart; `chart-plot.js` has the scales, `chart-view.js` zoom, keys and settings, `chart-file.js` images and the report |
 | `mcp_server.py` | the tools for AI assistants; the only file that imports the `mcp` package |
 | `cli.py` | the command line |

@@ -319,7 +319,7 @@ def _look(finding: dict, part: dict) -> dict:
     }
     out["ends"] = [k for k in keys if _ENDS.match(k)]
     if action in _DOTS or (
-        action == "compare_groups" and (params.get("method") == "rank" or params.get("pair"))
+        action == "compare_groups" and (params.get("method") != "mean" or params.get("pair"))
     ):
         out["single"] = max(_marks(part) - len(rows), 0) or int(bool(out["ends"]))
     return out

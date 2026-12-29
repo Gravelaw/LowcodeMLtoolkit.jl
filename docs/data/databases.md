@@ -1,12 +1,15 @@
 # Copy a table from a database
 
-Copy a table from PostgreSQL, TimescaleDB or ClickHouse into a project. The app only reads: it asks the database for a session that can't write.
+Copy a table from PostgreSQL, TimescaleDB, ClickHouse, Oracle, InfluxDB 3 or a folder with Delta Lake tables into a project. The app only reads. Where the database knows a session that can't write, it asks for one.
 
-ClickHouse needs nothing more. For the others, and to keep passwords in the password store of your system:
+Some need one more part. Name several at once, such as `"ithax-ml[postgres,oracle]"`:
 
-```
-uv tool install "ithax-ml[postgres]"
-```
+| Database | Install |
+| --- | --- |
+| PostgreSQL, TimescaleDB | `uv tool install "ithax-ml[postgres]"` |
+| Oracle | `uv tool install "ithax-ml[oracle]"` |
+| Delta Lake | `uv tool install "ithax-ml[delta]"` |
+| ClickHouse, InfluxDB 3 | nothing; `"ithax-ml[databases]"` keeps passwords in the password store of your system |
 
 ## Connect
 
@@ -34,6 +37,41 @@ ithax-ml add shop:public.orders --columns id,day,amount --since "day=24 months"
 ```python
 p.add("shop:public.orders", "orders", columns=["id", "day", "amount"])
 ```
+
+## Oracle
+
+```
+ithax-ml connect add plant --kind oracle --address ora.example.org --database sales --user reader
+```
+
+- The server must be version 12.1 or later and offer TLS (TCPS, often on port 2484). The app doesn't speak Oracle's own network encryption.
+- Under **Service name** goes the name that the owner of the database gives you.
+- Oracle can't tell an empty text from a blank, so both arrive as blanks.
+
+## InfluxDB 3
+
+```
+ithax-ml connect add meters --kind influxdb --address influx.example.org --database plant
+ithax-ml add meters:iox.power --since "time=30 days"
+```
+
+- It asks for a token in place of user and password. InfluxDB 3 Core has only tokens that may do everything, and the app warns about it.
+- A copy needs a period or a condition on the time, because the server doesn't say how much there is.
+- Versions 1 and 2 are not supported.
+
+## Delta Lake
+
+A connection is a folder on this computer or a network drive, with one table or several.
+
+```
+ithax-ml connect add lake --folder /data/lake
+ithax-ml connect columns lake:main.trips
+ithax-ml add lake:main.trips --version 12
+```
+
+- In the browser, the folder has to lie in one that the app may read: `ithax-ml ui my-projects --root /data/lake`.
+- **Version** gives the table as it was then, and the copy stays at it. Without one, each update takes the newest.
+- Tables in a cloud store can't be read directly. On Windows it needs an Intel or AMD processor.
 
 ## Get the rows of now
 
@@ -68,7 +106,7 @@ ithax-ml connect password "my shop"
 
 - **Types.** Numbers, dates and yes/no keep their type. A text stays a text, also `1.10`: change its type if you want to calculate with it.
 - **Blanks.** Texts such as `N/A` or `NULL` count as blanks, as in files. A note says how many.
-- **Times** are kept in UTC.
+- **Times** with an offset are exact moments. Days are counted in UTC until you choose the [time zone](types.md#time-zones), unless the database names it, as ClickHouse can. A PostgreSQL interval with months or years stays text, because months differ in length.
 - **Encryption** is on, and the server must prove who it is. If its certificate comes from its owner, choose that file under **Encryption**. It can be off only for a server on this computer.
 - **AI assistants** can read the names and explanations of tables and columns, but no rows. [What it sees in a database](../assistants.md#what-it-sees-in-a-database).
 - **A project from somebody else** may name a connection that you have too. The app asks once before it reads anything for it.

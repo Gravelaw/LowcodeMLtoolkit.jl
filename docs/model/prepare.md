@@ -22,12 +22,14 @@ In the browser: **Data**, step 4, **Prepare for models**, or **Preparation** on 
 | --- | --- | --- |
 | `numeric_missing` | `median`, `mean`, `common`, `zero`, `estimate`, `auto`, `keep` | fills blank numbers; `estimate` uses other columns |
 | `label_missing` | `own`, `common` | a blank label is an answer of its own, or the most common one |
+| `new_labels` | `average`, `refuse` | what a model does with a label that training never had: answer it like an average row, or refuse the row |
 | `outliers` | `keep`, `iqr`, `far`, `percentile` | pulls extreme numbers in to a limit |
 | `scale` | `standard`, `robust`, `minmax`, `off` | puts numbers on one scale; trees ignore it |
 | `transform` | `none`, `auto`, `power` | pulls in a long tail; trees ignore it |
 | `bins` | 0, or 2 to 20 | groups a number |
 | `categories` | `labels`, `target`, `auto` | one column per label, or the average target per label |
 | `text` | `auto`, `words`, `labels`, `answers`, `pieces` | see below |
+| `rare_from` | 1 to 100,000 | reads labels with fewer rows than this as one |
 | `dates` | `parts` | adds hour, weekday and month |
 | `interactions` | 0 to 50 | adds products of two numbers, if they help |
 | `select` | `all`, `auto`, a number | drops columns that add nothing |
@@ -37,7 +39,7 @@ In the browser: **Data**, step 4, **Prepare for models**, or **Preparation** on 
 | `pca` | a share or a number | mixes numbers into fewer columns |
 | `squeeze` | 0 to 100 | the same with a small network; needs PyTorch |
 
-The first eight can differ per column.
+The first nine can differ per column.
 
 ## Text
 

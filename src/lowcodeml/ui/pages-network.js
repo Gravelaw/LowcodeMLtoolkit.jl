@@ -1,6 +1,6 @@
 // The network builder: blocks at the left, the drawing in the middle, the settings of the chosen block at the right.
 // Also the part of the Model page that trains a network, and the picture of one in a run.
-import { button, byProject, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when } from "./core.js";
+import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when, byProject } from "./core.js";
 import { bars, chart, heatmap } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";

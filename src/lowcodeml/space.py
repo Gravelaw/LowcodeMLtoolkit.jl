@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import data, editions, pipelines, registry, training, watch
+from . import across, data, editions, pipelines, registry, training, watch
 from . import portable as core
 from .jobs import busy_elsewhere
 from .portable import PipelineError
@@ -208,6 +208,18 @@ def _unused(store: Store) -> list[dict]:
                 "runs": [],
                 "loses": f"The drift and accuracy over time of {record['model']} on the Deploy page start again. "
                 "The model keeps working. It cannot be brought back.",
+            }
+        )
+    if fetched := [f for k in across.kept(store) for f in (k["file"], k["file"].with_suffix(".json"))]:
+        found.append(
+            {
+                "id": "fetched",
+                "kind": "fetched",
+                "title": "Rows that databases sent for queries",
+                "about": "Kept so that the same question does not ask the database twice. A query that needs them later "
+                "reads them there again",
+                "runs": [],
+                "paths": fetched,
             }
         )
     found += _versions(store)

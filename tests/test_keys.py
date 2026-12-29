@@ -185,8 +185,8 @@ def test_the_arrow_keys_move_inside_a_list_of_columns(opened):
 def test_a_text_field_in_a_list_keeps_its_keys(opened):
     page = opened(12)  # noqa: F811
     page.get_by_role("button", name="code", exact=True).click()
-    page.get_by_role("button", name=re.compile("Name the codes of code")).click()
-    fields = page.get_by_role("grid", name="Codes of code").get_by_role("textbox")
+    page.get_by_role("button", name="What code means").click()
+    fields = page.get_by_role("grid", name="Values of code").get_by_role("textbox")
     fields.first.focus()
     page.keyboard.type("north")  # writing opens it
     page.keyboard.press("ArrowLeft")
@@ -247,7 +247,7 @@ def test_a_line_that_the_keys_lead_to_is_in_sight(opened):
 def test_a_click_below_a_list_does_not_miss(opened):
     page = opened(12)  # noqa: F811
     page.get_by_role("button", name="code", exact=True).click()
-    page.get_by_role("button", name=re.compile("Name the codes of code")).click()
+    page.get_by_role("button", name="What code means").click()
     dialog = page.get_by_role("dialog")
     fields, cancel = dialog.get_by_role("textbox"), dialog.get_by_role("button", name="Cancel")
     for by_mouse in (True, False):
@@ -277,6 +277,29 @@ def test_the_focus_is_not_hidden_on_a_small_screen(opened):
         page.wait_for_function(
             in_sight
         )  # when a measurement ends, the list is drawn again: one frame later it is right
+
+
+@pytest.mark.parametrize("place", [5, 16])
+def test_the_focus_stays_in_sight_when_the_measuring_ends(page, workbench, tmp_path, place):  # noqa: F811
+    """Then the list is drawn again. Its box begins at the top, and the control with the focus lay outside of it."""
+    draw = np.random.default_rng(3)
+    columns = {f"n{chr(97 + i)}": draw.normal(size=240).round(2) for i in range(12)}
+    lc.create(tmp_path / "projects" / "demo", task="classification")
+    pl.DataFrame(columns).write_csv(tmp_path / "people.csv")
+    lc.open(tmp_path / "projects" / "demo").add(tmp_path / "people.csv")
+    page.set_viewport_size({"width": 680, "height": 430})  # a window at 200%
+    page.goto(workbench)
+    expect(page.get_by_role("link", name="demo").first).to_be_visible()
+    page.evaluate("location.hash = '#/demo/data?table=people&view=clean'")  # so that nothing is measured yet
+    grid = page.get_by_role("grid", name="Columns of people")
+    grid.get_by_role("button", name="na", exact=True).focus()
+    for key in (["ArrowDown"] * 11 + ["ArrowLeft"] + ["ArrowUp"] * 11)[: place + 1]:
+        press(page, key)
+    expect(page.get_by_role("button", name=re.compile(r"^Found \(\d"))).to_be_visible()
+    page.wait_for_function("""() => {
+        const n = document.activeElement, at = n.getBoundingClientRect();
+        return n.closest("[role=grid]") && n.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2));
+    }""")
 
 
 def test_the_types_of_a_file_are_one_stop_before_it_is_added(page, workbench, tmp_path):  # noqa: F811

@@ -80,7 +80,7 @@ function trouble(app, p, runs) {
   return null;
 }
 
-const WAYS = { remote: ["Copied from", (b) => b.source], watched: ["Read again from", (b) => b.source], file: ["Stays as it is", (b) => b.source], combine: ["Combined", null], reshape: ["Reshaped", null], sql: ["Made with SQL", null], copy: ["Copied", null] };
+const WAYS = { remote: ["Copied from", (b) => b.source], watched: ["Read again from", (b) => b.source], file: ["Stays as it is", (b) => b.source], combine: ["Combined", null], reshape: ["Reshaped", null], sql: ["Made with SQL", null], live: ["Made with SQL, which asks", (b) => b.connection], copy: ["Copied", null] };
 /** The tables as boxes from left to right, on a phone below each other. The list of steps says the same in words. */
 function picture(app, { boxes, table: end }) {
   const depth = {};

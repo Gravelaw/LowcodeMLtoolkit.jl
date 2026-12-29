@@ -295,7 +295,7 @@ def _numbers(rows: pl.DataFrame, about: dict) -> list[int | None]:
     if about["every"] == "number" and kind not in core.DATE_TYPES:
         kind = "integer"
     if (
-        rows.schema["time"] == pl.String and kind.startswith("date") and kind != "datetime"
+        rows.schema["time"] == pl.String and kind in core.DATE_TYPES - core.MOMENT_TYPES
     ):  # Excel adds a time of day
         rows = rows.with_columns(pl.col("time").str.replace(r"[ T]0?0:00(:00(\.0+)?)?$", ""))
     read = rows.select(core.cast_expr("time", kind, rows.schema["time"])).to_series()

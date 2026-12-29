@@ -2,7 +2,7 @@
 // Which kind fits, and what else the same columns can be, comes from the server (chartmaker.py).
 import { aboutPart } from "./pages-about.js";
 import { askNames } from "./pages-codes.js";
-import { aged, button, closer, dialog, field, fold, form, h, input, problem, select, tell, toast } from "./core.js";
+import { aged, button, closer, dialog, field, fold, form, h, input, problem, select, tell, toast, isType } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { kindField } from "./kind-tiles.js";
 import { byWords, drawChart, HOW, whereField } from "./pages-charts.js";
@@ -26,7 +26,7 @@ function columnChoice(options, usual, start) {
 
 export function makerForm({ app, name, columns, holder }) {
   const { types, roles } = app.view.tables[name], dates = columns.dates, spans = dates.map((d) => [d, d]);
-  const parts = dates.flatMap((d) => [`${d}:weekday`, ...(types[d] === "date" ? [] : [`${d}:hour`])]).map((p) => [p, byWords(p)]);
+  const parts = dates.flatMap((d) => [`${d}:weekday`, ...(isType(types[d], "date") ? [] : [`${d}:hour`])]).map((p) => [p, byWords(p)]);
   const rest = [...new Set([...columns.labels, ...columns.numbers, ...columns.all])].filter((c) => !dates.includes(c));
   const across = select([...spans, ...rest.map((c) => [c, c])], dates[0] ?? columns.labels[0] ?? rest[0]);
   const period = select(PERIODS, "fit"), up = select([["", "Number of rows"], ...columns.values.map((c) => [c, c])], ""), colour = select([["", "Nothing"], ...columns.labels.map((c) => [c, c]), ...parts], "");

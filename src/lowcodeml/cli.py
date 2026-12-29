@@ -471,6 +471,12 @@ def build_parser() -> argparse.ArgumentParser:
         help='only rows of a period: "day=24 months" or day=2024-01-01..2024-12-31',
     )
     group.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
+    group.add_argument(
+        "--version",
+        type=int,
+        metavar="N",
+        help="an older version of a Delta Lake table (default: the newest)",
+    )
 
     p = command(
         "refresh",
@@ -588,14 +594,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--remove", action="store_true", help="take the schedule out of the system again")
     tell_option(p)
 
-    p = sub.add_parser("connect", help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse)")
+    p = sub.add_parser(
+        "connect",
+        help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse, InfluxDB, Oracle, Delta Lake)",
+    )
     actions = p.add_subparsers(dest="action", required=True, metavar="action")
     p = command("add", "Keep a connection for all projects; asks for what is missing", actions, project=False)
     p.add_argument("name", help="what you want to call it, such as shop")
     p.add_argument("--kind", choices=KINDS, help="which database it is")
     p.add_argument("--address", help="name of the server, such as db.example.org")
     p.add_argument("--port", type=int, help="its port (default: the usual one of the database)")
-    p.add_argument("--database", help="name of the database on the server")
+    p.add_argument("--database", help="name of the database on the server, for Oracle that of the service")
+    p.add_argument("--folder", help="for Delta Lake: the folder with the tables")
     p.add_argument("--user", help="account to read with, best one that may only read")
     p.add_argument(
         "--encryption",
@@ -605,7 +615,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--certificate", metavar="FILE", help="the certificate file of the server's owner")
     p.add_argument("--certificate-name", metavar="NAME", help="the name on it, when you reach it by another")
-    p.add_argument("--proxy", metavar="URL", help="web proxy, for ClickHouse: http://proxy.example.org:8080")
+    p.add_argument(
+        "--proxy", metavar="URL", help="web proxy, for ClickHouse and InfluxDB: http://proxy.example.org:8080"
+    )
     p.add_argument("--ask", action="store_true", help="ask for the password each time instead of keeping it")
     p = command("list", "The connections of this computer", actions, project=False)
     p = command("message", "A text that asks the owner of a database for access", actions, project=False)
@@ -622,12 +634,19 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("columns", "The columns of a table", actions, project=False)
     p.add_argument("table", metavar="CONNECTION:TABLE", help="such as shop:public.orders")
 
-    p = command("query", "Run SQL over the tables of the project")
-    p.add_argument("sql", help="a SELECT, or - to read it from standard input")
+    p = command("query", "Run SQL over the tables of the project and of connected databases")
+    p.add_argument(
+        "sql",
+        help="a SELECT, or - to read it from standard input; a table of a connection is shop.public.orders",
+    )
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     p.add_argument("--like", help="with --save: reuse types, roles and steps of this table")
     fit_options(p, "with --save: ")
     p.add_argument("--limit", type=int, default=20, help="rows to show, up to 1000 (default: 20)")
+    p.add_argument(
+        "--large", action="store_true", help="read more than 10 million rows or 2 GB of a database"
+    )
+    p.add_argument("--fresh", action="store_true", help="ask databases again for rows that are here already")
 
     p = command("chart", "The numbers of a chart that fits the columns you name, or a saved chart")
     p.add_argument("table", nargs="?", help="the table; leave it out with --open or --list")
@@ -866,7 +885,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("names", nargs="*", type=_pair, metavar="code=name")
     p.add_argument("--title", help="what the column is called in full")
     p.add_argument(
-        "--kind", choices=["steps", "labels", "amounts"], help="what the codes are (default: steps)"
+        "--kind",
+        choices=["steps", "labels", "yes_no", "amounts", "counts"],
+        help="what the values mean. New models, charts and tests follow it",
+    )
+    p.add_argument(
+        "--order",
+        nargs="+",
+        metavar="VALUE",
+        help="the steps from the lowest to the highest, or the no and then the yes",
     )
     p.add_argument(
         "--from",
@@ -875,6 +902,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="a table with column, code and name, or a data dictionary of REDCap",
     )
     p.add_argument("--clear", action="store_true", help="take the names of this column away")
+
+    p.add_argument(
+        "--blank",
+        nargs="+",
+        type=_pair,
+        metavar="VALUE=REASON",
+        help="values that stand for a blank: not_known, refused or not_applicable, such as 9=not_known",
+    )
+    p.add_argument("--middle", metavar="VALUE", help="the step that a chart of answers puts in the middle")
+    p.add_argument(
+        "--compared-with", metavar="VALUE", help="the label that regressions compare the others with"
+    )
 
     p = command("measures", "Say that a column holds something else for each label of another")
     p.add_argument("table")
@@ -1387,6 +1426,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="COLUMN=WAY",
         help="a column that may push the answer only `up` or only `down`, such as price=down; may be repeated",
+    )
+    p.add_argument(
+        "--meaning",
+        action="append",
+        default=[],
+        metavar="COLUMN=WAY",
+        help="how this model reads a column: `labels`, `steps`, `place` (1, 2, 3 as one number) or `number`; or `off` "
+        "for all of them. Left out, it follows what was said with `names`",
     )
     p.add_argument(
         "--smote",
@@ -2344,14 +2391,17 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         )
         return done, 4 if done["runs_failed"] else 0
     if name == "query":
-        from . import sql
+        from . import across, sql
 
         text = sys.stdin.read() if args.sql == "-" else args.sql
+        for connection in across.connections_in(text):
+            _password(connection)
+        asked = {"large": args.large, "fresh": args.fresh, "consent": True, "progress": _Noted()}
         if args.save:
-            return sql.save_query(store, text, args.save, args.like, **_fits(args)), 0
+            return sql.save_query(store, text, args.save, args.like, **_fits(args), **asked), 0
         if args.like or any(_fits(args).values()):
             raise PipelineError("--like, --accept-blanks and --own-type only work with --save.", "usage")
-        return sql.query(store, text, args.limit), 0
+        return sql.query(store, text, args.limit, **asked), 0
     if name == "chart":
         return _run_chart(store, args), 0
     if name == "dashboard":
@@ -2449,6 +2499,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "types":
         if args.types:
             data.set_types(store, args.table, dict(args.types), accept_blanks=args.accept_blanks)
+            for column, count in data.hour_twice(store, args.table).items():
+                if column in dict(args.types):
+                    print(data.said_twice(column, count), file=sys.stderr)
         return data.table_types(store, args.table), 0
     if name == "roles":
         if args.roles:
@@ -2471,15 +2524,25 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         if args.names_file:
             return codes.from_file(store, args.table, args.names_file), 0
-        if (args.names or args.title is not None or args.kind or args.clear) and not args.column:
+        more = {k: v for k, v in (("middle", args.middle), ("compared", args.compared_with)) if v is not None}
+        said = args.names or args.title is not None or args.kind or args.order or args.blank or more
+        if (said or args.clear) and not args.column:
             raise PipelineError("Say which column the names are for.", "usage")
         if args.clear:
             codes.set_names(store, args.table, {args.column: None})
-        elif args.names or args.title is not None or args.kind:
+        elif said:
             old = codes.codes_of(store, args.table).get(args.column, {"names": {}})
             given = {"names": old["names"] | dict(args.names)}
-            given |= {k: v for k, v in (("title", args.title), ("kind", args.kind)) if v is not None}
-            codes.set_names(store, args.table, {args.column: given})
+            given |= {
+                k: v
+                for k, v in (("title", args.title), ("kind", args.kind or (args.order and "steps")))
+                if v is not None
+            }
+            given |= {"order": args.order} if args.order else {}
+            given |= {"reasons": dict(args.blank)} if args.blank else {}
+            given |= more
+            for note in codes.set_names(store, args.table, {args.column: given}).get("notes", []):
+                print(note, file=sys.stderr)
         if args.column:
             return codes.to_name(store, args.table, args.column), 0
         return {"codes": codes.codes_of(store, args.table)}, 0
@@ -2625,6 +2688,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 learn_weight=False if args.no_weight else True if args.with_weight else None,
                 smote=_smote(args),
                 directions=_directions(args.direction),
+                meanings=_meanings(args.meaning),
                 seeds=args.seeds,
                 range=_range(args),
                 seed=args.seed,
@@ -3637,6 +3701,8 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     of_table = {"where": args.where or None, "since": args.since, "large": args.large or None}
     of_table["columns"] = "all" if args.columns == "all" else _names(args.columns or "") or None
     of_table = {k: v for k, v in of_table.items() if v}
+    if args.version is not None:
+        of_table["version"] = args.version
 
     def add(source: str, name: str | None = None) -> dict:
         from . import remote
@@ -3700,7 +3766,7 @@ def _password(connection: str) -> None:
         if error.code != "password_needed" or not sys.stdin.isatty():
             raise
         print(error, file=sys.stderr)
-        connections.give_password(connection, getpass.getpass("Password: "))
+        connections.give_password(connection, getpass.getpass(f"{KINDS[known['kind']]['secret']}: "))
 
 
 def _run_refresh_all(project: Project, args: argparse.Namespace) -> dict | list[dict]:
@@ -3734,6 +3800,8 @@ def _run_refresh(project: Project, asked: str, args: argparse.Namespace) -> dict
         if asked not in store.manifest()["tables"] or args.anyway:
             raise
         kind, name = "update_copy", asked
+        if "live" in table_meta(store, asked)["source"]:
+            return _run_query_again(store, asked, args)
         if "remote" not in table_meta(store, asked)["options"]:
             return refresh(store, asked, progress=_Noted(), **_fits(args))
     if not args.scheduled:  # nobody is there to answer, and the run itself says so in its history
@@ -3764,6 +3832,24 @@ def _run_refresh(project: Project, asked: str, args: argparse.Namespace) -> dict
             raise
         connections.consent(store, error.details)
         return run()
+
+
+def _run_query_again(store: Store, table: str, args: argparse.Namespace) -> dict:
+    """Update a table whose query reads databases itself."""
+    from . import across, connections, sql
+    from .data import table_meta
+
+    text = table_meta(store, table)["options"]["sql"]
+    for connection in across.connections_in(text) if not args.scheduled else ():
+        _password(connection)
+    asked = {"large": args.large, "fresh": True, "again": True, "progress": _Noted(), **_fits(args)}
+    try:
+        return sql.save_query(store, text, table, **asked)
+    except PipelineError as error:
+        if error.code != "connection_consent" or not args.allow:
+            raise
+        connections.consent(store, error.details)
+        return sql.save_query(store, text, table, **asked)
 
 
 class _Noted:
@@ -3930,7 +4016,10 @@ def _run_connect(args: argparse.Namespace) -> Any:
         return remote.forget(args.name)
     if args.action == "password":
         connection = connections.get(args.name)
-        connections.give_password(args.name, getpass.getpass(f"Password of {connection.get('user')}: "))
+        if not (secret := KINDS[connection["kind"]]["secret"]):
+            raise PipelineError(f"{args.name} is a folder and needs no password.", "usage")
+        whom = f" of {connection['user']}" if connection.get("user") else ""
+        connections.give_password(args.name, getpass.getpass(f"{secret}{whom}: "))
         return remote.test(args.name)
     if args.action == "columns":
         if not (found := remote.named(args.table)):
@@ -3947,15 +4036,43 @@ def _run_connect(args: argparse.Namespace) -> Any:
     return found
 
 
+def _ask_server(args: argparse.Namespace, wanted: dict, ask: Callable) -> None:
+    from . import connections
+
+    ask("address", "Address of the server")
+    if "://" in (wanted["address"] or ""):
+        found = connections.parse_address(wanted["address"])
+        if found.pop("password", None):
+            print("The password in this address was left out. Type it below.", file=sys.stderr)
+        wanted |= {k: v for k, v in found.items() if not (k == "port" and args.port)}
+    kind = KINDS.get(wanted["kind"], {})
+    ask("port", "Port", str(kind.get("port", "")))
+    ask("database", "Name of the service" if wanted["kind"] == "oracle" else "Name of the database")
+    if kind.get("secret") != "Token":
+        ask("user", "User")
+
+
 def _add_connection(args: argparse.Namespace) -> dict:
     """What is not on the command line is asked, the password always, because a command line can be read by others."""
     from . import connections, passwords, remote
 
-    fields = ("kind", "address", "port", "database", "user", "encryption", "certificate", "certificate_name")
+    fields = (
+        "kind",
+        "address",
+        "port",
+        "database",
+        "folder",
+        "user",
+        "encryption",
+        "certificate",
+        "certificate_name",
+    )
     wanted: dict = {k: getattr(args, k) for k in (*fields, "proxy")} | {"name": args.name}
     wanted["keep"] = "ask" if args.ask else "store"
     if args.certificate:
         wanted["certificate"] = str(Path(args.certificate).absolute())
+    if args.folder:
+        wanted |= {"folder": str(Path(args.folder).expanduser().absolute()), "kind": args.kind or "delta"}
     person = sys.stdin.isatty()
 
     def ask(field: str, question: str, usual: str = "") -> None:
@@ -3964,16 +4081,11 @@ def _add_connection(args: argparse.Namespace) -> dict:
             wanted[field] = sys.stdin.readline().strip() or usual
 
     ask("kind", f"Kind of database ({', '.join(KINDS)})", "postgresql")
-    ask("address", "Address of the server")
-    if "://" in (wanted["address"] or ""):
-        found = connections.parse_address(wanted["address"])
-        if found.pop("password", None):
-            print("The password in this address was left out. Type it below.", file=sys.stderr)
-        wanted |= {k: v for k, v in found.items() if not (k == "port" and args.port)}
-    port = KINDS.get(wanted["kind"], {}).get("port", "")
-    ask("port", "Port", str(port))
-    ask("database", "Name of the database")
-    ask("user", "User")
+    kind = KINDS.get(wanted["kind"], {})
+    if "folder" in kind.get("fields", ()):
+        ask("folder", "Folder with the tables")
+    else:
+        _ask_server(args, wanted, ask)
     connection = connections.checked(wanted)
     try:
         password = passwords.find(connection, note=False)[0]  # from a file or a variable
@@ -3983,11 +4095,11 @@ def _add_connection(args: argparse.Namespace) -> dict:
             raise
         if not person:
             raise PipelineError(
-                f"Nobody is here to type the password. Put it into a file, and name the file in the variable "
+                f"Nobody is here to type the {kind['secret'].lower()}. Put it into a file, and name the file in the variable "
                 f"{passwords.FILE}{passwords.variable(args.name)}.",
                 "password_needed",
             ) from None
-        given = password = getpass.getpass("Password: ")
+        given = password = getpass.getpass(f"{kind.get('secret', 'Password')}: ")
     tested = remote.test(connection, password)
     if tested["admin"]:
         print(f"warning: {tested['warns'][0]}", file=sys.stderr)
@@ -4018,6 +4130,26 @@ def _directions(asked: list[str]) -> dict[str, str]:
             raise PipelineError(f"'{one}' is not a direction. Write price=down or age=up.")
         out[name] = way
     return out
+
+
+def _meanings(asked: list[str]) -> dict[str, str] | str | None:
+    if asked == ["off"]:
+        return "off"
+    out = {}
+    for one in asked:
+        name, _, way = one.rpartition("=")
+        if not name:
+            raise PipelineError(f"'{one}' names no column. Write severity=steps, or off alone.", "usage")
+        out[name] = way
+    return out or None
+
+
+def meaning_words(entry: dict) -> list[str]:
+    """What somebody said that a column means, for one line."""
+    if not entry.get("said"):
+        return []
+    order = f" ({' < '.join(entry['order'])})" if entry.get("order") else ""
+    return [f"{entry['kind'].replace('_', ' ')}{order}"]
 
 
 def _smote(args: argparse.Namespace) -> dict | None:
@@ -4467,8 +4599,9 @@ def show(result: Any) -> str:
     if result.keys() == {"codes"}:
         names = result["codes"].items()
         return "\n".join(
-            f"{c}: {', '.join(f'{k} = {n}' for k, n in e['names'].items())}" for c, e in names
-        ) or ("No column has names for its codes.")
+            f"{c}: {', '.join([*meaning_words(e), *(f'{k} = {n}' for k, n in e['names'].items())])}"
+            for c, e in names
+        ) or ("No column has a meaning or names for its codes.")
     if result.keys() == {"measures", "facts"}:
         return show_measures(result)
     if {"table", "groups", "note", "scope"} == result.keys():
@@ -4769,7 +4902,7 @@ def _test(project: Project, args: argparse.Namespace) -> Any:
     shared = {"where": args.where, "family": args.family}
     if args.test == "groups":
         shared |= {"groups": args.only, "pair": args.pair, "one_row": args.one_row}
-        shared |= {"method": "rank" if args.rank else "mean", "permutation": args.shuffle}
+        shared |= {"method": "rank" if args.rank else None, "permutation": args.shuffle}
         return project.compare_groups(
             args.table, args.value, args.group, smallest_effect=args.smallest, **shared
         )
@@ -5005,6 +5138,9 @@ def show_remote(result: dict) -> str:
             words = [c["type"], c.get("about"), c.get("note"), "looks personal" if c["personal"] else None]
             words += [] if c["usable"] else ["can't be copied"]
             lines.append(f"  {c['name']}: {', '.join(filter(None, words))}")
+        for one in result.get("history", [])[:20]:
+            words = [f"version {one['version']}", (one["time"] or "")[:16].replace("T", " "), one["what"]]
+            lines.append(f"  {', '.join(filter(None, words))}")
         return "\n".join([f"{name}:{result['table']['schema']}.{result['table']['name']}", *lines])
     for t in result["tables"]:
         rows = "rows not known" if t.get("rows") is None else f"about {t['rows']:,} rows"
@@ -5418,6 +5554,8 @@ def show_line(item: Any) -> str:
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
     if "encryption" in item and "label" in item:  # a connection
         kept_ = "" if item["password"] else ", asks for the password"
+        if item.get("folder"):
+            return f"{item['name']}: {item['label']}: {item['folder']}"
         return f"{item['name']}: {item['label']}, {item.get('database') or 'any database'} on {item['address']}{kept_}"
     if "why" in item and "kind" in item:
         return f"{item['title']} ({item['kind']}): {item['why']}"

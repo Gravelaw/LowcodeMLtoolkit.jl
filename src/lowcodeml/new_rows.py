@@ -34,10 +34,10 @@ NO_ZONE = timedelta(hours=12)  # how far a time without a zone may be behind UTC
 def until(rows: Path, column: str, clock: float) -> str | None:
     """The newest time of change in a copy, but never past the server's own clock: one row dated 2099 would otherwise
     hide every change until then."""
-    kind = files.schema(rows)[column]
+    kind = files.schema(rows, exact=True)[column]
     if not kind.is_temporal():  # the server made something else of it
         return None
-    newest = files.scan(rows).select(pl.col(column).max()).collect().item()
+    newest = files.scan(rows, exact=True).select(pl.col(column).max()).collect().item()
     if newest is None:
         return None
     now = datetime.fromtimestamp(clock, UTC)

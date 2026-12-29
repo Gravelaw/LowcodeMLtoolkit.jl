@@ -26,8 +26,9 @@ from conftest import until
 import lowcodeml as lc
 from lowcodeml import connections, data, passwords, pipelines, remote, store_files
 from lowcodeml.portable import PipelineError
-from lowcodeml.source_helper import ClickHouse, engine
-from lowcodeml.sources import KINDS, clickhouse_rule
+from lowcodeml.source_base import engine
+from lowcodeml.source_helper import ClickHouse
+from lowcodeml.sources import KINDS, clickhouse_rule, meant
 
 PLACES = {"postgresql": "LOWCODEML_TEST_POSTGRES", "clickhouse": "LOWCODEML_TEST_CLICKHOUSE"}
 PASSWORD = "rd 'q\"%@é/pw"  # as awkward as people make them
@@ -206,7 +207,7 @@ def _connect(server: Server, password: str = PASSWORD, **more) -> None:
 
 def _copied(project, **options) -> pl.DataFrame:
     done = remote.copy_table(project.store, "shop", "ithax_test.odd", "odd", **options)
-    return store_files.read(data.source_file(project.store, done["id"])), done
+    return store_files.read(data.source_file(project.store, done["id"]), exact=True), done
 
 
 def test_every_difficult_value_arrives_as_it_is(odd, project):
@@ -237,13 +238,16 @@ def test_every_difficult_value_arrives_as_it_is(odd, project):
         "tab\there",
     ]
     notes = " ".join(done["notes"])
-    assert "'moment': the times are in UTC" in notes
+    types = data.table_types(project.store, "odd")
     if odd.kind == "postgresql":
+        assert "'moment' has times with an offset" in notes
         assert df.schema["stamp"] == pl.Datetime("us"), "a time without a zone stays without one"
         assert df["raw"].to_list()[0] == "00ff"
         assert "'Free': 1 value was not a number" in notes
         assert "'day': 1 date was without an end" in notes
     else:
+        assert types["moment"] == "datetime:Asia/Kolkata", "the server names the zone, so nobody is asked"
+        assert "'moment' has times" not in notes and "'second' has times with an offset" in notes
         assert df["huge"].to_list()[0] == 18446744073709551615
         assert df["kind"].to_list()[0] == "small"
     # What is kept about the copy: enough to make it again, nothing about the server.
@@ -296,7 +300,8 @@ def test_a_condition_chooses_the_same_rows_there_and_here(odd, project, zone):
     to = project.store.path / ".tmp" / "one.parquet"
     df, _ = _copied(project)
     db = engine()
-    db.register("odd", df)
+    shown = df.with_columns(pl.col(pl.Datetime("ns", "UTC")).dt.cast_time_unit("us"))  # as a project shows it
+    db.register("odd", shown)
     tried = 0
     for column, values in FILTERS.items():
         if column not in df.columns:
@@ -428,7 +433,8 @@ def test_dates_beyond_the_calendar_and_rights_that_are_gone(postgres, project):
 
 def test_reading_only_holds_for_an_administrator_too(postgres):
     """The connection itself refuses to write, whatever the account may do."""
-    from lowcodeml.source_helper import Postgres, Problem
+    from lowcodeml.source_base import Problem
+    from lowcodeml.source_helper import Postgres
 
     postgres.do("drop table if exists ithax_test.kept", "create table ithax_test.kept as select 1 as a")
     source = Postgres(postgres.admin, postgres.password, "")
@@ -870,3 +876,49 @@ def test_rows_that_change_while_they_are_asked_for(server, project):
         thread.join()
     pipelines.refresh(project.store, "nights")
     assert _here(project) == shop.rows
+
+
+def test_a_time_of_day_and_a_length_of_time_keep_their_type(postgres, project):
+    postgres.do(
+        "drop table if exists ithax_test.shifts",
+        "create table ithax_test.shifts (id int primary key, start time, late time, took interval, term interval)",
+        "insert into ithax_test.shifts values (1, '08:30', '24:00', '1 day 02:30:00', '1 mon'), "
+        "(2, '16:05:07.25', '07:00', '-00:30', '2 days'), (3, null, null, null, null)",
+        "grant select on ithax_test.shifts to ithax_test_reader",
+    )
+    _connect(postgres)
+    done = remote.copy_table(project.store, "shop", "ithax_test.shifts", "shifts")
+    types = data.table_types(project.store, "shifts")
+    assert (types["start"], types["took"]) == ("time", "duration_h")
+    assert {types["late"], types["term"]} <= {"text", "category"}
+    rows = project.frame("shifts", exact=True)
+    assert [str(v) for v in rows["start"]] == ["08:30:00", "16:05:07.250000", "None"]
+    assert rows["took"].to_list() == [26.5, -0.5, None]
+    notes = " ".join(done["notes"])
+    assert "24:00:00, which no clock shows" in notes and "months or years" in notes
+    assert "'took'" not in notes and "written as text" not in notes
+    postgres.do("update ithax_test.shifts set took = '3 days' where id = 1")
+    remote.update(project.store, "shifts")
+    assert project.frame("shifts")["took"].to_list() == [72.0, -0.5, None]
+
+
+def test_the_zone_that_a_server_names_is_kept():
+    said = {
+        "a": "DateTime('Europe/Berlin')",
+        "b": "Nullable(DateTime64(3, 'Asia/Tokyo'))",
+        "c": "DateTime",
+        "d": "DateTime64(6)",
+        "e": "Array(DateTime('Europe/Berlin'))",
+    }
+    assert meant("clickhouse", said) == {"a": "Europe/Berlin", "b": "Asia/Tokyo"}
+    said = {
+        "a": "time without time zone",
+        "b": "time(3) without time zone",
+        "c": "time with time zone",
+        "d": "interval",
+        "e": "interval day to second",
+        "f": "interval[]",
+    }
+    lengths = {"a": "INTERVAL DAY(2) TO SECOND(6)", "b": "INTERVAL YEAR(2) TO MONTH", "c": "TIMESTAMP(6)"}
+    assert meant("oracle", lengths) == {"a": "length"}
+    assert meant("postgresql", said) == dict(a="clock", b="clock", d="length", e="length")

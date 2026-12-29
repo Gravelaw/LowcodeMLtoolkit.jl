@@ -28,7 +28,7 @@ from . import store_files as files
 from .folds import kill_tree
 from .portable import PipelineError
 from .project import Progress, Store, silent, size_words
-from .sources import KINDS, OPS, UNITS, Rule, in_words, is_value, looks_personal, period
+from .sources import KINDS, OPS, UNITS, Rule, in_words, is_value, looks_personal, meant, period
 
 IDLE = 300  # seconds without work after which the helper of a connection ends
 PREVIEW, ESTIMATE, COPY = 8, 60, 1800  # seconds
@@ -238,14 +238,20 @@ def list_tables(name: str) -> dict:
 
 def list_columns(name: str, table: str) -> dict:
     """The columns of a table on the server. Those that look personal by their name start without a tick."""
-    place = split_name(name, table)
+    return {k: v for k, v in _listed(name, split_name(name, table)).items() if k != "places"}
+
+
+def _listed(name: str, place: dict) -> dict:
+    """The same, with what the table is recognised by."""
     found = _helper(connections.get(name)).ask("columns", 30, table=place)
     for column in found["columns"]:
         column["personal"] = looks_personal(column["name"])
         column["usable"] = bool(column["target"])
     # A name that is a value is told by its place, also in what is said about the copy.
     by_place.note([c["name"] if is_value(c["name"]) else "" for c in found["columns"]])
-    return {"connection": name, "table": place, **found}
+    known = {k: found.pop(k, None) for k in ("whose", "behind", "parts", "place")}
+    known_as = connections.places(connections.get(name), place, known)
+    return {"connection": name, "table": place, **found, "places": known_as}
 
 
 def by_name(name: str, table: str | dict, asked: list) -> list:
@@ -265,10 +271,13 @@ def by_name(name: str, table: str | dict, asked: list) -> list:
     return [meant(one) for one in asked]
 
 
-def split_name(name: str, table: str | dict) -> dict:
+def split_name(name: str, table: str | dict, version: int | None = None) -> dict:
     """`public.orders` as {"schema", "name"}. A name with a dot in it is looked up in the list of tables."""
+    if version is not None:
+        return _at_version(name, split_name(name, table), version)
     if isinstance(table, dict):
-        return {"schema": str(table["schema"]), "name": str(table["name"])}
+        out = {"schema": str(table["schema"]), "name": str(table["name"])}
+        return _at_version(name, out, table.get("version"))
     schema, dot, rest = table.partition(".")
     if dot and "." not in rest:
         return {"schema": schema, "name": rest}
@@ -278,6 +287,35 @@ def split_name(name: str, table: str | dict) -> dict:
     if found:
         raise PipelineError(f"{name} has more than one table {table}. Write {found[0]['schema']}.{table}.")
     raise connections.problem(name, "no_table")
+
+
+def _at_version(name: str, place: dict, version: Any) -> dict:
+    """The table as it was at one version. Only some kinds of source know their older versions."""
+    if version is None or version == "":
+        return place
+    if not KINDS[connections.get(name)["kind"]].get("versions"):
+        raise PipelineError(f"{name} keeps no older versions of its tables.", "usage")
+    try:
+        number = int(version)
+        if number < 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise PipelineError("A version is a number, such as 12.", "usage") from None
+    return {**place, "version": number}
+
+
+def _need_period(name: str, table: dict, where: list[dict]) -> None:
+    """InfluxDB doesn't say how much there is, and stops when it is too much. So a range of time comes first."""
+    if not KINDS[connections.get(name)["kind"]].get("period"):
+        return
+    found = _helper(connections.get(name)).ask("columns", 30, table=table)["columns"]
+    times = [c["name"] for c in found if c["target"] == "moment"]
+    if not any(w["column"] in times and w["op"] in (">", ">=", "=", "in") for w in where):
+        raise PipelineError(
+            f"Choose a period by {times[0] if times else 'time'} first, such as the last 30 days. {name} does not say how "
+            "much there is before it reads it.",
+            "period",
+        )
 
 
 def _where(name: str, table: dict, where: list[dict] | None, since: dict | None, today: date) -> list[dict]:
@@ -308,6 +346,7 @@ def estimate(
     """About how many rows would be copied, from the server's own notes. No row is read or counted."""
     place = split_name(name, table)
     asked = _where(name, place, where, since, _today())
+    _need_period(name, place, asked)
     found = _helper(connections.get(name)).ask(
         "estimate", ESTIMATE, table=place, columns=columns, where=asked
     )
@@ -379,6 +418,7 @@ def copy_table(
     where: list[dict] | None = None,
     since: dict | None = None,
     large: bool = False,
+    version: int | None = None,
     like: str | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
@@ -392,6 +432,7 @@ def copy_table(
     `where` is a list of conditions such as {"column": "amount", "op": ">", "value": 0}, and `since` a period such as
     {"column": "day", "last": 24, "unit": "months"}. Without `columns`, those whose names suggest a person (e-mail,
     address, date of birth) are left out; "all" takes them, too. More than 10 million rows or 2 GB are a question (`large`).
+    `version` is an older state of a Delta Lake table. Without it, each copy takes the newest.
 
     `consent` says that the user chose this table for this project just now. Without it, the project needs a yes from
     before, see `connections.require`. `only` copies fewer columns than the recipe asks for, such as "all" of an earlier day.
@@ -400,7 +441,7 @@ def copy_table(
     time of change, "id": columns that name a row, "back": days, "until": how far that copy reaches}. Without "until",
     everything is copied. What comes back then says under "remote" how far the new copy reaches.
     """
-    place = split_name(connection, table)
+    place = split_name(connection, table, version)
     full = f"{place['schema']}.{place['name']}"
     if consent:
         connections.allow(store, connection, [full])
@@ -409,7 +450,8 @@ def copy_table(
     helper = _helper(server)
     stops = helper.stops
     left_out: list[str] = []
-    listed_ = list_columns(connection, place)["columns"]
+    listed = _listed(connection, place)
+    listed_, known_as = listed["columns"], listed["places"]
     offered = [c["name"] for c in listed_]
     if columns is None:
         found = [c for c in listed_ if c["usable"]]
@@ -418,6 +460,7 @@ def copy_table(
     elif columns == "all":
         columns = None
     asked = _where(connection, place, where, since, _today())
+    _need_period(connection, place, asked)
     progress(f"Asking {connection} how much there is")
     if not large:
         about = estimate(connection, place, columns, asked)
@@ -494,8 +537,14 @@ def copy_table(
         if left_out:
             many = "a column that looks" if len(left_out) == 1 else f"{len(left_out)} columns that look"
             notes = [*notes, f"Left out: {many} personal by name: {', '.join(left_out[:20])}."]
+        kinds = meant(server["kind"], done["types"])
+        # The import says what it made of these columns, and asks for a zone that nobody knows.
+        told_there = {f"'{c}': the times are in UTC." for c in done["types"]}
+        told_there |= {f"'{c}': the type {done['types'][c]} is written as text." for c in kinds}
+        notes = [n for n in notes if n not in told_there]
         meta = tables.new_meta(f"{connection}: {full}", files.rows_sha256(to), to.stat().st_size, {}, notes)
         # A table can be called "sales.parquet". This says that the checksum is one of rows, not of a file somebody gave.
+        meta["kinds"] = kinds
         meta["source"]["rows_sha256"] = meta["source"]["sha256"]
         meta["source"]["remote"] = {
             "connection": connection,
@@ -508,7 +557,9 @@ def copy_table(
             "types": done["types"],
             "key": done["key"],
             **({"named": done["named"]} if done["named"] else {}),
+            **({"table_version": v} if (v := done.get("table_version")) is not None else {}),
             "offered": offered,
+            "places": known_as,
             "notes": notes,
         }
         if partly:
@@ -586,6 +637,14 @@ def about(store: Store) -> dict:
         "store": passwords.store_name(),
         "messages": {kind: connections.message(kind) for kind in KINDS},
     }
+
+
+def folder_of(connection: dict | str) -> Path | None:
+    """The folder that a page wants to read, when this is one that no connection names yet."""
+    folder = connection.get("folder") if isinstance(connection, dict) else None
+    if not folder or folder in {c.get("folder") for c in connections.load().values()}:
+        return None
+    return Path(str(folder)).expanduser()
 
 
 def page_test(connection: dict | str, password: str | None = None) -> dict:

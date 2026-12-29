@@ -445,14 +445,15 @@ def compare_groups(
     *,
     groups: list[str] | None = None,
     pair: str | list[str] | None = None,
-    method: str = "mean",
+    method: str | None = None,
     permutation: bool = False,
     one_row: str | None = None,
     smallest_effect: float | None = None,
     where: str | None = None,
     family: str = "",
 ) -> dict:
-    """Is a number different between groups? `method="rank"` compares ranks instead of means.
+    """Is a number different between groups? `method="rank"` compares ranks instead of means. Left
+    out, it follows what the number means: ranks for steps in an order, averages for everything else.
 
     `pair` links two measurements of one case: a column, or several that name the case together.
 
@@ -460,6 +461,10 @@ def compare_groups(
     fairer below 10 rows per group. `one_row` (first, last or average) says what stands for each person when a column
     with the role group shows that several rows belong together.
     """
+    known = codes.codes_of(store, table)
+    meant = known.get(value, {}) if known.get(value, {}).get("said") else {}
+    if method is None:
+        method = "rank" if meant.get("kind") == "steps" else "mean"
     if method not in ("mean", "rank"):
         raise PipelineError("method must be mean or rank.")
     if one_row not in (None, *ONE_ROW):
@@ -474,12 +479,19 @@ def compare_groups(
             "No column of this table has the role group, so there is nothing to take one row of."
         )
     columns = [value, group, *pair, *([person] if person else [])]
-    known = codes.codes_of(store, table)
     chosen = [str(g) for g in codes.codes_for(known.get(group), groups)] if groups else None
     only = (group, chosen) if chosen else None
     df, n, checks, scope = _rows(
         store, table, columns, where, independent=not pair, only=only, groups=[group]
     )
+    places = _places(df[value], meant) if method == "rank" else None
+    if places:
+        df = df.with_columns(pl.col(value).cast(pl.String).replace_strict(places, return_dtype=pl.Int64))
+        text = f"{value} counts by the place of its steps: {', '.join(f'{n} is {s}' for s, n in places.items())}."
+        checks.append(_check("steps in an order", True, text))
+    if meant.get("kind") == "labels":
+        text = f"{value} holds labels without an order, so neither averages nor ranks of it mean anything. Compare shares."
+        checks.append(_check("what the values mean", False, text))
     stored = df[group].dtype
     df = df.with_columns(words(df[group]))
     repeated = person is not None and df.select(person, group).is_duplicated().any()
@@ -550,6 +562,10 @@ def compare_groups(
             f"df = df.group_by({person!r}, {group!r}, maintain_order=True).agg(pl.col({value!r}).{how}())\n"
             + sides
         )
+    if places:
+        sides = (
+            f"df = df.with_columns(pl.col({value!r}).cast(pl.String).replace_strict({places!r}))\n" + sides
+        )
     result["code"] = _load(store, table, columns, where) + "\n" + sides + result["code"]
     if repeated and not one_row:
         _without_p(
@@ -576,6 +592,19 @@ def compare_groups(
     variables = {"value": value, "group": group, "groups": chosen, "pair": ", ".join(pair), "where": where}
     variables |= {"permutation": permutation, "one_row": one_row}
     return record(store, table, result, variables, family)
+
+
+def _places(column: pl.Series, meant: dict) -> dict[str, int] | None:
+    """The place of each step, 1 for the lowest, when the values themselves do not say it."""
+    if meant.get("kind") != "steps" or not (meant.get("order") or column.dtype == pl.String):
+        return None
+    found = codes.arranged(meant, column.unique())
+    placed = {*(meant.get("order") or meant["names"])}
+    if away := [str(v) for v in found if str(v) not in placed]:
+        raise PipelineError(
+            f"{column.name} has values that nobody gave a place among its steps ({len(away):,} of them). Place them first."
+        )
+    return {str(v): n for n, v in enumerate(found, 1)}
 
 
 ONE_ROW: dict[str, Callable[[pl.Expr], pl.Expr]] = {
@@ -1131,7 +1160,7 @@ def factor_matrix(
             raise PipelineError(
                 f"'{f}' has the same value in all of these rows, so it cannot make a difference."
             )
-        base = given.get(f) or usual_reference(levels)
+        base = given.get(f) or codes.compared_with((known or {}).get(f), levels) or usual_reference(levels)
         if base not in levels:
             raise PipelineError(f"'{f}' has no label '{base}' in these rows.")
         compared[f] = base
@@ -1156,7 +1185,7 @@ def regression(
     """Effect of each factor with the others held equal. Yes/no outcomes use logistic regression.
 
     Every label is compared with one label of its factor. `references` names it, {factor: label}. Otherwise it is
-    placebo, control, none or no, if there is one, and the most common label if not. Rows that share their value in
+    the one that was chosen for the column, or placebo, control, none or no, if there is one, and the most common label if not. Rows that share their value in
     `cluster`, a column or several together, may be alike.
     """
     import statsmodels.api as sm
@@ -1167,6 +1196,7 @@ def regression(
     names = [outcome, *factors, *cluster]
     known = codes.codes_of(store, table)
     df, n, checks, scope = _rows(store, table, names, where, independent=not cluster)
+    df = codes.as_labels(df, known, factors)
     checks += _code_checks(df, factors)
     if not cluster:
         checks += _repeated_check(store, table, [outcome, *factors], where)
@@ -1330,7 +1360,7 @@ def _code_checks(df: pl.DataFrame, factors: list[str]) -> list[dict]:
             low, high = df[f].min(), df[f].max()
             text = (
                 f"{f} is used as an amount, so the step from {low} to {high} counts as {high - low} times the step of "
-                f"one. If its numbers are only labels, set its type to category on the Data page."
+                f"one. If its numbers are only labels, say so on the Data page under What {f} means."
             )
             out.append(_check("a code used as a number", False, text))
     return out

@@ -270,7 +270,12 @@ def test_other_kinds(project):
     drawn = chartmaker.chart(s, "t", across="phase", kind="bars")["result"]
     assert "Phase III" not in json.dumps(drawn, default=str)
     codes.set_names(s, "t", {"phase": {1: "First"}})  # what is there stays: the kind and the title
-    assert codes.codes_of(s, "t")["phase"] == {"title": "Phase", "kind": "amounts", "names": {"1": "First"}}
+    assert codes.codes_of(s, "t")["phase"] == {
+        "title": "Phase",
+        "kind": "amounts",
+        "names": {"1": "First"},
+        "said": True,
+    }
     shown = codes.to_name(s, "t", "arm")
     assert [c["code"] for c in shown["codes"]] == ["0", "1"] and shown["alike"] == ["died"]
 

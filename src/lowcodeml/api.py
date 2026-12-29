@@ -36,6 +36,7 @@ from . import (
     alerts,
     assistants,
     combine,
+    connections,
     data,
     doors,
     editions,
@@ -53,6 +54,7 @@ from . import (
     pretrained,
     refresh,
     registry,
+    remote,
     removal,
     renewal,
     report,
@@ -66,6 +68,7 @@ from . import (
     summary,
     training,
     tuning,
+    types_file,
     writer,
 )
 from . import portable as core
@@ -80,6 +83,7 @@ from .portable import (
     MODELS,
     MORE_PREP,
     PATTERNS,
+    REGISTER,
     SCORE_FUNCTIONS,
     TYPES,
     UNITS,
@@ -215,6 +219,17 @@ class Workspace:
                 )
             outside_projects(real.parent)
 
+    def may_connect(self, connection: Any) -> None:
+        """A folder with Delta tables lies in an approved folder, too, or was connected on the command line."""
+        folder = remote.folder_of(connection) if isinstance(connection, dict) else None
+        if folder and not any(folder.resolve().is_relative_to(r) for r in self.roots.values()):
+            raise PipelineError(
+                f"The app may only read these folders here: {', '.join(map(str, self.roots.values()))}. Start it with "
+                "--root for another one, or connect it with ithax-ml connect add.",
+                "forbidden",
+                [{"field": "folder"}],
+            )
+
     def list(self, root: str, relative: str) -> dict:
         folder = self.resolve(root, relative)
         if not folder.is_dir():
@@ -228,7 +243,7 @@ class Workspace:
                     inside = Path(entry.path).resolve().is_relative_to(self.roots[root])
                     if inside and not (Path(entry.path) / "project.toml").is_file():
                         entries.append({"name": entry.name, "folder": True, **_peek(entry, until)})
-                elif entry.is_file() and Path(entry.name).suffix.lower() in DATA_FILES:
+                elif entry.is_file() and _is_data(entry.name):
                     about = entry.stat()
                     changed = datetime.fromtimestamp(about.st_mtime, UTC).isoformat(timespec="seconds")
                     entries.append(
@@ -264,7 +279,7 @@ def _peek(folder: os.DirEntry, until: float) -> dict:
                         sure = False
                     elif entry.is_dir():
                         below.append(entry.path)
-                    elif Path(entry.name).suffix.lower() in DATA_FILES:
+                    elif _is_data(entry.name):
                         count += 1
         except OSError:
             sure = False
@@ -339,6 +354,23 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             },
             "tasks": TASKS,
             "types": TYPES,
+            "families": {
+                name: "decimal" if t.family in ("exact", "clock", "length") else t.family
+                for name, t in REGISTER.items()
+            },
+            "kinds": {
+                name: {
+                    "base": core.ways_of(name)[0],
+                    "called": REGISTER[core.ways_of(name)[0]].called,
+                    "example": t.example,
+                    "native": core.native(name),
+                    "sql": t.duckdb,
+                    "size": name in core.SIZES,
+                    "length": name in core.LENGTHS,
+                    "places": getattr(t.polars, "scale", None),
+                }
+                for name, t in REGISTER.items()
+            },
             "roles": ROLES,
             "functions": sorted(FUNCTIONS),
             "formula_help": {n: {"example": how, "gives": what} for n, (how, what) in formulas.HELP.items()},
@@ -470,6 +502,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
             "pipelines": pipelines.brief(store),
+            "connections": connections.brief(),
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")
@@ -643,10 +676,13 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def act(project: str, action: str, params: dict = Body(default={})) -> Any:
         if action not in IMMEDIATE:
             raise PipelineError(f"Unknown action '{action}'.", "not_found")
+        if action in ("test_connection", "save_connection"):
+            workspace.may_connect(params.get("connection"))
         return run_action(workspace.store(project), action, params)
 
     @app.post("/api/projects/{project}/uploads", status_code=201)
-    async def upload(project: str, name: str, request: Request) -> dict:
+    async def upload(project: str, name: str, request: Request, beside: str | None = None) -> dict:
+        """`beside` is the key of an earlier upload, when this file holds the types of that one."""
         store = workspace.store(project)
         if (
             Path(name).suffix.lower() not in DATA_FILES | MODEL_FILES | {CATALOG}
@@ -656,9 +692,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 "Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file, or a model file (.lcml).",
                 "unsupported",
             )
-        key = uuid.uuid4().hex
+        key = beside or uuid.uuid4().hex
         folder = store.path / ".tmp" / f"upload-{key}"
-        folder.mkdir(parents=True)
+        if beside:
+            first = name.removesuffix(types_file.ENDING)
+            if not (beside.isalnum() and first != name and (folder / first).is_file()):
+                raise PipelineError(f"{name} does not belong to that file.", "unsupported")
+        else:
+            folder.mkdir(parents=True)
         size = 0
         try:
             with open(folder / name, "wb") as handle:
@@ -977,6 +1018,8 @@ def _table(store: Store, name: str) -> dict:
         "newer": reuse.newer(store, name),
         "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
+        "offsets": [c for c in data.no_zone_yet(store, name) if c not in hidden],
+        "came_twice": {c: n for c, n in data.hour_twice(store, name).items() if c not in hidden},
         "outdated": data.outdated(store, name),
         "aside_before": locked.aside(store, name),
         "question": locked.question(store, name),
@@ -1002,12 +1045,18 @@ def _settings(run: dict) -> dict:
     }
 
 
+def _is_data(name: str) -> bool:
+    """Whether a file can become a table. One with the types of another file is no table."""
+    return Path(name).suffix.lower() in DATA_FILES and not name.endswith(types_file.ENDING)
+
+
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     if "catalog" in params:
         params = {**params, "catalog": _catalog(workspace, store, params["catalog"])}
     if key := params.pop("upload", None):
         folder = store.path / ".tmp" / f"upload-{key}"
         files = list(folder.iterdir()) if str(key).isalnum() and folder.is_dir() else []
+        files = [f for f in files if _is_data(f.name)] or files
         if len(files) != 1:
             raise PipelineError("The uploaded file is gone. Add it again.", "not_found")
         return {**params, "path": str(files[0])}
@@ -1018,9 +1067,7 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     # A folder or a pattern would be expanded later and could then follow a link out of the approved folder.
     if any(c in file for c in "*?[") or not path.is_file():
         folder = path.parent
-        files = (
-            [f.name for f in folder.iterdir() if f.suffix.lower() in DATA_FILES] if folder.is_dir() else []
-        )
+        files = [f.name for f in folder.iterdir() if _is_data(f.name)] if folder.is_dir() else []
         raise PipelineError(
             f"Choose one file. There is no {path.name} here.{near([path.name], files)}", "not_found"
         )

@@ -36,6 +36,8 @@ _PREP = {
     "missing_flag": "Mark where a value was missing",
     "scale": "Scale numbers by",
     "max_categories": "Labels kept per column",
+    "rare_from": "Rows from which a label stands alone",
+    "new_labels": "A label that training never had",
     "outliers": "Extreme numbers",
     "transform": "Pull in long tails",
     "bins": "Put numbers in groups",
@@ -68,6 +70,7 @@ _VALUES: dict[str, dict] = {
         "zero": "zero",
         "keep": "nothing, they stay blank",
     },
+    "new_labels": {"average": "answer it like an average row", "refuse": "refuse the row"},
     "label_missing": {"own": "count as an answer of their own", "common": "most common label"},
     "scale": {
         "standard": "average and spread",
@@ -257,6 +260,9 @@ def _value(value: Any) -> str:
     return num(value) if isinstance(value, float) else str(value)
 
 
+_MEANT = {"meaning": "What it means", "order": "Order of the steps", "steps": "Steps go in as"}
+
+
 def _preparation(mine: dict, theirs: dict, add: Any) -> None:
     usual = {**DEFAULT_PREP, **MORE_PREP}
 
@@ -267,7 +273,7 @@ def _preparation(mine: dict, theirs: dict, add: Any) -> None:
 
     def words(key: str) -> Any:
         known = _VALUES.get(key, {})
-        return lambda v: known.get(v) if not isinstance(v, bool) and v in known else _value(v)
+        return lambda v: known.get(v) if not isinstance(v, (bool, list, dict)) and v in known else _value(v)
 
     for key, name in _PREP.items():
         if key in mine or key in theirs:
@@ -275,7 +281,7 @@ def _preparation(mine: dict, theirs: dict, add: Any) -> None:
     own = [(c, k) for p in (mine, theirs) for c, s in p.get("columns", {}).items() for k in s]
     for column, key in dict.fromkeys(own):
         values = of(mine, key, column), of(theirs, key, column)
-        add(f"{_PREP.get(key, key)}: {column}", *values, words(key), column=column)
+        add(f"{_PREP.get(key, _MEANT.get(key, key))}: {column}", *values, words(key), column=column)
 
 
 def _learning(one: dict, other: dict, add: Any) -> None:

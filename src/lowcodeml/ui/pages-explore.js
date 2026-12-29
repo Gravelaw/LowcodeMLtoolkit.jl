@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { aged, button, chain, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, problem, range, save, section, select, split, table, tell, tick, toast, when } from "./core.js";
+import { aged, button, chain, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, problem, range, save, section, select, split, table, tell, tick, when, isType, toast } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
@@ -17,8 +17,6 @@ import { askedBefore, belongs, compared, listed, put, testLog } from "./test-log
 import { standoutForm } from "./pages-standout.js";
 import { patternForm } from "./pages-patterns.js";
 
-const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
-const DATES = new Set(["date", "date_dmy", "date_mdy", "datetime"]);
 const QUESTIONS = {
   chart: ["Make a chart", makerForm, "Choose the columns and see the chart that fits them: counts, averages, spreads, and how columns go together."],
   pattern: ["Is there a trend or a season?", trendForm, "What a number does over time, and what repeats."],
@@ -102,18 +100,18 @@ function columnsOf(app, info) {
   // Numbers that only name a row are never a sensible first choice, so they go last.
   const name = (c) => info.roles[c] === "id" || namesRows(c);
   const last = (names) => [...names.filter((c) => !name(c)), ...names.filter(name)];
-  const kind = (c) => info.types[c], typed = Object.keys(info.types);
+  const is = (c, ...families) => isType(info.types[c], ...families), typed = Object.keys(info.types);
   // A target with a value of its own in nearly every row makes no groups, so it is not suggested for that.
-  const groups = (c) => info.roles[c] === "target" && (!number(c) || (kind(c) === "integer" && app.view.task !== "regression"));
+  const groups = (c) => info.roles[c] === "target" && (!number(c) || (is(c, "whole") && app.view.task !== "regression"));
   const target = (names) => [...names.filter(groups), ...names.filter((c) => !groups(c))];
-  const number = (c) => NUMBERS.has(kind(c));
-  const decimals = [...typed.filter((c) => number(c) && kind(c) !== "integer"), ...typed.filter((c) => kind(c) === "integer")];
+  const number = (c) => is(c, "whole", "decimal");
+  const decimals = [...typed.filter((c) => is(c, "decimal")), ...typed.filter((c) => is(c, "whole"))];
   return {
     all: last([...typed, ...info.derived]),
     numbers: last([...decimals, ...info.derived]),
-    values: last([...decimals, ...info.derived, ...typed.filter((c) => kind(c) === "boolean")]),
-    dates: [...madeDates(info), ...typed.filter((c) => DATES.has(kind(c)))],
-    labels: target(last([...typed.filter((c) => ["category", "boolean"].includes(kind(c))), ...typed.filter((c) => kind(c) === "integer"), ...info.derived, ...typed.filter((c) => number(c) && kind(c) !== "integer")])),
+    values: last([...decimals, ...info.derived, ...typed.filter((c) => is(c, "yes or no"))]),
+    dates: [...madeDates(info), ...typed.filter((c) => is(c, "date", "moment"))],
+    labels: target(last([...typed.filter((c) => is(c, "label", "yes or no")), ...typed.filter((c) => is(c, "whole")), ...info.derived, ...typed.filter((c) => is(c, "decimal"))])),
   };
 }
 
@@ -166,11 +164,14 @@ function glanceForm({ app, name, columns, was = {}, holder, log }) {
 }
 
 function groupsForm({ app, name, columns, was = {}, ...rest }) {
-  const { a = was.value, b = was.group } = app.query, value = select(columns.values, columns.values.includes(a) ? a : columns.values.find((c) => c !== columns.labels[0])), group = select(columns.labels, columns.labels.includes(b) ? b : columns.labels.find((c) => c !== value.value));
+  const { a = was.value, b = was.group } = app.query, words = Object.entries(app.view.codes?.[name] ?? {}).filter(([c, e]) => e.said && e.kind === "steps" && !columns.values.includes(c) && columns.all.includes(c)).map(([c]) => c), numbers = [...columns.values, ...words]; // words with an order are compared by their place
+  const value = select(numbers, numbers.includes(a) ? a : columns.values.find((c) => c !== columns.labels[0])), group = select(columns.labels, columns.labels.includes(b) ? b : columns.labels.find((c) => c !== value.value));
   put(value, was.value);
   put(group, was.group);
   const only = input(listed(was.groups).join(", ")), pair = chain("Measured on", columns.all, listed(was.pair), { none: "Different subjects", words: (c) => `Same subjects, matched by ${c}`, then: "And by" });
-  const method = select([["mean", "Averages (Welch)"], ["rank", "Typical values, by rank"]], was.method ?? "mean"), [family, familyBox] = belongs(app, was), smallest = input(was.smallest_effect ?? "", { type: "number", step: "any", min: 0 }), [where, whereBox] = whereField(was.where ? { query: was } : app);
+  const method = select([["mean", "Averages (Welch)"], ["rank", "Typical values, by rank"]], was.method ?? "mean"), usual = () => { // steps are compared by rank, until somebody chooses otherwise
+    if (!was.method && !method.touched) method.value = app.view.codes?.[name]?.[value.value]?.said && app.view.codes[name][value.value].kind === "steps" ? "rank" : "mean";
+  }, [family, familyBox] = belongs(app, was), smallest = input(was.smallest_effect ?? "", { type: "number", step: "any", min: 0 }), [where, whereBox] = whereField(was.where ? { query: was } : app);
   const shuffle = select([["", "The t distribution"], ["yes", "Shuffled groups"]], was.permutation ? "yes" : ""), person = Object.entries(app.view.tables[name].roles).find(([, role]) => role === "group")?.[0];
   const one = select([["", "Not chosen yet"], ["first", "The first"], ["last", "The last"], ["average", "Their average"]], was.one_row ?? "");
   const shuffled = field("p-value from", shuffle, "Shuffled groups are fairer below 10 rows per group."), single = person && field(`Rows with the same ${person}`, one, "They count as one. Say which row stands for them.");
@@ -181,7 +182,10 @@ function groupsForm({ app, name, columns, was = {}, ...rest }) {
     if (single) single.hidden = !apart() || person === group.value || person === value.value;
     smallestField.hidden = ranked(); // it is about averages
   };
+  method.addEventListener("change", () => (method.touched = true));
+  value.addEventListener("change", usual);
   for (const control of [method, pair.node, group, value]) control.addEventListener("change", fit);
+  usual();
   fit();
   return form("Test", async () => {
     const asked = {
@@ -312,12 +316,12 @@ function regressionForm({ app, name, columns, was = {}, ...rest }) {
   const kinds = app.act("kinds", { table: name }).catch(() => ({}));
   /** One choice for each factor with labels: the label that the others are compared with. */
   const offer = async () => {
-    const known = await kinds, labels = () => factors.chosen.filter((f) => known[f] === "text");
+    const known = await kinds, meant = app.view.codes?.[name] ?? {}, coded = (f) => meant[f]?.said && ["steps", "labels", "yes_no"].includes(meant[f].kind), labels = () => factors.chosen.filter((f) => known[f] === "text" || coded(f));
     for (const f of labels()) if (!base.has(f)) {
-      const box = select([["", "Placebo, control or the most common"]], "");
+      const usual = meant[f]?.compared, box = select([["", usual ? `${meant[f].names[usual] ?? usual}, as chosen for the column` : "Placebo, control or the most common"]], "");
       put(box, was.references?.[f]);
       base.set(f, { box, node: field(`Compare ${f} with`, box) });
-      app.act("column_values", { table: name, column: f }).then((r) => box.append(...r.values.slice(0, 30).filter((v) => String(v.value) !== was.references?.[f]).map((v) => h("option", { value: v.value }, v.value)))).catch(() => {});
+      app.act("column_values", { table: name, column: f }).then((r) => box.append(...r.values.slice(0, 30).filter((v) => String(v.value) !== was.references?.[f]).map((v) => h("option", { value: v.value }, meant[f]?.names[v.value] ?? v.value)))).catch(() => {});
     }
     bases.replaceChildren(...labels().map((f) => base.get(f).node));
   };

@@ -221,7 +221,11 @@ def _learned_rows(store: Store, split: dict) -> pl.LazyFrame:
 
 def _as_kept(column: str, kind: str, dtype: pl.DataType) -> pl.Expr:
     """A value in its type. Yes and no stay as they were written, because the model gives its answers in those words."""
-    return core.clean_text(column).alias(column) if kind == "boolean" else core.cast_expr(column, kind, dtype)
+    return (
+        core.clean_text(column).alias(column)
+        if kind in core.YES_NO_TYPES
+        else core.cast_expr(column, kind, dtype)
+    )
 
 
 def _in_file(split: dict, column: str | None) -> str | None:
@@ -321,9 +325,9 @@ def _new_rows(
         left = rows.filter(size > 0)
         counts[f"where {over} is blank, 0 or less"] = rows.height - left.height
         rows = left.with_columns(what=pl.col("what").cast(pl.Float64) * size)
-        if types[target] == "integer":
+        if types[target] in core.WHOLE_TYPES:
             rows = rows.with_columns(pl.col("what").round())
-    kind = "text" if types[target] == "boolean" else types[target]
+    kind = "text" if types[target] in core.YES_NO_TYPES else types[target]
     answer = (
         pl.col("what").cast(pl.Float64)
         if kind in core.NUMERIC_TYPES

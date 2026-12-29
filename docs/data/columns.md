@@ -13,6 +13,28 @@ ithax-ml names trial phase 1="Phase I" 2="Phase II" 3="Phase III"
 ithax-ml names trial --from codes.csv
 ```
 
+## What the values mean
+
+On **Data**, open a column and press **What … means**. Say whether its values are steps in an order, labels, yes or no, amounts or counts, and move the steps into place. The app suggests an answer, but nothing follows it until you save.
+
+- Charts and tables keep your order, not that of the alphabet.
+- **Compare groups** compares steps by their ranks and amounts by their averages.
+- New trainings read the column that way, with every kind of model. Models trained before stay as they are.
+- A code with only a name is still read as a number, and the run says so.
+- **Counts as** makes a value a blank with a reason: not known, refused, or does not apply.
+
+```
+ithax-ml names visits level --kind steps --order low medium high
+ithax-ml train lightgbm --meaning level=place      # for this run, 1, 2, 3
+```
+
+```python
+p.names("visits", level={"kind": "steps", "order": ["low", "medium", "high"]})
+p.train("lightgbm", meanings={"level": "labels"})
+```
+
+Older versions of the app refuse a model that follows a meaning, because they would answer wrongly.
+
 ## Several measures in one column
 
 Laboratories often send one row per test: `value` is glucose in one row and sodium in the next. Say so, and each test gets its own numbers instead of one meaningless average.

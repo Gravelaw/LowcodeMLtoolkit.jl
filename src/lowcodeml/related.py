@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import portable as core
 from . import store_files
 from .portable import ROW
 from .project import Store
@@ -74,7 +75,7 @@ def related_rows(store: Store, table: str, progress=lambda stage, share=None: No
 
 def _checksums(store: Store, table: str, apart: list[str] | None = None) -> pl.Series | None:
     """One number per row, the same for rows that are copies, `apart` from more columns than those beside the rows."""
-    lf = store_files.scan(tables.view_path(store, table))
+    lf = store_files.scan(tables.view_path(store, table), exact=True)  # an hour apart in autumn is no copy
     beside = [*tables.beside_rows(store, table), *(apart or [])]
     columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
     if not columns:
@@ -86,7 +87,10 @@ def equal_rows(store: Store, table: str, repeated: int) -> str | None:
     """What to say of so many rows that repeat another one, for cleaning, the split and the result alike: "copies", or
     "unsure" when only a person can know, or None. Without a column that numbers the rows nothing says that they are
     different things, so their number is always told."""
-    lf, beside = store_files.scan(tables.view_path(store, table)), tables.beside_rows(store, table)
+    lf, beside = (
+        store_files.scan(tables.view_path(store, table), exact=True),
+        tables.beside_rows(store, table),
+    )
     times = _times_chance(lf, [c for c in lf.collect_schema() if c != ROW and c not in beside], repeated)
     if times >= SURELY:
         return "copies"
@@ -191,7 +195,7 @@ def under_new_numbers(
     """What to say when rows were added once more under new numbers, such as another patient number. The number makes
     them different, so nothing else shows that a test row has a twin among the rows to learn from. It is the `group`
     that keeps rows together, or the Id."""
-    lf = store_files.scan(tables.view_path(store, table))
+    lf = store_files.scan(tables.view_path(store, table), exact=True)
     there, beside = lf.collect_schema().names(), tables.beside_rows(store, table)
     ids = [c for c, role in store.table_entry(table)["roles"].items() if role == "id"]
     apart = [
@@ -280,13 +284,15 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
         for c in usable
         if roles.get(c) == "id"
         or (
-            (tables.names_rows(c) or _THINGS.match(c)) and roles.get(c) is None and kinds.get(c) != "category"
+            (tables.names_rows(c) or _THINGS.match(c))
+            and roles.get(c) is None
+            and kinds.get(c) not in core.LABEL_TYPES
         )
     ]
     rest = [c for c in usable if c not in named and roles.get(c) != "ignore"]
     words = [c for c in rest if schema[c] == pl.String]
     # A number can name a school as well. Its size then says nothing, which `_names` checks.
-    numbers = [c for c in rest if kinds.get(c) == "integer" and not _TIMES.search(c)]
+    numbers = [c for c in rest if kinds.get(c) in core.WHOLE_TYPES and not _TIMES.search(c)]
     if (
         numbers
     ):  # years are no names either, whatever the column is called, and neither are 202401 and 20240131

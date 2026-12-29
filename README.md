@@ -7,7 +7,7 @@
   <img alt="The page Model: 2,400 rows to learn from, 600 locked test rows, and two trained models compared, with a note that their difference could be chance." src="https://raw.githubusercontent.com/Gravelaw/LowcodeMLtoolkit.jl/main/docs/images/model-light.png">
 </picture>
 
-This is a beta. It works and is tested on Windows and Linux, but screens and commands may still change. Please [report what goes wrong](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues).
+This is a beta. It is tested on Windows and Linux, and new on Macs. Screens and commands may still change. Please [report what goes wrong](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues).
 
 **[Read the docs](https://gravelaw.github.io/LowcodeMLtoolkit.jl/)** for your first project, a way in for each role, and a short page for every task.
 
@@ -30,11 +30,13 @@ Update with `uv tool upgrade ithax-ml`. Your projects are ordinary folders and s
 
 ## What you can do
 
+- **Bring in data** from files, or copy tables from PostgreSQL, TimescaleDB and ClickHouse. Money, times of day and time zones stay exact.
 - **Clean and combine** tables without SQL, or with it. Every step can be seen, changed and undone.
+- **Keep tables up to date** with a pipeline that runs by hand or on a schedule, and checks your rules first.
 - **Ask questions**: what stands out, why a number changed, whether a difference is real. Tests come with effect sizes, ranges and checks.
-- **Train and compare** ten kinds of models, or draw a neural network. Test rows are locked away first, and the app says when a difference could be chance.
+- **Train and compare** ten kinds of models, XGBoost included, or draw a neural network. Test rows are locked away first, and the app says when a difference could be chance.
 - **Forecast** one series or many, or model the time until something happens.
-- **Use the result**: predict a file, serve the model, watch it for drift, write a report, or export a project that runs without this app.
+- **Use the result**: predict a file, serve the model, watch whether new rows still look like the old ones, write a report, or export a project that runs without this app.
 
 The browser, the command line, Python and the server for AI assistants use the same engine, so they give the same results.
 
@@ -70,6 +72,7 @@ print(run["summary"]["roc_auc"])
 | Install | For |
 | --- | --- |
 | `uv tool install "ithax-ml[mcp]"` | Letting Claude or another assistant that speaks [MCP](https://modelcontextprotocol.io) work with your projects |
+| `uv tool install "ithax-ml[postgres]"` | Copying tables from PostgreSQL or TimescaleDB, and keeping passwords in the password store of your system |
 | `uv tool install --torch-backend auto "ithax-ml[networks]"` | Training neural networks that you draw |
 
 Name several at once, such as `"ithax-ml[mcp,networks]"`. Installing again replaces the choice from before.

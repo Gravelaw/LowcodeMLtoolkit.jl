@@ -1,12 +1,14 @@
 // Adding data: choose one or several files, look into them, name the tables, and add them one after another or as one.
-import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
+import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, post, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 import { databases } from "./pages-connect.js";
+import { asOneMoment } from "./pages-clean.js";
 import { canAsk, partsOf, preview } from "./pages-look.js";
 import { againDialog } from "./pages-again.js";
 
 export const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb,.sav,.zsav,.por,.sas7bdat,.xpt,.dta,.gz,.zip".split(",");
-export const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
+const TYPES = ".types.json"; // customers.csv.types.json holds the types of customers.csv
+export const usable = (label) => !label.endsWith(TYPES) && KINDS.some((kind) => label.toLowerCase().endsWith(kind));
 const ICONS = { xlsx: "table", xls: "table", xlsm: "table", xlsb: "table", ods: "table", parquet: "stack", sqlite: "data", sqlite3: "data", db: "data", duckdb: "data", ddb: "data", zip: "stack" };
 const iconOf = (kind) => ICONS[kind] ?? "sheet";
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
@@ -21,6 +23,7 @@ export function addData(app, { as = null, file: first = null, from = "file" } = 
   const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "", () => files.forEach((f) => f.view.read()));
   let files = [], running = false, leaving = false, open = null, mode = "many";
   let queue = Promise.resolve(); // files are sent and read one after another
+  const beside = new Map(); // files with types, by the name of the file that they belong to
 
   // ---- choosing
 
@@ -81,10 +84,20 @@ export function addData(app, { as = null, file: first = null, from = "file" } = 
     if (names_) addCatalog(names_).catch((error) => note.replaceChildren(problem(error)));
     chosen = [...chosen].filter((f) => f !== names_);
     if (!chosen.length) return;
-    const wrong = chosen.filter((f) => !usable(f.name)).map((f) => f.name);
+    for (const f of chosen) if (f.name.endsWith(TYPES)) beside.set(f.name.slice(0, -TYPES.length), f);
+    const wrong = chosen.filter((f) => !usable(f.name) && !f.name.endsWith(TYPES)).map((f) => f.name);
     for (const f of chosen) if (usable(f.name)) add(`${f.name}/${f.size}/${f.lastModified}`, { upload: f }, f.name, f.size);
-    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS, Stata, gz or zip files. For a folder, open it and choose the files in it.`)] : []));
-    if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
+    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS, Stata, gz or zip files. For a folder, open it and choose the files in it.`)] : []),
+      ...[...beside.keys()].filter((name) => !files.some((f) => f.label === name)).map((name) => notice("warn", `${name}${TYPES} holds the types of ${name}. Choose ${name} too.`)));
+    for (const f of files) {
+      if (f.done || !beside.has(f.label) || !(f.source.upload && !f.pasted)) continue;
+      const seen = f.view.seen || f.view.error;
+      f.beside = beside.get(f.label);
+      beside.delete(f.label);
+      f.typed = true;
+      if (seen) f.view.read();
+    }
+    if (!wrong.length && files.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }
   function addPasted(text) {
@@ -215,7 +228,7 @@ export function addData(app, { as = null, file: first = null, from = "file" } = 
     f.line ??= lineOf(f);
     hint(f);
     const several = f.view.ticked().length > 1, shut = f !== open || Boolean(f.done);
-    f.about.textContent = f.done ? (f.old != null ? `Replaced, ${plural(f.done.rows, "row")} instead of ${num(f.old)}` : `Added, ${plural(f.done.rows, "row")}`) : f.folder ? `Shown below: ${f.first.file.split("/").at(-1)}` : [size(f.bytes), f.view.words()].filter(Boolean).join(", ");
+    f.about.textContent = f.done ? (f.old != null ? `Replaced, ${plural(f.done.rows, "row")} instead of ${num(f.old)}` : `Added, ${plural(f.done.rows, "row")}`) : f.folder ? `Shown below: ${f.first.file.split("/").at(-1)}` : [size(f.bytes), f.typed && "with its types", f.view.words()].filter(Boolean).join(", ");
     f.fold.setAttribute("aria-expanded", String(!shut));
     f.fold.disabled = Boolean(f.done);
     f.name.hidden = f.hint.hidden = Boolean(f.done) || several || (mode === "one" && units().length > 1);
@@ -349,6 +362,7 @@ export function addData(app, { as = null, file: first = null, from = "file" } = 
             break;
           }
           unit.done = result;
+          await oneMoment(result, unit.all ? files : [file]);
           done.push({ result, old: before_ ?? null });
           if (part) part.done = result;
           for (const f of unit.all ? files : [file]) {
@@ -369,6 +383,12 @@ export function addData(app, { as = null, file: first = null, from = "file" } = 
       draw();
     }
     finish(done, stopped, wrong, one ? 1 : all.length);
+  }
+  /** Make the column of date and time that somebody ticked in the preview. The table is there, whatever comes of it. */
+  async function oneMoment(made, from) {
+    const pair = from.map((f) => f.view.joined()).find((p) => p && made.columns.includes(p.day) && made.columns.includes(p.clock));
+    if (!pair) return;
+    await post(`projects/${url(project)}/actions/steps`, { table: made.table, steps: [asOneMoment(app, pair)] }).catch((error) => toast(`${made.table} was added, but without the column of date and time. ${error.message}`, true));
   }
   function failed(unit, error, all) {
     // A question about one part has its name in front.

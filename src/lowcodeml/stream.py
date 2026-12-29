@@ -378,9 +378,11 @@ def score_batch(
     good: list[tuple[Record, dict]] = []
     rejected: list[dict] = []
 
-    def reject(record: Record, reason: str) -> None:
+    def reject(record: Record, reason: str, code: str) -> None:
         raw = base64.b64encode(record.value).decode()
-        rejected.append({"source": source, "offset": record.offset, "reason": reason, "raw_base64": raw})
+        rejected.append(
+            {"source": source, "offset": record.offset, "reason": reason, "code": code, "raw_base64": raw}
+        )
 
     for record in batch:
         try:
@@ -389,9 +391,9 @@ def score_batch(
                 raise ValueError("not an object")
             good.append((record, row))
         except RecursionError:
-            reject(record, "not valid JSON: nested too deeply")
+            reject(record, "not valid JSON: nested too deeply", "not_json")
         except ValueError as error:
-            reject(record, f"not valid JSON: {error}")
+            reject(record, f"not valid JSON: {error}", "not_json")
 
     if not good:
         return [], rejected
@@ -402,7 +404,8 @@ def score_batch(
     )
     for error in done.errors:
         column = error["column"]
-        reject(good[error["row"] - 1][0], f"{column}: {error['message']}" if column else error["message"])
+        said = f"{column}: {error['message']}" if column else error["message"]
+        reject(good[error["row"] - 1][0], said, error["code"])
     rejected.sort(key=lambda one: one["offset"])
     rows = []
     for at, answer in zip(done.places, done.answers, strict=True):
