@@ -4,6 +4,10 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## 0.2.0b3 (soon)
+
+- **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
+
 ## 0.2.0b2
 
 Update with `uv tool upgrade ithax-ml`, then read **Do again** below: some scores and test rows of the first beta need a second look.

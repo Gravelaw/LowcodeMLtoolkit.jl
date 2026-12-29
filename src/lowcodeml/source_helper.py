@@ -40,6 +40,7 @@ CONNECT = 8  # seconds until a server that doesn't answer counts as not there
 LARGE_FILE = 2_000_000_000  # bytes that arrive before the copy stops to ask
 FULL = 50_000_000  # bytes of free space below which this disk counts as full
 MOST_TABLES = 20_000
+MOST_BEHIND = 500  # tables behind a view, above which it counts as not known
 NOT_ALLOWED = "this account may not read it"
 
 
@@ -287,6 +288,43 @@ class Postgres:
             if place_ >= 0:
                 key.append((place_, name))
         return rules, {"key": [n for _, n in sorted(key)]}
+
+    def whose(self) -> str:
+        """The same for every way to reach this database: another user, another address, a tunnel."""
+        return self.ask(
+            """select system_identifier::text || '/' || (select oid::text from pg_database
+            where datname = current_database()) as id from pg_control_system()"""
+        )[0][0]
+
+    def behind(self, table: dict) -> list[list[str]] | None:
+        """The tables whose rows this one shows: those of a view, through other views, and the parts of a table. For a
+        partition also the whole table, which stands for all of them. None when that can't be told: the view uses a
+        function that somebody wrote, or the rows lie on another server."""
+        place = f"{_pg_text(table['schema'])}, {_pg_text(table['name'])}"
+        found = self.ask(
+            f"""with recursive t(oid) as (select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace
+              where (n.nspname, c.relname) = ({place})
+              union select x.oid from t cross join lateral (select d.refobjid as oid from pg_rewrite r join pg_depend d
+                on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_class'::regclass
+                where r.ev_class = t.oid
+                union all select inhrelid from pg_inherits i join pg_class c on c.oid = i.inhrelid
+                where i.inhparent = t.oid and (not c.relispartition or c.relkind in ('f', 'p'))
+                union all select inhparent from pg_inherits i join pg_class c on c.oid = i.inhrelid
+                where i.inhrelid = t.oid and c.relispartition) x)
+            select n.nspname, c.relname, c.relkind::text, c.relispartition, exists(select from pg_rewrite r join pg_depend d
+              on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_proc'::regclass
+              where r.ev_class = c.oid) as calls
+            from t join pg_class c on c.oid = t.oid join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname !~ '^_timescaledb_internal' limit {MOST_BEHIND + 1}"""
+        )
+        self.parts = any(part for _, _, _, part, _ in found)
+        if len(found) > MOST_BEHIND or any(kind == "f" or calls for _, _, kind, _, calls in found):
+            return None
+        return [[schema, name] for schema, name, *_ in found]
+
+    def hold(self) -> None:
+        """From now on every query of this connection sees the rows of one moment."""
+        self.db.execute("begin")  # repeatable read, and read only, on the server too
 
     def estimate(self, sql: str, values: dict, table: dict) -> tuple[int | None, int | None]:
         plan = json.loads(self.ask(f"explain (format json) {sql}", 60, mode="PLAIN_QUERY_TEXT")[0][0])[0][
@@ -544,6 +582,38 @@ class ClickHouse:
             "versions": versions,
         }
 
+    def whose(self) -> str:
+        return self.ask("select toString(serverUUID())")[0][0]
+
+    def behind(self, table: dict) -> list[list[str]] | None:
+        """The tables whose rows this one shows, through other views. None when that can't be told, such as for a view
+        over a file or another server."""
+        found = {
+            (s, n): (engine, text)
+            for s, n, engine, text in self.ask("select database, name, engine, as_select from system.tables")
+        }
+        out, waiting = [], [(table["schema"], table["name"])]
+        while waiting:
+            one = waiting.pop()
+            if one in out:
+                continue
+            out.append(one)
+            engine, sql = found.get(one, ("", ""))
+            if engine.endswith("MergeTree") or engine in ("Memory", "Log", "TinyLog", "StripeLog"):
+                continue
+            if not sql or len(out) > MOST_BEHIND:
+                return None
+            # The server writes every table of a view with its database in front.
+            sql = re.sub(r"'(?:[^'\\]|\\.)*'", "''", sql)
+            names = [tuple(p.strip("`") for p in pair) for pair in _CH_NAMES.findall(sql)]
+            waiting += [n for n in names if n in found]
+            after = [tuple(p.strip("`") for p in pair) for pair in _CH_AFTER.findall(sql)]
+            if len(after) < len(re.findall(r"\b(?:FROM|JOIN)\b(?!\s*\(\s*(?:SELECT|WITH)\b)", sql)) or any(
+                n not in found for n in after
+            ):
+                return None
+        return [list(one) for one in out]
+
     def estimate(self, sql: str, values: dict, table: dict) -> tuple[int | None, int | None]:
         at = {"param_s": _param(table["schema"]), "param_t": _param(table["name"])}
         whole = self.ask(
@@ -596,6 +666,9 @@ class ClickHouse:
             raise _clickhouse_problem(found[0].decode("utf-8", "replace"), 500) if found else Problem("lost")
 
 
+_CH_NAME = r"(`(?:[^`\\]|\\.)+`|\w+)\.(`(?:[^`\\]|\\.)+`|\w+)"
+_CH_NAMES = re.compile(_CH_NAME)
+_CH_AFTER = re.compile(rf"\b(?:FROM|JOIN)\s+{_CH_NAME}")
 _CH_READS = re.compile(
     r"(SELECT|SHOW|CHECK|dictGet|displaySecrets|INTROSPECTION|addressTo|demangle|CLUSTER|KILL QUERY)\b"
 )
@@ -717,11 +790,13 @@ def finish(
     where: list[dict],
     key: list[str],
     named: dict[str, str],
+    sort: bool = True,
 ) -> dict:
     """The rows that arrived, as they go into the project: true types, all conditions checked, always in one order, and
     each column under the name that `named` gives it.
 
-    A server may send the same rows in another order each time. So they are sorted by the key, or by every column."""
+    A server may send the same rows in another order each time. So they are sorted by the key, or by every column.
+    Without `sort` they stay as they came, for rows that only a query reads."""
     source, notes = f"read_parquet({text(str(raw))}, binary_as_string = true)", []
     names = [*columns, *(c for c in dict.fromkeys(one["column"] for one in where) if c not in columns)]
     at = {c: f'"c{i}"' for i, c in enumerate(names)}
@@ -766,6 +841,12 @@ def finish(
                         exprs[column] = f"nullif(nullif(nullif({c}, 'NaN'), 'Infinity'), '-Infinity')"
                         what = "whole numbers too large" if two == 0 else "numbers with too many digits"
                         notes.append(f"'{column}' has {what} to calculate with exactly. It came as text.")
+                        notes[-1] += (
+                            " So its order and its largest value go by the characters. Write "
+                            f"{q(named[column])}::DOUBLE for a number without the last digits."
+                            if column in named
+                            else ""
+                        )
                     else:
                         whole = two == 0
                         exprs[column] = (
@@ -800,12 +881,12 @@ def finish(
             ]
             tests = local_conditions(rules, where, at)
             inner = ", ".join(f"{exprs[c]} as {at[c]}" for c in names)
-            order = _order(columns, key)
+            order = f"order by {', '.join(at[c] for c in _order(columns, key))}" if sort else ""
             new_rows.run(
                 db,
                 f"copy (select {', '.join(f'{at[c]} as {q(named[c])}' for c in columns)} from "
                 f"(select {inner} from {source}) "
-                f"{'where ' + ' and '.join(tests) if tests else ''} order by {', '.join(at[c] for c in order)}) "
+                f"{'where ' + ' and '.join(tests) if tests else ''} {order}) "
                 f"to {text(str(to))} (format parquet, compression zstd)",
             )
             rows = db.execute(f"select count(*) from read_parquet({text(str(to))})").fetchall()[0][0]
@@ -843,6 +924,7 @@ class Helper:
         self.connection, self.password, self.say = first["connection"], first["password"], say
         self.trusted = _trusted(first["folder"], self.connection)
         self.source: Any = None
+        self.held: Any = None  # one more connection, for a question that reads several times
         self.stopping = False
         self.over = threading.Event()  # the request that was running has ended
         self.halting: list[threading.Thread] = []
@@ -878,12 +960,55 @@ class Helper:
         found, facts = self.open().columns(table)
         return {
             "columns": [
-                {k: getattr(r, k) for k in ("name", "type", "target", "about", "note")} for r in found
+                {k: getattr(r, k) for k in ("name", "type", "target", "about", "note", "size", "sent")}
+                for r in found
             ],
             **facts,
+            **self._where_from(table),
         }
 
-    def estimate(self, table: dict, columns: list[str] | None = None, where: list[dict] = ()) -> dict:
+    def _where_from(self, table: dict) -> dict:
+        """What the same rows are recognised by on another way to them. Not every account may know that."""
+        out: dict = {"whose": None, "behind": None}
+        self.source.parts = False
+        for one, ask in (("whose", self.source.whose), ("behind", lambda: self.source.behind(table))):
+            with contextlib.suppress(Problem):
+                out[one] = ask()
+        # Whether one of them is a partition: then the whole table stands for it, and for the other partitions, too.
+        return {**out, "parts": getattr(self.source, "parts", False)}
+
+    def hold(self) -> dict:
+        """Begin a question that reads several times: with `held`, all of it is from this moment. Not every kind of server
+        can do that. A connection of its own does it, so that no other work here is stuck in that moment."""
+        self.held = None
+        if hasattr(self.open(), "hold"):
+            made = SOURCES[self.connection["kind"]](self.connection, self.password, self.trusted)
+            made.hold()
+            self.held = made
+        return {"held": self.held is not None}
+
+    def release(self) -> dict:
+        self.held = None
+        return {}
+
+    @contextlib.contextmanager
+    def _moment(self, held: bool):
+        before = self.open()
+        if held and self.held is None:
+            raise Problem("lost")
+        self.source = self.held if held else before
+        try:
+            yield
+        finally:
+            self.source = before
+
+    def estimate(
+        self, table: dict, columns: list[str] | None = None, where: list[dict] = (), held: bool = False
+    ) -> dict:
+        with self._moment(held):
+            return self._estimate(table, columns, where)
+
+    def _estimate(self, table: dict, columns: list[str] | None, where: list[dict]) -> dict:
         table, rules, wanted, where = self._asked(table, columns, where)
         sql, values, left = query(self.source.kind, table, rules, wanted, where)
         rows, size = self.source.estimate(sql, values, table)
@@ -902,10 +1027,22 @@ class Helper:
         ids: list[str] = (),
         clock: bool = False,
         named: dict[str, str] | None = None,
+        sort: bool = True,
+        held: bool = False,
+        exact: bool = False,
     ) -> dict:
         """Copy the wanted rows into the file `to`, which only gets its name once it is complete. With `old`, the copy from
         before, it counts what is new, changed and gone. `ids` are names of here, and `named` says what each column is called
-        here. `clock` asks for the time on the server first."""
+        here. `clock` asks for the time on the server first. Rows for one query need no `sort`. For `held` see `hold`; a
+        fault ends that moment, so numbers that may be "not a number" are read as text from the start with `exact`."""
+        with self._moment(held):
+            return self._fetch(
+                table, to, columns, where, limit, seconds, most, old, ids, clock, named, sort, held, exact
+            )
+
+    def _fetch(
+        self, table, to, columns, where, limit, seconds, most, old, ids, clock, named, sort, held, exact
+    ) -> dict:
         if self.stopping:
             raise Problem("stopped")
         now = self.open().clock() if clock else None
@@ -925,6 +1062,14 @@ class Helper:
                 too_much.set()
                 self.halt()
 
+        def as_text() -> None:
+            for rule in rules.values():
+                if rule.type.startswith("numeric") and rule.target == "number":
+                    rule.target, rule.read = EXACT, f"{rule.read}::text"
+
+        if exact:
+            as_text()
+            sql, values, left = query(self.source.kind, table, rules, wanted, where, limit)
         started = time.time()
         try:
             try:
@@ -934,18 +1079,16 @@ class Helper:
                     raise Problem("large") from None
                 if problem.code == "disk_there" and shutil.disk_usage(target.parent).free < FULL:
                     raise Problem("disk") from None
-                if problem.code != "nan":
+                if problem.code != "nan" or held:
                     raise
                 # Some number is "not a number". Read these columns as text, so that they can be counted.
-                for rule in rules.values():
-                    if rule.type.startswith("numeric") and rule.target == "number":
-                        rule.target, rule.read = EXACT, f"{rule.read}::text"
+                as_text()
                 sql, values, left = query(self.source.kind, table, rules, wanted, where, limit)
                 self.source.fetch(sql, values, raw, seconds, arrived)
             if self.stopping:
                 raise Problem("stopped")
             self.say({"stage": "Checking the values"})
-            done = finish(raw, made, wanted, rules, where, table.get("key", []), named)
+            done = finish(raw, made, wanted, rules, where, table.get("key", []), named, sort)
             if old and (ids or key):
                 self.say({"stage": "Comparing with the copy from before"})
                 with self._working(target.parent) as db:
@@ -1112,8 +1255,8 @@ class Helper:
         self.stopping = True
         for db in list(STOPPING):
             db.interrupt()
-        if self.source is not None:
-            self.source.stop()
+        if (source := self.source) is not None:
+            source.stop()
 
 
 def _trusted(folder: str, connection: dict) -> str:

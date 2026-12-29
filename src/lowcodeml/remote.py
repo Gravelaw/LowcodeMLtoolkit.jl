@@ -238,14 +238,20 @@ def list_tables(name: str) -> dict:
 
 def list_columns(name: str, table: str) -> dict:
     """The columns of a table on the server. Those that look personal by their name start without a tick."""
-    place = split_name(name, table)
+    return {k: v for k, v in _listed(name, split_name(name, table)).items() if k != "places"}
+
+
+def _listed(name: str, place: dict) -> dict:
+    """The same, with what the table is recognised by."""
     found = _helper(connections.get(name)).ask("columns", 30, table=place)
     for column in found["columns"]:
         column["personal"] = looks_personal(column["name"])
         column["usable"] = bool(column["target"])
     # A name that is a value is told by its place, also in what is said about the copy.
     by_place.note([c["name"] if is_value(c["name"]) else "" for c in found["columns"]])
-    return {"connection": name, "table": place, **found}
+    where = {k: found.pop(k, None) for k in ("whose", "behind", "parts")}
+    known = connections.places(connections.get(name), place, where)
+    return {"connection": name, "table": place, **found, "places": known}
 
 
 def by_name(name: str, table: str | dict, asked: list) -> list:
@@ -409,7 +415,8 @@ def copy_table(
     helper = _helper(server)
     stops = helper.stops
     left_out: list[str] = []
-    listed_ = list_columns(connection, place)["columns"]
+    listed = _listed(connection, place)
+    listed_, known_as = listed["columns"], listed["places"]
     offered = [c["name"] for c in listed_]
     if columns is None:
         found = [c for c in listed_ if c["usable"]]
@@ -515,6 +522,7 @@ def copy_table(
             "key": done["key"],
             **({"named": done["named"]} if done["named"] else {}),
             "offered": offered,
+            "places": known_as,
             "notes": notes,
         }
         if partly:

@@ -36,6 +36,7 @@ from . import (
     alerts,
     assistants,
     combine,
+    connections,
     data,
     doors,
     editions,
@@ -489,6 +490,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
             "pipelines": pipelines.brief(store),
+            "connections": connections.brief(),
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")

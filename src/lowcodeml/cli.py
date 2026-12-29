@@ -622,12 +622,19 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("columns", "The columns of a table", actions, project=False)
     p.add_argument("table", metavar="CONNECTION:TABLE", help="such as shop:public.orders")
 
-    p = command("query", "Run SQL over the tables of the project")
-    p.add_argument("sql", help="a SELECT, or - to read it from standard input")
+    p = command("query", "Run SQL over the tables of the project and of connected databases")
+    p.add_argument(
+        "sql",
+        help="a SELECT, or - to read it from standard input; a table of a connection is shop.public.orders",
+    )
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     p.add_argument("--like", help="with --save: reuse types, roles and steps of this table")
     fit_options(p, "with --save: ")
     p.add_argument("--limit", type=int, default=20, help="rows to show, up to 1000 (default: 20)")
+    p.add_argument(
+        "--large", action="store_true", help="read more than 10 million rows or 2 GB of a database"
+    )
+    p.add_argument("--fresh", action="store_true", help="ask databases again for rows that are here already")
 
     p = command("chart", "The numbers of a chart that fits the columns you name, or a saved chart")
     p.add_argument("table", nargs="?", help="the table; leave it out with --open or --list")
@@ -2372,14 +2379,17 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         )
         return done, 4 if done["runs_failed"] else 0
     if name == "query":
-        from . import sql
+        from . import across, sql
 
         text = sys.stdin.read() if args.sql == "-" else args.sql
+        for connection in across.connections_in(text):
+            _password(connection)
+        asked = {"large": args.large, "fresh": args.fresh, "consent": True, "progress": _Noted()}
         if args.save:
-            return sql.save_query(store, text, args.save, args.like, **_fits(args)), 0
+            return sql.save_query(store, text, args.save, args.like, **_fits(args), **asked), 0
         if args.like or any(_fits(args).values()):
             raise PipelineError("--like, --accept-blanks and --own-type only work with --save.", "usage")
-        return sql.query(store, text, args.limit), 0
+        return sql.query(store, text, args.limit, **asked), 0
     if name == "chart":
         return _run_chart(store, args), 0
     if name == "dashboard":
@@ -3776,6 +3786,8 @@ def _run_refresh(project: Project, asked: str, args: argparse.Namespace) -> dict
         if asked not in store.manifest()["tables"] or args.anyway:
             raise
         kind, name = "update_copy", asked
+        if "live" in table_meta(store, asked)["source"]:
+            return _run_query_again(store, asked, args)
         if "remote" not in table_meta(store, asked)["options"]:
             return refresh(store, asked, progress=_Noted(), **_fits(args))
     if not args.scheduled:  # nobody is there to answer, and the run itself says so in its history
@@ -3806,6 +3818,24 @@ def _run_refresh(project: Project, asked: str, args: argparse.Namespace) -> dict
             raise
         connections.consent(store, error.details)
         return run()
+
+
+def _run_query_again(store: Store, table: str, args: argparse.Namespace) -> dict:
+    """Update a table whose query reads databases itself."""
+    from . import across, connections, sql
+    from .data import table_meta
+
+    text = table_meta(store, table)["options"]["sql"]
+    for connection in across.connections_in(text) if not args.scheduled else ():
+        _password(connection)
+    asked = {"large": args.large, "fresh": True, "again": True, "progress": _Noted(), **_fits(args)}
+    try:
+        return sql.save_query(store, text, table, **asked)
+    except PipelineError as error:
+        if error.code != "connection_consent" or not args.allow:
+            raise
+        connections.consent(store, error.details)
+        return sql.save_query(store, text, table, **asked)
 
 
 class _Noted:
