@@ -36,6 +36,10 @@ A project made with one version opens in every later one. It may not open in an 
 - **Tests of two labels with two values each, and few rows:** until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you. Choose the exact test if you want it.
 - **Regressions with a label that has a single row, or lies in one cluster only:** its p-value could be far too small. Such labels are now left out and named.
 
+**Repaired**
+
+- After you removed another table, the first press on "Save" could say that the project was changed somewhere else.
+
 ## 0.2.0b2
 
 Update with `uv tool upgrade ithax-ml`, then read **Do again** below: some scores and test rows of the first beta need a second look.

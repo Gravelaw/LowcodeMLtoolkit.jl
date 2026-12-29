@@ -3191,8 +3191,12 @@ def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp
         page.locator(".savebar").get_by_role("button", name="Save"),
     )
 
-    # Another table is removed from the menu: the change can still be saved.
+    # Another table is removed from the menu: the change can still be saved, as soon as the question is gone.
     use.select_option("ignore")
+    # From here on the page is slow to load again.
+    page.evaluate("""() => { const quick = window.fetch; window.fetch = async (at, how) => {
+        if (!how?.method || how.method === "GET") await new Promise((go) => setTimeout(go, 800));
+        return quick(at, how); }; }""")
     page.get_by_role("button", name="Remove the table two").click(force=True)
     page.get_by_role("button", name="Remove table", exact=True).click()
     expect(page.get_by_role("dialog")).to_have_count(0)
@@ -3201,12 +3205,9 @@ def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp
     assert p.store.table_entry("one")["roles"] == {"a": "ignore"}
 
     # Another window changes the project: the change stays on the page and can be saved after a look.
-    # The page is slow to load again, and Save works as soon as the message is there.
+    # Save works as soon as the message is there.
     use.select_option("id")
     p.roles("one", b="ignore")
-    page.evaluate("""() => { const quick = window.fetch; window.fetch = async (at, how) => {
-        if (!how?.method || how.method === "GET") await new Promise((go) => setTimeout(go, 800));
-        return quick(at, how); }; }""")
     save.click()
     expect(page.locator("#toasts")).to_contain_text("Your changes are still here")
     expect(use).to_have_value("id")
