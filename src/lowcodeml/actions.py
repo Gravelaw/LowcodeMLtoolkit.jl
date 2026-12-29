@@ -664,6 +664,7 @@ IMMEDIATE: dict[str, Callable] = {
     "copy_dashboard": dashboards.copy_dashboard,
     "filter_values": dashboards.filter_values,
     "delete_dashboard": dashboards.delete_dashboard,
+    "chart_kinds": lambda store: chartmaker.chart_kinds(),
     "find_kind": lambda store, text: chartmaker.find_kind(text),
     "saved_charts": chartmaker.saved_charts,
     "save_chart": chartmaker.save_chart,

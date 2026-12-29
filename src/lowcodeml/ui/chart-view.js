@@ -151,12 +151,12 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const frame = frameAt([x, y]), all = frame ? made.targets.filter((t) => t.frame === frame) : made.targets;
     const close = (t) => (t.x - x) ** 2 + (t.y - y) ** 2, dot = all.filter((t) => t.near && close(t) < 81).sort((a, b) => close(a) - close(b))[0];
     if (dot) return dot;
-    const boxed = all.find(({ box: b }) => b && x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]);
+    const boxed = all.find(({ box: b, holds }) => holds?.(x, y) || (b && x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]));
     if (boxed) return boxed;
     if (!inBox([x, y], 8)) return null;
     let best = null, least = made.pick === "x" ? Infinity : 28 ** 2; // near enough is enough: nobody hits a small dot
     for (const t of all) {
-      if (t.box || t.near) continue;
+      if (t.box || t.holds || t.near) continue;
       const far = t.away ? t.away(x, y) : made.pick === "x" ? Math.abs(t.x - x) : (t.x - x) ** 2 + (t.y - y) ** 2;
       if (far < least) [best, least] = [t, far];
     }
@@ -169,6 +169,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     if (!target) return;
     const [x, y] = centre(target), marks = [];
     if (target.line) marks.push(s("path", { class: "cross", d: `M${x},${target.line[0]}V${target.line[1]}` }), s("circle", { cx: x, cy: y, r: 5.5, style: { fill: ink(target.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
+    else if (target.path) marks.push(s("path", { class: "ring", d: target.path }));
     else if (target.box) marks.push(s("rect", { class: "ring", x: target.box[0], y: target.box[1], width: target.box[2], height: target.box[3] }));
     else {
       const [left, top, right, bottom] = target.frame?.box ?? made.box;

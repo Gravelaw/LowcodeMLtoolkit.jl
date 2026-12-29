@@ -33,7 +33,8 @@ def test_what_stands_out_and_where_it_leads(page, workbench, tmp_path):  # noqa:
     assert first["y"] + first["height"] < 844  # seen without scrolling
     questions = page.get_by_role("navigation", name="Ask a question").locator("li")
     expect(questions).to_have_count(18)
-    assert all(questions.nth(i).bounding_box()["y"] < 840 for i in range(17))
+    # The search above them finds the last two without scrolling.
+    assert all(questions.nth(i).bounding_box()["y"] < 840 for i in range(16))
 
     page.get_by_label("What do you want to understand?").select_option("churned")
     link = cards.filter(has_text="with contract monthly")
@@ -54,6 +55,48 @@ def test_what_stands_out_and_where_it_leads(page, workbench, tmp_path):  # noqa:
     page.get_by_role("link", name="Overview of customers").click()
     expect(cards.first).to_be_visible()
     assert len(list((p.store.path / "overviews").glob("*.json"))) == 2
+
+
+def test_a_question_is_found_by_the_name_of_its_test(page, workbench, tmp_path):  # noqa: F811
+    opened(page, workbench, tmp_path)
+    asked = page.get_by_role("navigation", name="Ask a question")
+    search, found, says = asked.get_by_role("searchbox"), asked.locator("li"), asked.get_by_role("status")
+    for typed, first, count in (
+        ("t-test", "Is a difference real?", 1),  # not "Fisher's exact test"
+        ("t tests", "Is a difference real?", 1),
+        ("Student's t-test", "Is a difference real?", 1),
+        ("Chi squared", "Do two things go together?", 1),
+        ("chi2", "Do two things go together?", 1),
+        ("table one", "How do the groups compare at a glance?", 1),
+        ("missing data", "Where are the blanks?", 1),
+        ("averages", "How do the groups compare at a glance?", 2),
+        ("kaplan", "How long until it happens?", 2),
+        ("trend", "Is there a trend or a season?", None),
+        ("violin", "Violin plot", 1),
+        ("pie graphs", "Pie chart", 1),
+    ):
+        search.fill(typed)
+        expect(found.first).to_contain_text(first)
+        if count:
+            expect(found).to_have_count(count)
+    search.fill("zzz")
+    expect(asked).to_contain_text("No question goes by these words.")
+    search.fill("radar")
+    expect(asked).to_contain_text("Instead: Group clustermap.")
+
+    # The keys: down into the list, back up, out of the search, and Enter for the first one.
+    search.fill("kaplan")
+    expect(says).to_contain_text("2")
+    search.press("ArrowDown")
+    expect(found.first.get_by_role("link")).to_be_focused()
+    page.keyboard.press("ArrowUp")
+    expect(search).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(found).to_have_count(18)
+    search.fill("t-test")
+    expect(found).to_have_count(1)
+    search.press("Enter")
+    expect(page.get_by_role("button", name="Test", exact=True)).to_be_visible()
 
 
 def test_set_aside_add_to_the_report_and_update(page, workbench, tmp_path):  # noqa: F811
