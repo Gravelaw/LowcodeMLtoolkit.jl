@@ -147,7 +147,7 @@ def test_the_quantile_model_is_as_good_as_that_of_scikit_learn(level):
     assert np.mean(y <= mine) == pytest.approx(level, abs=0.01)
 
 
-@pytest.mark.parametrize("model", ["lightgbm", "xgboost"])
+@pytest.mark.parametrize("model", ["lightgbm", "xgboost", "catboost"])
 @pytest.mark.parametrize(
     ("objective", "metric"),
     [("absolute", "mae"), ("quantile", "quantile_90"), ("poisson", "poisson"), ("tweedie", "tweedie")],
@@ -206,7 +206,7 @@ def test_reasons_add_up_on_the_logarithm(numbers, model, params):
     assert shap["scale"] == "log"
 
 
-@pytest.mark.parametrize("model", ["logistic", "random_forest", "svm", "lightgbm", "xgboost"])
+@pytest.mark.parametrize("model", ["logistic", "random_forest", "svm", "lightgbm", "xgboost", "catboost"])
 def test_class_weights_find_more_of_a_rare_class(tmp_path, model):
     rng = np.random.default_rng(6)
     x = rng.normal(size=700)
@@ -218,7 +218,7 @@ def test_class_weights_find_more_of_a_rare_class(tmp_path, model):
     p.add(tmp_path / "rare.csv")
     p.roles("rare", rare="target")
     p.split("rare", folds=3)
-    small = {"n_estimators": 40} if model in ("random_forest", "lightgbm", "xgboost") else {}
+    small = {"n_estimators": 40} if model in ("random_forest", "lightgbm", "xgboost", "catboost") else {}
     if model == "random_forest":
         small["max_depth"] = 4
     plain, fair = (

@@ -14,7 +14,7 @@ from lowcodeml import codes
 from lowcodeml import portable as core
 
 STEPS = ["very low", "low", "medium", "high", "very high"]
-MODELS = ["linear", "lightgbm", "xgboost", "random_forest", "svm", "neural_network"]
+MODELS = ["linear", "lightgbm", "xgboost", "catboost", "random_forest", "svm", "neural_network"]
 
 
 @pytest.fixture(scope="module")

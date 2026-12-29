@@ -388,9 +388,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     for k in ("label", "tasks", "params", "choices", "also", "not_for", "usual")
                     if k in m
                 }
+                | ({"missing": why} if (why := core.missing_part(name)) else {})
                 for name, m in MODELS.items()
             },
-            "forecasters": {k: {**v, "reads": READS.get(k, ())} for k, v in FORECASTERS.items()},
+            "forecasters": {
+                k: {**v, "reads": READS.get(k, ())}
+                | ({"missing": why} if (why := core.missing_part(k)) else {})
+                for k, v in FORECASTERS.items()
+            },
             "search": {
                 "spaces": {t: tuning.spaces_shown(t) for t in tuning.AUTO},
                 "auto": tuning.AUTO,

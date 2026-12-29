@@ -188,7 +188,7 @@ def test_impossible_windows_are_refused_with_advice(tmp_path):
         p.split("sales")
 
 
-@pytest.mark.parametrize("model", ["baseline", "last_value", "ets", "ridge", "lightgbm"])
+@pytest.mark.parametrize("model", ["baseline", "last_value", "ets", "ridge", "lightgbm", "catboost"])
 def test_a_forecast_never_depends_on_later_values(sales, model):
     """Change everything after each origin. What was said at that origin must stay the same."""
     run = sales.train(model, params={"n_estimators": 20} if model == "lightgbm" else None)

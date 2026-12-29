@@ -132,7 +132,7 @@ def test_a_search_averages_only_the_best_trial(shops):
     ("model", "options", "words"),
     [
         ("random_forest", {"seeds": 3}, "average of many trees already"),
-        ("logistic", {"seeds": 3}, "LightGBM and XGBoost"),
+        ("logistic", {"seeds": 3}, "LightGBM, XGBoost and CatBoost"),
         ("stack", {"seeds": 3}, "Leave seeds out"),
         ("lightgbm", {"seeds": 0}, "from 1 to 20"),
         ("lightgbm", {"seeds": 21}, "from 1 to 20"),

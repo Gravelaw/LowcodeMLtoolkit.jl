@@ -1337,7 +1337,7 @@ def train(
     `meanings` changes that for this run: "off", or by column "labels", "steps", "place" (1, 2, 3 as one number) or
     "number".
 
-    `seeds` trains LightGBM or XGBoost so many times, with the seeds that follow `seed`, and averages the answers. It
+    `seeds` trains LightGBM, XGBoost or CatBoost so many times, with the seeds that follow `seed`, and averages the answers. It
     takes as many times as long. A search or a grid tries its trials with one seed and averages only the best one.
 
     `range` says how many of the real values should lie in the range around a predicted number: 0.8 when left out,
@@ -1488,6 +1488,9 @@ def train(
     trials_params = _combinations({**(params or {})}, grid)
     if model == "stack" and "models" in (grid or {}):
         trials_params = _own_settings(trials_params)
+    parts = {m for one in trials_params for m in core.as_names(one.get("models"))}
+    if why := next(filter(None, map(core.missing_part, sorted({*kinds, *parts}))), None):
+        raise PipelineError(why, "missing_package")
     cores, asked_threads = threads or folds.usable_cores(), threads
 
     def threads_for(name: str) -> int:
@@ -2006,7 +2009,7 @@ def train(
                 "explanation": explanation,
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
-                "trees": fitted["model"].get("trees") if model in ("lightgbm", "xgboost") else None,
+                "trees": fitted["model"].get("trees") if model in core.BOOSTED else None,
                 **({"range": _about_range(fitted["around"])} if "around" in fitted else {}),
                 **({"averaged": _averaged(fitted["model"])} if "seeds" in fitted["model"] else {}),
                 "training_advice": networks.training_advice(best["spec"], fitted["model"])
@@ -3339,6 +3342,7 @@ _CALMS = {
     "random_forest": ["min_child_samples"],
     "lightgbm": ["n_estimators", "min_child_samples"],
     "xgboost": ["n_estimators"],
+    "catboost": ["n_estimators"],
     "step_trees": ["n_estimators", "min_child_samples"],
 }
 
@@ -4318,6 +4322,7 @@ def environment() -> dict:
         "scikit-learn",
         "lightgbm",
         "xgboost",
+        "catboost",
         "optuna",
         "torch",
         "scipy",

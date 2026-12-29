@@ -16,7 +16,7 @@ from lowcodeml.scoring import Scorer
 
 SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
 
-BOOSTED = ["lightgbm", "xgboost"]
+BOOSTED = ["lightgbm", "xgboost", "catboost"]
 WHO = {"by": "Ada", "reason": "test"}
 
 

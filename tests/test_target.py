@@ -44,7 +44,7 @@ SOME = {
 }  # fmt: skip
 
 
-@pytest.mark.parametrize("model", ["ridge", "svm", "lightgbm"])
+@pytest.mark.parametrize("model", ["ridge", "svm", "lightgbm", "catboost"])
 def test_averages_keep_the_sum_and_the_middle_has_the_smaller_error(model):
     off, error = {"average": [], "middle": []}, {"average": [], "middle": []}
     for seed in range(6):

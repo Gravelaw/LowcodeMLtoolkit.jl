@@ -98,6 +98,7 @@ from .portable import (
     PREP_LIMITS,
     SCORE_FUNCTIONS,
     PipelineError,
+    missing_part,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import ACTOR, Store, check_name, read_json, size_words
@@ -3942,6 +3943,9 @@ def _models(app: Server) -> None:
                 },
                 "prep_per_column": f'"columns": {{"income": {{"bins": 5}}}} works for {", ".join(COLUMN_PREP)}',
             }
+        for name, one in models.items():
+            if why := missing_part(name):
+                one["missing"] = why
         metrics = {k: v for k, v in scores.METRICS.items() if k == task}
         if task == "classification":
             metrics["three or more classes"] = scores.METRICS["multiclass"]
@@ -4166,7 +4170,7 @@ def _models(app: Server) -> None:
             dict[str, Literal["up", "down"]] | None,
             Field(
                 description='Columns that may push the answer only one way, such as {"price": "down"}. For lightgbm, '
-                "xgboost and random_forest. Only what the user knows to be true"
+                "xgboost, catboost and random_forest. Only what the user knows to be true"
             ),
         ] = None,
         meanings: Annotated[
@@ -4186,7 +4190,7 @@ def _models(app: Server) -> None:
         seeds: Annotated[
             int,
             Field(
-                description="lightgbm and xgboost: average this many models with other seeds, 1 to 20. Takes that many "
+                description="lightgbm, xgboost and catboost: average this many models with other seeds, 1 to 20. Takes that many "
                 "times as long and helps most with a rare outcome. A search averages only its best trial",
                 ge=1,
                 le=20,

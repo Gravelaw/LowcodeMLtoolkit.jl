@@ -94,6 +94,12 @@ FORECASTERS: dict[str, dict] = {
         "params": _boosted("xgboost"),
         "choices": {**_TREES, "device": core.MODELS["xgboost"]["choices"]["device"]},
     },
+    "catboost": {
+        "label": "Boosted trees on past values (CatBoost)",
+        "params": _boosted("catboost"),
+        "choices": _TREES,
+        "extra": "catboost",
+    },
     "neural_network": {
         "label": "Neural network on past values",
         "params": {
@@ -148,6 +154,7 @@ LEARNERS = {
     "ridge",
     "lightgbm",
     "xgboost",
+    "catboost",
 } | NETWORKS  # one model for all series; the others treat each on its own
 # When the value of another column is known, and which models can use such a column.
 KNOWN = {
@@ -198,6 +205,7 @@ SHORT = {
     "ridge": "ridge regression",
     "lightgbm": "LightGBM",
     "xgboost": "XGBoost",
+    "catboost": "CatBoost",
     "neural_network": "neural network",
     "past_network": "network on the whole past",
     "pretrained": "pretrained model",

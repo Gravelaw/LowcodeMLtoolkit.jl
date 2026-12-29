@@ -6,6 +6,7 @@ named by its run (`3`) or as a registered version (`churn@2`). Locked test rows 
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -764,6 +765,8 @@ def _affordable(fitted: dict, rows: int) -> int:
     texts = model.get("texts") or [m["text"] for m in model.get("models", [])] or [model.get("text", "")]
     if model.get("of", model["kind"]) == "xgboost":
         leaves = sum((int(n) + 1) // 2 for t in texts for n in re.findall(r'"num_nodes":"(\d+)"', t))
+    elif model.get("of", model["kind"]) == "catboost":
+        leaves = sum(len(tree["leaf_weights"]) for t in texts for tree in json.loads(t)["oblivious_trees"])
     else:
         leaves = sum(int(n) for t in texts for n in re.findall(r"^num_leaves=(\d+)$", t, re.MULTILINE))
     return min(rows, max(50, TREE_WORK // max(leaves, 1)))
@@ -894,6 +897,8 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         boosters = core.load_boosters(model, x.shape[1])
         if model.get("of", model["kind"]) == "lightgbm":
             found = [b.predict(x, pred_contrib=True, num_threads=core.asking_threads()) for b in boosters]
+        elif model.get("of", model["kind"]) == "catboost":
+            found = [core.cat_pushes(b, model, x) for b in boosters]
         else:
             table = core.xgb_matrix(model, x)
             found = [b.predict(table, pred_contribs=True) for b in boosters]
