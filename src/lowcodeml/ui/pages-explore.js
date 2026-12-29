@@ -359,7 +359,8 @@ function relateForm({ app, name, columns, was = {}, ...rest }) {
   const within = select([["", "Compare all rows at once"], ...columns.all], ""), inside = field("Inside each", within, "For two columns with two labels each: compare only rows of the same site, for example (Mantel-Haenszel).");
   put(within, was.within);
   const looks = field("Look for", method), few = h("div", null, tick("Exact test (Fisher)", exact), h("small", null, "Also holds with few rows. The answer says when it is needed."));
-  const numeric = () => kind.value === "numbers" || (kind.value === "auto" && columns.numbers.includes(first.value) && columns.numbers.includes(second.value));
+  const meant = app.view.codes?.[name] ?? {}, amount = (c) => columns.numbers.includes(c) && !(meant[c]?.said && meant[c].kind === "labels");
+  const numeric = () => kind.value === "numbers" || (kind.value === "auto" && amount(first.value) && amount(second.value));
   const fit = () => {
     held.hidden = !numeric();
     looks.hidden = !numeric() || held.chosen.length > 0; // ranks cannot hold others equal

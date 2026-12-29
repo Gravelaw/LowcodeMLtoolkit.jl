@@ -38,11 +38,13 @@ A project made with one version opens in every later one. It may not open in an 
 - Tables matched by time compared what the clock showed, not the moment, if their dates have a time zone. In the night when the clocks go back, a row could get a value from up to an hour later, and lengths of time over a change of the clocks were an hour off.
 - Setting the last rows aside by such a date had the same fault: if the cut between two parts fell into that hour, a few rows to learn from could be up to an hour later than the first test rows. Now the whole hour stays in one part.
 - After you removed another table, the first press on "Save" could say that the project was changed somewhere else.
+- "Do two things go together?" took codes that you had called labels, such as 1 to 3 for a site, for amounts and gave a correlation. Now it names the question that compares groups.
 
 **Do again**
 
 - If you combined tables by dates with a time zone in 0.2.0b2, combine them again and train again what learned from them. Dates without a time zone were right.
 - If you set rows aside by such a date, and the table has rows from the night when the clocks go back, set them aside again and train again.
+- If you asked "Do two things go together?" with a column of codes that you had called labels, ask "Is a difference real?" instead.
 - **Tests of two labels with two values each, and few rows:** until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you. Choose the exact test if you want it.
 - **Regressions with a label that has a single row, or lies in one cluster only:** its p-value could be far too small. Such labels are now left out and named.
 
