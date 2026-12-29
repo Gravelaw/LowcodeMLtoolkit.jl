@@ -44,7 +44,11 @@ p.combine(
     "visits",  # the table itself: its earlier rows
     on="patient",
     known_by="seen",
-    measures={"hb": ["last", "change", "average_of", "slope"], "ward": ["share=north"], "seen": ["days_since"]},
+    measures={
+        "hb": ["last", "change", "average_of", "slope"],
+        "ward": ["share=north"],
+        "seen": ["days_since"],
+    },
     average_of=3,
     back="365 days",
     save="visits_earlier",
