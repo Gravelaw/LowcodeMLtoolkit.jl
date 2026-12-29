@@ -6,6 +6,8 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b3 (soon)
 
+- **Repaired:** a file with the word "none" in two or more text columns can be added again. 0.2.0b2 refused it with "projections contained duplicate output name".
+- The note on rows that were added again under new numbers no longer leaves out columns with a few labels, such as `admission_type_id`, when it compares rows.
 - **Clean by pointing:** "Choose these rows" beside a picture keeps, removes or fixes the rows you clicked on. "Correct one value…" changes one cell, found by its ID, with your reason in the log.
 - **Replace a part of a text** or a pattern, with or without capitals, also in numbers, dates and yes/no. Before you save, the page names different values that become the same.
 - **Broken letters:** `SÃ£o` becomes `São` again. "Tidy up text…" can take accents off.

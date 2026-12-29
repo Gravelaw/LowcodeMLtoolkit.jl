@@ -702,10 +702,13 @@ def test_rows_added_again_under_new_numbers_are_told(tmp_path, names):
     rng = np.random.default_rng(1)
     df = _rows(600).rename(dict(zip("abc", names, strict=True)))
     df = df.with_columns(patient=pl.Series(rng.integers(0, 200, 600)), visit_id=pl.Series(range(600)))
+    df = df.with_columns(
+        type_id=pl.col("visit_id") % 4
+    )  # a label, though its name ends like that of a number
     again = df.head(200).with_columns(pl.col("patient") + 1000, pl.col("visit_id") + 5000)
     p = _project(tmp_path, pl.concat([df, again]), y="target", patient="group")
     [said] = [w for w in p.split("t")["warnings"] if "test rows are the same" in w]
-    assert "apart from patient and visit_id" in said and "under new numbers" in said
+    assert "apart from patient and visit_id. If" in said and "under new numbers" in said
 
     alone = _project(tmp_path / "alone", df, y="target", patient="group")
     assert not [w for w in alone.split("t")["warnings"] if "test rows are the same" in w]
@@ -724,6 +727,15 @@ def test_rows_added_again_under_a_new_id_are_told_in_a_random_split(tmp_path, te
     assert not [w for w in alone.split("t")["warnings"] if "test rows are the same" in w]
 
 
+@pytest.mark.parametrize("use", ["group", "ignore", "feature"])
+def test_a_second_number_counts_only_as_an_input(tmp_path, use):
+    df = _rows(400).with_columns(visit=pl.Series(range(400)) * 7 + 90, patient=pl.Series(range(400)) * 3 + 11)
+    again = df.head(80).with_columns(pl.col("visit") + 9000, pl.col("patient") + 5000)
+    p = _project(tmp_path, pl.concat([df, again]), y="target", visit="id", patient=use)
+    said = [w for w in p.split("t", strategy="random")["warnings"] if "test rows are the same" in w]
+    assert len(said) == (use != "feature"), "an input makes the rows different for the model"
+
+
 def test_different_people_with_the_same_answers_are_no_copies_under_new_numbers(tmp_path):
     rng = np.random.default_rng(2)
     df = pl.DataFrame({f"q{i}": rng.integers(0, 3, 900) for i in range(3)})
@@ -739,3 +751,14 @@ def test_other_blanks_are_told_beside_the_word_none(tmp_path):
     p = _project(tmp_path, df)
     [note] = [n for n in data.table_meta(p.store, "t")["notes"] if "'none'" in n]
     assert note.startswith("injury: 'none' in 10 rows") and "the real blanks there, in 10 rows" in note
+
+
+def test_the_word_none_in_several_columns_is_told_for_each(tmp_path):
+    """Two such columns stopped the import, as in the diabetes file of UCI."""
+    df = pl.DataFrame(
+        {"glucose": ["None", "Norm", "", ">200"] * 10, "a1c": ["None", "None", "", ">8"] * 10, "x": range(40)}
+    )
+    p = _project(tmp_path, df)
+    notes = [n for n in data.table_meta(p.store, "t")["notes"] if "'none'" in n]
+    assert [n.split(" rows")[0] for n in notes] == ["glucose: 'none' in 10", "a1c: 'none' in 20"]
+    assert all("the real blanks there, in 10 rows" in n for n in notes)
