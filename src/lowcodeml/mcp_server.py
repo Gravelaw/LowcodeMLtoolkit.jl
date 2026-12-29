@@ -289,6 +289,8 @@ def run_view(run: dict) -> dict:
         if k in spec
     }
     changed = {k: v for k, v in (spec.get("prep") or {}).items() if v != DEFAULT_PREP.get(k)}
+    if own := changed.get("columns"):  # an order holds every label, also the rare ones
+        changed["columns"] = {c: {k: v for k, v in s.items() if k != "order"} for c, s in own.items()}
     done = [f"{c['column']}: {c['did']}" for c in (run.get("preparation") or {}).get("columns", [])]
     out = {k: run[k] for k in _RUN_PARTS if run.get(k) not in (None, [], "")}
     if quick := tuning.quicker(run):
@@ -2010,7 +2012,12 @@ def _projects_and_data(app: Server) -> None:
             dict[str, str] | None,
             Field(
                 description="Column to type: integer, number, amount ($1,200.50), amount_comma (1.200,50), boolean, "
-                "date, date_dmy, date_mdy, datetime, category, text"
+                "date, date_dmy, date_mdy, datetime, category, text. Exact decimals, for money: decimal_2, amount_2 or "
+                "amount_comma_2, with 1 to 9 as the number of places. Sizes: int8, int16, int32, uint8, uint16, uint32, "
+                "float32, only when another program needs them. A moment whose clock is known: datetime with its zone, "
+                "such as datetime:Europe/Berlin; ask the user for the zone when a file has only an offset. A time of "
+                "day: time. A length of time: duration_s, duration_min, duration_h or duration_days, by the unit "
+                "that plain numbers in it have"
             ),
         ] = None,
         roles: Annotated[
@@ -2132,10 +2139,58 @@ def _projects_and_data(app: Server) -> None:
             return app.act(project, "look_at_outcomes", table=table)
         return app.act(project, "rename_outcomes", table=table, names=names)
 
+    def may_name(
+        project: str,
+        table: str,
+        ctx: Context,
+        names: dict | None = None,
+        kind: str | None = None,
+        order: list[str] | None = None,
+        blank: dict[str, str] | None = None,
+    ) -> Approval | Elicit[Approval]:
+        from . import codes
+
+        try:
+            known = codes.codes_of(app.store(project), table)
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        asked, ways = [], []
+        for column, given in (names or {}).items():
+            if given is None:
+                old = known.get(column, {})
+                if old.get("said") or old.get("reasons"):
+                    asked.append(
+                        f"Forget what the values of '{column}' mean? New models then guess it from the type"
+                        + (", and values that count as blanks come back." if old.get("reasons") else ".")
+                    )
+                    ways.append(f"ithax-ml names {table} {column} --clear")
+                continue
+            if meant := kind or (order and "steps"):
+                steps = order or (list(given) if meant == "steps" and len(given) > 1 else [])
+                if not order and all(
+                    re.fullmatch(r"[+-]?\d+", v) for v in steps
+                ):  # codes have an order already
+                    steps = sorted(steps, key=int)
+                line = f", from the lowest: {', '.join(map(one_line, steps))}" if steps else ""
+                asked.append(
+                    f"Do the values of '{column}' mean: {codes.KINDS[meant]}{line}? New models follow it."
+                )
+                ways.append(
+                    f"ithax-ml names {table} {column} --kind {meant}" + (" --order …" if order else "")
+                )
+            if blank:
+                why = ", ".join(f"{one_line(v)} ({codes.REASONS[w].lower()})" for v, w in blank.items())
+                asked.append(f"Turn these values of '{column}' into blanks: {why}?")
+                ways.append(f"ithax-ml names {table} {column} --blank …")
+        if not asked:
+            return ALREADY
+        return ask(ctx, " ".join(asked), f"open the column on the Data page, or run: {'; '.join(ways)}")
+
     @app.tool("Name codes")
     def name_codes(
         project: Project,
         table: Table,
+        answer: Annotated[Answered, Resolve(may_name)],
         names: Annotated[
             dict[str, dict[str, str] | None] | None,
             Field(
@@ -2144,10 +2199,32 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
         kind: Annotated[
-            Literal["steps", "labels", "amounts"] | None,
+            Literal["steps", "labels", "yes_no", "amounts", "counts"] | None,
             Field(
-                description="steps on a scale (usual), labels without an order, or amounts that stay numbers"
+                description="What the values mean: steps in an order, labels without one, yes or no, amounts or counts. New "
+                "models follow it, so ask the user"
             ),
+        ] = None,
+        order: Annotated[
+            list[str] | None,
+            Field(
+                description="For one column: its steps from the lowest to the highest, or the no and then the yes"
+            ),
+        ] = None,
+        blank: Annotated[
+            dict[str, Literal["not_known", "refused", "not_applicable"]] | None,
+            Field(
+                description='For one column: values that stand for a blank and why, such as {"99": "refused"}. They '
+                "become blank in the table, so ask the user"
+            ),
+        ] = None,
+        middle: Annotated[
+            str | None,
+            Field(description="For one column: the step that a chart of answers puts in the middle"),
+        ] = None,
+        compared: Annotated[
+            str | None,
+            Field(description="For one column: the label that regressions compare the others with"),
         ] = None,
         folder: Annotated[
             str | None, Field(description="Folder of a file with names, from list_projects")
@@ -2160,18 +2237,38 @@ def _projects_and_data(app: Server) -> None:
         ] = None,
     ) -> dict:
         """Give codes a name, so that charts and tables say "Phase III" instead of 3. No number changes, and filters
-        and SQL still use the code. Without names or a file it lists the names there are."""
+        and SQL still use the code. Without names or a file it lists the names there are. The user is asked before a
+        meaning, an order or blanks are kept, because models follow them."""
         from . import codes
 
+        person = approved(answer)
+        by = person if kind or order or blank or None in (names or {}).values() else "an assistant"
         store = app.store(project)
         out: dict = {}
         if file:
             path = app.file(project, folder or "", file)
-            out = codes.from_file(store, table, path, by="an assistant")
+            out = codes.from_file(store, table, path, by=by)
         if names:
-            ready = {c: n and {"names": n, **({"kind": kind} if kind else {})} for c, n in names.items()}
-            codes.set_names(store, table, ready, by="an assistant")
-        return out | {"codes": codes.codes_of(store, table)}
+            given = (("kind", kind or (order and "steps")), ("order", order), ("reasons", blank))
+            given += (("middle", middle), ("compared", compared))
+            said = {k: v for k, v in given if v}
+            if (order or blank or middle or compared) and len(names) > 1:
+                raise PipelineError(
+                    "An order, blanks, middle and compared are for one column. Name them one after the other.",
+                    "usage",
+                )
+            ready = {c: n and {"names": n, **said} for c, n in names.items()}
+            ready |= {c: said for c, n in names.items() if n == {} and said}
+            done = codes.set_names(store, table, ready, by=by)
+            out |= {k: done[k] for k in ("notes",) if k in done}
+        # These hold values of a column, also rare ones, so at most their number is said.
+        known = {
+            c: {k: v for k, v in e.items() if k not in ("order", "reasons", "middle", "compared")}
+            | ({"ordered": len(e["order"])} if "order" in e else {})
+            | ({"blanks": len(e["reasons"])} if e.get("reasons") else {})
+            for c, e in codes.codes_of(store, table).items()
+        }
+        return out | {"codes": known}
 
     @app.tool("Suggest cleaning", reads=True)
     async def suggest_cleaning(project: Project, table: Table, ctx: Context) -> dict:
@@ -2950,7 +3047,10 @@ def _questions(app: Server) -> None:
                 description="Column that links two measurements of one case, or several that do so together"
             ),
         ] = None,
-        method: Annotated[Literal["mean", "rank"], Field(description="rank suits skewed numbers")] = "mean",
+        method: Annotated[
+            Literal["mean", "rank"] | None,
+            Field(description="rank suits skewed numbers. Left out: rank for steps in an order, else mean"),
+        ] = None,
         permutation: Annotated[
             bool, Field(description="With rank: shuffle the groups, fairer below 10 rows per group")
         ] = False,
@@ -4017,6 +4117,13 @@ def _models(app: Server) -> None:
                 "xgboost and random_forest. Only what the user knows to be true"
             ),
         ] = None,
+        meanings: Annotated[
+            dict[str, Literal["labels", "steps", "place", "number"]] | Literal["off"] | None,
+            Field(
+                description="Models follow what the user said about columns (name_codes). This changes it for one run: "
+                "place is steps as one number, number ignores the meaning"
+            ),
+        ] = None,
         smote: Annotated[
             bool | dict[str, int | float] | None,
             Field(
@@ -4096,6 +4203,7 @@ def _models(app: Server) -> None:
             "learn_weight": learn_weight,
             "smote": smote,
             "directions": directions,
+            "meanings": meanings,
             "seeds": seeds,
             "seed": seed,
         }

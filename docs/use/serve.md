@@ -19,7 +19,19 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 - Send every column that `/v1/schema` lists, the id too.
 - To listen beyond your own computer, set `ITHAX_ML_API_KEY` and add `--host 0.0.0.0`. Callers send `Authorization: Bearer <key>`.
 - One bad row refuses the request. With `"on_error": "skip"`, the good rows get their answers, and `errors` names the others.
+- Each error has a sentence (`message`), a `code`, the type that was `expected`, and more problems of the same row under `others`.
 - `"strict": true` also refuses unknown columns, new labels and numbers far outside the training rows.
+
+| `code` | What to do |
+| --- | --- |
+| `missing_column` | send the column; `null` stands for a blank |
+| `not_a_value` | send text, a number, true, false or `null`, no list or object |
+| `broken_text` | repair the text at its source: half of a character is missing |
+| `wrong_type` | the value doesn't fit the type, such as "old" for a number |
+| `unreadable` | a cleaning step can't read the value |
+| `rule_broken` | the row breaks a [rule](../data/columns.md#rules) that stops |
+| `new_label` | training never had this label: with `strict`, or where the preparation says `new_labels: refuse` |
+| `far_outside`, `unused_column` | only with `strict` |
 
 ## On another computer
 
@@ -72,6 +84,6 @@ ithax-ml stream --model titanic --in events.jsonl --out scored.jsonl
 - It waits for more records. `--once` stops at the end of the file.
 - After a crash, the last batch may appear twice. Drop duplicates by `source` and `offset`. From standard input, nothing can be repeated.
 - For a new file every day, give a pattern in quotes: `--in "events-*.jsonl"`. The files are read in the order of their names, and `events-9` comes before `events-10`. A file is finished when a later one exists. Rows written to it after that are not read, and neither is a new file with an earlier name; a warning names the file. Put them in a file with a later name. Don't rename files that were read, or they are scored again.
-- Records that can't be scored go to `scored.jsonl.rejects.jsonl`, with the reason.
+- Records that can't be scored go to `scored.jsonl.rejects.jsonl`, with the reason and its `code`.
 - Blanks aren't filled from the record before, because the answer would depend on where a batch ends. If the records are a history in order, add `--fill-from-batch`.
 - For Kafka or another broker, write a class like `FileSource` in `stream.py`. None is included.

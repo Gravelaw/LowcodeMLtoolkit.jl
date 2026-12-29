@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when, isType, byProject, onePeriod, realTime } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeGroups, inList, inZone, zoneGroups, zoneOf, withPlaces, kindOfType, writtenAs, url, when, isType, byProject, onePeriod, realTime } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -8,7 +8,7 @@ import { addData } from "./pages-add.js";
 import { againDialog } from "./pages-again.js";
 import { updateCopy } from "./pages-connect.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
-import { mayName, namesOf, openNames, openNamesFile, saidOf, titleOf } from "./pages-codes.js";
+import { mayName, meaningOf, namesOf, openNames, openNamesFile, reasonsOf, saidOf, titleOf } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
 import { address as pipelineAt, ago, keepUpdated, pipelinesPage } from "./pages-pipelines.js";
 import { reshapePage } from "./pages-reshape.js";
@@ -348,7 +348,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   const model = app.view.task !== "analysis";
   const all = [...Object.entries(info.types).map(([column, type]) => ({ column, type })), ...info.derived.map((column) => ({ column, type: null }))];
   const key = stateOf(app, name);
-  const mine = listOf(app, name), { edits, open, order } = mine, ticked = new Set();
+  const mine = listOf(app, name), { edits, open, order } = mine, ticked = new Set(), unsure = (mine.unsure ??= new Set()); // columns whose values fit two ways of writing
   if (app.query.find) {
     mine.find = app.query.find;
     open.add(app.query.find);
@@ -386,7 +386,29 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   /** A use that this kind of project does not offer, such as one set from Python, is still shown where a column has it. */
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words), ...[now(c).role].filter((r) => r && !words[r]).map((r) => [r, EVERY_WORD[r] ?? r])];
   const inPercent = new Set(percents(info));
-  const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
+  /** The way of writing, when it is not the usual one, or the question when two ways fit. */
+  const written = (c) => {
+    const { type } = now(c), { base, example } = kindOfType(type), ways = unsure.has(c.column);
+    if (info.came_twice[c.column]) return h("small", null, `${plural(info.came_twice[c.column], "time")} in the hour that came twice in autumn: counted as the first one, in summer time`);
+    if (type === "datetime" && info.offsets.includes(c.column)) return h("div", null, h("small", null, "Days are counted in UTC: "), button("Choose the time zone", () => { open.add(c.column); again(c); }, "text", { "aria-label": `Choose the time zone of ${c.column}` }));
+    if (zoneOf(type)) return h("div", null, h("small", null, zoneOf(type).replaceAll("_", " ")));
+    return ways ? h("div", null, h("small", null, "Fits more than one way of writing: "), button("Choose", () => { open.add(c.column); again(c); }, "text", { "aria-label": `Choose how ${c.column} is written` })) : base !== type && h("div", null, h("small", null, `written ${example}`));
+  };
+  /** Another type. How the file writes it is found from the values, and asked when two ways fit. */
+  const retype = (some, type) => {
+    for (const c of some) {
+      edit(c, { type });
+      unsure.delete(c.column);
+      again(c);
+      if (writtenAs(type).length) app.act("ways_written", { table: name, column: c.column, kind: type, places: true }).then((r) => {
+        if (now(c).type !== type) return; // changed again in the meantime
+        edit(c, { type: r.best });
+        r.open ? unsure.add(c.column) : unsure.delete(c.column);
+        again(c);
+        drawBar();
+      }).catch((error) => toast(error.message, true));
+    }
+  };
 
   const draw = () => steady(grid, drawAll);
   redrawn(() => profile && draw()); // something was found in the values since
@@ -418,17 +440,18 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
       }, "text", { "aria-expanded": String(open.has(c.column)), "aria-description": `used as: ${roleOptions(c).find(([key]) => key === now(c).role)?.[1] ?? now(c).role}`, title: c.column.length > 24 ? c.column : null })), saidOf(app, name, c.column), findingWords(found.get(c.column) ?? [])] },
-      { key: "type", label: "Type", render: (c) => c.type ? [select([...typeOptions, ...(isType(now(c).type, "text", "label") ? [["units", "Numbers with units…"]] : [])], now(c).type, (type) => {
-        if (type !== "units") edit(c, { type });
-        type === "units" ? openClean(app, name, [c.column], "units") : again(c);
-      }, { "aria-label": `Type of ${c.column}`, style: { "max-width": "var(--type-width, 128px)" }, ...(edits.get(c.column)?.type ? CHANGED : {}) }), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },
+      { key: "type", label: "Type", render: (c) => c.type ? [select([...typeGroups(), ...(isType(now(c).type, "text", "label") ? [["units", "Numbers with units…"]] : [])], inList(now(c).type), (type) => {
+        if (type !== "units") return retype([c], type);
+        again(c);
+        openClean(app, name, [c.column], "units");
+      }, { "aria-label": `Type of ${c.column}`, style: { "max-width": "var(--type-width, 188px)" }, ...(edits.get(c.column)?.type ? CHANGED : {}) }), written(c), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },
       { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { const target = () => all.find((o) => now(o).role === "target"), before = target(); edit(c, { role }); target() === before ? again(c) : draw(); }, { "aria-label": `${c.column} is used as`, ...(edits.get(c.column)?.role != null ? CHANGED : {}), class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (now(c).role === "id" ? h("i", null, "names the row") : f.histogram ? [histogram("", f.histogram, "", true), h("span", { class: "unseen" }, `${num(f.min ?? f.histogram.edges[0])} to ${num(f.max ?? f.histogram.edges.at(-1))}`)] : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
       { key: "missing", label: "Blank", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
       { key: "unique", label: "Different", num: true, sort: value((f) => f.unique), render: (c) => fact(c, (f) => num(f.unique)) },
       { key: "average", label: "Average", num: true, render: (c) => fact(c, (f) => num(f.mean)) },
       profile?.target && { key: "link", label: `Goes with ${profile.target}`, num: true, sort: (c) => link.get(c.column) ?? null, render: (c) => (link.has(c.column) ? link.get(c.column).toFixed(2) : "–") },
-    ], rows.slice(0, SHOWN), { label: `Columns of ${name}`, each: "columns", order, picked: (c) => ticked.has(c.column), more: (c) => open.has(c.column) && facts.has(c.column) && detail(app, profile, facts.get(c.column), found.get(c.column), c, edit, draw, info) });
+    ], rows.slice(0, SHOWN), { label: `Columns of ${name}`, each: "columns", order, picked: (c) => ticked.has(c.column), more: (c) => open.has(c.column) && facts.has(c.column) && detail(app, profile, facts.get(c.column), found.get(c.column), c, edit, draw, info, c.type && { type: now(c).type, write: (type) => { unsure.delete(c.column); edit(c, { type }); again(c); } }) });
     grid.replaceChildren(lines);
     if (rows.length > SHOWN) grid.append(h("p", null, h("small", null, `The first ${SHOWN} of ${num(rows.length)} columns. Use Find column for the others.`)));
     drawTop(rows, found);
@@ -436,10 +459,10 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   function drawTop(rows, found) {
     const chosen = all.filter((c) => ticked.has(c.column));
-    const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { for (const c of chosen) if (key === "role" || c.type) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
+    const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { if (key === "type") retype(chosen.filter((c) => c.type), v); else for (const c of chosen) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
     if (document.activeElement !== find) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove(); // the button for the full screen comes last again below
-    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => [app.view.task === "forecasting" ? "ahead" : "feature", "until_now", "fixed", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
+    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeGroups(), "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => [app.view.task === "forecasting" ? "ahead" : "feature", "until_now", "fixed", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
       : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), button("Names from a file", () => openNamesFile(app, name), "text", { title: "Say what codes such as 1, 2 and 3 stand for" }), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]), whole);
   }
   function drawBar() {
@@ -521,23 +544,32 @@ export function columnPicture(app, p, f) {
   const title = `${f.name} in ${p.table}`;
   const keep = (extra) => app.keep({ from: p, title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
   const ends = f.histogram && binEnds(f.histogram.edges);
+  // Codes and steps look the way somebody said: a bar for each value, with its name, in its order.
+  const entry = app.view.codes?.[p.table]?.[f.name], each = entry?.said && ["steps", "labels", "yes_no"].includes(entry.kind);
+  const values = !each ? null : !f.histogram ? f.top ?? [] : ends.every(([from, to]) => from === to) ? f.histogram.counts.map((count, i) => ({ value: String(ends[i][0]), count })).filter((t) => t.count) : null;
+  if (values?.length) {
+    const place = (t) => { const at = entry.order?.indexOf(String(t.value)) ?? -1; return at < 0 ? values.length : at; };
+    f = { ...f, ...(f.histogram && { kind: "codes", min: null }), histogram: undefined, top: [...values].sort((a, b) => place(a) - place(b)).map((t) => ({ ...t, value: entry.names[t.value] ?? t.value })) };
+  }
   const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: ends[i][0], to: ends[i][1], rows: n }))
     : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
   return h("div", { class: "pair" },
       !rows.length ? h("p", null, "Every value is blank.") : f.histogram
         ? chart({ title, keep, svg: histogram(title, f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })
         : chart({ title, keep, svg: bars(title, rows), data: { columns: [{ key: "label", label: f.name }, { key: "value", label: "rows", num: true }], rows } }),
-      facts([["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], ["Different values", num(f.unique)],
+      facts([meaningOf(app, p.table, f.name) && ["Means", meaningOf(app, p.table, f.name)], ["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], reasonsOf(app, p.table, f.name) && ["Counted as blank", reasonsOf(app, p.table, f.name)], ["Different values", num(f.unique)],
         ...(f.kind === "number" ? [["Average", num(f.mean)], ["Median", num(f.quantiles["50%"])], ["Middle half", `${num(f.quantiles["25%"])} to ${num(f.quantiles["75%"])}`], ["Spread (SD)", num(f.sd)], ["Zeros", num(f.zeros)]] : []),
         f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]]));
 }
 
-function detail(app, p, f, warnings = [], c, edit, draw, info) {
-  const unused = info.roles[c.column] === "ignore";
+function detail(app, p, f, warnings = [], c, edit, draw, info, how) {
+  const unused = info.roles[c.column] === "ignore", kept = how && kindOfType(how.type);
   return h("div", { class: "form" },
     warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
-    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(namesOf(app, p.table, f.name) ? `Change the names of ${f.name}` : `Name the codes of ${f.name}`, () => openNames(app, p.table, f.name))),
-    columnPicture(app, p, f), whereFrom(app, p.table, c.column));
+    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(`What ${f.name} means`, () => openNames(app, p.table, f.name))),
+    how && writtenAs(how.type).length > 0 && h("div", { class: "row" }, field("Written as", select(writtenAs(how.type), how.type, how.write), "How the file writes these values. It does not change how they are kept."), kept.places != null && field("Places", select(Array.from({ length: 9 }, (_, i) => [String(i + 1), String(i + 1)]), String(kept.places), (n) => how.write(withPlaces(how.type, n))), "Places after the point. A value with more places does not fit.")),
+    how && isType(how.type, "moment") && h("div", { class: "row" }, field("Time zone", select([["", "None: as the file writes them"], ...zoneGroups(zoneOf(how.type))], zoneOf(how.type), (zone) => how.write(inZone(zone))), "Days, weeks and hours are counted there. Times with an offset such as +02:00 are converted, others are what the clocks there showed.")),
+    columnPicture(app, p, f), how && h("p", null, h("small", null, `Kept as ${kept.native} in Polars and as ${kept.sql} in SQL.${kept.places != null ? " Sums are exact. Models read it as a usual decimal number." : kept.length ? " The rows hold the number, and written files have a Duration." : how.type === "time" ? " Charts and models read it as hours since midnight." : kept.size ? " Written files have this size. The app calculates with the usual one, so nothing overflows." : ""}`)), whereFrom(app, p.table, c.column));
 }
 
 /** Where a column comes from, in one sentence, and what uses it. */

@@ -70,7 +70,11 @@ def test_every_result_type_can_be_kept(shop):
     sql.query(shop.store, text)
     meta = shop.save_query(text, "odd")
     assert meta["columns"][:3] == ["a", "a (2)", "s"]
-    assert (meta["types"]["s"], meta["types"]["d"], meta["types"]["w"]) == ("integer", "number", "datetime")
+    assert (meta["types"]["s"], meta["types"]["d"], meta["types"]["w"]) == (
+        "integer",
+        "decimal_2",
+        "datetime",
+    )
     assert shop.frame("odd")["s"].to_list() == [6]
 
 

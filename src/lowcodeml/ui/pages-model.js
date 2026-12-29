@@ -9,6 +9,7 @@ import { handleField, limitPart, rareWords, shareOf } from "./limit.js";
 import { fillsNote, inputsOf, leakQuestions, reliesQuestion, vouched } from "./pages-target.js";
 import { endings, eventWords, hazardPart, riskOnly, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
+import { meaningChoices, withoutMeanings } from "./pages-codes.js";
 import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { bendName } from "./network-canvas.js";
@@ -443,10 +444,11 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   }
   const ranged = task === "regression" && !app.view.counted_over[now.table] && rangeFields(spec);
   const scaled = task === "regression" ? targetScale(app, now, spec, triedPreps(old)["target.scale"]) : null;
-  const prep = prepForm(app.info.prep, spec?.prep ?? info.prep, usable, async () => {
+  const before = withoutMeanings(spec?.prep ?? info.prep), meant = meaningChoices(app, now.table, usable, before.ways);
+  const prep = prepForm(app.info.prep, before.prep, usable, async () => {
     const title = "Preparation preview", shown = h("p", { role: "status" }, "Looking at the training rows…"), { box } = dialog(title, h("div", { class: "form" }, shown));
     try {
-      const seen = await app.run("preview_prep", { model: model.value === "auto" ? models[1][0] : model.value, prep: prep.read(), features: features.chosen, seed: Number(seed.value), ...(scaled ? scaled.read() : {}) }, title, { always: true });
+      const seen = await app.run("preview_prep", { model: model.value === "auto" ? models[1][0] : model.value, prep: prep.read(), features: features.chosen, ...meant.read(features.chosen), seed: Number(seed.value), ...(scaled ? scaled.read() : {}) }, title, { always: true });
       if (seen) shown.replaceWith(prepResult(seen, now.target, keepPrep(app, now.table, title, "Rows to learn from, without the test rows")));
       else box.close();
     } catch (error) {
@@ -462,7 +464,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const invented = setter?.class_weight?.value === SMOTE, beside = [...(asked.beside ?? []), ...(invented && besides.checked && !besides.parentElement.hidden ? ["weights"] : [])];
     const run = await app.run("train", {
       model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(advised && model.value === old.model ? { advice_from: old.id } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(!average.hidden && Number(averaged.value) !== 1 ? { seeds: Number(averaged.value) } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
-      prep: chosen, ...(now.weight ? { learn_weight: learnWeight.checked } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
+      prep: chosen, ...(model.value === "baseline" ? {} : meant.read(features.chosen)), ...(now.weight ? { learn_weight: learnWeight.checked } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
       ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : model.value === "baseline" ? {} : scaled.read()),
       ...(ranged ? ranged.read() : {}),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
@@ -472,7 +474,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
-  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, tries.node, ways, average,
+  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, meant.node, tries.node, ways, average,
   fold("More", field("Name of this run", name), several || survival || task !== "classification" ? null : !near && [say, handle.node], task === "classification" && correct, weighs, ranged && ranged.nodes, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;

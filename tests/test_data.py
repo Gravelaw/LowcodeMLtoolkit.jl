@@ -28,7 +28,7 @@ def add(tmp_path):
 def test_types_are_found_from_every_row(add):
     rows = "\n".join(f"{i},{i / 2},yes,2024-01-{i % 28 + 1:02d},$1,x{i % 3}" for i in range(6000))
     _, meta = add(f"a,b,c,d,e,f\n{rows}\nlate,1,no,2024-01-01,$2,x1\n")
-    kinds = {"a": "category", "b": "number", "c": "boolean", "d": "date", "e": "amount", "f": "category"}
+    kinds = {"a": "category", "b": "number", "c": "boolean", "d": "date", "e": "amount_2", "f": "category"}
     assert {c: t for c, t in meta["types"].items() if c != "a"} == {
         c: t for c, t in kinds.items() if c != "a"
     }
@@ -331,7 +331,7 @@ def test_excel_titles_and_repeated_names(tmp_path):
         ("a;b\n12,74;1\n5,4;1\n0,82;1\n1.234,5;1\n", "amount_comma", [12.74, 5.4, 0.82, 1234.5]),
         ("a;b\n1,200;1\n2,300;1\n", "amount_comma", [1.2, 2.3]),
         ('a,b\n"1,200",1\n"2,300",1\n', "amount", [1200, 2300]),
-        ('a,b\n"$1,200.50",1\n"(3)",1\n', "amount", [1200.5, -3]),
+        ('a,b\n"$1,200.50",1\n"(3)",1\n', "amount_2", [1200.5, -3]),
         ('a,b\n"12,34,567",1\n1,1\n', "amount", [1234567, 1]),
         ('a,b\n"1,2,3",1\n"2,3,4",1\n', "category", ["1,2,3", "2,3,4"]),
     ],
@@ -548,7 +548,9 @@ def test_a_type_or_a_step_changed_later_gives_the_rows_of_a_fresh_import(tmp_pat
     project.add(tmp_path / "a.csv", "a")
     store = project.store
     asked, cast = [], core.cast_table
-    monkeypatch.setattr(core, "cast_table", lambda lf, types: asked.append(sorted(types)) or cast(lf, types))
+    monkeypatch.setattr(
+        core, "cast_table", lambda lf, types, **k: asked.append(sorted(types)) or cast(lf, types, **k)
+    )
     steps = [{"op": "fill", "columns": ["blanks"], "value": 0}, {"op": "filter", "formula": "whole > 3"}]
 
     def fresh() -> pl.DataFrame:

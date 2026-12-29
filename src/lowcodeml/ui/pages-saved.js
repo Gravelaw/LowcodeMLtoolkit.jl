@@ -57,8 +57,9 @@ export function changesList(app, name, info, done, change) {
     return put(next);
   };
   const gone = (i) => (info.log[i] ? info.log[i].before - info.log[i].after : 0);
+  const usual = (i) => (info.log[i]?.rounded ?? []).filter((c) => !info.log[i - 1]?.rounded?.includes(c));
   return h("div", { class: "changes" },
-    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), step.saved && h("small", null, ` from ${stampWords(step.saved)}`), h("div", { class: "tools" },
+    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), usual(i).length > 0 && h("small", null, ` ${usual(i).join(", ")}: no exact decimals from here on, about 15 digits`), step.saved && h("small", null, ` from ${stampWords(step.saved)}`), h("div", { class: "tools" },
       i > 0 && button("Up", move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
       i < steps.length - 1 && button("Down", move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
       change && ["derive", "filter"].includes(step.op) && button("Change…", () => change(step, i), "text", { "aria-label": `Change step ${i + 1}` }),

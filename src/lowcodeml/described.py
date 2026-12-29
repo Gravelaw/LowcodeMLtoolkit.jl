@@ -12,6 +12,7 @@ from . import data as tables
 from . import portable as core
 from . import portable_forecast as pf
 from .forecasting import real_time
+from .live_rows import MESSAGES, json_type
 from .portable import PipelineError
 from .project import read_json
 from .scoring import NOT_KNOWN, Scorer
@@ -20,11 +21,6 @@ from .words import plural
 SHARED_BY = 5  # people or rows that must have a label before it is shown
 START = dt.datetime(2024, 1, 1)
 HISTORY = (30, 120, 400, 1500)  # rows of a made-up history: the first that is long enough
-JSON_TYPES = {
-    **dict.fromkeys(core.NUMERIC_TYPES, "number"),
-    **dict.fromkeys(core.WHOLE_TYPES, "integer"),
-    **dict.fromkeys(core.YES_NO_TYPES, "boolean"),
-}
 
 
 def shared_labels(raw: pl.DataFrame, inputs: dict[str, str], who: pl.Series | None = None) -> dict[str, str]:
@@ -71,7 +67,9 @@ def _value(name: str, kind: str, scorer: Scorer, baseline: dict) -> Any:
     if name == _in_file(
         scorer.spec, scorer.spec.get("id")
     ):  # the middle of all customer numbers is still somebody's
-        return 1 if kind in core.NUMERIC_TYPES else "text"
+        return 1 if kind in core.NUMERIC_TYPES - core.CLOCK_TYPES else "text"
+    if kind in core.CLOCK_TYPES:  # its rows hold hours since midnight
+        return (START + dt.timedelta(minutes=round(60 * _middle(shape, False)))).time().isoformat()
     if kind in core.NUMERIC_TYPES:
         return _middle(shape, kind in core.WHOLE_TYPES)
     if kind in core.YES_NO_TYPES:
@@ -133,9 +131,10 @@ def example_rows(scorer: Scorer, baseline: dict) -> list[dict]:
 
 def _columns(scorer: Scorer, baseline: dict) -> dict:
     """Every column of a row as a schema."""
+    refuses = {_in_file(scorer.spec, name) for name in core.refusing(scorer.fitted)}
     out, learned = {}, {_in_file(scorer.spec, c): ends for c, ends in (scorer.learned or {}).items()}
     for name, kind in core.read_inputs(scorer.spec).items():
-        json_type = JSON_TYPES.get(kind, "string")
+        as_json = json_type(kind)
         blank = bool(baseline.get("columns", {}).get(name, {}).get("missing"))
         words = [f"{core.TYPES[kind][0].upper()}{core.TYPES[kind][1:]}."]
         if kind in core.DATE_TYPES:
@@ -144,21 +143,29 @@ def _columns(scorer: Scorer, baseline: dict) -> dict:
                 if kind in core.MOMENT_TYPES
                 else "Date, such as 2024-01-31."
             ]
+            if zone := core.zone_of(kind):
+                words.append(
+                    f"What the clocks in {zone} show, or with an offset, such as 2024-01-31T13:45:00+01:00."
+                )
+        elif kind in core.CLOCK_TYPES:
+            words = ["Time of day, such as 16:55:00."]
         elif kind in core.SIGNED_TYPES:
             words = ["A number."]
-        if name in learned and json_type != "string":
+        if name in learned and as_json["type"] != "string":
             words.append("In training from {:.6g} to {:.6g}.".format(*learned[name]))
         words.append("May be null." if blank else "Never blank in training.")
-        out[name] = {"type": [json_type, "null"] if blank else json_type, "description": " ".join(words)}
-        if kind in core.DATE_TYPES - core.MOMENT_TYPES:
-            out[name]["format"] = "date"
+        if name in refuses:
+            words.append("A label that was never in training is refused.")
+        out[name] = {**as_json, "description": " ".join(words)}
+        if blank:
+            out[name]["type"] = [as_json["type"], "null"]
     return out
 
 
 def _answer(scorer: Scorer, rows: list[dict]) -> tuple[dict, list[dict]]:
     """The shape of one answer, from the types of a real one, and the answers to the example."""
     raw, _ = scorer.read_records(rows)
-    result, _ = scorer.table(scorer.frame(raw.lazy(), False), "both", None, False)
+    result, _ = scorer.table(scorer.frame(raw.lazy(), False), "both", None, False, refuse=False)
     spec, properties = scorer.spec, {}
     for name, dtype in result.schema.items():
         kind = "string"
@@ -178,6 +185,11 @@ def _answer(scorer: Scorer, rows: list[dict]) -> tuple[dict, list[dict]]:
     return {"type": "object", "required": list(properties), "properties": properties}, answers
 
 
+CODES = [
+    *MESSAGES,
+    *("wrong_type", "unreadable", "rule_broken"),
+    *("new_label", "far_outside", "unused_column"),
+]  # what single values can have; a row that fails in another way has the code of that error
 ERROR = {
     "type": "object",
     "required": ["message"],
@@ -185,7 +197,17 @@ ERROR = {
         "row": {"type": "integer", "description": "Which of the rows, from 1."},
         "column": {"type": ["string", "null"]},
         "field": {"type": "string", "description": "The part of the request that has another form."},
-        "message": {"type": "string"},
+        "message": {"type": "string", "description": "What is wrong, for people."},
+        "code": {
+            "type": "string",
+            "description": f"What is wrong, for programs, such as {', '.join(CODES)}.",
+        },
+        "expected": {"type": "string", "description": "What the column takes, in words."},
+        "others": {
+            "type": "array",
+            "items": {"type": "object"},
+            "description": "Further problems of the same row, each with column, message and code.",
+        },
     },
 }
 PROBLEM = {

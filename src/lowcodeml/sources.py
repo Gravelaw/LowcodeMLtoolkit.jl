@@ -57,6 +57,22 @@ class Rule:
     extra: dict = field(default_factory=dict)
 
 
+def meant(kind: str, types: dict[str, str]) -> dict[str, str]:
+    """What the server knows of its columns that their values alone do not say, by the names of its types: a time of day
+    ("clock"), a length of time ("length"), or the zone in which moments are read there."""
+    out = {}
+    for column, shown in types.items():
+        if kind == "postgresql" and re.match(r"time(\(\d\))?( without time zone)?$", shown):
+            out[column] = "clock"
+        elif kind == "postgresql" and shown.startswith("interval") and not shown.endswith("]"):
+            out[column] = "length"
+        elif kind == "clickhouse" and (
+            found := re.fullmatch(r"(?:Nullable\()?DateTime(?:64)?\((?:\d, ?)?'([^']+)'\)+", shown)
+        ):
+            out[column] = found[1]
+    return out
+
+
 def looks_personal(column: str) -> bool:
     words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", column)
     return bool(_PERSONAL.search(re.sub(r"[^a-z0-9]+", "_", words.lower())))

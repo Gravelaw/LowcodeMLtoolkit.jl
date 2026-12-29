@@ -90,6 +90,7 @@ def explain_records(
         raise PipelineError("There are no classes to choose from when looking for unusual rows.", "usage")
     frame, notes = scorer.read_records(rows)
     frame = scorer.frame(frame.lazy(), from_rows)
+    core.refuse_new_labels(scorer.fitted, frame)
     notes += [] if from_rows else left_notes(scorer.left_blank(frame))
     if pattern:
         return patterns.explain_unusual(scorer.fitted, frame, usual), notes
@@ -449,10 +450,17 @@ def partial_dependence(
     if present.is_empty():
         raise PipelineError(f"'{column}' has no values in these rows.")
     dtype = present.dtype
-    kind = "date" if dtype.is_temporal() else "number" if dtype.is_numeric() else "label"
+    meant = spec["prep"].get("columns", {}).get(column, {}) if spec.get("prep") else {}
+    labels = "meaning" in meant or not (dtype.is_temporal() or dtype.is_numeric())
+    kind = "label" if labels else "date" if dtype.is_temporal() else "number"
     if kind == "label":
         counts = present.value_counts(name="__rows").sort(["__rows", column], descending=[True, False])
         chosen, sizes = counts[column].head(MAX_LABELS), counts["__rows"].to_list()
+        if order := meant.get("order") or (dtype.is_numeric() and [str(v) for v in sorted(chosen)]):
+            places = {code: i for i, code in enumerate(order)}
+            shown = [(places.get(str(v), len(places)), v, n) for v, n in zip(chosen, sizes, strict=False)]
+            shown.sort(key=lambda one: one[0])
+            chosen, sizes = pl.Series(column, [v for _, v, _ in shown], dtype=dtype), [n for *_, n in shown]
     else:
         chosen, sizes = present if careful else _grid(present, points), None
 
@@ -467,7 +475,11 @@ def partial_dependence(
     ]
     usual = predict(sample)
     names = run.get("codes", {}).get(column)
-    if names and names["kind"] != "amounts" and set(chosen.to_list()) >= set(present.unique().to_list()):
+    if (
+        names
+        and names["kind"] not in codes.NUMBERS
+        and set(chosen.to_list()) >= set(present.unique().to_list())
+    ):
         line = [{**p, "label": codes.name_of(names, p["value"])} for p in line]
     return {
         "run": run["id"],

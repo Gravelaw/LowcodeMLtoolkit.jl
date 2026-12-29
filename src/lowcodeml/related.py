@@ -75,7 +75,7 @@ def related_rows(store: Store, table: str, progress=lambda stage, share=None: No
 
 def _checksums(store: Store, table: str, apart: list[str] | None = None) -> pl.Series | None:
     """One number per row, the same for rows that are copies, `apart` from more columns than those beside the rows."""
-    lf = store_files.scan(tables.view_path(store, table))
+    lf = store_files.scan(tables.view_path(store, table), exact=True)  # an hour apart in autumn is no copy
     beside = [*tables.beside_rows(store, table), *(apart or [])]
     columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
     if not columns:
@@ -87,7 +87,10 @@ def equal_rows(store: Store, table: str, repeated: int) -> str | None:
     """What to say of so many rows that repeat another one, for cleaning, the split and the result alike: "copies", or
     "unsure" when only a person can know, or None. Without a column that numbers the rows nothing says that they are
     different things, so their number is always told."""
-    lf, beside = store_files.scan(tables.view_path(store, table)), tables.beside_rows(store, table)
+    lf, beside = (
+        store_files.scan(tables.view_path(store, table), exact=True),
+        tables.beside_rows(store, table),
+    )
     times = _times_chance(lf, [c for c in lf.collect_schema() if c != ROW and c not in beside], repeated)
     if times >= SURELY:
         return "copies"
@@ -192,7 +195,7 @@ def under_new_numbers(
     """What to say when rows were added once more under new numbers, such as another patient number. The number makes
     them different, so nothing else shows that a test row has a twin among the rows to learn from. It is the `group`
     that keeps rows together, or the Id."""
-    lf = store_files.scan(tables.view_path(store, table))
+    lf = store_files.scan(tables.view_path(store, table), exact=True)
     there, beside = lf.collect_schema().names(), tables.beside_rows(store, table)
     ids = [c for c, role in store.table_entry(table)["roles"].items() if role == "id"]
     apart = [

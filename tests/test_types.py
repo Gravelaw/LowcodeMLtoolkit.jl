@@ -13,18 +13,18 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import data, store_files
 from lowcodeml import portable as core
-from lowcodeml import store_files
 
 OLD = Path(__file__).parent / "assets" / "old-project"
 SOURCE = Path(core.__file__).parent
 OLD_TYPES = {
     "integer", "number", "amount", "amount_comma", "boolean", "date", "date_dmy", "date_mdy", "datetime", "category", "text",
 }  # fmt: skip
-FAMILIES = {"whole", "decimal", "yes or no", "date", "moment", "label", "text"}
+FAMILIES = {"exact", "clock", "length", "whole", "decimal", "yes or no", "date", "moment", "label", "text"}
 # Code that may still compare with a word that is also the name of a type, and what the word means there.
 MAY_ASK = {
-    "data.py": {"infer_types", "_guess", "_settle"},  # tell the ways of writing apart
+    "data.py": {"infer_types", "_guess", "_settle", "_digits_lost"},  # tell the ways of writing apart
     "portable.py amount() of a formula": {"amount_columns", "reads_numbers"},
     "portable.py what a part of a formula gives": {"a_number", "call"},
     "portable.py what a prepared column holds": {"prep_names", "apply_prep"},
@@ -37,6 +37,7 @@ MAY_ASK = {
     "combine.py families of types of DuckDB": {
         "look", "_checked_reading", "_as_numbers", "_perhaps", "_number",
         "_kind", "_equals", "_without_values", "__init__", "_comparable", "_suggest_measures", "_pair_up", "_would_match",
+        "_under_each_other", "compared",
     },
     "in_time.py families of types of DuckDB": {"__init__"},
     "queries.py families of types of Polars": {"_outputs", "_test", "_constant", "tidy"},
@@ -47,6 +48,7 @@ MAY_ASK = {
     "gate.py an entry of an answer, and a kind of chart": {"_two_tables", "_on_dashboard"},
     "blocks.py a part of a report": {"check"},
     "report.py a part of a report": {"change"},
+    "reuse.py what a saved fix needs": {"_fits"},
     "units.py amount() of a formula": {"_made"},
     "cli.py an entry of an answer": {"show"},
 }  # fmt: skip
@@ -91,7 +93,14 @@ def test_each_type_has_a_family_and_reads_into_what_the_register_says():
     assert {t.family for t in core.REGISTER.values()} == FAMILIES
     raw = pl.DataFrame({"x": ["1", None]})
     for name, about in core.REGISTER.items():
-        assert raw.select(core.cast_expr("x", name, pl.String())).schema["x"] == about.polars, name
+        kept = (
+            pl.Int64
+            if about.read_as == "integer"
+            else pl.Float64
+            if name in core.SIZES | {*core.LENGTHS}
+            else about.polars
+        )
+        assert raw.select(core.cast_expr("x", name, pl.String(), exact=True)).schema["x"] == kept, name
         assert about.words and about.duckdb
 
 
@@ -99,6 +108,11 @@ def test_the_names_in_duckdb_are_those_of_the_same_columns():
     import duckdb
 
     for name, about in core.REGISTER.items():
+        if about.family in (
+            "length",
+            "clock",
+        ):  # a number of hours, and a TIME that DuckDB would call TIME_NS
+            continue
         frame = pl.DataFrame({"x": pl.Series([None], dtype=about.polars)})  # noqa: F841, DuckDB reads it
         assert str(duckdb.sql("SELECT x FROM frame").types[0]) == about.duckdb, name
 
@@ -130,13 +144,20 @@ def _names_asked(tree: ast.Module, names: set[str]):
     yield from inside(tree, "")
 
 
+def _is_a_role(code: str) -> bool:
+    """ "time" is also what a column is used as, and a way to set test rows aside."""
+    return "'time'" in code and not re.search("type|kind", code)
+
+
 def test_no_other_code_asks_for_the_name_of_a_type():
     """A new type must need one line in the register, not a search through the app."""
     found = [
         f"{file.name}:{node.lineno} in {function}: {ast.unparse(node)}"
         for file in sorted(SOURCE.glob("*.py"))
         for function, node in _names_asked(ast.parse(file.read_text("utf-8")), set(core.REGISTER))
-        if file.name not in OF_DATABASES and (file.name, function) not in ALLOWED
+        if file.name not in OF_DATABASES
+        and (file.name, function) not in ALLOWED
+        and not _is_a_role(ast.unparse(node))
     ]
     assert not found, "Ask a set of the register, such as core.WHOLE_TYPES:\n" + "\n".join(found)
 
@@ -182,8 +203,10 @@ def test_a_new_type_needs_one_line(tmp_path):
     shutil.copytree(SOURCE, tmp_path / "app" / "lowcodeml", ignore=shutil.ignore_patterns("__pycache__"))
     register = tmp_path / "app" / "lowcodeml" / "portable.py"
     code = register.read_text("utf-8")
-    assert code.count("\nREGISTER = {\n") == 1
-    register.write_text(code.replace("\nREGISTER = {\n", "\nREGISTER = {" + MORE), "utf-8")
+    assert code.count("\nREGISTER: dict[str, Type] = {\n") == 1
+    register.write_text(
+        code.replace("\nREGISTER: dict[str, Type] = {\n", "\nREGISTER: dict[str, Type] = {" + MORE), "utf-8"
+    )
     (tmp_path / "try_them.py").write_text(TRY_THEM, "utf-8")
     done = subprocess.run(
         [sys.executable, tmp_path / "try_them.py", tmp_path],
@@ -200,9 +223,12 @@ def test_a_new_type_needs_one_line(tmp_path):
 def test_the_page_asks_for_families_too():
     """The names that mean nothing else, and lists of names. The words in `typeWords` say how a type is written."""
     own = "|".join(
-        sorted(set(core.REGISTER) - {"number", "amount", "date", "text", "category", "datetime", "boolean"})
+        sorted(
+            set(core.REGISTER)
+            - {"number", "amount", "date", "text", "category", "datetime", "boolean", "time"}
+        )
     )
-    every = "|".join(sorted(core.REGISTER))
+    every = "|".join(sorted(set(core.REGISTER) - {"time"}))  # also a role
     several = rf'\[("({every})"(, )?){{2,}}\]'
     # These ask what a value is for a question or for a fix. The server says it, and "date" and "number" are families.
     families = {"builder.js", "pages-clean.js"}
@@ -212,6 +238,34 @@ def test_the_page_asks_for_families_too():
         for number, line in enumerate(file.read_text("utf-8").splitlines(), 1)
         if re.search(rf'"({own})"', line) or (file.name not in families and re.search(several, line))
     ]
-    # When rows were first seen: amounts would lose their sign, so only plain numbers are offered. And the answers to
-    # questions about the ways of writing in a file.
-    assert [f.split(":")[0] for f in found] == ["pages-deploy.js", "pages-look.js", "pages-look.js"], found
+    # The exact decimal that stands for every number of places in the list of types, and
+    # when rows were first seen: amounts would lose their sign, so only plain numbers are offered.
+    # And the answers to questions about the ways of writing in a file.
+    known = ["core.js", "pages-deploy.js", "pages-look.js", "pages-look.js"]
+    assert [f.split(":")[0] for f in found] == known, found
+
+
+def test_the_way_of_writing_is_found_from_the_values(tmp_path):
+    p = lc.create(tmp_path / "p", task="analysis")
+    rows = ['31/12/2024,01/02/2024,"1.200,50","1,200",x', '05/01/2024,03/02/2024,"2,5","3,400",y']
+    (tmp_path / "t.csv").write_text("a,b,c,d,e\n" + "\n".join(rows) + "\n")
+    p.add(tmp_path / "t.csv", "t")
+    found = {c: data.ways_written(p.store, "t", c, "date") for c in "ab"}
+    assert found["a"]["best"] == "date_dmy" and not found["a"]["open"]
+    assert {w["type"]: w["fits"] for w in found["a"]["ways"]} == {"date": 0, "date_dmy": 2, "date_mdy": 1}
+    assert found["b"]["open"]  # 1 February or 2 January
+    amounts = {c: data.ways_written(p.store, "t", c, "number") for c in "cde"}
+    assert amounts["c"]["best"] == "amount_comma" and not amounts["c"]["open"]
+    (tmp_path / "s.csv").write_text("dot;comma\n1.125;2.500,25\n2.5;1.125\n")
+    p.add(tmp_path / "s.csv", "s", types={"comma": "amount_comma"})
+    exact = [data.ways_written(p.store, "s", c, "decimal_2", True)["best"] for c in ("dot", "comma")]
+    assert exact == ["decimal_3", "amount_comma_2"]  # 1.125 never becomes 1125 by itself
+    assert amounts["d"]["open"] and data.ways_written(p.store, "t", "e", "text")["ways"] == []
+
+
+def test_every_type_a_person_chooses_has_a_name_and_every_way_an_example():
+    for name, kind in core.REGISTER.items():
+        ways = core.ways_of(name)
+        assert core.REGISTER[ways[0]].called and core.native(name).startswith(type(kind.polars).__name__)
+        assert (len(ways) == 1) or kind.example
+        assert bool(kind.called) == (name == ways[0]) and bool(kind.written) == (name != ways[0])

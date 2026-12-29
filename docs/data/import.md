@@ -86,13 +86,12 @@ p.add(frame, "orders", origin="orders of June, from the shop database")
 | Another separator, quote or comment sign | `separator="\|"`, `quote="'"`, `comment="#"` |
 | One sheet of a workbook, one table of a database, or one list of a JSON file | `sheet="March"` |
 | Codes that an SPSS file marks as missing should stay | `missing_codes="keep"` |
-| Prices such as `$1,200.50` | column type `amount` |
-| Prices such as `1.200,50` | column type `amount_comma` |
+| Prices such as `1.200,50`, or dates such as 03/04/2024 | a [type](types.md) that says how they are written |
 | Next month's file with the same layout | `like="passengers"` |
 
 The words "none" and "NA" are read as blanks. If one is an answer, such as no other illness, a note says how to get it back.
 
-To change a type, use the list **Type** on **Data**, or `ithax-ml types passengers price=amount`.
+To change a type, use the list below its name, or see [Types of columns](types.md).
 
 These need a [table step](clean.md#in-python) with a formula:
 
@@ -100,7 +99,7 @@ These need a [table step](clean.md#in-python) with a formula:
 | --- | --- |
 | Dates such as 17.14.11 | `read_date(day, "yy.dd.mm")` |
 | Times such as 12/31/2024 2:30 PM | `read_date(at, "mm/dd/yyyy hh:mi am")` |
-| Date and time in two columns | `with_time(day, clock)` |
+| Date and time in two columns | `with_time(day, clock)`, which the app [offers](types.md#a-date-and-a-time-in-two-columns) |
 | Computer time, such as 1504210000000 | `from_unix(created_at)` |
 | Weights such as 52 kg and 10 lb | `in_unit(weight, "kg")` |
 | Prices in several currencies | `amount(price)`, and `extract(price, "([$€])")` for the sign. Nothing is converted. |

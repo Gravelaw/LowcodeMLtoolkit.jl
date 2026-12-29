@@ -28,7 +28,7 @@ from . import store_files as files
 from .folds import kill_tree
 from .portable import PipelineError
 from .project import Progress, Store, silent, size_words
-from .sources import KINDS, OPS, UNITS, Rule, in_words, is_value, looks_personal, period
+from .sources import KINDS, OPS, UNITS, Rule, in_words, is_value, looks_personal, meant, period
 
 IDLE = 300  # seconds without work after which the helper of a connection ends
 PREVIEW, ESTIMATE, COPY = 8, 60, 1800  # seconds
@@ -494,8 +494,14 @@ def copy_table(
         if left_out:
             many = "a column that looks" if len(left_out) == 1 else f"{len(left_out)} columns that look"
             notes = [*notes, f"Left out: {many} personal by name: {', '.join(left_out[:20])}."]
+        kinds = meant(server["kind"], done["types"])
+        # The import says what it made of these columns, and asks for a zone that nobody knows.
+        told_there = {f"'{c}': the times are in UTC." for c in done["types"]}
+        told_there |= {f"'{c}': the type {done['types'][c]} is written as text." for c in kinds}
+        notes = [n for n in notes if n not in told_there]
         meta = tables.new_meta(f"{connection}: {full}", files.rows_sha256(to), to.stat().st_size, {}, notes)
         # A table can be called "sales.parquet". This says that the checksum is one of rows, not of a file somebody gave.
+        meta["kinds"] = kinds
         meta["source"]["rows_sha256"] = meta["source"]["sha256"]
         meta["source"]["remote"] = {
             "connection": connection,

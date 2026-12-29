@@ -377,7 +377,11 @@ def test_lengths_of_time_in_excel_are_hours(tmp_path):
     notes = p.add(tmp_path / "b.xlsx")["notes"]
     found = p.frame("b")
     assert found["worked"][:7].to_list() == [20.5, 21.5, 22.5, None, 24.5, 25.5, 26.5]
-    assert found["at"][0] == "08:00:00" and any(n.startswith("worked: lengths of time") for n in notes)
+    assert (
+        found["at"][0] == 8
+        and p.types("b")["at"] == "time"
+        and any(n.startswith("worked: lengths of time") for n in notes)
+    )
 
 
 def test_excel_times_errors_and_formulas(tmp_path):
@@ -390,16 +394,19 @@ def test_excel_times_errors_and_formulas(tmp_path):
     p = lc.create(tmp_path / "p")
     notes = " ".join(p.add(tmp_path / "b.xlsx")["notes"])
     assert "ratio: 10 cells hold an Excel error" in notes and "sum: 8 cells hold a formula" in notes
-    assert p.frame("b")["at"][:2].to_list() == ["08:00:00", "08:01:00"]
+    assert p.types("b") | {"ratio": "", "sum": ""} == {"at": "time", "day": "date", "ratio": "", "sum": ""}
+    assert p.frame("b", exact=True)["at"][:2].to_list() == [dt.time(8), dt.time(8, 1)]
     p.steps("b", [{"op": "derive", "name": "when", "formula": "with_time(day, at)"}])
     assert p.frame("b")["when"][1] == dt.datetime(2024, 1, 2, 8, 1)
 
 
-def test_times_in_parquet_are_read_as_text(tmp_path):
+def test_times_in_parquet_stay_times(tmp_path):
     pl.DataFrame({"at": [dt.time(8, 1), dt.time(9)], "x": [1, 2]}).write_parquet(tmp_path / "t.parquet")
     p = lc.create(tmp_path / "p")
-    assert p.add(tmp_path / "t.parquet")["types"]["at"] == "text"
-    assert p.frame("t")["at"].to_list() == ["08:01:00", "09:00:00"]
+    assert p.add(tmp_path / "t.parquet")["types"]["at"] == "time"
+    assert p.frame("t")["at"].to_list() == [8 + 1 / 60, 9.0]  # in hours, to calculate with
+    exact = store_files.read(data.view_path(p.store, "t"), exact=True)["at"]
+    assert exact.to_list() == [dt.time(8, 1), dt.time(9)]
 
 
 # ---- 4. combining: rows that disagree

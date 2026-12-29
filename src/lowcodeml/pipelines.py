@@ -257,7 +257,7 @@ def _id_of(store: Store, table: str) -> list[str] | None:
         ids = [now_called[c] for c in key] if key and all(c in now_called for c in key) else []
     if not ids or any(set(r.get("unique") or []) == set(ids) for r in entry.get("rules", [])):
         return None
-    found = core.check_rules(tables.scoped_scan(store, table)[0], [{"unique": ids}], 0)[0]
+    found = core.check_rules(tables.scoped_scan(store, table, exact=True)[0], [{"unique": ids}], 0)[0]
     return ids if not found.get("rows") and "not_checked" not in found else None
 
 
@@ -393,7 +393,7 @@ def _changed_only(store: Store, end: str, table: str, how: dict) -> dict:
         )
         raise PipelineError(f"Which column says when a row of {table} last changed? {known}", "usage")
     ids = [how["id"]] if isinstance(how.get("id"), str) else list(how.get("id") or [])
-    rows = files.scan(tables.source_file(store, store.table_entry(table)["snapshot"]))
+    rows = files.scan(tables.source_file(store, store.table_entry(table)["snapshot"]), exact=True)
     schema = rows.collect_schema()
     if gone := [c for c in ids if c not in schema]:
         raise PipelineError(f"{table} has no column '{gone[0]}'.", "usage")

@@ -312,6 +312,7 @@ def make_split(
 
     if strategy == "horizon":
         wanted = {**ahead, "known": known, "folds": folds, "test_size": test_size, "seed": seed}
+        wanted["zone"] = core.zone_of(tables.table_types(store, table).get(by_role.get("time"), ""))
         settings, found = forecasting.split_settings(df, by_role, wanted)
         warnings += found
         folds_of_rows = forecasting.pf.assign_windows(df, settings)
@@ -449,7 +450,7 @@ def make_split(
         if len(used) > df.height:  # rows without a target have no fold
             every = every.gather(pl.select(pl.when(used).then(used.cum_sum() - 1)).to_series())
         # Side by side, not matched by row number: these are the rows of the same file, in the same order.
-        labelled = pl.concat([store_files.scan(view), every.to_frame().lazy()], how="horizontal")
+        labelled = pl.concat([store_files.scan(view, exact=True), every.to_frame().lazy()], how="horizontal")
         if names:
             order = labelled.collect_schema().names()
             renamed = pl.concat([labelled.drop(target), whole.to_frame().lazy()], how="horizontal")
@@ -1214,7 +1215,7 @@ def scoring_plan(
         elif core.changes(step) & needed:
             kept.append(core.only_for(step, needed))
             needed |= core.step_columns(kept[-1])  # filling from other rows also reads who and when
-    inputs = {c: types[c] for c in types if c in needed}
+    inputs = {c: core.read_as(types[c]) for c in types if c in needed}
     return inputs, kept[::-1]
 
 
@@ -1238,6 +1239,7 @@ def train(
     learn_weight: bool | None = None,
     smote: dict | bool | None = None,
     directions: dict[str, str] | None = None,
+    meanings: dict[str, str] | str | None = None,
     seeds: int = 1,
     range: float | str | dict | None = None,
     seed: int = 42,
@@ -1283,6 +1285,10 @@ def train(
 
     `directions` says which columns may push the answer only one way while all others stay the same, such as
     `{"price": "down"}`. For boosted trees and the random forest.
+
+    Columns whose meaning was said (see `codes`) are read by it: labels each for itself, steps in their order.
+    `meanings` changes that for this run: "off", or by column "labels", "steps", "place" (1, 2, 3 as one number) or
+    "number".
 
     `seeds` trains LightGBM or XGBoost so many times, with the seeds that follow `seed`, and averages the answers. It
     takes as many times as long. A search or a grid tries its trials with one seed and averages only the best one.
@@ -1413,7 +1419,9 @@ def train(
             request["search"] = search
             if len(graphs) == 1:
                 [graph] = graphs.values()
-                seen = networks.look(store, features, prep, log_target, split["id"], target_scale, graph)
+                seen = networks.look(
+                    store, features, prep, log_target, split["id"], target_scale, graph, meanings
+                )
                 aim = params.get("optimizer", "adamw")
                 usual = networks.ranges(graph, seen["inputs"], seen["outputs"], aim, seen.get("ahead", False))
     if search not in (None, False) or model == "auto":
@@ -1516,8 +1524,14 @@ def train(
             "usage",
         )
     chosen, notes = feature_choice(store, split, features, prep)
+    meant, said = ({}, [])
+    if model != "baseline":
+        rows = store_files.scan(tables.split_file(store, split["id"], "dev"))
+        meant, said = codes.for_models(store, split["table"], rows, chosen, meanings)
+    notes += said
     directions = core.check_directions(directions, chosen, model, task, len(split["classes"] or []))
     today = tables.types_after(split["steps"], split["types"])
+    today |= {c: "category" if how["meaning"] == "labels" else "integer" for c, how in meant.items()}
     if directions and (named := [c for c in directions if today.get(c) in core.WORD_TYPES]):
         raise PipelineError(
             f"{named[0]} holds labels, so there is no higher or lower. Leave its direction out."
@@ -1543,6 +1557,8 @@ def train(
         notes.append(f"Used the preparation saved for '{split['table']}'{came}.")
     bases, said = _whole_preps(prep_grid, prep, chosen, split["table"], bool(link))
     notes += said
+    bases = [(codes.add_to(settings, meant), mark, words) for settings, mark, words in bases]
+    request["meanings"] = "off"  # they are in the preparation now
     prep, marks = bases[0][0], [(mark or kept_mark, words) for _, mark, words in bases]
     parts_tried = {k: v for k, v in prep_grid.items() if k != WHOLE}
     if set(prep_grid) - {TRIED} and model == "baseline":
@@ -1583,6 +1599,7 @@ def train(
         }
         same |= {"calibrate": calibrate, "handle": handle, "learn_weight": learn_weight, "smote": smote}
         same |= {"directions": directions, "seeds": seeds, "target_scale": scales[0] if scales else None}
+        same["meanings"] = "off"
         if handle is not None:
             same["threshold"] = None
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
@@ -2050,7 +2067,7 @@ def _averaged(model: dict) -> dict:
 
 def _target_type(split: dict) -> str:
     """What the answers are written as. Whole numbers that got names are not numbers any more."""
-    known = tables.types_after(split["steps"], split["types"]).get(split["target"], "category")
+    known = core.read_as(tables.types_after(split["steps"], split["types"]).get(split["target"], "category"))
     if known in core.WHOLE_TYPES and split.get("outcomes"):
         numbers = all(re.fullmatch(r"-?\d+", c) for c in split["classes"])
         return known if numbers else "category"

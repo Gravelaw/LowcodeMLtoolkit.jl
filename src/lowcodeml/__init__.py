@@ -328,7 +328,8 @@ class Project:
 
         out = codes.from_file(self.store, table, file) if file else {}
         if columns:
-            codes.set_names(self.store, table, columns)
+            done = codes.set_names(self.store, table, columns)
+            out |= {k: done[k] for k in ("notes",) if k in done}
         return out | {"codes": codes.codes_of(self.store, table)}
 
     def measures(self, table: str, **columns: str | bool | None) -> dict:
@@ -564,11 +565,15 @@ class Project:
 
         return use_fixes(self.store, table, name, columns, **options)
 
-    def frame(self, table: str, scope: str = "auto") -> pl.DataFrame:
-        """The typed table as a polars DataFrame. After a split the test rows are left out."""
+    def frame(self, table: str, scope: str = "auto", exact: bool = False) -> pl.DataFrame:
+        """The typed table as a polars DataFrame. After a split the test rows are left out.
+
+        All of it can be calculated with, as in the charts and models: decimals are Float64, moments are what the clocks
+        in their zone showed, and times of day are hours. With `exact` they keep their own types: pl.Decimal,
+        pl.Datetime with a zone and pl.Time."""
         from .data import scoped_scan
 
-        return scoped_scan(self.store, table, scope)[0].collect()
+        return scoped_scan(self.store, table, scope, exact=exact)[0].collect()
 
     def save_tables(self, kind: str = "parquet") -> dict:
         """Write every table to a file of its own, in a new folder of the exports: "parquet", "csv" or "duckdb"."""

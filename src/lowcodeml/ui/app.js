@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, jobs, learnTypes, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when, byProject } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, inZone, jobs, learnTypes, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when, zoneGroups, byProject } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { showWork, tableLinks, tableList } from "./menu-tables.js";
@@ -89,6 +89,7 @@ app.act = async (action, params) => {
     if (error.code === "open_times" && error.details[0] && (await askUntil(error))) return act(action, params);
     if (error.code === "watched_again" && error.details[0] && (await askDates(app, error.details[0].table, error.details[0]))) return act(action, params);
     if (error.code === "unsure" && (await mayExplore(error))) return act(action, params);
+    if (error.code === "which_zone" && (await askZone(error))) return app.act(action, params);
     throw error;
   }
 };
@@ -124,6 +125,7 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
     if (stays) return result;
   } catch (error) {
     if (always || mine === turn) {
+      if (error.code === "which_zone" && (await askZone(error))) return app.run(kind, params, title, { say, at, always, stays, words });
       const fits = error.code === "misfits" && (await askToFit(error, params.name ?? params.table));
       if (fits || (error.code === "unsure" && (await mayExplore(error)))) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
       throw error;
@@ -157,6 +159,20 @@ function askUntil(error) {
       close();
     }, h("p", null, `Rows where it has not happened yet have no "${column}". Without them, it seems to happen much sooner than it does.`),
     field("Count them until", day, "The latest date in the table. If the data was taken later, choose that day."), h("small", null, `This changes the cleaning step that works out "${column}". You can change it back on the Data page.`)), [closer("Cancel")]);
+    box.addEventListener("close", () => done(yes));
+  });
+}
+/** Times without a zone meet times in one. Resolves with true once the person said in which zone they are. */
+function askZone(error) {
+  const { table: name, column, zone, other, other_column: theirs } = error.details[0], choice = select(zoneGroups(zone), zone);
+  return new Promise((done) => {
+    let yes = false;
+    const { box, close } = dialog(`In which zone are the times of ${column}?`, form("Use this zone", async () => {
+      await act("types", { table: name, types: { [column]: inZone(choice.value) }, revision: app.view.revision });
+      yes = await app.refresh(); // the page asked for this change, so it goes on from the new table
+      close();
+    }, h("p", null, `${theirs} in ${other} has times in ${zone.replaceAll("_", " ")}. ${column} in ${name} does not say where its clock was, so nobody can tell which times are the same moment.`),
+    field(`The clock of ${column} was in`, choice), h("small", null, `This becomes the type of ${column} in ${name}. You can change it on the Data page.`)), [closer("Cancel")]);
     box.addEventListener("close", () => done(yes));
   });
 }
@@ -273,7 +289,7 @@ async function show(moveFocus = true) {
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
     const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
     learnNames(info.score_names);
-    learnTypes(info.families);
+    learnTypes(info.families, info.kinds);
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     if (id !== app.alertsOf) Object.assign(app, { alerts: [], alertsOf: id });
     known = now;

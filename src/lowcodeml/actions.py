@@ -227,7 +227,9 @@ def set_task(store: Store, task: str) -> dict:
 def set_types(
     store: Store, table: str, types: dict, accept_blanks: bool = False, revision: int | None = None
 ) -> dict:
-    return {"blanks": data.set_types(store, table, types, accept_blanks=accept_blanks, revision=revision)}
+    out = {"blanks": data.set_types(store, table, types, accept_blanks=accept_blanks, revision=revision)}
+    notes = [data.said_twice(c, n) for c, n in data.hour_twice(store, table).items() if c in types]
+    return out | ({"notes": notes} if notes else {})
 
 
 def set_roles(store: Store, table: str, roles: dict, revision: int | None = None) -> dict:
@@ -620,6 +622,7 @@ IMMEDIATE: dict[str, Callable] = {
     "try_query": queries.try_query,
     "suggest_link": queries.suggest_link,
     "column_values": queries.column_values,
+    "ways_written": data.ways_written,
     "event_values": lambda store, table, column: {
         "values": (values := data.event_choices(store, table, column)),
         "likely": data.likely_event(values),

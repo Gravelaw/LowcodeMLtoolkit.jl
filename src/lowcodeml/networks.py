@@ -21,8 +21,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from . import codes, library, store_files
 from . import data as tables
-from . import library, store_files
 from . import portable as core
 from . import portable_forecast as pf
 from . import portable_network as pn
@@ -834,6 +834,7 @@ def look(
     split_id: str | None = None,
     target_scale: dict | str | None = None,
     graph: dict | None = None,
+    meanings: dict[str, str] | str | None = None,
 ) -> dict:
     """The columns a network would see with the present split, and what the preparation should change for it. For a
     forecast they depend on the drawing (`graph`)."""
@@ -849,7 +850,10 @@ def look(
     names, _ = training.feature_choice(store, split, features, prep)
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
-    settings = core.check_prep(training.prep_settings(prep, names), names)
+    meant, _ = codes.for_models(
+        store, split["table"], store_files.scan(tables.split_file(store, split["id"], "dev")), names, meanings
+    )
+    settings = core.check_prep(codes.add_to(training.prep_settings(prep, names), meant), names)
     numbers = store.manifest()["task"] == "regression"
     log_target = bool(log_target) and numbers
     scale = (core.check_target_scale(target_scale) or {}).get("scale", "none") if numbers else "none"

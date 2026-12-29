@@ -1523,3 +1523,28 @@ def test_a_newer_file_with_few_values_is_still_known(tmp_path, kind):
     made = add(p, tmp_path, pl.concat([months(kind, 0), months(kind, 1, 200)]), "next")
     assert any("newer version of first" in n for n in made["notes"])
     assert p.query('SELECT * EXCLUDE ("left") FROM next').height <= 1200 - len(test)
+
+
+def test_rows_with_a_clock_are_found_again_since_it_is_a_time(tmp_path, monkeypatch):
+    """Before 0.2.0b2 a clock column was text. The same rows in a newer file have it as a time of day."""
+    draw = np.random.default_rng(1)
+    rows = [
+        f"{1 + i % 28:02}/03/2024,{h:02}:{m:02}:07,{y:.3f}"
+        for i, (h, m, y) in enumerate(
+            zip(draw.integers(0, 24, 300), draw.integers(0, 60, 300), draw.random(300), strict=True)
+        )
+    ]
+    (tmp_path / "old.csv").write_text("\n".join(["day,clock,y", *rows]))
+    (tmp_path / "new.csv").write_text(
+        "\n".join(["day,clock,y", *rows[:200], *(f"0{i}/04/2024,0{i}:10:00,{i}" for i in range(1, 9))])
+    )
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    with monkeypatch.context() as before:
+        before.setitem(data._FORMS, "time", "^never$")
+        p.add(tmp_path / "old.csv", "old")
+    assert p.types("old")["clock"] in ("text", "category")
+    p.roles("old", y="target")
+    p.split("old", test_size=0.2)
+    notes = p.add(tmp_path / "new.csv", "new")["notes"]
+    assert p.types("new")["clock"] == "time"
+    assert any("test rows were found and are locked" in n for n in notes), notes
