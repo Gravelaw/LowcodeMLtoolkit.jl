@@ -727,6 +727,15 @@ def test_rows_added_again_under_a_new_id_are_told_in_a_random_split(tmp_path, te
     assert not [w for w in alone.split("t")["warnings"] if "test rows are the same" in w]
 
 
+@pytest.mark.parametrize("use", ["group", "ignore", "feature"])
+def test_a_second_number_counts_only_as_an_input(tmp_path, use):
+    df = _rows(400).with_columns(visit=pl.Series(range(400)) * 7 + 90, patient=pl.Series(range(400)) * 3 + 11)
+    again = df.head(80).with_columns(pl.col("visit") + 9000, pl.col("patient") + 5000)
+    p = _project(tmp_path, pl.concat([df, again]), y="target", visit="id", patient=use)
+    said = [w for w in p.split("t", strategy="random")["warnings"] if "test rows are the same" in w]
+    assert len(said) == (use != "feature"), "an input makes the rows different for the model"
+
+
 def test_different_people_with_the_same_answers_are_no_copies_under_new_numbers(tmp_path):
     rng = np.random.default_rng(2)
     df = pl.DataFrame({f"q{i}": rng.integers(0, 3, 900) for i in range(3)})
