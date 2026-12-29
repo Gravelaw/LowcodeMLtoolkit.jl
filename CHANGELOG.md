@@ -31,6 +31,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **New charts:** pie and doughnut, with the five largest shares and all others together.
 - **Search the questions on Explore,** by their words or by the name of a test or chart, such as t-test, chi-squared or Kaplan-Meier.
 - **Steadier reasons for an answer (SHAP values)** for models where they are estimated: support vector machines, neural networks, stacks and some others. In trials on five tables, single values were off by 40 to 60% less. A chart of them takes about twice as long. Earlier runs and registered models keep the reasons they had; train again to get the new ones.
+- **Repaired: a drawn network that learns with Muon could stop on Windows** with "The process ended unexpectedly", on computers with a newer Intel Xeon processor (from 2023). In a program of your own, Python itself ended. Other processors and other ways of learning were not affected. Finished models are right; the same training once more gives slightly other numbers.
 
 **Repaired**
 
