@@ -300,6 +300,8 @@ async function show(moveFocus = true) {
     if (id) resume(id);
     const draw = !id ? projectsPage : page === "project" ? projectPage : PAGES[page]?.[1];
     if (!draw) throw new Error("There is no such page.");
+    // A browser closes a list that is taken out of the page, also when it comes back with a form that is kept.
+    const opened = () => main.querySelector(":popover-open"), was = opened();
     const shown = await draw(app);
     if (mine !== turn) return;
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
@@ -308,7 +310,9 @@ async function show(moveFocus = true) {
     const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
+    const list = main.contains(was) ? opened() : was;
     moveFocus ? put_() : steady(main, put_);
+    if (list && main.contains(list) && !list.matches(":popover-open")) list.showPopover();
     there();
     if (asked && main.contains(asked)) asked.closest(".panel").scrollTop = scrolled;
     broken = false;
@@ -622,6 +626,7 @@ addEventListener("hashchange", () => {
   leaving = true;
   if (lies()) foldMenu();
   for (const box of open) box.close(); // it belongs to the page that is left
+  if (here.hash !== location.hash) document.querySelector("#main :popover-open")?.hidePopover(); // and so does an open list
   show();
 });
 addEventListener("keydown", (event) => {
