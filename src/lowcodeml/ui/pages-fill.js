@@ -84,7 +84,7 @@ export function fillDialog(app, name, start = []) {
     found.repeats.length > 0 && notice("warn", `Several rows have the same ${found.repeats[0]}. These values are worked out from every ${found.repeats[0]} together. When one of its own rows knows the value, fill that in first: "Fill from the row before or after…" on the page for cleaning.`),
     h("div", { class: "blanks" }, parts),
     h("h3", null, "Before and after"), field("Column", which), drawn,
-    h("small", null, `Tree models (LightGBM, XGBoost, random forest) can read a blank as it is, so with the suggestions they get the numbers unfilled. Tried on ${note}${rows > 20000 ? ", with a sample of 20,000" : ""}. "Misses by" is the typical error (root mean square) in the unit of the column.`)));
+    h("small", null, `Tree models (LightGBM, XGBoost, CatBoost, random forest) can read a blank as it is, so with the suggestions they get the numbers unfilled. Tried on ${note}${rows > 20000 ? ", with a sample of 20,000" : ""}. "Misses by" is the typical error (root mean square) in the unit of the column.`)));
     effect(first, drawn);
     return undefined;
   }

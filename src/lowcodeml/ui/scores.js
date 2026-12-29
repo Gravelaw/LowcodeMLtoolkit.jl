@@ -64,7 +64,7 @@ export function chooseBy(app, names, first, { model, changed = () => {} } = {}) 
         say();
       }, "text")));
     } else if (aim.quantile != null || ["poisson", "tweedie"].includes(aim.objective)) {
-      const fits = aim.quantile != null ? (app.view.task === "forecasting" ? "LightGBM or XGBoost" : "Quantile regression, LightGBM or XGBoost") : "the model for counts and amounts, LightGBM or XGBoost";
+      const fits = aim.quantile != null ? (app.view.task === "forecasting" ? "LightGBM, XGBoost or CatBoost" : "Quantile regression, LightGBM, XGBoost or CatBoost") : "the model for counts and amounts, LightGBM, XGBoost or CatBoost";
       hint.append(h("small", null, `The chosen model cannot learn for this score (${goal}). ${fits} can.`));
     }
   };

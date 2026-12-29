@@ -73,9 +73,10 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
   }), "", { title: "Values to try that you keep for all projects" })), came);
   if (auto && more) return { node: h("div", { class: "form" }, limits), read: limit };
   if (auto) {
-    const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network", "average", "pretrained"].includes(key)), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity));
+    const all = task === "forecasting" ? app.info.forecasters : app.info.models;
+    const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network", "average", "pretrained"].includes(key) && !all[key].missing), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity));
     const mix = checks("Kinds of models to try", known, usual, "All start with their usual settings. The weaker half drops out after each stage, so most of the time goes to the ones that suit your data."), stack = checkbox(false);
-    const all = task === "forecasting" ? app.info.forecasters : app.info.models, each = Object.fromEntries(known.filter(([key]) => Object.keys(spaces[key] ?? {}).length).map(([key, label]) => [key, kindForm(label.split(" (")[0], spaces[key], { ...all[key].params, ...all[key].also?.[task] }, names, number)]));
+    const each = Object.fromEntries(known.filter(([key]) => Object.keys(spaces[key] ?? {}).length).map(([key, label]) => [key, kindForm(label.split(" (")[0], spaces[key], { ...all[key].params, ...all[key].also?.[task] }, names, number)]));
     const aim = aims(all, task, () => mix.chosen), card = checkbox(false), onCard = h("div", { hidden: true }, tick("Use the graphics card for XGBoost", card), rows < info.card_rows && h("small", null, `With fewer than ${num(info.card_rows)} rows the processor is faster, so it is used anyway.`));
     let found = null;
     const show = () => {

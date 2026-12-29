@@ -44,6 +44,7 @@ gpu = []  # XGBoost comes with every installation since 0.2.0b2; older commands 
 # Only to train a network of the user's own and to write it as an ONNX file. It answers without.
 networks = ["torch>=2.6", "onnxscript>=0.5"]
 mcp = ["mcp>=2.4,<3"]
+catboost = ["catboost>=1.2.10"]  # about 400 MB on Windows; it brings Matplotlib and Plotly, which the app never uses
 databases = ["keyring>=25.7"]  # keeps passwords in the store of the system; ClickHouse needs nothing more
 postgres = ["duckdb-core-ext-postgres>=2.0", "keyring>=25.7"]  # its version has to be the one of duckdb
 oracle = ["oracledb>=26.0", "keyring>=25.7"]
@@ -61,6 +62,7 @@ Issues = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues"
 
 [dependency-groups]
 dev = [
+    "catboost>=1.2.10",
     "deltalake>=1.7",
     "duckdb-core-ext-delta>=2.0",
     "duckdb-core-ext-postgres>=2.0",

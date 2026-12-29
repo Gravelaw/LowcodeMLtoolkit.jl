@@ -94,12 +94,12 @@ def test_a_logarithm_and_a_bent_column_keep_the_direction(shop):
 @pytest.mark.parametrize(
     ("model", "options", "words"),
     [
-        ("ridge", {}, "Use LightGBM, XGBoost or a random forest"),
-        ("neural_network", {}, "Use LightGBM, XGBoost or a random forest"),
-        ("stack", {}, "Use LightGBM, XGBoost or a random forest"),
-        ("auto", {}, "Use LightGBM, XGBoost or a random forest"),
-        ("lightgbm", {"params": {"objective": "absolute"}}, "XGBoost 3.4 can"),
-        ("lightgbm", {"params": {"objective": "quantile"}}, "XGBoost 3.4 can"),
+        ("ridge", {}, "Use LightGBM, XGBoost, CatBoost or a random forest"),
+        ("neural_network", {}, "Use LightGBM, XGBoost, CatBoost or a random forest"),
+        ("stack", {}, "Use LightGBM, XGBoost, CatBoost or a random forest"),
+        ("auto", {}, "Use LightGBM, XGBoost, CatBoost or a random forest"),
+        ("lightgbm", {"params": {"objective": "absolute"}}, "CatBoost can, and XGBoost 3.4"),
+        ("lightgbm", {"params": {"objective": "quantile"}}, "CatBoost can, and XGBoost 3.4"),
         ("lightgbm", {"directions": {"shop": "up"}}, "holds labels"),
         ("lightgbm", {"directions": {"nothing": "up"}}, "learns from"),
         ("lightgbm", {"directions": {"price": "sideways"}}, "up"),

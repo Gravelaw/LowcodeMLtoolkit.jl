@@ -2,7 +2,7 @@
 
 RULE: import nothing from lowcodeml here. This file is stored with every run and copied unchanged into
 every exported project, which is why the app and the exported script cannot give different answers.
-Only the standard library, numpy, polars, scipy, scikit-learn, lightgbm and xgboost are allowed.
+Only the standard library, numpy, polars, scipy, scikit-learn, lightgbm, xgboost and catboost are allowed.
 
 Two kinds of step, never mixed:
   table steps  (derive, filter, replace, fill, blank, tidy, letters, drop_missing, dedupe, python) run before the split and learn nothing from data
@@ -17,6 +17,7 @@ import bisect
 import contextlib
 import difflib
 import hashlib
+import importlib.util
 import inspect
 import itertools
 import json
@@ -25,6 +26,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 import threading
 import unicodedata
 import warnings
@@ -2802,6 +2804,7 @@ TREES = {
     "random_forest",
     "lightgbm",
     "xgboost",
+    "catboost",
     "step_trees",
 }  # they read labels as codes and need no scaling
 MANY_LABELS = 20
@@ -4903,6 +4906,22 @@ MODELS: dict[str, dict] = {
             "class_weight": CLASS_WEIGHTS,
         },
     },
+    "catboost": {
+        "label": called("CatBoost", "Gradient-boosted trees"),
+        # Not for survival: on made-up rows its Cox trees stayed well behind those of LightGBM.
+        "tasks": ["regression", "classification"],
+        "params": {
+            **_GROW,
+            "learning_rate": 0.05,
+            "max_depth": 6,
+            "subsample": 0.8,
+            "colsample_bytree": 1.0,
+            "reg_lambda": 3.0,
+        },
+        "also": {"regression": _GOAL, "classification": _FAIR},
+        "choices": {"objective": OBJECTIVES, "class_weight": CLASS_WEIGHTS},
+        "extra": "catboost",  # the optional part of the app that it belongs to
+    },
     "step_trees": {
         "label": called("LightGBM", "Trees that let effects change (in steps of time)"),
         "tasks": ["survival"],
@@ -4975,6 +4994,7 @@ _LIMITS = {  # lowest and highest value for each setting
         "min_child_samples": (1, 1_000_000),
     },
     "xgboost": {**_TREE_LIMITS, "max_depth": (1, 100)},
+    "catboost": {**_TREE_LIMITS, "max_depth": (1, 16)},  # every tree is full: 65,536 leaves at 16
     "random_forest": {
         "n_estimators": (1, 10_000),
         "max_depth": (-1, 1000),
@@ -5138,7 +5158,7 @@ def goal_of(spec: dict) -> tuple[str | None, float | None]:
 def adds_on_log(fitted: dict) -> bool:
     """Whether the parts of the model add up to the logarithm of its answer."""
     model, params = fitted["model"], fitted["spec"]["params"]
-    boosted = model["kind"] in ("lightgbm", "xgboost")
+    boosted = model["kind"] in BOOSTED
     return model.get("link") == "log" or (boosted and params.get("objective") in LOG_OBJECTIVES)
 
 
@@ -5296,7 +5316,7 @@ LEVEL_GOALS = (
     "percentage",
     "quantile",
 )  # LightGBM and XGBoost before 3.4 keep no direction with these
-DIRECTED = ("lightgbm", "xgboost", "random_forest")
+DIRECTED = ("lightgbm", "xgboost", "catboost", "random_forest")
 
 
 def xgboost_keeps_levels() -> bool:
@@ -5308,7 +5328,7 @@ def xgboost_keeps_levels() -> bool:
 def _no_direction(who: str) -> str:
     return (
         f"{who} cannot keep a direction per column while it aims for the middle, for small errors in percent or for a "
-        "level. XGBoost 3.4 can, with Python 3.12 or newer. Or aim for the average."
+        "level. CatBoost can, and XGBoost 3.4 with Python 3.12 or newer. Or aim for the average."
     )
 
 
@@ -5334,7 +5354,7 @@ def check_directions(
     if model not in DIRECTED:
         raise PipelineError(
             f"{MODELS[model]['label'] if model in MODELS else 'A search over kinds of models'}: this cannot keep a "
-            "direction per column. Use LightGBM, XGBoost or a random forest, or leave the directions out."
+            "direction per column. Use LightGBM, XGBoost, CatBoost or a random forest, or leave the directions out."
         )
     if task == "survival":
         raise PipelineError(
@@ -5443,7 +5463,7 @@ def reads_like(name: str) -> str:
 
 def checks_itself(name: str, params: dict | None = None) -> bool:
     """Whether a model splits its training rows again while it learns. Without `params`, whether it may."""
-    if name in ("lightgbm", "xgboost"):
+    if name in BOOSTED:
         return params is None or params.get("n_estimators", "auto") == "auto"
     return name in ("svm", "neural_network", "custom_network", "stack", STEP_TREES)
 
@@ -5464,7 +5484,7 @@ def packages(spec: dict) -> list[str]:
         "width"
     ) == "row":  # the size of an error is learned by a small LightGBM model
         needed.add("lightgbm")
-    return sorted(needed & {"lightgbm", "xgboost"})
+    return sorted(needed & set(BOOSTED))
 
 
 def fit_model(
@@ -5640,6 +5660,10 @@ def fit_model(
         _keep_boosters(((text,), x.shape[1], classes, "lightgbm"), [booster])
         gain = booster.feature_importance("gain").astype(float).tolist()
         return {"kind": "lightgbm", "text": text, "gain": gain, "notes": [], **grown}
+    if name == "catboost":
+        return _fit_catboost(
+            params, task, goal, x, y, categorical, seed, threads, classes, weight, inner, rows, odds, ways
+        )
     aim = "multi:softprob" if several else "binary:logistic" if classify else _XGB_GOALS[goal]
     more = {"quantile_alpha": float(params["quantile"])} if goal == "quantile" else {}
     more |= {"tweedie_variance_power": TWEEDIE_POWER} if goal == "tweedie" else {}
@@ -5657,7 +5681,8 @@ def fit_model(
 
 
 MOST_SEEDS = 20
-AVERAGED = ("lightgbm", "xgboost")  # a forest is an average already
+BOOSTED = ("lightgbm", "xgboost", "catboost")  # each tree corrects the ones before it
+AVERAGED = BOOSTED  # a forest is an average already
 
 
 def check_seeds(seeds: Any, name: str, task: str) -> int:
@@ -5674,7 +5699,9 @@ def check_seeds(seeds: Any, name: str, task: str) -> int:
         reason = (
             why.get(name) or why.get(task) or f"{MODELS[name]['label']} does not depend on luck in this way."
         )
-        raise PipelineError(f"{reason} Averaging several seeds is for LightGBM and XGBoost. Leave seeds out.")
+        raise PipelineError(
+            f"{reason} Averaging several seeds is for LightGBM, XGBoost and CatBoost. Leave seeds out."
+        )
     return seeds
 
 
@@ -5722,6 +5749,10 @@ def _fit_seeds(count: int, trees: list | None, *settings: Any, inner: Any = None
 
 class _CardStoppedError(Exception):
     """The graphics card gave up in the middle of a training."""
+
+
+class _NothingToLearnError(Exception):
+    """No column has different values in the rows that a model learns from, or all these rows have the same answer."""
 
 
 def _real_loss(
@@ -5790,7 +5821,10 @@ def _trees(params: dict, outcomes: np.ndarray | None, inner: Any, grow: Callable
         if any(len(np.unique(outcomes[rows])) < every for rows in (learn, check)):
             return usual("an outcome is too rare to be both among the rows left out and among the others")
     growth = _Growth(params)
-    grow(learn, check, growth)
+    try:
+        grow(learn, check, growth)
+    except _NothingToLearnError:
+        return usual("without the rows left out, no column has different values")
     notes = []
     if growth.curve()["ended"] == "most" and growth.best > 0.95 * growth.most:
         notes = [f"The error was still falling at {growth.most:,} trees. Raise max_trees or learning_rate."]
@@ -5804,6 +5838,12 @@ _LGB_GOALS = {
 _XGB_GOALS = {
     **{"squared": "reg:squarederror", "absolute": "reg:absoluteerror", "percentage": "reg:absoluteerror"},
     **{"quantile": "reg:quantileerror", "poisson": "count:poisson", "tweedie": "reg:tweedie"},
+}
+
+
+_CAT_GOALS = {
+    **{"squared": "RMSE", "absolute": "MAE", "percentage": "MAE"},
+    **{"poisson": "Poisson", "tweedie": f"Tweedie:variance_power={TWEEDIE_POWER}"},
 }
 
 
@@ -6372,6 +6412,180 @@ def _fit_xgboost(
     }
 
 
+def _fit_catboost(
+    params: dict,
+    task: str,
+    goal: str,
+    x: np.ndarray,
+    y: np.ndarray,
+    categorical: list[int],
+    seed: int,
+    threads: int,
+    classes: int = 1,
+    weight: np.ndarray | None = None,
+    inner: Any = None,
+    rows: np.ndarray | None = None,
+    odds: tuple[np.ndarray, int] | None = None,
+    ways: list[int] | None = None,
+) -> dict:
+    """Trees of CatBoost. It turns a label into the average outcome of the rows that came before in a random order, so
+    a label with many different values tells no row its own answer.
+
+    `goal` is squared for outcomes. The rest is as in `fit_model`."""
+    cat = catboost()
+    classify, leaves = task == "classification", {}
+    kinds = ["c" if i in categorical else "q" for i in range(x.shape[1])]
+    share, level = float(params["subsample"]), 0.0
+    if classify:
+        aim = "MultiClass" if classes > 1 else "Logloss"
+    elif goal == "quantile":
+        aim = f"Quantile:alpha={float(params['quantile'])}"
+    else:
+        aim = _CAT_GOALS[goal]
+        # On made-up tables CatBoost's own ways to set the leaves were clearly worse for these two goals.
+        if goal == "percentage":
+            leaves = {"leaf_estimation_method": "Gradient"}
+        if goal == "poisson":
+            leaves = {"leaf_estimation_method": "Newton", "leaf_estimation_iterations": 1}
+        if goal in LOG_OBJECTIVES:  # these begin at 1, which is far away from an answer in the millions
+            middle = _mean(y, weight)
+            y, level = y / middle, math.log(middle)
+    settings = {
+        "loss_function": aim,
+        **({"classes_count": classes} if classes > 1 else {}),
+        **({"boost_from_average": True} if aim == "Logloss" else {}),
+        **leaves,
+        "learning_rate": float(params["learning_rate"]),
+        "depth": int(params["max_depth"]),
+        "bootstrap_type": "Bernoulli" if share < 1 else "No",
+        **({"subsample": share} if share < 1 else {}),
+        "rsm": float(params["colsample_bytree"]),
+        "l2_leaf_reg": float(params["reg_lambda"]),
+        **({"monotone_constraints": [ways[i] for i in _cat_order(kinds)]} if ways else {}),
+        "random_seed": seed,
+        "thread_count": threads,
+        "logging_level": "Silent",
+        "allow_writing_files": False,
+    }
+
+    def table(at: Any = slice(None), much: np.ndarray | None = weight) -> Any:
+        return cat_table(kinds, x[at], y[at], None if much is None else much[at], threads)
+
+    def train(at: Any, rounds: int, **more: Any) -> Any:
+        some, truth = x[at], y[at]
+        if not np.any(some != some[:1]) or np.all(truth == truth[0]):
+            raise _NothingToLearnError
+        extra, booster = more.pop("extra", {}), None
+        try:
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", "Failed to import numba")  # our own score works without it
+                booster = cat.CatBoost({**settings, "iterations": rounds, **extra}).fit(table(at), **more)
+        except cat.CatBoostError as error:
+            said = str(error).splitlines()[0].partition(": ")[2] or str(error)
+            if "constant or ignored" in said:
+                raise _NothingToLearnError from error
+            raise PipelineError(f"CatBoost: {said[:200]}", "training") from error
+        return booster
+
+    def grow(learn: np.ndarray, check: np.ndarray, growth: _Growth) -> None:
+        class Watch:
+            def after_iteration(self, info: Any) -> bool:
+                last = [list(info.metrics[of].values())[-1][-1] for of in sets]
+                return not growth.enough(*last)
+
+        if odds is None:
+            sets = ("learn", "validation")
+            train(learn, growth.most, eval_set=table(check), callbacks=[Watch()], use_best_model=False)
+            return
+
+        class Fairly:
+            """The loss on real rows, see `_real_loss`. CatBoost asks it for whole tables, in any order of rows."""
+
+            def is_max_optimal(self) -> bool:
+                return False
+
+            def get_final_error(self, error: float, weight: float) -> float:
+                return error / (weight or 1.0)
+
+            def evaluate(self, answers: Any, truth: Any, weight: Any) -> tuple[float, float]:
+                raw = np.column_stack([np.asarray(one) for one in answers])
+                chances = _linked(raw, "softmax") if classes > 1 else _linked(raw, "logit")[:, 0]
+                much = np.ones(len(raw)) if weight is None else np.asarray(weight, dtype=np.float64)
+                total = float(much.sum())
+                return _real_loss(chances, np.asarray(truth), odds[0], much) * total, total
+
+        real, sets = _real_rows(learn, len(y), odds[1]), ("validation_0", "validation_1")
+        both = [table(at, rows) for at in (real, check)]
+        extra = {"eval_metric": Fairly()}
+        train(learn, growth.most, eval_set=both, callbacks=[Watch()], use_best_model=False, extra=extra)
+
+    try:
+        trees, grown = _trees(params, y if classify else None, inner, grow)
+        booster = train(slice(None), trees)
+    except _NothingToLearnError:  # as without any column
+        nothing, real = np.empty((len(x), 0)), y * math.exp(level)
+        plain = fit_model("baseline", task, {}, nothing, real, [], seed, threads, classes, rows=rows)
+        zeros = [0.0] * x.shape[1]
+        plain["coef"] = [zeros for _ in range(classes)] if classes > 1 else zeros
+        return {
+            **plain,
+            "notes": ["Every row gets the same answer: there is nothing here to tell rows apart."],
+        }
+    with tempfile.TemporaryDirectory(prefix="ithax-") as place:
+        path = Path(place) / "model.json"
+        booster.save_model(str(path), format="json", pool=table())
+        model = json.loads(path.read_text(encoding="utf-8"))
+    kept = {part: model[part] for part in _CAT_PARTS if part in model}  # without times and names of folders
+    if words := kept["features_info"].get(
+        "cat_features_hash"
+    ):  # with several threads their order is left to chance
+        words.sort(key=lambda one: (one["hash"], one["value"]))
+    if level:
+        kept["scale_and_bias"][1][0] += level
+    text = json.dumps(kept, sort_keys=True, separators=(",", ":"))
+    booster = _read_catboost(text, classes)  # it answers as stored
+    _keep_boosters(((text,), x.shape[1], classes, "catboost"), [booster])
+    gain = np.zeros(x.shape[1])
+    gain[_cat_order(kinds)] = booster.get_feature_importance(type="PredictionValuesChange")
+    return {
+        "kind": "catboost",
+        "link": "softmax"
+        if classes > 1
+        else "logit"
+        if classify
+        else "log"
+        if goal in LOG_OBJECTIVES
+        else "identity",
+        "text": text,
+        "gain": gain.tolist(),
+        "feature_types": kinds,
+        **grown,
+        "notes": grown.get("notes", []),
+    }
+
+
+def _cat_order(kinds: list[str]) -> list[int]:
+    """The places of the columns as CatBoost counts them: numbers first, then labels."""
+    return [i for kind in "qc" for i, own in enumerate(kinds) if own == kind]
+
+
+def cat_table(
+    kinds: list[str], x: np.ndarray, y: Any = None, weight: Any = None, threads: int | None = None
+) -> Any:
+    """Rows in the form that CatBoost reads. `kinds` says which columns hold the codes of labels."""
+    cat, rows = catboost(), len(x)
+    numbers, labels = ([i for i, own in enumerate(kinds) if own == kind] for kind in "qc")
+    with np.errstate(over="ignore"):
+        plain = np.ascontiguousarray(x[:, numbers], dtype=np.float32) if numbers else None
+    coded = None
+    if labels:
+        codes = x[:, labels].astype(np.int64)
+        names = np.array([str(i).encode() for i in range(int(codes.max(initial=0)) + 1)], dtype=object)
+        coded = names[codes].reshape(rows, len(labels))
+    data = cat.FeaturesData(num_feature_data=plain, cat_feature_data=coded)
+    return cat.Pool(data, label=y, weight=weight, thread_count=threads or asking_threads())
+
+
 # Read and checked models, by their text. Those that were trained here are put in directly: the check is for text
 # that comes from a file.
 _BOOSTERS: dict[tuple, list[Any]] = {}
@@ -6500,6 +6714,160 @@ def lightgbm() -> Any:
     return lightgbm
 
 
+_CAT_PARTS = ("ctr_data", "features_info", "oblivious_trees", "scale_and_bias")
+
+
+def _cat_places(info: dict, tables: dict, numbers: int, labels: int, classes: int) -> list[tuple]:
+    """Every question that a tree may ask, in the order in which CatBoost numbers them."""
+
+    def need(right: bool, what: str) -> None:
+        if not right:
+            raise ValueError(what)
+
+    def whole(value: Any, most: int, least: int = 0) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool) and least <= value < most
+
+    def rising(values: Any) -> bool:
+        fine = isinstance(values, list) and all(type(v) in (int, float) and math.isfinite(v) for v in values)
+        return fine and all(a < b for a, b in itertools.pairwise(values))
+
+    need(
+        set(info) <= {"float_features", "categorical_features", "ctrs", "cat_features_hash"}, "unknown parts"
+    )
+    places: list[tuple] = []
+    plain, coded = info.get("float_features") or [], info.get("categorical_features") or []
+    need(len(plain) == numbers and len(coded) == labels, "the columns do not fit this pipeline")
+    for i, one in enumerate(plain):
+        fits = one["feature_index"] == i and one["flat_feature_index"] == i
+        need(fits and rising(one.get("borders") or []), "a column of numbers is not valid")
+        need(one.get("nan_value_treatment", "AsIs") in ("AsIs", "AsFalse", "AsTrue"), "a blank is not valid")
+        places += [("FloatFeature", i, border) for border in one.get("borders") or []]
+    for i, one in enumerate(coded):
+        fits = one["feature_index"] == i and one["flat_feature_index"] == numbers + i
+        need(
+            fits and all(whole(v, 2**32, -(2**31)) for v in (one.get("values") or [])), "a label is not valid"
+        )
+        places += [("OneHotFeature", i, value) for value in (one.get("values") or [])]
+    for one in info.get("cat_features_hash") or []:
+        need(whole(one["hash"], 2**32) and isinstance(one["value"], str), "a label is not valid")
+    for one in info.get("ctrs") or []:
+        kind, table = one["ctr_type"], tables[one["identifier"]]
+        named = json.loads(one["identifier"])
+        need(named == {"identifier": one["elements"], "type": kind}, "a table of labels has another name")
+        need(
+            kind in ("Borders", "Buckets", "Counter", "FeatureFreq"), "a table of labels has an unknown kind"
+        )
+        need(bool(one["elements"]), "a table of labels has no column")
+        for part in one["elements"]:
+            what, at = part["combination_element"], part.get("cat_feature_index")
+            if what == "float_feature":
+                at = part["float_feature_index"]
+                need(
+                    whole(at, numbers) and part["border"] in plain[at]["borders"],
+                    "a combination is not valid",
+                )
+            elif what == "cat_feature_exact_value":
+                need(
+                    whole(at, labels) and part["value"] in coded[at].get("values", []),
+                    "a combination is not valid",
+                )
+            else:
+                need(what == "cat_feature_value" and whole(at, labels), "a combination is not valid")
+        stride, cells = table["hash_stride"], table["hash_map"]
+        counts = kind in ("Counter", "FeatureFreq")
+        need(stride == (2 if counts else max(2, classes) + 1), "a table of labels has the wrong width")
+        need(len(cells) > 0 and len(cells) % stride == 0, "a table of labels has the wrong length")
+        need(whole(table["counter_denominator"], 2**31), "a table of labels is not valid")
+        for j, cell in enumerate(cells):
+            if j % stride:
+                need(whole(cell, 2**31), "a count is not valid")
+            else:
+                need(isinstance(cell, str) and re.fullmatch("[0-9]{1,20}", cell), "a label is not valid")
+                need(int(cell) < 2**64, "a label is not valid")
+        most = 1 if counts else stride - 1 if kind == "Buckets" else stride - 2
+        need(whole(one["target_border_idx"], most), "a table of labels is not valid")
+        _finite_list([one[k] for k in ("prior_numerator", "prior_denomerator", "scale", "shift")])
+        need(rising(one["borders"]), "a table of labels is not valid")
+        places += [("OnlineCtr", one["target_border_idx"], border) for border in one["borders"]]
+    return places
+
+
+def _finite_list(values: Any) -> None:
+    if not isinstance(values, list) or not all(type(v) in (int, float) and math.isfinite(v) for v in values):
+        raise ValueError("a value is not a number")
+
+
+def check_catboost_text(text: str, kinds: list[str], classes: int = 1) -> None:
+    """Refuse a damaged or crafted model before CatBoost reads it.
+
+    CatBoost 1.2.10 believes the positions in a model file: with a few changed bytes, most of its own files made Python
+    stop at once. In the readable form everything that points to something else can be checked."""
+    names = {"FloatFeature": "float_feature_index", "OneHotFeature": "cat_feature_index"}
+    try:
+        model = json.loads(text)
+        if not {"features_info", "oblivious_trees", "scale_and_bias"} <= set(model) <= set(_CAT_PARTS):
+            raise ValueError("unknown parts")
+        labels, tables = kinds.count("c"), model.get("ctr_data") or {}
+        places = _cat_places(model["features_info"], tables, len(kinds) - labels, labels, classes)
+        if set(tables) != {one["identifier"] for one in model["features_info"].get("ctrs") or []}:
+            raise ValueError("a table of labels is not used")
+        scale, start = model["scale_and_bias"]
+        _finite_list([scale, *start])
+        if scale != 1 or len(start) != classes or not model["oblivious_trees"]:
+            raise ValueError("the answers do not fit this pipeline")
+        for tree in model["oblivious_trees"]:
+            splits = tree["splits"] or []
+            if set(tree) != {"leaf_values", "leaf_weights", "splits"} or len(splits) > 16:
+                raise ValueError("a tree has an unknown form")
+            for split in splits:
+                at, kind = split["split_index"], split["split_type"]
+                if type(at) is not int or not 0 <= at < len(places):
+                    raise ValueError("a split does not exist")
+                which = split["ctr_target_border_idx"] if kind == "OnlineCtr" else split[names[kind]]
+                if (kind, which, split["value" if kind == "OneHotFeature" else "border"]) != places[at]:
+                    raise ValueError("a split does not fit its column")
+            for key, count in (("leaf_values", classes), ("leaf_weights", 1)):
+                _finite_list(tree[key])
+                if len(tree[key]) != count * 2 ** len(splits):
+                    raise ValueError("a tree has the wrong number of leaves")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError) as error:
+        raise PipelineError(f"The CatBoost model is damaged or was changed: {error}.", "integrity") from error
+
+
+def _read_catboost(text: str, classes: int = 1) -> Any:
+    """CatBoost reads this form only from a file."""
+    cat = catboost()
+    with tempfile.TemporaryDirectory(prefix="ithax-") as place:
+        path = Path(place) / "model.json"
+        goal = "MultiClass" if classes > 1 else "RMSE"
+        kind = {"flat_params": {"loss_function": goal}, "loss_function": {"type": goal, "params": {}}}
+        about = (
+            f'{{"model_info":{{"params":{json.dumps(kind)}}},'  # without it CatBoost prints that it guesses
+        )
+        path.write_text(about + text.removeprefix("{"), encoding="utf-8")
+        booster = cat.CatBoost()
+        try:
+            booster.load_model(str(path), format="json")
+        except cat.CatBoostError as error:
+            raise PipelineError("The CatBoost model is damaged.", "integrity") from error
+    return booster
+
+
+def ask_catboost(booster: Any, table: Any) -> np.ndarray:
+    """The sum of the trees for each row, before it becomes a chance or an amount."""
+    said = booster.predict(table, prediction_type="RawFormulaVal", thread_count=asking_threads())
+    return np.asarray(said, dtype=np.float64)
+
+
+def cat_pushes(booster: Any, model: dict, x: np.ndarray) -> np.ndarray:
+    """SHAP values of each row in the order of the matrix columns, with the starting point last."""
+    kinds, table = model["feature_types"], cat_rows(model, x)
+    said = booster.get_feature_importance(table, type="ShapValues", thread_count=asking_threads())
+    out = np.empty_like(said)
+    out[..., [*_cat_order(kinds), len(kinds)]] = said
+    return out
+
+
 def _no_openmp(who: str) -> str:
     fix = {
         "darwin": "Run: brew install libomp",
@@ -6531,8 +6899,34 @@ def xgboost() -> Any:
     return xgboost
 
 
+def catboost() -> Any:
+    """The CatBoost package, an optional part of the app."""
+    try:
+        import catboost
+    except ModuleNotFoundError as error:
+        if error.name != "catboost":
+            raise
+        raise PipelineError(_no_catboost(), "missing_package") from error
+    return catboost
+
+
+def _no_catboost() -> str:
+    return f"This model needs CatBoost, which is not installed. {how_to_install('catboost', 'catboost')}"
+
+
+def missing_part(model: str) -> str | None:
+    """What to do before this kind of model can be trained here, or None. Does not load the package, which is slow."""
+    if model != "catboost" or sys.modules.get("catboost"):
+        return None
+    try:
+        there = importlib.util.find_spec("catboost") is not None
+    except ValueError:
+        there = False
+    return None if there else _no_catboost()
+
+
 def load_boosters(model: dict, features: int) -> list[Any]:
-    """The LightGBM or XGBoost models inside a model, read once and then kept. A forest and an average of several seeds
+    """The LightGBM, XGBoost or CatBoost models inside a model, read once and then kept. A forest and an average of several seeds
     have several."""
     classes, forest = len(model.get("seen", [0])), model["kind"] == "random_forest"
     several, kind = model["kind"] == "seeds", model.get("of", model["kind"])
@@ -6551,6 +6945,13 @@ def load_boosters(model: dict, features: int) -> list[Any]:
                 raise PipelineError("The XGBoost model is damaged.", "integrity") from error
             for booster in loaded:
                 booster.set_param({"device": "cpu"})
+        elif kind == "catboost":
+            catboost()  # says what is missing before it looks at the text
+            if len(model["feature_types"]) != features:
+                raise PipelineError("The CatBoost model does not fit this pipeline.", "integrity")
+            for text in texts:
+                check_catboost_text(text, model["feature_types"], classes)
+            loaded = [_read_catboost(text, classes) for text in texts]
         else:
             lgb = lightgbm()
 
@@ -6585,6 +6986,10 @@ def xgb_matrix(model: dict, x: np.ndarray) -> Any:
 
     names = [f"f{i}" for i in range(x.shape[1])]
     return xgb.DMatrix(x, feature_names=names, feature_types=model["feature_types"], enable_categorical=True)
+
+
+def cat_rows(model: dict, x: np.ndarray) -> Any:
+    return cat_table(model["feature_types"], x)
 
 
 def _weighted(x: np.ndarray, weights: np.ndarray, start: np.ndarray) -> np.ndarray:
@@ -6699,9 +7104,12 @@ def matrix_columns(state: list[dict]) -> list[range]:
 def _predict_seeds(model: dict, x: np.ndarray) -> np.ndarray:
     total: Any = 0.0
     boosters = load_boosters(model, x.shape[1])
-    table = xgb_matrix(model, x) if model["of"] == "xgboost" else None
+    of = model["of"]
+    table = {"xgboost": xgb_matrix, "catboost": cat_rows}[of](model, x) if of != "lightgbm" else None
     for booster in boosters:
-        if table is None:
+        if of == "catboost":
+            said = ask_catboost(booster, table)
+        elif table is None:
             said = booster.predict(x, num_threads=asking_threads(), raw_score=True)
         else:
             said = booster.predict(table, output_margin=True)
@@ -6736,6 +7144,8 @@ def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
     booster = load_booster(model, x.shape[1])
     if kind == "lightgbm":
         return np.asarray(booster.predict(x, num_threads=asking_threads()), dtype=np.float64)
+    if kind == "catboost":
+        return _linked(ask_catboost(booster, cat_rows(model, x)), model["link"])
     return booster.predict(xgb_matrix(model, x)).astype(np.float64)
 
 
@@ -8183,7 +8593,7 @@ CURVE_ROWS = 20  # of each outcome, at least, to learn how chances are corrected
 ONE_CHECK_ROWS = 100_000  # from here on, a fifth of the rows is enough for that
 
 
-LOOSE = ("lightgbm", "xgboost", "random_forest", "neural_network", "custom_network")
+LOOSE = ("lightgbm", "xgboost", "catboost", "random_forest", "neural_network", "custom_network")
 TIED = 1.1
 
 
@@ -8711,6 +9121,7 @@ def format_of(fitted: dict) -> int:
         return MEANT
     fresh = any(s["kind"] in ("answers", "date", "pieces", "against") for s in states)
     fresh = fresh or "around" in fitted
+    fresh = fresh or any(p["model"].get("kind") == "catboost" for p in parts)
     fresh = fresh or no_chances(fitted["spec"]) or any(p["model"].get("kind") == "steps" for p in parts)
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
 

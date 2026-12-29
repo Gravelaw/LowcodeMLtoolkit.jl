@@ -522,9 +522,11 @@ def _check_model(model: dict, width: int | None) -> None:
             raise ValueError("the correction of the chances is wrong")
         if max(model["curve"]["hazard"]) > steps:
             raise ValueError("the curve goes beyond the last step")
-    elif kind in ("lightgbm", "xgboost"):
+    elif kind in core.BOOSTED:
         if not isinstance(model["text"], str):
             raise ValueError("the trees are missing")
+        if kind == "catboost" and model["link"] not in ("identity", "log", "logit", "softmax"):
+            raise ValueError("the scale of the trees is unknown")
     elif kind == "pretrained":
         config = model["config"]
         sizes = [

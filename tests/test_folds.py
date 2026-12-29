@@ -307,7 +307,7 @@ def lossy_columns():
     }
 
 
-@pytest.mark.parametrize("model", ["lightgbm", "xgboost"])
+@pytest.mark.parametrize("model", ["lightgbm", "xgboost", "catboost"])
 @pytest.mark.parametrize("name", lossy_columns())
 def test_trees_tell_long_numbers_apart_also_in_32_bits(monkeypatch, name, model):
     df = pl.DataFrame({name: lossy_columns()[name]})
