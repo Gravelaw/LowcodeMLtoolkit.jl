@@ -1262,6 +1262,11 @@ class _Table:
             for c, t in zip(self.own.columns, self.own.types, strict=True)
             if self.kinds[c] == "date"
         }  # and whether they are days without a time
+        self.zoned = {
+            c
+            for c, t in zip(self.own.columns, self.own.types, strict=True)
+            if t.id == "timestamp with time zone"
+        }  # moments that a clock can show twice, or in another order
         self.wide = self.kinds  # also with the columns that its links add
         self.origin = {c: (names[0], c) for c in self.kinds}
         self.made = _from(connection, names, self.kinds)

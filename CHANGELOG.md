@@ -13,6 +13,14 @@ A project made with one version opens in every later one. It may not open in an 
 - **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
 - **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
 
+**Repaired**
+
+- Tables matched by time compared what the clock showed, not the moment, if their dates have a time zone. In the night when the clocks go back, a row could get a value from up to an hour later, and lengths of time over a change of the clocks were an hour off.
+
+**Do again**
+
+- If you combined tables by dates with a time zone in 0.2.0b2, combine them again and train again what learned from them. Dates without a time zone were right.
+
 ## 0.2.0b2
 
 Update with `uv tool upgrade ithax-ml`, then read **Do again** below: some scores and test rows of the first beta need a second look.
