@@ -396,9 +396,10 @@ def _could_be_people(lf: pl.LazyFrame, settled: set[str]) -> list[str]:
 
 
 def is_imported(store: Store, table: str) -> bool:
-    """Whether a person has to say who a table is about. One that was made from others follows what they said there."""
-    tables = store.manifest()["tables"]
-    return not any(t in tables and t != table for t in behind(data.table_meta(store, table)))
+    """Whether a person has to say who a table is about. One that was made from others follows what they said there, but
+    not for columns that a query got from a database."""
+    tables, meta = store.manifest()["tables"], data.table_meta(store, table)
+    return "live" in meta["source"] or not any(t in tables and t != table for t in behind(meta))
 
 
 def _answered(store: Store, table: str) -> set[str] | None:
@@ -667,8 +668,7 @@ def _first(store: Store, table: str) -> list[str]:
         seen.add(name)
         if is_imported(store, name):
             found.append(name)
-        else:
-            look += behind(data.table_meta(store, name))
+        look += behind(data.table_meta(store, name))
     return sorted(found)
 
 

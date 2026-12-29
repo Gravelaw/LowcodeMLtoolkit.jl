@@ -26,7 +26,8 @@ from conftest import until
 import lowcodeml as lc
 from lowcodeml import connections, data, passwords, pipelines, remote, store_files
 from lowcodeml.portable import PipelineError
-from lowcodeml.source_helper import ClickHouse, engine
+from lowcodeml.source_base import engine
+from lowcodeml.source_helper import ClickHouse
 from lowcodeml.sources import KINDS, clickhouse_rule, meant
 
 PLACES = {"postgresql": "LOWCODEML_TEST_POSTGRES", "clickhouse": "LOWCODEML_TEST_CLICKHOUSE"}
@@ -299,7 +300,8 @@ def test_a_condition_chooses_the_same_rows_there_and_here(odd, project, zone):
     to = project.store.path / ".tmp" / "one.parquet"
     df, _ = _copied(project)
     db = engine()
-    db.register("odd", df)
+    shown = df.with_columns(pl.col(pl.Datetime("ns", "UTC")).dt.cast_time_unit("us"))  # as a project shows it
+    db.register("odd", shown)
     tried = 0
     for column, values in FILTERS.items():
         if column not in df.columns:
@@ -431,7 +433,8 @@ def test_dates_beyond_the_calendar_and_rights_that_are_gone(postgres, project):
 
 def test_reading_only_holds_for_an_administrator_too(postgres):
     """The connection itself refuses to write, whatever the account may do."""
-    from lowcodeml.source_helper import Postgres, Problem
+    from lowcodeml.source_base import Problem
+    from lowcodeml.source_helper import Postgres
 
     postgres.do("drop table if exists ithax_test.kept", "create table ithax_test.kept as select 1 as a")
     source = Postgres(postgres.admin, postgres.password, "")
@@ -916,4 +919,6 @@ def test_the_zone_that_a_server_names_is_kept():
         "e": "interval day to second",
         "f": "interval[]",
     }
+    lengths = {"a": "INTERVAL DAY(2) TO SECOND(6)", "b": "INTERVAL YEAR(2) TO MONTH", "c": "TIMESTAMP(6)"}
+    assert meant("oracle", lengths) == {"a": "length"}
     assert meant("postgresql", said) == dict(a="clock", b="clock", d="length", e="length")

@@ -25,7 +25,9 @@ export async function dataPage(app) {
   const names = Object.keys(app.view.tables), add = (kind) => button([icon("plus"), "Add data…"], () => addData(app), kind);
   if (app.query.view === "space") return { title: "Disk space", about: "Files that no table uses any more, and what would be lost without them.", actions: h("a", { href: app.address("data") }, "Back to the tables"), body: await spacePage(app) };
   if (app.query.view === "pipelines") return pipelinesPage(app);
-  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, JSON, Parquet, SQLite or DuckDB files, one or several at once, or a table of a database. They are copied into the project, so the originals are never changed."), add("main")) };
+  const databases = app.view.connections?.length > 0;
+  if (!names.length && databases && app.query.view === "sql") return { title: "Query with SQL", about: "Ask your databases anything. A query only reads, so it cannot change them.", body: sqlPage(app) };
+  if (!names.length) return { title: "Data", actions: databases && h("a", { href: app.address("data", { view: "sql" }) }, [icon("sql"), "Query with SQL"]), body: empty("Add your first table", h("p", null, "CSV, Excel, JSON, Parquet, SQLite or DuckDB files, one or several at once, or a table of a database. They are copied into the project, so the originals are never changed."), add("main")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
@@ -135,7 +137,7 @@ function made(app, name, info, things, inShort) {
       info.options.in_time && h("p", null, info.options.in_time),
       differs.length > 0 && h("div", { class: "form", style: { flex: "1 0 100%" } }, h("h3", null, `Compared with ${info.compared.with}`), list(differs.slice(0, 3)), differs.length > 3 && fold(`${differs.length - 3} more`, list(differs.slice(3))),
         lost.length > 0 && h("small", null, `Changing the type of ${lost.length === 1 ? lost[0] : "these columns"} shows the values again.`)),
-      from.remote && !updated.length && button("Get the rows of now", () => updateCopy(app, name)),
+      (from.remote || from.live) && !updated.length && button("Get the rows of now", () => updateCopy(app, name)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update), button("Update everything…", () => againDialog(app, info.outdated.find((t) => app.view.tables[t]) ?? name, true), said ? "text" : "", { title: "Also the other tables, charts, results and, if you like, models that hold the old rows" })),
       from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), kept, ...fromWhere(app, name, info, [!from.inputs && !from.copied && !from.made_from && !from.run && !from.remote && button("Do it again with a new file…", () => againDialog(app, name), "text", { title: "Next month's file, for example: everything made from this table is made again" }), button("Details…", where, "text")])] },

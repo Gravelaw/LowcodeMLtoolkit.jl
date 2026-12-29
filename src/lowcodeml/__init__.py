@@ -185,18 +185,22 @@ class Project:
 
         return Pipeline(self.store, pipelines.find(self.store, name))
 
-    def query(self, sql: str) -> pl.DataFrame:
-        """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""
+    def query(self, sql: str, large: bool = False, fresh: bool = False) -> pl.DataFrame:
+        """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out.
+
+        Tables of a connected database can stand beside them as `shop.orders` or `shop.public.orders`. Only the columns
+        and rows that the query needs are fetched, and kept for the next question; `fresh` asks the database again. More
+        than 10 million rows or 2 GB of one table are refused, unless `large` is set."""
         from .sql import frame
 
-        return frame(self.store, sql)
+        return frame(self.store, sql, large, fresh)
 
     def save_query(self, sql: str, name: str, like: str | None = None, **options: Any) -> dict:
         """Keep the result of a query as a table. `like` reuses types, roles and steps of another table.
-        Options: accept_blanks and own_types, as for `add`."""
+        Options: accept_blanks and own_types, as for `add`, and large and fresh, as for `query`."""
         from .sql import save_query
 
-        return save_query(self.store, sql, name, like, **options)
+        return save_query(self.store, sql, name, like, consent=True, **options)
 
     def combine(
         self,

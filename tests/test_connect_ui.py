@@ -2,6 +2,7 @@
 
 import re
 
+import polars as pl
 import pytest
 from playwright.sync_api import expect
 from standin import StandIn
@@ -138,3 +139,49 @@ def test_an_account_that_can_do_everything_needs_a_second_yes(shop, opened):
     press(page, "Remove connection…")
     press(page, "Remove connection")
     expect(page.get_by_text("New connection")).to_be_visible()
+
+
+def test_a_folder_with_delta_tables_and_an_older_version(page, workbench, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ITHAX_ML_HOME", str(tmp_path / "home"))
+    lake = tmp_path / "projects" / "my lake"
+    lake.mkdir(parents=True)
+    pl.DataFrame({"id": [1, 2], "city": ["Pune", "Bonn"]}).write_delta(lake / "trips")
+    pl.DataFrame({"id": [3], "city": ["Oslo"]}).write_delta(lake / "trips", mode="append")
+    lc.create(tmp_path / "projects" / "demo")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    page.get_by_role("button", name="A database").click()
+    kind = field(page, "Kind")
+    kind.select_option("influxdb")
+    expect(page.get_by_text("name of the database and a token.")).to_be_visible()
+    expect(page.get_by_label("Token", exact=True)).to_be_visible()
+    expect(field(page, "User")).to_be_hidden()
+    expect(field(page, "Port")).to_have_value("8181")
+    kind.select_option("oracle")
+    expect(field(page, "Service name")).to_be_visible()
+    expect(field(page, "Port")).to_have_value("2484")
+    kind.select_option("delta")
+    for label in ("Address", "Service name", "User"):
+        expect(field(page, label)).to_be_hidden()
+    expect(page.get_by_label("Password", exact=True)).to_be_hidden()
+    expect(page.get_by_text("Where to keep the")).to_be_hidden()
+    # Only folders that the app may read, and it says so at the field.
+    field(page, "Folder").fill("/etc")
+    press(page, "Test")
+    expect(page.get_by_text("The app may only read these folders here")).to_be_visible()
+    expect(field(page, "Folder")).to_be_focused()
+    field(page, "Folder").fill(str(lake))
+    expect(field(page, "Name here")).to_have_value("my lake")
+    press(page, "Save connection")
+    page.get_by_role("button", name=re.compile("^trips")).click()
+    version = field(page, "Version")
+    expect(version.locator("option")).to_have_count(3)
+    expect(page.get_by_text("About 3 rows will be copied.")).to_be_visible()
+    version.select_option("0")
+    expect(page.get_by_text("About 2 rows will be copied.")).to_be_visible()
+    page.locator("dialog").screenshot(path=str(tmp_path / "delta.png"))
+    press(page, "Copy into project")
+    expect(page.get_by_role("heading", name="trips", level=1)).to_be_visible()
+    demo = lc.open(tmp_path / "projects" / "demo")
+    assert demo.query("select count(*) n from trips").item() == 2

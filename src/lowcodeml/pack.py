@@ -245,6 +245,12 @@ def _tables(store: Store, findings: list[dict], runs: list[dict]) -> list[dict]:
             raise PipelineError(f"The table {name} is no longer in the project.", "not_found")
         meta = data.table_meta(store, name)
         source, options = meta["source"], meta["options"]
+        if "remote" in source or "live" in source:
+            raise PipelineError(
+                f"{name} has rows of a database, which can have other rows by now, so it cannot be made again from "
+                "files.",
+                "changed",
+            )
         if "copied" in source or (source.get("inputs") and data.outdated(store, name)):
             why = (
                 "is a copy of a table as it was"

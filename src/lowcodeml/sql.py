@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import duckdb
 import polars as pl
@@ -32,8 +33,11 @@ from . import renames, store_files
 from .portable import PipelineError
 from .portable_sources import as_text as _text
 from .portable_sources import plain_types, quoted, usual_times
-from .project import ACTOR, Store, check_name
+from .project import ACTOR, Progress, Store, check_name, silent
 from .sql_words import explained, two_clocks, two_units, unreadable
+
+if TYPE_CHECKING:
+    from .across import Live
 
 # Lists of what is allowed, not of what is forbidden: something new in DuckDB is then refused, not let in.
 _READING = {"SELECT_NODE", "SET_OPERATION_NODE", "RECURSIVE_CTE_NODE", "CTE_NODE"}
@@ -46,20 +50,43 @@ EXTRA = 2.0  # seconds to find out more about a result that is there already
 # ---- for a project
 
 
-def query(store: Store, sql: str, limit: int = 200) -> dict:
-    """The first rows of a query over the tables of the project. Nothing is stored."""
+def query(
+    store: Store,
+    sql: str,
+    limit: int = 200,
+    large: bool = False,
+    fresh: bool = False,
+    consent: bool = False,
+    progress: Progress = silent,
+) -> dict:
+    """The first rows of a query over the tables of the project. Nothing is stored.
+
+    It can name tables of connected databases, too, as `shop.public.orders`. Then `across.gather` fetches what is needed,
+    and `large`, `fresh` and `consent` are meant for that."""
     limit = min(max(limit, 1), MAX_ROWS)
     with workspace(store) as folder:
-        result, notes, scope, names = _run(store, sql, Path(folder), limit + 1)
-        df = _there(store, names, store_files.read(result, exact=True))
+        asked = {"large": large, "fresh": fresh, "consent": consent, "progress": progress}
+        live = _live(store, sql, Path(folder), shown=limit + 1, **asked)
+        if live:
+            progress("Working out the result")
+        result, notes, scope, names = _run(store, sql, Path(folder), limit + 1, live=live)
+        df = _there(store, names, store_files.read(result, exact=True), live)
+    more = df.height > limit
     return {
         "columns": df.columns,
         "rows": tables.json_rows(df.head(limit)),
-        "more": df.height > limit,
+        "more": more,
         "note": scope,
         "notes": notes + _old_notes(store, names),
         "apart": tables.rows_apart(store, names),
+        **({"sources": live.sources} if live else {}),
     }
+
+
+def _live(store: Store, sql: str, folder: Path, **asked) -> Live | None:
+    from .across import gather
+
+    return gather(store, sql, folder, **asked)
 
 
 # Queries that a page waits for, one per project and lane: a newer one stops the one before.
@@ -103,7 +130,8 @@ def quick(
             with within(connection, QUICK):
                 yield
             until = time.monotonic() + EXTRA
-            for name, look in (("total", lambda c: _count(c, sql)), ("more", more)):
+            counted = None if live and live.cut else lambda c: _count(c, live.sql if live else sql)
+            for name, look in (("total", counted), ("more", more)):
                 left = until - time.monotonic()
                 if look and left > 0:
                     with contextlib.suppress(duckdb.Error), within(connection, left):
@@ -114,8 +142,9 @@ def quick(
                     del _waiting[me]
 
     with workspace(store) as folder:
-        result, notes, scope, names = _run(store, sql, Path(folder), limit + 1, watched)
-        df = _there(store, names, pl.read_parquet(result, glob=False, memory_map=False))
+        live = _live(store, sql, Path(folder), shown=limit + 1, ask=False)
+        result, notes, scope, names = _run(store, sql, Path(folder), limit + 1, watched, live)
+        df = _there(store, names, pl.read_parquet(result, glob=False, memory_map=False), live)
     return {
         "columns": df.columns,
         "rows": tables.json_rows(df.head(limit)),
@@ -124,6 +153,7 @@ def quick(
         "note": scope,
         "notes": notes + _old_notes(store, names),
         "apart": tables.rows_apart(store, names),
+        **({"sources": live.sources} if live else {}),
         **extra.get("more", {}),
     }
 
@@ -143,7 +173,12 @@ def zones(store: Store, names: list[str]) -> dict[str, list[str]]:
 
 
 def _alike(
-    store: Store, names: list[str], connection: duckdb.DuckDBPyConnection, sql: str, units: dict | None = None
+    store: Store,
+    names: list[str],
+    connection: duckdb.DuckDBPyConnection,
+    sql: str,
+    units: dict | None = None,
+    live: Live | None = None,
 ) -> list[str]:
     """Refuse a query that puts values beside each other that do not measure the same, which DuckDB does without a word:
     times with a zone and times without one, which it would read as if they were in the zone of the query, and lengths of
@@ -187,14 +222,18 @@ def _alike(
         if plan["error"]:  # a mistake in the query, or a part of which there is no plan, such as range()
             careful = "SET disable_timestamptz_casts = true"
             if known and _can_run(empty, sql) and not _can_run(empty, sql, careful):
-                raise two_clocks(sql, "", 0, next(iter(known)))
+                raise two_clocks(sql, "", 0, _zone(known, live))
             return []
     for cast, beside in _casts(plan["plans"], _gains_a_zone) if known else ():
         if _written(sql, cast) or (beside and not any(_has_column(b) for b in beside)):  # such as now()
             continue
-        raise two_clocks(sql, _said(sql, cast), cast.get("query_location", 0), next(iter(known)))
+        refused = two_clocks(sql, _said(sql, cast), cast.get("query_location", 0), _zone(known, live))
+        refused.details = [] if live else refused.details  # the query with parts has other places
+        raise refused
     if marked and (pair := next(_two_units(plan["plans"]), None)):
-        raise two_units(sql, [(_said(sql, node), core.TYPES[kind]) for node, kind in pair], pair[0][0])
+        refused = two_units(sql, [(_said(sql, node), core.TYPES[kind]) for node, kind in pair], pair[0][0])
+        refused.details = [] if live else refused.details
+        raise refused
     if not any(not _written(sql, cast) for cast, _ in _casts(plan["plans"], _loses_digits)):
         return []
     lost = [c for n, c in dict.fromkeys(exact) if shortened(connection, n, c)]
@@ -265,7 +304,10 @@ def _casts(
             yield node, beside or []
         for key, item in node.items():
             if key in ("left", "right"):  # the two sides of a join
-                yield from _casts(item, wanted, [node["right" if key == "left" else "left"]])
+                other = node.get(
+                    "right" if key == "left" else "left"
+                )  # none for a condition that is no comparison
+                yield from _casts(item, wanted, [other] if other else None)
             elif key == "expressions":  # the columns of a result stand in a row, and nothing compares them
                 for one in item:
                     yield from _casts(one, wanted)
@@ -342,9 +384,15 @@ def _has_column(node) -> bool:
     )
 
 
-def _there(store: Store, names: list[str], df: pl.DataFrame) -> pl.DataFrame:
-    """Moments of a result in the zone of its tables. A written result always has them in UTC."""
-    zone = next(iter(zones(store, names)), None)
+def _zone(known: dict[str, list[str]], live: Live | None) -> str | None:
+    """The zone in which a query reads days and hours. With tables of databases it is UTC: their times come in it, and
+    the conditions that a server gets are worked out in it."""
+    return "UTC" if live else next(iter(known), None)
+
+
+def _there(store: Store, names: list[str], df: pl.DataFrame, live: Live | None = None) -> pl.DataFrame:
+    """Moments of a result in the zone of its query. A written result always has them in UTC."""
+    zone = _zone(zones(store, names), live)
     moments = [c for c, t in df.schema.items() if zone and isinstance(t, pl.Datetime) and t.time_zone]
     return df.with_columns(pl.col(moments).dt.convert_time_zone(zone)) if moments else df
 
@@ -353,11 +401,12 @@ def _count(connection: duckdb.DuckDBPyConnection, sql: str) -> int:
     return connection.sql(_bare(sql)).count("*").fetchall()[0][0]
 
 
-def frame(store: Store, sql: str) -> pl.DataFrame:
+def frame(store: Store, sql: str, large: bool = False, fresh: bool = False) -> pl.DataFrame:
     """The whole result as a polars DataFrame."""
     with workspace(store) as folder:
-        result, _, _, names = _run(store, sql, Path(folder))
-        return _there(store, names, pl.read_parquet(result, glob=False, memory_map=False))
+        live = _live(store, sql, Path(folder), large=large, fresh=fresh, consent=True)
+        result, _, _, names = _run(store, sql, Path(folder), live=live)
+        return _there(store, names, pl.read_parquet(result, glob=False, memory_map=False), live)
 
 
 def save_query(
@@ -367,14 +416,21 @@ def save_query(
     like: str | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
+    large: bool = False,
+    fresh: bool = False,
+    consent: bool = False,
+    again: bool = False,
+    progress: Progress = silent,
 ) -> dict:
     """Keep the result as a table of the project. It remembers the query and the exact tables it read.
 
     Saving again under the same name runs the query on today's tables and keeps types, roles and steps. Values that
-    no longer fit those types are refused, see `data.import_table`.
+    no longer fit those types are refused, see `data.import_table`. For tables of databases in the query see `query`;
+    `again` is a query that a person kept, and that a pipeline runs once more.
     """
     fits = {"accept_blanks": accept_blanks, "own_types": own_types}
-    return keep_result(store, sql, name, like=like, warnings=[TOTALS], fits=fits)
+    asked = {"large": large, "fresh": fresh, "consent": consent, "again": again, "progress": progress}
+    return keep_result(store, sql, name, like=like, warnings=[TOTALS], fits=fits, asked=asked)
 
 
 # Added when the project makes models.
@@ -398,6 +454,7 @@ def keep_result(
     later: list[str] | None = None,
     fits: dict | None = None,
     made: dict[str, dict] | None = None,
+    asked: dict | None = None,
 ) -> dict:
     """What `save_query` does, for any part of the tool that writes its own SQL.
 
@@ -406,6 +463,7 @@ def keep_result(
     each column, where it may have a new name. `later` are notes on summaries that count later rows, and `fits` says
     what to do with values that do not fit the types from before. `made` says for every column what it was made from, for
     `origin.py`: {"from": [[table, column]], "how": ["average"]}. It is no part of what makes the table the same one.
+    `asked` says how tables of databases may be read, see `across.gather`; without it, a query can't name any.
     """
     name = check_name(name, "table name")
     known = store.manifest()["tables"]
@@ -416,8 +474,9 @@ def keep_result(
         defaults = {"types": {}, "roles": {}}
 
     def fetch(work: Path) -> tuple[Path, dict]:
+        live = _live(store, sql, work, **asked) if asked else None
         units: dict[str, str] = {}
-        result, notes, _, names = _run(store, sql, work, units=units)
+        result, notes, _, names = _run(store, sql, work, live=live, units=units)
         if name in names:
             raise PipelineError(f"The query reads '{name}' itself. Choose another name.", "exists")
         inputs = {n: tables.fingerprint(store, n) for n in names}
@@ -428,14 +487,20 @@ def keep_result(
             sha, size = before["sha256"], before["bytes"]
         else:
             sha, size = store_files.rows_sha256(result), result.stat().st_size
-        meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
+        read = [*names, *(f"{s['connection']}: {s['table']}" for s in live.sources)] if live else names
+        meta = tables.new_meta(label or f"SQL on {', '.join(read) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = inputs
         meta["source"]["origins"] = _origins(store, names)
-        if zone := next(iter(zones(store, names)), None):
+        if live:
+            meta["source"]["live"] = [{**s, **k} for s, k in zip(live.sources, live.known_as, strict=True)]
+            for file, splits in live.origins.items():
+                held = meta["source"]["origins"]
+                held[file] = sorted({*held[file]} & {*splits}) if file in held else sorted(splits)
+        if (zoned := zones(store, names)) and (zone := _zone(zoned, live)):
             meta["source"]["zone"] = zone
         if made:
             meta["source"]["made"] = made
-        if without := _without(store, names):
+        if without := list(dict.fromkeys([*_without(store, names), *(live.without if live else [])])):
             meta["source"]["without"] = without
         kept = store_files.scan(result).collect_schema().names()
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
@@ -631,29 +696,36 @@ def _run(
     watched: Callable[
         [duckdb.DuckDBPyConnection], contextlib.AbstractContextManager
     ] = contextlib.nullcontext,
+    live: Live | None = None,
     units: dict[str, str] | None = None,
 ) -> tuple[Path, list[str], str, list[str]]:
     """Run a query into a Parquet file. Returns the file, notes, the rows in scope and the tables it read.
 
-    `watched` is around the work, with the connection that does it. `units` is filled as `_alike` says.
+    `watched` is around the work, with the connection that does it. `live` are the tables of databases in it, and
+    `units` is filled as `_alike` says.
     """
     known = store.manifest()["tables"]
+    asked, sql = sql, live.sql if live else sql
     wanted = _check(sql, _careful(store), inside=True)
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
-    with session(store, names, folder, sql) as (connection, notes, scope), watched(connection):
-        notes += _alike(store, names, connection, sql, units)
+    with session(store, names, folder, asked, live) as (connection, notes, scope), watched(connection):
+        notes += _alike(store, names, connection, sql, units, live)
         result = write(connection, sql, folder / "source.parquet", limit, notes)
+    if live:
+        notes = [*live.notes, *notes]
+        scope = "; ".join(filter(None, (scope, live.scope())))
     return result, notes, scope, names
 
 
 @contextmanager
 def session(
-    store: Store, names: list[str], folder: Path, sql: str = ""
+    store: Store, names: list[str], folder: Path, sql: str = "", live: Live | None = None
 ) -> Iterator[tuple[duckdb.DuckDBPyConnection, list[str], str]]:
     """A locked connection that sees only these tables, with notes about them and the rows in scope.
 
-    `sql` is the query that somebody wrote, so that a mistake can be pointed out in it."""
+    `sql` is the query that somebody wrote, so that a mistake can be pointed out in it. `live` are parts of
+    tables of databases, which it can read beside them."""
     if len({n.lower() for n in names}) < len(names):
         raise PipelineError(
             f"SQL cannot tell these tables apart: {', '.join(names)}. Import one under another name."
@@ -675,19 +747,24 @@ def session(
             )
     notes += _test_row_notes(store, names)
     known = zones(store, names)
-    if len(known) > 1:
-        zone, *others = known
+    zone = _zone(known, live)
+    if others := [z for z in known if z != zone]:
+        why = ", because a database is read as well" if live else ""
         notes.append(
-            f"Days and hours are those in {zone}. For those of another zone write, for example, "
+            f"Days and hours are those in {zone}{why}. For those of another zone write, for example, "
             f"timezone('{others[0]}', {quoted(known[others[0]][0].rpartition('.')[2])})."
         )
-    with _connect(folder, [path for path, _ in views.values()]) as connection:
-        if known:
-            connection.execute(f"SET TimeZone = '{next(iter(known))}'")
+    files = [*(path for path, _ in views.values()), *(live.files if live else [])]
+    with _connect(folder, files) as connection:
+        if zone:
+            connection.execute(f"SET TimeZone = '{zone}'")
         for name, (path, hidden) in views.items():
             rows = store_files.query_of(connection, path, hidden)
             rows = f"SELECT *{times[name]} FROM ({rows})" if times[name] else rows
             connection.execute(f"CREATE VIEW {quoted(name)} AS {rows}")
+        if live:
+            for name, text in live.views.items():
+                connection.execute(f"CREATE VIEW {quoted(name)} AS {text}")
         _lock(connection)
         try:
             yield connection, notes, "; ".join(scopes)
@@ -894,7 +971,7 @@ def _check(sql: str, careful: bool = False, inside: bool = False) -> set[str]:
                     )
             if careful and str(node.get("function_name")).lower() == "error":
                 raise PipelineError("error() is not available here.", "forbidden")
-            if kind == "BASE_TABLE":
+            if kind == "BASE_TABLE" and (inside or not is_elsewhere(node)):
                 place = [node.get("catalog_name") or "memory", node.get("schema_name") or "main"]
                 if inside and [p.lower() for p in place] != ["memory", "main"]:
                     raise PipelineError(
@@ -908,6 +985,14 @@ def _check(sql: str, careful: bool = False, inside: bool = False) -> set[str]:
 
     walk(parsed["statements"])
     return names
+
+
+def is_elsewhere(node: dict) -> bool:
+    """Whether a mention of a table means one of a database, such as shop.orders."""
+    from .planner import OWN
+
+    places = [p.lower() for p in (node.get("catalog_name"), node.get("schema_name")) if p]
+    return bool(places) and places[0] not in OWN
 
 
 def _tree(sql: str) -> dict:

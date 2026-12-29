@@ -3016,6 +3016,29 @@ def origins(meta: dict) -> dict[str, list[str]]:
     return source["origins"] if "origins" in source else {source["sha256"]: []}
 
 
+SERVER = "server:"  # in front of what a table of a database is recognised by, see `connections.places`
+
+
+def on_servers(meta: dict) -> dict[str, list[str]]:
+    """The same for the tables of databases behind a table: those that a kept question read, and that of a copy."""
+    asked = {k: splits for k, splits in origins(meta).items() if k.startswith(SERVER)}
+    copied = meta["source"].get("remote", {}).get("places", {}).get("all", ())
+    return {k: [] for k in copied} | asked
+
+
+def meet(some: Iterable[str], others: Iterable[str]) -> list[str]:
+    """Which of `some` places can hold the same rows as one of the `others`. A view that can't be followed can show every
+    table of its server."""
+    others = {*others}
+    known = {o.partition("/")[0] for o in others}
+    open_ = {o.partition("/")[0] for o in others if o.endswith("/*")}
+    return [
+        k
+        for k in some
+        if k in others or (s := k.partition("/")[0]) in open_ or (k.endswith("/*") and s in known)
+    ]
+
+
 def found_columns(store: Store, table: str) -> dict[str, list[str]]:
     """Columns that a search for groups or unusual rows added, each with the columns it was worked out from."""
     found, now = table_meta(store, table)["source"].get("found", {}), names_now(store, table)
@@ -4986,6 +5009,16 @@ def every_row() -> Iterator[None]:
         _every_row.reset(before)
 
 
+@contextlib.contextmanager
+def locked_as_usual() -> Iterator[None]:
+    """Inside of `every_row`, for rows that come straight from a database: test rows of a copy stay out of them always."""
+    before = _every_row.set(False)
+    try:
+        yield
+    finally:
+        _every_row.reset(before)
+
+
 def held_rows(store: Store, table: str) -> dict | None:
     """What `locked.find` kept about test rows of other tables in this one. None for a table with test rows of its own,
     or with the very same rows as another: there the row numbers of the split count."""
@@ -5007,6 +5040,11 @@ def locked_files(store: Store, table: str, split_id: str) -> list[Path]:
     splits = dict.fromkeys([split_id, *alike_splits(store, table)])
     files = [*(split_file(store, s, "test") for s in splits), *_repeats_files(store, splits)]
     return [*files, *([others] if others else [])]
+
+
+def files_of(store: Store, split_id: str) -> list[Path]:
+    """The numbers of the test rows of one split, and of the rows that repeat them."""
+    return [split_file(store, split_id, "test"), *_repeats_files(store, [split_id])]
 
 
 def _repeats_files(store: Store, splits: Iterable[str]) -> list[Path]:
@@ -5143,14 +5181,21 @@ def rows_alike(store: Store, one: str, two: str) -> bool:
 
 def shares_locked(store: Store, table: str) -> list[str]:
     """Tables with locked test rows that come from the same file as this one, which can therefore show them."""
-    own = origins(table_meta(store, table))
+    mine = table_meta(store, table)
+    own, asked = origins(mine), on_servers(mine)
     held = store.table_entry(table).get("locked", {}).get("from", {})
+
+    def can(other: str, split: str) -> bool:
+        theirs = table_meta(store, other)
+        if any(split not in own[sha] for sha in own.keys() & origins(theirs).keys()):
+            return True
+        both_copied = "remote" in mine["source"] and "remote" in theirs["source"]
+        return not both_copied and any(split not in asked[k] for k in meet(asked, on_servers(theirs)))
+
     return [
         other
         for other, split in locks(store.manifest()).items()
-        if other != table
-        and other not in held
-        and any(split not in own[sha] for sha in own.keys() & origins(table_meta(store, other)).keys())
+        if other != table and other not in held and can(other, split)
     ]
 
 

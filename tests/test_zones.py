@@ -504,3 +504,29 @@ def test_an_hour_that_the_clocks_skipped_is_named(tmp_path):
     p.add(tmp_path / "t.csv", "t")
     with pytest.raises(lc.PipelineError, match="clocks in Europe/Berlin skipped the hour of row 2, when"):
         p.types("t", seen=BERLIN)
+
+
+@pytest.mark.parametrize("more", ["a.n > 1", "b.n > 1", "a.n + b.n > 2", "a.at > timestamptz '2024-01-01'"])
+@pytest.mark.parametrize("price", ["1.5", "a.price"])
+def test_a_join_can_have_one_more_condition_beside_exact_values(tmp_path, more, price):
+    """DuckDB plans such a condition as a comparison with one side only."""
+    lines = ["id,n,price,took,at", "1,1,1.10,5,2024-07-01 10:00:00", "2,2,2.20,6,2024-07-02 10:00:00"]
+    (tmp_path / "a.csv").write_text("\n".join(lines) + "\n")
+    (tmp_path / "b.csv").write_text("\n".join(lines) + "\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    for table in ("a", "b"):
+        p.add(tmp_path / f"{table}.csv", table)
+    text = f"SELECT a.id, b.id AS other FROM a LEFT JOIN b ON a.id = b.id AND {more} AND b.price <= {price} ORDER BY 1"
+    if "timestamptz" not in more:
+        plain = p.query(text).rows()
+        for kinds in ({"price": "decimal_2"}, {"took": "duration_min"}, {"at": BERLIN}):
+            p.types("a", **kinds)
+            assert p.query(text).rows() == plain, kinds
+    p.types("a", price="decimal_2", took="duration_min", at=BERLIN)
+    assert p.query(text).height == 2
+
+
+def test_a_condition_of_a_join_does_not_mix_times_with_and_without_a_zone(two_clocks):
+    for time in ("a.seen > b.seen", "b.z > 1 AND coalesce(b.seen, a.seen) = a.seen"):
+        with pytest.raises(core.PipelineError, match="times without a time zone"):
+            two_clocks.query(f"SELECT * FROM a LEFT JOIN b ON a.id = b.id AND {time}")

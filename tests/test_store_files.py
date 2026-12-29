@@ -343,6 +343,7 @@ for _ in range(60):
 
 # Parquet files that are no stored rows, by module: files that people give or take away, and results that are read once.
 OTHER_FILES = {
+    "across.py": 9,  # what a database has just sent for one question, and the ids of test rows to leave out of it
     "alone.py": 1,  # a preview
     "__init__.py": 1,  # a forecast for a script
     "cli.py": 1,  # --out
@@ -361,6 +362,7 @@ OTHER_FILES = {
     "reshape.py": 1,  # a preview
     "samples.py": 3,  # rows for a quick first look, which can be made again at any time
     "scoring.py": 1,  # predictions
+    "source_delta.py": 1,  # a file of a Delta table, as its log names it
     "source_helper.py": 3,  # writes that piece, in a process that knows no project
     "sql.py": 3,  # results of a query
     "statfiles.py": 3,  # rows of a file of the user, in pieces

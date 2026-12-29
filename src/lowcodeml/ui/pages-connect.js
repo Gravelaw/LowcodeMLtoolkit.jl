@@ -1,12 +1,19 @@
 // "Add data" from a database: connect once, look round, tick columns, choose rows, and copy them into the project.
-import { ApiError, button, closer, copyText, describedBy, dialog, field, fitting, form, h, input, more, notice, num, plural, post, problem, progress, select, size, start, table, tell, toast, url, wrong } from "./core.js";
+import { ApiError, button, closer, copyText, describedBy, dialog, field, fitting, form, h, input, more, notice, num, plural, post, problem, progress, select, size, start, table, tell, toast, url, when, wrong } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 
 const MOST = 200; // lines in sight; the others are found by their name
 const NEEDS = ["password_needed", "password_refused"];
 const nameOf = (words) => words.replace(/[^A-Za-z0-9 _-]+/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64);
-const servers = { postgresql: "db.example.org", clickhouse: "db.example.org" };
+/** What the person who runs the source has to tell, by kind. */
+const asks = {
+  postgresql: "You need five things from the person who runs the database: address, port, name of the database, user and password.",
+  clickhouse: "You need five things from the person who runs the database: address, port, name of the database, user and password.",
+  influxdb: "You need four things from the person who runs the database: address, port, name of the database and a token.",
+  oracle: "You need five things from the person who runs the database: address, port, service name, user and password.",
+  delta: "You need the folder where the tables lie, on this computer or on a network drive. Choose the folder of one table, or the one above several.",
+};
 
 /**
  * The part "A database" of the dialog. `done(result)` gets the table that was copied, `gone()` says whether the dialog
@@ -97,8 +104,9 @@ export function databases(app, { done, gone }) {
     turn += 1;
     const from = old ?? { kind: "postgresql", encryption: "checked", keep: info.store ? "store" : "ask" }, back = info.connections.length > 0;
     const kind = select(Object.entries(info.kinds).map(([key, k]) => [key, k.label]), from.kind, () => fit());
-    const address = input(from.address, { required: true, placeholder: servers[from.kind], autocapitalize: "off", spellcheck: false }), port = input(from.port, { inputmode: "numeric" });
+    const address = input(from.address, { required: true, placeholder: "db.example.org", autocapitalize: "off", spellcheck: false }), port = input(from.port, { inputmode: "numeric" });
     const database = input(from.database, { spellcheck: false }), user = input(from.user, { autocomplete: "off", spellcheck: false }), name = input(from.name, { required: true, maxlength: 64, disabled: Boolean(old) });
+    const folder = input(from.folder, { spellcheck: false, placeholder: "D:\\lake\\sales" });
     const { box: pass, node: passField } = secret(), kept = h("div", { class: "field" });
     const encryption = select(Object.entries(info.encryption), from.encryption, () => fit());
     const file = h("input", { type: "file", accept: ".pem,.crt,.cer" }), called = input(from.certificate_name, { spellcheck: false }), proxy = input(from.proxy, { placeholder: "http://proxy.example.org:8080", spellcheck: false });
@@ -108,15 +116,25 @@ export function databases(app, { done, gone }) {
     let typing = !old?.password, named = Boolean(old);
 
     const fit = () => {
-      const { port: usual } = info.kinds[kind.value], others = Object.values(info.kinds).map((k) => String(k.port));
-      if (!port.value || others.includes(port.value)) port.value = usual;
-      proxyField.hidden = kind.value !== "clickhouse";
+      const known = info.kinds[kind.value], others = Object.values(info.kinds).map((k) => String(k.port)), server = known.fields.includes("address");
+      if (!port.value || others.includes(port.value)) port.value = known.port ?? "";
+      proxyField.hidden = !known.web;
+      intro.textContent = asks[kind.value];
+      folderField.hidden = server;
+      folder.required = !server;
+      address.required = server;
+      for (const part of [serverRow, databaseRow, encrypted, keep, paster]) part.hidden = !server;
+      if (!server) paste.hidden = true;
+      userField.hidden = known.secret === "Token";
+      databaseField.querySelector("span").textContent = kind.value === "oracle" ? "Service name" : "Database";
+      for (const label of [passField.querySelector("label b"), kept.querySelector("b")]) label.textContent = known.secret ?? "";
+      keep.querySelector("legend").textContent = `Where to keep the ${known.secret === "Token" ? "token" : "password"}`;
       summary.textContent = `Encryption: ${info.encryption[encryption.value][0].toLowerCase()}${info.encryption[encryption.value].slice(1)}`;
       careful.replaceChildren(...(encryption.value === "unchecked" ? [notice("warn", "Somebody on the way could pretend to be the server, and would get the password. Better ask for the certificate file.")] : []));
       const moved = old && [[address, "address"], [port, "port"], [encryption, "encryption"], [called, "certificate_name"], [proxy, "proxy"]].some(([box, key]) => box.value.trim() !== String(old[key] ?? "")) || file.files.length > 0;
       const open = typing || moved;
-      passField.hidden = !open;
-      kept.hidden = open;
+      passField.hidden = !open || !known.secret;
+      kept.hidden = open || !known.secret;
     };
     const change = () => {
       typing = true;
@@ -126,20 +144,22 @@ export function databases(app, { done, gone }) {
     const places = { store: `Kept in ${info.store}`, asked: "Kept until the app closes", file: "Read from a file", variable: "Read from a variable" };
     kept.replaceChildren(h("b", null, "Password"), h("div", { class: "row" }, places[old?.password] ?? "", !["file", "variable"].includes(old?.password) && button("Change", change, "text", { "aria-label": "Change the password" })));
     for (const box of [address, port, called, proxy, file]) box.addEventListener("input", fit);
-    for (const box of [database, name]) box.addEventListener("input", () => {
+    for (const box of [database, folder, name]) box.addEventListener("input", () => {
       if (box === name) named = true;
-      else if (!named) name.value = nameOf(database.value);
+      else if (!named) name.value = nameOf(box === folder ? folder.value.trim().split(/[\\/]/).filter(Boolean).at(-1) ?? "" : database.value);
     });
 
     /** What stands in the form. The certificate is read here, because the page can't name a file to the app. */
     async function read() {
       const text = file.files[0] ? await file.files[0].text() : null;
-      return { connection: { name: name.value.trim(), kind: kind.value, address: address.value.trim(), port: port.value.trim(), database: database.value.trim(), user: user.value.trim(), encryption: encryption.value, certificate: old?.certificate, certificate_text: text, certificate_name: called.value.trim(), proxy: kind.value === "clickhouse" ? proxy.value.trim() : "", keep: where.store.checked ? "store" : "ask" }, password: passField.hidden ? null : pass.value };
+      const words = where.store.checked ? "store" : "ask", known = info.kinds[kind.value];
+      if (!known.fields.includes("address")) return { connection: { name: name.value.trim(), kind: kind.value, folder: folder.value.trim(), keep: "ask" }, password: null };
+      return { connection: { name: name.value.trim(), kind: kind.value, address: address.value.trim(), port: port.value.trim(), database: database.value.trim(), user: known.secret === "Token" ? "" : user.value.trim(), encryption: encryption.value, certificate: old?.certificate, certificate_text: text, certificate_name: called.value.trim(), proxy: known.web ? proxy.value.trim() : "", keep: words }, password: passField.hidden ? null : pass.value };
     }
-    const at = { address, port, database, user, name, password: pass, certificate: file, certificate_name: called, proxy, encryption };
+    const at = { folder, address, port, database, user, name, password: pass, certificate: file, certificate_name: called, proxy, encryption };
     /** The field that a refusal is about. */
     const blamed = (error) => {
-      const key = error.code === "password_refused" || error.code === "password_needed" ? "password" : error.details?.[0]?.field ?? { unknown_host: "address", refused: "port", no_database: "database", no_encryption: "port", certificate: "certificate", certificate_name: "certificate_name", certificate_file: "certificate", proxy: "proxy" }[error.details?.[0]?.reason];
+      const key = error.code === "password_refused" || error.code === "password_needed" ? "password" : error.details?.[0]?.field ?? { unknown_host: "address", refused: "port", no_database: "database", no_encryption: "port", certificate: "certificate", certificate_name: "certificate_name", certificate_file: "certificate", proxy: "proxy", no_folder: "folder" }[error.details?.[0]?.reason];
       if (key === "password") change();
       if (at[key]?.closest("details")) at[key].closest("details").open = true;
       return Object.assign(error, { details: [], control: at[key] });
@@ -182,6 +202,12 @@ export function databases(app, { done, gone }) {
         fault(error);
       }
     });
+    const intro = h("p"), folderField = field("Folder", folder, "Several tables may lie up to three folders below it."), databaseField = field("Database", database), userField = field("User", user);
+    const serverRow = h("div", { class: "two address" }, field("Address", address), field("Port", port)), databaseRow = h("div", { class: "two" }, databaseField, userField);
+    const paster = button("Paste a connection address", () => {
+      paste.hidden = !paste.hidden;
+      if (!paste.hidden) paste.querySelector("input").focus();
+    });
     const made = form("Save connection", async () => {
       const asked = await read();
       if (!asked.connection.name) return fault(new ApiError({ title: "Give the connection a name, such as shop.", details: [{ field: "name" }] }));
@@ -196,11 +222,7 @@ export function databases(app, { done, gone }) {
       if (found.admin) return said.replaceChildren(...result(found), h("div", { class: "row" }, keepIt(asked, "Use this account all the same")));
       return save(asked).catch(fault);
     },
-    h("p", null, "You need five things from the person who runs the database: address, port, name of the database, user and password."),
-    h("div", { class: "row" }, button("Copy a message that asks for them", () => copyText(info.messages[kind.value])), button("Paste a connection address", () => {
-      paste.hidden = !paste.hidden;
-      if (!paste.hidden) paste.querySelector("input").focus();
-    })));
+    intro, h("div", { class: "row" }, button("Copy a message that asks for this", () => copyText(info.messages[kind.value])), paster));
     const pasted = input("", { type: "password", autocomplete: "off", placeholder: "postgresql://…", oninput: async () => {
       const text = pasted.value.trim();
       if (!/^\w+:\/\/\S+/.test(text)) return;
@@ -226,7 +248,7 @@ export function databases(app, { done, gone }) {
       info.store && h("label", { class: "check" }, where.store, h("span", null, `Keep it in ${info.store}`)), h("label", { class: "check" }, where.ask, h("span", null, "Always ask")),
       h("small", null, info.store ? "Ithax-ML never writes it into a project. Another program that runs as you could read it there." : "This computer has no password store that the app can use. If it should never ask, put the password into a file and name the file in a variable: see “Databases” in the guide."));
     row.before(paste, h("div", { class: "two" }, field("Kind", kind, "Ask if you don't know."), field("Name here", name, old ? "Projects know it by this name." : "What you want to call it, such as shop.")),
-      h("div", { class: "two address" }, field("Address", address), field("Port", port)), h("div", { class: "two" }, field("Database", database), field("User", user)), kept, passField, keep, encrypted, said);
+      folderField, serverRow, databaseRow, kept, passField, keep, encrypted, said);
     row.append(tests, button("Cancel", () => (old ? tables(old) : back ? connections() : app.closeAdd())));
     fit();
     show(old ? `Change ${old.name}` : "New connection", back ? [["Connections", connections]] : [], made);
@@ -283,6 +305,7 @@ export function databases(app, { done, gone }) {
   function chooser(c, t, found) {
     const usable = found.columns.filter((k) => k.usable), closed = found.columns.filter((k) => !k.usable), personal = usable.filter((k) => k.personal), names = Object.keys(app.view.tables);
     const picker = columnPicker("Columns", usable.map((k) => k.name), usable.filter((k) => !k.personal).map((k) => k.name), { notes: Object.fromEntries(usable.map((k) => [k.name, [k.type, k.about, k.note].filter(Boolean).join(", ")])) });
+    const past = found.history ?? [], version = select([["", "The newest, also at each update"], ...past.map((v) => [String(v.version), [`Version ${v.version}`, v.time && when(v.time), v.what].filter(Boolean).join(", ")])], "");
     const rows = whichRows(c, usable, info), count = h("p", { role: "status" }), preview = h("div", { class: "form" }), question = h("div");
     const wanted = nameOf(t.name) || "table", name = input(wanted, { required: true, maxlength: 64, oninput: () => replaces() }), like = select([["", "Work it out from the values"], ...names.map((n) => [n, `Same as "${n}"`])], "");
     const nameHint = h("small");
@@ -294,7 +317,7 @@ export function databases(app, { done, gone }) {
     };
     replaces();
     describedBy(name, nameHint);
-    const recipe = () => ({ connection: c.name, table: { schema: t.schema, name: t.name }, columns: picker.chosen, ...rows.read() });
+    const recipe = () => ({ connection: c.name, table: { schema: t.schema, name: t.name, ...(version.value === "" ? {} : { version: Number(version.value) }) }, columns: picker.chosen, ...rows.read() });
     /** How many rows it would be, a moment after the last change. Not told while something is still to be filled in. */
     const estimate = () => {
       clearTimeout(timer);
@@ -306,7 +329,7 @@ export function databases(app, { done, gone }) {
           const about = await act("remote_estimate", recipe());
           if (mine === asked) count.textContent = about.says;
         } catch (error) {
-          if (mine === asked) count.textContent = ["usage", "field"].includes(error.code) ? "" : error.message;
+          if (mine === asked) count.textContent = ["usage", "field", "period"].includes(error.code) ? "" : error.message;
         }
       }, 500);
     };
@@ -348,10 +371,11 @@ export function databases(app, { done, gone }) {
     };
     const leftOut = personal.length > 0 && h("small", null, `Not ticked, because ${personal.length === 1 ? "its name looks" : "their names look"} personal: ${personal.slice(0, 6).map((k) => k.name).join(", ")}${personal.length > 6 ? " and more" : ""}. Anyone at this computer can read a copy, and a person who is deleted in ${c.name} stays in it.`);
     const made = form("Copy into project", copy, picker, leftOut, closed.length > 0 && h("small", null, `Can't be copied: ${closed.map((k) => `${k.name} (${k.note || k.type})`).join(", ")}.`), found.versions && h("small", null, `${c.name} keeps old versions of a row for a while. Only the newest one is copied.`),
-      rows.node, count, h("div", { class: "row" }, look, h("small", null, "Can take long on a view.")), preview,
+      past.length > 0 && field("Version", version, "Older versions can be missing after a clean-up."), rows.node, count, h("div", { class: "row" }, look, h("small", null, "Can take long on a view.")), preview,
       h("div", { class: "two" }, h("label", { class: "field" }, h("span", null, "Table name"), name, nameHint), names.length > 0 && field("Types and uses", like)), question);
     made.querySelector(".go").append(close());
     picker.addEventListener("change", changed);
+    version.addEventListener("change", changed);
     rows.node.addEventListener("input", changed);
     rows.node.addEventListener("change", changed);
     estimate();
@@ -362,30 +386,52 @@ export function databases(app, { done, gone }) {
 }
 
 /**
- * Run a job that reads databases. What the app has to ask comes in a dialog: a password, the yes of this computer, or
- * many rows. After the answer the job goes on. Gives the result, undefined when it was cancelled or a question was left
- * open, and null when it failed, which is said.
+ * What the app has to ask before it reads a database: a password, the yes of this computer, or whether many rows are
+ * wanted. Resolves with the settings to go on with, null when the question was left open, and undefined when the error is
+ * no such question.
  */
-export async function asking(app, kind, params, title) {
+export async function answerTo(app, error, many = "Copy all the same") {
   const act = (action, given) => post(`projects/${url(app.id)}/actions/${action}`, given);
-  try {
-    return await app.run(kind, params, title, { always: true });
-  } catch (error) {
-    const asks = (heading, label, answer, ...body) => new Promise((go) => {
-      let given = null;
-      const { box } = dialog(heading, form(label, async () => {
-        given = await answer();
-        box.close();
-      }, body), [closer("Cancel")]);
-      box.addEventListener("close", () => go(given && asking(app, kind, { ...params, ...given }, title)));
-    }).then((result) => result ?? undefined);
-    const from = error.details?.[0]?.connection;
-    if (NEEDS.includes(error.code)) {
-      const box = input("", { type: "password", autocomplete: "off" });
-      return asks(`Password of ${from}`, "Go on", () => act("give_password", { connection: from, password: box.value }).then(() => ({})), h("p", null, error.message), field("Password", box));
+  const asks = (heading, label, answer, ...body) => new Promise((go) => {
+    let given = null;
+    const { box } = dialog(heading, form(label, async () => {
+      given = await answer();
+      box.close();
+    }, body), [closer("Cancel")]);
+    box.addEventListener("close", () => go(given));
+  });
+  const from = error.details?.[0]?.connection;
+  if (NEEDS.includes(error.code)) {
+    const box = input("", { type: "password", autocomplete: "off" });
+    return asks(`Password of ${from}`, "Go on", () => act("give_password", { connection: from, password: box.value }).then(() => ({})), h("p", null, error.message), field("Password", box));
+  }
+  if (error.code === "connection_consent") return asks("Read from a database?", "Yes, read it", () => act("allow_connection", { wanted: error.details }).then(() => ({})), h("p", null, error.message), h("small", null, "This project was not used with that connection on this computer yet. If somebody else gave it to you, look first at what it does."));
+  if (error.code === "large") return asks("Many rows", many, () => ({ large: true }), h("p", null, error.message));
+  return undefined;
+}
+
+/**
+ * Run a job that reads databases. What the app has to ask comes in a dialog, and after the answer the job goes on. Gives
+ * the result, and undefined when it was cancelled or a question was left open. Any other error is thrown.
+ */
+export async function askingFor(app, kind, params, title, { many, ...options } = {}) {
+  for (let given = params; ;) {
+    try {
+      return await app.run(kind, given, title, options);
+    } catch (error) {
+      const more = await answerTo(app, error, many);
+      if (more === undefined) throw error;
+      if (!more) return undefined;
+      given = { ...given, ...more };
     }
-    if (error.code === "connection_consent") return asks("Read from a database?", "Yes, read it", () => act("allow_connection", { wanted: error.details }).then(() => ({})), h("p", null, error.message), h("small", null, "This project was not used with that connection on this computer yet. If somebody else gave it to you, look first at what it does."));
-    if (error.code === "large") return asks("Many rows", "Copy all the same", () => ({ large: true }), h("p", null, error.message));
+  }
+}
+
+/** The same for a page that has no place of its own for an error. Then it is said, and the result is null. */
+export async function asking(app, kind, params, title) {
+  try {
+    return await askingFor(app, kind, params, title, { always: true });
+  } catch (error) {
     if (kind !== "refresh_pipeline" || ["locked", "stale"].includes(error.code)) toast(error.message, true); // else the page of the pipeline says it
     return null;
   }
@@ -393,7 +439,9 @@ export async function asking(app, kind, params, title) {
 
 /** Copy a table once more, with the rows that the database has now. */
 export async function updateCopy(app, name) {
-  const result = await asking(app, "update_copy", { table: name }, `Update ${name}`);
+  const { source, options } = app.view.tables[name];
+  const [kind, params] = source.live ? ["save_query", { sql: options.sql, name, fresh: true }] : ["update_copy", { table: name }];
+  const result = await asking(app, kind, params, `Update ${name}`);
   if (!result) return undefined;
   toast([`Updated ${name}. ${plural(result.rows, "row")} now.`, result.now_outdated?.length > 0 && `Now out of date: ${result.now_outdated.join(", ")}.`].filter(Boolean).join(" "));
   return app.reload();
@@ -401,9 +449,9 @@ export async function updateCopy(app, name) {
 
 /** "Which rows?": all, a period, and conditions that all have to hold. `read` gives {since, where}. */
 function whichRows(c, columns, info) {
-  const days = columns.filter((k) => ["date", "datetime", "moment"].includes(k.target)).map((k) => k.name), lines = [];
-  const kind = select([["all", "All rows"], ...(days.length ? [["last", "Only the last months, weeks or days"], ["between", "Only between two dates"]] : [])], "all", () => fit());
-  const day = select(days, days[0], null, {}), count = input("24", { type: "number", min: 1 }), unit = select(info.units, "months", null, { "aria-label": "Unit" }), first = input("", { type: "date" }), last = input("", { type: "date" });
+  const days = columns.filter((k) => ["date", "datetime", "moment"].includes(k.target)).map((k) => k.name), lines = [], must = Boolean(info.kinds[c.kind]?.period);
+  const kind = select([...(must ? [] : [["all", "All rows"]]), ...(days.length ? [["last", "Only the last months, weeks or days"], ["between", "Only between two dates"]] : [])], must ? "last" : "all", () => fit());
+  const day = select(days, days[0], null, {}), count = input(must ? "30" : "24", { type: "number", min: 1 }), unit = select(info.units, must ? "days" : "months", null, { "aria-label": "Unit" }), first = input("", { type: "date" }), last = input("", { type: "date" });
   const by = field("By the date in", day), long = h("div", { class: "two" }, field("How many", count), field("Unit", unit)), dates = h("div", { class: "two" }, field("From", first), field("To", last, "This day counts, too.")), box = h("div", { class: "form" });
   const fit = () => {
     by.hidden = kind.value === "all";
@@ -438,7 +486,7 @@ function whichRows(c, columns, info) {
   const more_ = button("Add a condition", add, "text");
   fit();
   return {
-    node: h("fieldset", { class: "form" }, h("legend", null, "Which rows?"), kind, by, long, dates, box, h("div", { class: "row" }, more_, h("small", null, `${c.name} chooses the rows, so only these travel. All conditions have to hold.`))),
+    node: h("fieldset", { class: "form" }, h("legend", null, "Which rows?"), kind, by, long, dates, box, h("div", { class: "row" }, more_, h("small", null, `${c.name} chooses the rows, so only these travel. All conditions have to hold.${must ? " It does not say how much there is, so a period is needed." : ""}`))),
     read: () => ({ where: lines.length ? lines.map((l) => l.read()) : null, since: kind.value === "all" ? null : { column: day.value, ...(kind.value === "last" ? { last: Number(count.value), unit: unit.value } : { from: first.value || null, to: last.value || null }) } }),
   };
 }

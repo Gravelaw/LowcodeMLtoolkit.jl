@@ -6,17 +6,16 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b3 (soon)
 
-- "Replace values…" also finds letters inside a text or a pattern, ignores capitals if you like, and works on numbers, dates and yes/no. Such a column stays what it is; when a new value does not fit, the app asks.
-- Before you save a fix, the page names different values that become the same.
-- "Repair broken letters…" turns `SÃ£o` back into `São`, and "Found" names the columns that need it. "Tidy up text…" can take accents off.
-- "Split a column…", "Put columns together…" and "Take a part out of a text…" work without a formula. New functions in formulas: `part`, `part_by`, `rest`, `cut`, `inside`, `number_in`, `join` and `join_all`.
-- "Choose these rows" beside a picture on "Clean this table": keep or remove the rows you clicked on, or save a fix for them only.
-- "Remove repeated rows…" asks which one stays: the first, the last, the one with the highest or lowest value, or none.
-- "Find nearly the same records…" shows pairs of rows that may be the same person or thing, side by side. You say which are the same; a split then keeps them together, and "Remove repeated rows…" can merge them, with a rule for each column.
-- "Correct one value…" changes one cell, with the reason in the log. The row is found by its ID, so sorting or a new file never moves the correction to another row.
-- Parquet files with lists or fields inside fields can be imported. "Combine tables" gives each entry of a list a row, and "Split a column…" gives it a column.
-- "Swap rows and columns" on "Combine tables" turns a table on its side.
-- "Order or leave out columns…" changes the order for tables, files and SQL, and hides columns without deleting them.
+- **Clean by pointing:** "Choose these rows" beside a picture keeps, removes or fixes the rows you clicked on. "Correct one value…" changes one cell, found by its ID, with your reason in the log.
+- **Replace a part of a text** or a pattern, with or without capitals, also in numbers, dates and yes/no. Before you save, the page names different values that become the same.
+- **Broken letters:** `SÃ£o` becomes `São` again. "Tidy up text…" can take accents off.
+- **Split a column, put columns together, take a part out of a text,** without a formula. New in formulas: `part`, `part_by`, `rest`, `cut`, `inside`, `number_in`, `join`, `join_all` and `entry`.
+- **Repeated rows:** choose which one stays, and what it takes from the others.
+- **The same person twice:** pairs of nearly equal rows side by side. You say which are the same, and a split keeps them together.
+- **Lists in Parquet and JSON files** can be imported, and get a row or a column for each entry.
+- **Swap rows and columns** on "Combine tables", and order or leave out columns on "Clean this table".
+- **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
+- **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
 
 ## 0.2.0b2
 
