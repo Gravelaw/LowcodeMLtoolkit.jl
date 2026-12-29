@@ -8,7 +8,7 @@ On **Data**, press **Clean this table**. Tick columns on the right, choose a fix
 
 **Clean before you [set test rows aside](../model/test-rows.md).** After a later fix, you have to set them aside again.
 
-- **Found** lists what stands out: repeated rows, a total in the last row, blanks, codes such as 999, spellings of the same value, numbers kept as text.
+- **Found** lists what stands out: repeated rows, a total in the last row, blanks, codes such as 999, spellings of the same value, broken letters, numbers kept as text.
 - **Blanks** shows where values are missing.
 - **Changes** lists every saved fix, with **Undo**.
 
@@ -28,6 +28,52 @@ Choose **Turn wrong values into blanks…** and type the value, such as 99. The 
 ## Similar spellings
 
 Choose **Replace values…**, tick a column and press **Find similar spellings**. You see values that differ only in capitals, spaces or accents, and possible typing errors. Nothing is ticked for you: "hyperthyroidism" and "hypothyroidism" are only two letters apart.
+
+## Replace a part of a text
+
+In **Replace values…**, choose under **What to find**:
+
+- **Letters in a value**: every sign means itself, so a dot is a dot.
+- **A pattern**: a regular expression. `$1` in the new text is what the first pair of brackets found.
+
+A text of which nothing is left becomes a blank. A column of numbers, dates or yes and no stays what it is. If a new value doesn't fit, such as `Phase I` among numbers, the app asks what the column should become. Before you save, the page names different values that become the same.
+
+```python
+p.steps(
+    "trials",
+    [{"op": "replace", "column": "phase", "match": "part", "values": {"phase ": ""}, "any_case": True}],
+)
+```
+
+## Split a column, put columns together
+
+**Split a column…** makes several columns of one text: at a mark, after so many letters, or by a pattern. The app finds the usual mark and proposes how many columns the rows need, up to 20. **Put columns together…** is the way back. **Take a part out of a text…** gives a number, or what stands between two marks, such as the town in `Smith (Oslo)`. All three write [formulas](columns.md#formulas), so next month's file gets the same columns.
+
+```
+ithax-ml split-column people name --into last,first --save
+```
+
+```python
+steps = p.split_column("people", "name", ", ", into=["last", "first"])
+```
+
+## Broken letters
+
+`SÃ£o` in place of `São` comes from a file that was saved in one encoding and read in another. **Repair broken letters…** puts such values right, also when it happened twice. Only what can be put right without a loss changes.
+
+## Fix only some rows
+
+Click on a bar in the picture of a column and press **Choose these rows**. Another column narrows the choice. Then keep or remove these rows, or save a fix for them only. The condition is saved, never a list of rows, so the next file gets it too. In Python: `"only_where": "town == \"Oslo\""`.
+
+## Correct one value
+
+**Correct one value…** changes one cell. Say which column names the row, which row, the right value and why.
+
+The value changes only while exactly one row has this name and still holds the old value. Otherwise nothing happens, and **Changes** says so. New rows with the same name are corrected too. If you correct what a model learns to predict, each run says so.
+
+## Order or leave out columns
+
+**Order or leave out columns…** moves columns by dragging, or with Alt and the arrow keys. A column that is left out is gone from charts, SQL and saved files. Nothing is deleted: undo the fix and it is back. Models give the same answers after a new order.
 
 ## Fill blanks from other rows
 
@@ -107,10 +153,15 @@ p.steps(
 | Step | What it does |
 | --- | --- |
 | `filter`, `derive` | Keeps rows, or makes a column, by a [formula](columns.md#formulas) |
-| `replace` | Swaps values in a `column` or several `columns` |
-| `tidy` | Removes extra spaces; `case` makes letters `lower`, `upper` or `title` |
+| `replace` | Swaps values in a `column` or several `columns`; with `match`, a `part` or a `pattern` |
+| `tidy` | Removes extra spaces; `case` makes letters `lower`, `upper` or `title`; `accents` takes accents off |
+| `letters` | Repairs broken letters |
 | `fill` | Fills blanks with a `value`, or from other rows with `how` |
 | `blank` | Turns `values`, or everything `below` or `above` a limit, into blanks |
 | `drop_missing` | Removes rows with a blank in `columns` |
-| `dedupe` | Removes repeated rows. Look first: two people can have the same answers |
+| `dedupe` | Removes [repeated rows](repeated-rows.md). Look first: two people can have the same answers |
+| `columns` | `{"op": "columns", "order": ["id", "age"], "leave_out": ["note"]}` |
+| `cell` | `{"op": "cell", "id": "code", "is": "K010", "column": "weight", "old": 16, "new": 61, "reason": "typing error"}` |
 | `rename` | `{"op": "rename", "names": {"Income": "income"}}` |
+
+`replace`, `tidy`, `letters`, `fill` and `blank` take `only_where`, a condition for the rows they change.
