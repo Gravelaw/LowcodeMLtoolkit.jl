@@ -39,10 +39,12 @@ export function tablesIn(sql, known) {
     if (t.kind === "keyword") inFrom = ["FROM", "JOIN"].includes(t.up) || (inFrom && t.up === "AS");
     const before = all[i - 1];
     if (!isName(t) || !(["FROM", "JOIN"].includes(before?.up) || (inFrom && before?.text === ","))) return;
-    const table = known.find((k) => same(k, unquoted(t.text)));
+    let end = i; // a table of a database has its place in front: shop.public.orders
+    while (all[end + 1]?.text === "." && isName(all[end + 2])) end += 2;
+    const name = all.slice(i, end + 1).filter(isName).map((x) => unquoted(x.text)).join("."), table = known.find((k) => same(k, name));
     if (!table) return;
-    const alias = all[i + 1]?.up === "AS" ? all[i + 2] : all[i + 1];
-    out.push({ table, called: isName(alias) ? alias.text : t.text });
+    const alias = all[end + 1]?.up === "AS" ? all[end + 2] : all[end + 1];
+    out.push({ table, called: isName(alias) ? alias.text : all[end].text });
   });
   return out;
 }
@@ -167,6 +169,7 @@ function named({ sql, caret, was }, end, added, all, used, table, tables) {
 
 const AFTER = ["SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "LEFT JOIN", "JOIN", "ON", "AND", "OR", "NOT", "IN", "BETWEEN", "IS NULL", "IS NOT NULL", "IS DISTINCT FROM", "AS", "DISTINCT", "DESC", "ASC", "LIKE", "ILIKE", "UNION ALL", "WITH", "CASE", "WHEN", "THEN", "ELSE", "END"];
 /**
+ * `tables` can hold tables of databases, too, each with `written`: its name in SQL, such as shop.public.orders.
  * What could stand at the caret: {from, to, options: [{text, note, insert, pick}]} or null. `pick` is the part of what
  * was inserted that is selected, to be typed over. `value`: [table, column] when a value of that column is wanted.
  */
@@ -192,11 +195,11 @@ export function suggest(sql, caret, { tables, reserved, functions, asked }) {
     const owner = unquoted(before.at(-2)?.text ?? ""), table = used.find((u) => same(unquoted(u.called), owner))?.table ?? known.find((k) => same(k, owner));
     if (!table) return null;
     for (const [c, type] of columnsOf(tables, table)) add(c, type, word(c));
-  } else if (["FROM", "JOIN"].includes(last?.up)) for (const t of known) add(t, "table", word(t));
+  } else if (["FROM", "JOIN"].includes(last?.up)) for (const t of known) add(t, "table", tables[t].written ?? word(t));
   else {
     if (!typed && !asked) return null;
     if (last?.up === "AS") return null;
-    const from_ = used.length ? used : known.map((table) => ({ table, called: word(table) })), several = used.length > 1;
+    const from_ = used.length ? used : known.filter((t) => !tables[t].written).map((table) => ({ table, called: word(table) })), several = used.length > 1;
     for (const { table, called } of from_) for (const [c, type] of columnsOf(tables, table)) add(c, several || !used.length ? `${type}, ${table}` : type, several ? `${called}.${word(c)}` : word(c));
     if (several) for (const u of used) add(unquoted(u.called), "table", u.called);
     for (const [text, note] of Object.entries(functions)) {

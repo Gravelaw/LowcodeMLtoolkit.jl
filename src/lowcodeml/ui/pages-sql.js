@@ -6,6 +6,8 @@ import { builder, fresh } from "./builder.js";
 import { queryChart } from "./drawings.js";
 import { diagram } from "./diagram.js";
 import { pad } from "./pad.js";
+import { answerTo, askingFor } from "./pages-connect.js";
+import { sentBy } from "./sources.js";
 import { columnsOf, placeColumn, placeTable, quoted, tablesIn, tidy } from "./sql-text.js";
 
 const SHOWN = 200, KEPT = 50, CHARTED = 60, HITS = 60;
@@ -40,7 +42,7 @@ export function queryDone(app, id, sql, result, revision) {
   sqlFrom(app, sql, id);
 }
 
-export const sqlPage = (app) => (Object.keys(app.view.tables).length ? kept(["sql", app.id, app.query.from, app.view.tables, app.view.split?.id, opened], () => draw(app))
+export const sqlPage = (app) => (Object.keys(app.view.tables).length || app.view.connections?.length ? kept(["sql", app.id, app.query.from, app.view.tables, app.view.split?.id, opened], () => draw(app))
   : empty("No table to ask yet", h("p", null, "Press “Add data…” in the menu first.")));
 
 function draw(app) {
@@ -65,6 +67,7 @@ function draw(app) {
   // ---- the pad
 
   const answer = h("div", { class: "query-answer" }), missing = h("small", { role: "status", class: "warn" }), { node: stage, say } = progress();
+  const elsewhere = new Map(); // tables of databases whose columns were opened on the left
   const paper = pad({
     change(text) {
       drafts.set(key, text);
@@ -72,7 +75,7 @@ function draw(app) {
       byHand();
     },
     run: () => go.click(),
-    suggest: () => ({ tables, reserved, functions }),
+    suggest: () => ({ tables: { ...tables, ...Object.fromEntries(elsewhere) }, reserved, functions }),
     values,
   }, { label: "Query", describedby: "query-help" });
   const go = button("Run", () => void run(true).catch((error) => toast(error.message, true)), "main"); // a new query may follow while the last one still runs
@@ -154,7 +157,7 @@ function draw(app) {
   // ---- asking for the rows
 
   /** `asked`: somebody pressed Run. Then a slow query goes on as a job, and the query is remembered. */
-  async function run(asked, recipe) {
+  async function run(asked, recipe, anew = false) {
     const mine = asked ? ++turn : turn, sql = paper.text;
     if (asked) {
       clearTimeout(timer);
@@ -169,16 +172,18 @@ function draw(app) {
     try {
       let result;
       try {
+        if (anew) throw Object.assign(new Error(""), { code: "live" });
         result = (!asked && finished.get(resultOf(app.id, app.view.revision, sql))) || await app.act("try_query", { text: sql, recipe, limit: SHOWN });
       } catch (error) {
-        if (mine !== turn || !["slow", "memory"].includes(error.code)) throw error;
+        if (mine !== turn || !["slow", "memory", "live"].includes(error.code)) throw error;
         if (!asked) {
           answered = sql.trim();
+          if (error.code === "live") return void answer.replaceChildren(notice("", error.message));
           return void answer.replaceChildren(notice("", "This takes more than a few seconds, so it does not run while you choose. Press Run when the query is ready."));
         }
         clearTimeout(wait);
         const { id, view: { revision } } = app;
-        result = await app.run("query", { sql, limit: SHOWN }, "SQL query", { say, stays: true });
+        result = await askingFor(app, "query", { sql, limit: SHOWN, ...(anew && { fresh: true }) }, "SQL query", { say, stays: true, many: "Read all the same" });
         if (!result) {
           if (mine !== turn) return;
           answer.replaceChildren(h("p", null, "Cancelled. Press Run to ask again."));
@@ -191,7 +196,7 @@ function draw(app) {
       choices.fits(result.links ?? []);
       result = { ...result, notes: [...choices.twice(), ...result.notes] };
       drawLinks(result.links);
-      answer.replaceChildren(...[shown(app, sql, result), result.rows.length > 0 && keep(app, sql, from)].filter(Boolean));
+      answer.replaceChildren(...[shown(app, sql, result, () => run(true, null, true).catch((error) => toast(error.message, true))), result.rows.length > 0 && keep(app, sql, from)].filter(Boolean));
       answered = sql.trim();
       if (asked) tell(`The query is done. ${answer.querySelector("h2").textContent}.`); // not while somebody chooses or types
     } catch (error) {
@@ -281,7 +286,51 @@ function draw(app) {
     }));
   }
   list();
-  const all = h("div", { class: "part", hidden: true }, h("small", null, "Click a name, and it lands where it belongs in the query. While you type, the pad suggests names too."), search, lists,
+  // Tables of databases, asked for when somebody opens a connection or a table.
+  const inSql = (connection, t, column) => [connection, t.schema, t.name, column].filter((x) => x !== undefined).map((x) => quoted(x, reserved)).join(".");
+  function type(words) {
+    if (!paper.text.trim()) return paper.write(words.includes(".") ? `SELECT *\nFROM ${words}` : words, words.length + 14);
+    const { selectionStart: at, selectionEnd: to } = paper.field, before = paper.text.slice(0, at), gap = before && !/[\s(.]$/.test(before) ? " " : "";
+    return paper.write(before + gap + words + paper.text.slice(to), at + gap.length + words.length);
+  }
+  const later = (words, load) => {
+    const inside = h("div"), details = h("details", { ontoggle: async () => {
+      if (!details.open || inside.childElementCount) return;
+      for (;;) {
+        inside.replaceChildren(h("small", { role: "status" }, "Asking the database…"));
+        try {
+          return void inside.replaceChildren(...[await load()].flat());
+        } catch (error) {
+          const more = await answerTo(app, error);
+          if (more === undefined) return void inside.replaceChildren(problem(error));
+          if (!more) {
+            inside.replaceChildren();
+            details.open = false;
+            return;
+          }
+        }
+      }
+    } }, h("summary", null, words), inside);
+    return details;
+  };
+  const ofTable = (c, t) => h("li", null, button([t.schema === "public" || t.schema === c.database ? t.name : `${t.schema}.${t.name}`, t.rows != null && h("small", null, ` ${plural(t.rows, "row")}`)], () => type(inSql(c.name, t))), later("Columns", async () => {
+    const { columns } = await once("remote_columns", { connection: c.name, table: { schema: t.schema, name: t.name } });
+    const known = { types: Object.fromEntries(columns.filter((k) => k.usable).map((k) => [k.name, k.type])), derived: [], written: inSql(c.name, t) };
+    elsewhere.set([c.name, t.schema, t.name].join("."), known);
+    return h("ul", { class: "files names" }, columns.map((k) => h("li", null, k.usable ? button([k.name, h("small", null, ` ${k.type}`)], () => type(quoted(k.name, reserved))) : h("small", null, `${k.name}: ${k.note || k.type}`))));
+  }));
+  const ofConnection = (c) => later(`${c.name} (${c.label})`, async () => {
+    const { tables: found } = await once("remote_tables", { connection: c.name }), box = h("ul", { class: "files names" });
+    const draw = (wanted = "") => {
+      const hits = found.filter((t) => `${t.schema}.${t.name}`.toLowerCase().includes(wanted));
+      box.replaceChildren(...hits.slice(0, HITS).map((t) => ofTable(c, t)), ...(hits.length > HITS ? [h("li", null, h("small", null, `and ${num(hits.length - HITS)} more`))] : hits.length ? [] : [h("li", null, "Nothing matches.")]));
+    };
+    draw();
+    return [found.length > 12 && input("", { type: "search", placeholder: "Search tables", "aria-label": `Search tables of ${c.name}`, oninput: (e) => draw(e.target.value.trim().toLowerCase()) }), box].filter(Boolean);
+  });
+  const outside = h("div", { class: "form" });
+  if (app.view.connections?.length) outside.append(h("h3", null, "Databases"), h("small", null, "They can stand beside your own tables in one query. Only the rows and columns that it needs are read, when you press Run."), ...app.view.connections.map(ofConnection));
+  const all = h("div", { class: "part", hidden: true }, h("small", null, "Click a name, and it lands where it belongs in the query. While you type, the pad suggests names too."), names.length > 0 && search, lists, outside,
     h("small", null, "The SQL is DuckDB's. Tables show their steps already applied. Once test rows are set aside, they are left out here too."));
   const tabs = [["choices", "Choose"], ["names", "Tables and columns"]].map(([k, label]) => h("button", { type: "button", "aria-pressed": "false", onclick: () => side(k) }, label));
   const chosen = h("div", { class: "query-choices" }, choices.parts);
@@ -294,7 +343,7 @@ function draw(app) {
   // ---- right: the tools of the pad
 
   const tools = [
-    button("Examples…", () => examples(app, start, use), "text"),
+    names.length > 0 && button("Examples…", () => examples(app, start, use), "text"),
     button("Saved and recent…", () => library(app, (sql) => {
       makeSafe(app.id, sql);
       open(sql);
@@ -308,33 +357,35 @@ function draw(app) {
     }, "text", { title: "One part per line, keywords in capitals. The query stays the same." }),
     button("Copy", () => copyText(paper.text), "text"),
   ];
-  const help = h("small", { id: "query-help" }, "Type here or choose on the left. Ctrl+Enter runs it, Ctrl+Space suggests. A query only reads: your tables cannot be changed from here.");
+  const help = h("small", { id: "query-help" }, names.length ? "Type here or choose on the left. " : "Type here or click a table on the left. ", "Ctrl+Enter runs it, Ctrl+Space suggests. A query only reads: your tables cannot be changed from here.");
 
-  side("choices");
+  side(names.length ? "choices" : "names"); // the choices are for tables of the project
   // The first text stands there at once, so that nothing typed in the first moment gets lost or lands behind it.
-  const text = drafts.get(key) ?? (from ? tables[from].options.sql : null), first = () => `SELECT *\nFROM ${quoted(start, reserved)}`, begun = text ?? first();
+  const text = drafts.get(key) ?? (from ? tables[from].options.sql : null), first = () => (names.length ? `SELECT *\nFROM ${quoted(start, reserved)}` : ""), begun = text ?? first();
   paper.set(begun);
   (known ? Promise.resolve(known) : app.act("query_words").then((w) => (known = w))).then((w) => {
     reserved = new Set(w.reserved);
     functions = w.functions;
     choices.allow(w.fits);
     if (!text || from) makeSafe(app.id, from ? tables[from].options.sql : first());
-    open(paper.text === begun ? text ?? first() : paper.text);
+    const now = paper.text === begun ? text ?? first() : paper.text;
+    if (now) open(now);
   }).catch((error) => answer.replaceChildren(problem(error)));
-  return split([h("div", { class: "part" }, h("div", { class: "switch", role: "group", "aria-label": "Left side" }, tabs)), chosen, all], [
+  return split([h("div", { class: "part" }, names.length > 0 && h("div", { class: "switch", role: "group", "aria-label": "Left side" }, tabs)), chosen, all], [
     section("Query", tools, paper.node, help, h("div", { class: "row go" }, go, missing, stage)), lines, answer,
   ]);
 }
 
 // ---- the answer
 
-function shown(app, sql, result) {
+function shown(app, sql, result, again) {
   const columns = result.columns.map((key) => ({ key, num: result.rows.some((r) => typeof r[key] === "number") })), { rows, total } = result;
   const title = !result.more ? plural(rows.length, "row") : total ? `${plural(total, "row")}, the first ${num(rows.length)} shown` : `The first ${num(rows.length)} rows`;
   const keepIt = () => app.keep({ title: "SQL query", text: rows.length > KEPT || result.more ? `The first ${Math.min(KEPT, rows.length)} rows of the result.` : "", scope: result.note, notes: result.notes, code: sql, query: true, columns, rows: rows.slice(0, KEPT), rows_total: total ?? (result.more ? null : rows.length) });
   return section(title, rows.length > 0 && [button("Copy", () => copyTable(columns, rows), "text"), button("Add to report", keepIt, "text")],
     result.apart && h("p", null, result.apart), result.notes.map((n) => notice("warn", n)), picture(app, sql, result, columns),
     rows.length ? grid(columns, rows) : h("p", null, "The query works, but no rows match."),
+    result.sources ? sentBy(result.sources, again) : null,
     result.note && h("p", null, h("small", null, `Read from ${result.note}.`)));
 }
 
@@ -360,7 +411,7 @@ function picture(app, sql, { rows, more, notes, note }, columns) {
 function keep(app, sql, from) {
   const name = input(from ?? "", { maxlength: 64, required: true });
   return section("Keep all rows as a table", null, h("div", { style: { "max-width": "420px" } }, form("Save as table", async (say) => {
-    const result = await app.run("save_query", { sql, name: name.value }, `Save ${name.value}`, { say, at: app.address("data", { table: name.value }) });
+    const result = await askingFor(app, "save_query", { sql, name: name.value }, `Save ${name.value}`, { say, at: app.address("data", { table: name.value }), many: "Read all the same" });
     if (!result) return;
     makeSafe(app.id, sql);
     app.go("data", { table: result.table });

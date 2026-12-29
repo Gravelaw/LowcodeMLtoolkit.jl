@@ -22,7 +22,7 @@ import json
 import os
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -72,6 +72,7 @@ KEEP = 3  # versions
 LEAST = 50  # percent of the rows of last time
 RUNS = 400  # in the history
 ASKED = {"remote", "watched"}  # tables that a run asks for new rows
+LIVE = "live"  # tables made by a query that asks databases itself
 WAITS = (60, 300, 900)  # seconds before a scheduled run asks a server again
 BUSY = "This project is being updated by another run. Try again when it is done."
 RECORDS = {"meta.json"}
@@ -115,11 +116,13 @@ def chain(store: Store, table: str) -> list[str]:
 
 
 def _way(store: Store, table: str) -> str:
-    """How a table was made: remote, watched, file, combine, reshape, sql, copy or found. A watched table comes from files
+    """How a table was made: remote, watched, file, combine, reshape, sql, live, copy or found. A watched table comes from files
     or a folder that can be read again, and nobody knows any more where the file of a "file" is."""
     meta = tables.table_meta(store, table)
     if "remote" in meta["options"]:
         return "remote"
+    if "live" in meta["source"]:
+        return LIVE
     if "copied" in meta["source"]:
         return "copy"
     if "made_from" in meta["source"]:
@@ -202,8 +205,11 @@ def find(store: Store, name: str) -> str:
 def connections_of(store: Store, name: str) -> list[str]:
     """The connections whose passwords a run needs."""
     info = _all(store.manifest())[find(store, name)]
-    asked = (tables.table_meta(store, t)["options"].get("remote") for t in chain(store, info["table"]))
-    return list(dict.fromkeys(a["connection"] for a in asked if a))
+    metas = [tables.table_meta(store, t) for t in chain(store, info["table"])]
+    copies = [m["options"]["remote"]["connection"] for m in metas if "remote" in m["options"]]
+    return list(
+        dict.fromkeys([*copies, *(s["connection"] for m in metas for s in m["source"].get("live", []))])
+    )
 
 
 def _folder(store: Store, name: str) -> Path:
@@ -214,7 +220,7 @@ def proposal(store: Store, table: str) -> dict:
     """What a new pipeline for this table would do, and what stands in its way."""
     steps, stops = chain(store, table), []
     ways = {t: _way(store, t) for t in steps}
-    if not ASKED & set(ways.values()):
+    if not {*ASKED, LIVE} & set(ways.values()):
         stops.append(
             "None of the tables behind it comes from a database, or from a file or folder that can be read again, so "
             "there is nothing to ask for new rows."
@@ -576,9 +582,15 @@ def _run(
     before = {t: _rows(store, t) for t in dict.fromkeys([*sources, table])}
     line["rows"] = {}
     accepted: list[list[str]] = []
+    copier = _Copier(draft, folder, info, large, everything, progress, line)
     if anyway is None:
-        copier = _Copier(draft, folder, info, large, everything, progress, line)
-        _copy_sources(copier, [t for t in sources if ways[t] == "remote"], who)
+        queried = [
+            (s["connection"], s["table"])
+            for t in steps
+            if ways[t] == LIVE
+            for s in tables.table_meta(draft, t)["source"]["live"]
+        ]
+        _copy_sources(copier, [t for t in sources if ways[t] == "remote"], queried, who)
         _read_files(copier, [t for t in sources if ways[t] == "watched"], who, alone=len(sources))
     else:
         accepted = _take_stopped(store, draft, name, steps)
@@ -589,7 +601,11 @@ def _run(
         progress("Checking the copied rows")
         _check(draft, name, sources, before, done, info["least"], accepted, base, line)
         for t in steps:
-            if ways[t] == "copy" or (ways[t] not in ASKED and tables.outdated(draft, t)):
+            if ways[t] == LIVE:
+                progress(f"Making {t} again")
+                live = tables.table_meta(draft, t)["source"]["live"]
+                line["copied"] = line.get("copied", {}) | {t: copier.query(t, live, who)}
+            elif ways[t] == "copy" or (ways[t] not in ASKED and tables.outdated(draft, t)):
                 progress(f"Making {t} again")
                 _make_again(draft, t, progress)
         rest = [t for t in steps if t not in sources]
@@ -774,15 +790,30 @@ class _Copier:
         )
         self.note(table, made["remote"])
 
+    def query(self, table: str, live: list[dict], who: str) -> dict:
+        """Run the query of a table again that reads databases itself. Returns how much they sent."""
+        text = tables.table_meta(self.draft, table)["options"]["sql"]
 
-def _copy_sources(copier: _Copier, sources: list[str], who: str) -> None:
-    draft, progress = copier.draft, copier.progress
+        def work() -> None:
+            sql.save_query(
+                self.draft, text, table, large=self.large, fresh=True, again=True, progress=self.progress
+            )
+
+        _patiently(self, " and ".join(dict.fromkeys(s["connection"] for s in live)), who, work)
+        sent = tables.table_meta(self.draft, table)["source"]["live"]
+        read, took = sum(s["rows"] for s in sent), sum(s["seconds"] for s in sent)
+        return {"way": "query", "read": read, "seconds": round(took, 1)}
+
+
+def _copy_sources(copier: _Copier, sources: list[str], queried: list[tuple[str, str]], who: str) -> None:
+    """Copy tables of databases once more. `queried` are the tables that queries of this pipeline will ask for."""
+    draft = copier.draft
     wanted = {t: tables.table_meta(draft, t)["options"]["remote"] for t in sources}
     missing = []
-    for recipe in wanted.values():  # one question for all of them
-        place = recipe["table"]
+    asked = [(r["connection"], f"{r['table']['schema']}.{r['table']['name']}") for r in wanted.values()]
+    for connection, table in [*asked, *queried]:  # one question for all of them
         try:
-            connections.require(draft, recipe["connection"], [f"{place['schema']}.{place['name']}"])
+            connections.require(draft, connection, [table])
         except PipelineError as error:
             if error.code != "connection_consent":
                 raise
@@ -793,32 +824,35 @@ def _copy_sources(copier: _Copier, sources: list[str], who: str) -> None:
             f"This project wants to read {what}. Is that all right?", "connection_consent", missing
         )
     for t, recipe in wanted.items():
-        for wait in (*(WAITS if who == "schedule" else ()), None):
-            try:
-                copier.copy(t, recipe)
-                break
-            except PipelineError as error:
-                if error.code == "password_needed" and who == "schedule":
-                    named = recipe["connection"]
-                    if error.details[0].get("moved"):
-                        raise PipelineError(
-                            f"{error} Type it once in a terminal, with: ithax-ml connect password {named}",
-                            error.code,
-                            error.details,
-                        ) from None
+        _patiently(copier, recipe["connection"], who, lambda t=t, recipe=recipe: copier.copy(t, recipe))
+
+
+def _patiently(copier: _Copier, named: str, who: str, work: Callable[[], None]) -> None:
+    """Ask a server, and at night once more after a while when it is not there."""
+    for wait in (*(WAITS if who == "schedule" else ()), None):
+        try:
+            return work()
+        except PipelineError as error:
+            if error.code == "password_needed" and who == "schedule":
+                if error.details[0].get("moved"):
                     raise PipelineError(
-                        f"Nobody is here to type the password of {named}. Keep it in the password store of this computer, "
-                        "or write it into a file that only you can read, and name that file in the variable "
-                        f"{passwords.FILE}{passwords.variable(named)}.",
+                        f"{error} Type it once in a terminal, with: ithax-ml connect password {named}",
                         error.code,
                         error.details,
                     ) from None
-                # A wrong password is never tried twice, because accounts get locked.
-                if error.code != "source" or wait is None:
-                    raise
-                copier.line.setdefault("tries", []).append(str(error))
-                progress(f"{error} Trying again in {wait // 60} minutes")
-                time.sleep(wait)
+                raise PipelineError(
+                    f"Nobody is here to type the password of {named}. Keep it in the password store of this computer, "
+                    "or write it into a file that only you can read, and name that file in the variable "
+                    f"{passwords.FILE}{passwords.variable(named)}.",
+                    error.code,
+                    error.details,
+                ) from None
+            # A wrong password is never tried twice, because accounts get locked.
+            if error.code != "source" or wait is None:
+                raise
+            copier.line.setdefault("tries", []).append(str(error))
+            copier.progress(f"{error} Trying again in {wait // 60} minutes")
+            time.sleep(wait)
 
 
 def _read_files(copier: _Copier, which: list[str], who: str, alone: int) -> None:
@@ -1257,7 +1291,9 @@ def _boxes(store: Store, table: str) -> list[dict]:
                 "way": way,
                 "from": _parents(meta),
                 "source": meta["source"]["name"],
-                "connection": meta["source"].get("remote", {}).get("connection"),
+                "connection": meta["source"].get("remote", {}).get("connection")
+                or _and(list(dict.fromkeys(s["connection"] for s in meta["source"].get("live", []))))
+                or None,
                 "rows": log[-1]["after"] if log else meta["rows"] if log is not None else None,
                 "fixes": len(entry["steps"]),
                 "rules": len(entry.get("rules", [])),
@@ -1305,6 +1341,10 @@ def in_words(
             out.append(f"Copy {meta['source']['copied']['table']} as {t}")
         elif way == "sql":
             out.append(f"Make {t} with its query on {_and(_parents(meta))}")
+        elif way == LIVE:
+            read = [f"{s['table']} of {s['connection']}" for s in meta["source"]["live"]]
+            out.append(f"Make {t} with its query on {_and([*read, *_parents(meta)])}, with the rows of then")
+            later.append(t)
         elif way == "reshape":
             out.append(f"Turn the rows and columns of {_and(_parents(meta))} into {t}")
         elif way == "combine":

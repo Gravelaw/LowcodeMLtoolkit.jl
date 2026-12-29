@@ -707,7 +707,7 @@ wheels = [
 
 [[package]]
 name = "ithax-ml"
-version = "0.2.0b2"
+version = "0.2.0b3"
 source = { editable = "." }
 dependencies = [
     { name = "duckdb" },

@@ -19,7 +19,7 @@ from pathlib import Path
 
 import tomli_w
 
-from . import passwords
+from . import data, passwords
 from .extras import how_to_install
 from .own_code import home_folder
 from .portable import PipelineError
@@ -109,6 +109,28 @@ def on_this_computer(address: str) -> bool:
         return ipaddress.ip_address(address.strip("[]")).is_loopback
     except ValueError:
         return False
+
+
+def places(connection: dict, table: dict, found: dict) -> dict[str, list[str]]:
+    """What a table of a server is recognised by, whoever reads it and by whichever way: `own` is the table itself, and
+    `all` also those whose rows it shows, see `behind` in `source_helper`. No name of a server or table stands in it."""
+    kind, address = connection["kind"], connection.get("address") or ""
+    address = "localhost" if on_this_computer(address) else address.lower()
+    inside = (
+        connection.get("database") if kind != "clickhouse" else None
+    )  # there it is the first part of the name
+    servers = [digest([kind, address, connection.get("port"), inside], 16)]
+    servers += [digest([kind, found["whose"]], 16)] if found.get("whose") else []
+
+    def keys(schema: str, name: str) -> list[str]:
+        return [f"{data.SERVER}{s}/{digest([schema, name], 16)}" for s in servers]
+
+    own, behind = keys(table["schema"], table["name"]), found.get("behind")
+    more = [k for t in behind or [] for k in keys(*t)] + [
+        f"{data.SERVER}{s}/*" for s in servers if behind is None
+    ]
+    parts = {"parts": True} if found.get("parts") else {}
+    return {"own": own, "all": list(dict.fromkeys([*own, *more])), **parts}
 
 
 def checked(connection: dict) -> dict:
@@ -235,6 +257,14 @@ def listed() -> list[dict]:
     return [shown(c) for c in load().values()]
 
 
+def brief() -> list[dict]:
+    """What a page needs to list the connections of this user."""
+    return [
+        {"name": n, "label": KINDS[c["kind"]]["label"], "database": c.get("database")}
+        for n, c in load().items()
+    ]
+
+
 def names() -> list[dict]:
     """Names and kinds only, for assistants."""
     return [{"name": n, "kind": c["kind"]} for n, c in load().items()]
@@ -255,6 +285,10 @@ def needed(store: Store, kind: str, params: dict) -> list[str]:
     """The connections whose passwords a background job of this kind needs."""
     if kind == "copy_table" and params.get("connection"):
         return [params["connection"]]
+    if kind in ("query", "save_query"):
+        from . import across
+
+        return across.connections_in(str(params.get("sql") or ""))
     if kind == "refresh_pipeline":
         from . import pipelines
 
@@ -379,7 +413,7 @@ def _allowed() -> dict:
 
 def allow(store: Store, name: str, tables: list[str]) -> None:
     """The user's own yes: this project may read these tables."""
-    server = passwords.server_of(get(name))
+    server = passwords.source_of(get(name))
     folder()
     with file_lock(_allowed_file().with_name(".allowed-connections.lock")):
         known = _allowed()
@@ -406,7 +440,7 @@ def consent(store: Store, wanted: list[dict]) -> None:
 def require(store: Store, name: str, tables: list[str]) -> None:
     """Refuse with a question when this project was not allowed to read these tables on this computer."""
     held = _allowed().get(key_of(store), {}).get(name) or {}
-    server = passwords.server_of(get(name))
+    server = passwords.source_of(get(name))
     missing = [t for t in tables if t not in held.get("tables", []) or held.get("server") != server]
     if missing:
         what = f"{len(missing)} tables" if len(missing) > 1 else "a table"
@@ -452,6 +486,8 @@ _WORDS = {
     "missing_extra": "Reading PostgreSQL needs one more package. {install}",
     "extra_version": "The package for PostgreSQL does not fit the DuckDB that is installed. {install}",
     "helper": "The part that talks to {name} ended without a word. Try again.",
+    "large": "{name} sent more than 2 GB, so this was stopped. Nothing was kept. Choose fewer rows or columns, or read all of "
+    "it on purpose.",
     "nan": "{name} sent a number that can't be read.",
 }
 
@@ -467,6 +503,7 @@ def problem(name: str, code: str, text: str = "") -> PipelineError:
         "memory": "memory",
         "no_column": "column_missing",
         "stopped": "stopped",
+        "large": "large",
     }
     return PipelineError(words, codes.get(code, "source"), [{"connection": name, "reason": code}])
 

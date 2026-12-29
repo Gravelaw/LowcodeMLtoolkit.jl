@@ -343,6 +343,7 @@ for _ in range(60):
 
 # Parquet files that are no stored rows, by module: files that people give or take away, and results that are read once.
 OTHER_FILES = {
+    "across.py": 8,  # what a database has just sent for one question, and the ids of test rows to leave out of it
     "alone.py": 1,  # a preview
     "__init__.py": 1,  # a forecast for a script
     "cli.py": 1,  # --out
