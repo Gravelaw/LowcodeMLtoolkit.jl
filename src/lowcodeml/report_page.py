@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
-from . import __version__, blocks, captions, data, editions, holds, methods, report
+from . import __version__, blocks, captions, data, editions, holds, methods, report, units
 from .portable import PipelineError
 from .project import Store, write_atomic
 from .words import listed, num, p_text, plural, precision
@@ -82,7 +82,7 @@ summary{color:var(--accent);font-size:14px;font-weight:600;cursor:pointer}
 details>:not(summary){margin-top:10px}
 pre{margin:0;padding:14px 18px;background:var(--tint);border-radius:10px;font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 figure{margin:0}
-figcaption,caption{max-width:68ch;color:var(--soft);font-size:14px;line-height:1.5;text-align:left}
+figcaption,caption{max-width:68ch;overflow-wrap:anywhere;color:var(--soft);font-size:14px;line-height:1.5;text-align:left}
 figcaption{margin-top:8px}
 caption{padding-bottom:6px;caption-side:top}
 .kept{display:block;width:100%;max-width:680px;height:auto}
@@ -194,7 +194,7 @@ def _shown(value: Any, words: Any) -> str:
 
 def plain_rows(part: dict) -> str:
     """The numbers of a part as lines of text, as the command line shows them."""
-    lines = [[str(c["label"]) for c in part["columns"]]]
+    lines = [[units.heading(c) for c in part["columns"]]]
     words = [_words(c, part["rows"]) for c in part["columns"]]
     lines += [
         [_shown(r.get(c["key"]), w) for c, w in zip(part["columns"], words, strict=True)]
@@ -237,7 +237,7 @@ def _grid(columns: list[dict], rows: list[dict], caption: str = "") -> str:
             ),
         )
 
-    head = line("th", ((c["key"], str(c.get("label") or c["key"])) for c in columns))
+    head = line("th", ((c["key"], units.heading(c)) for c in columns))
     body = [line("td", ((k, _shown(r.get(k), words[k])) for k in looks)) for r in rows]
     table = _tag("table", caption, _tag("thead", head), _tag("tbody", *body))
     # On a narrow screen a table scrolls by itself, and without a mouse only what has the focus scrolls.
@@ -708,7 +708,7 @@ def for_word(store: Store, key: str) -> dict:
 def _for_word(columns: list[dict], rows: list[dict], blank: int | None) -> tuple[str, str]:
     """A table with its looks on every cell, because a document has no style sheet of ours, and the same as lines."""
     words = {c["key"]: _words(c, rows) for c in columns}
-    lines = [[str(c.get("label") or c["key"]) for c in columns]]
+    lines = [[units.heading(c) for c in columns]]
     lines += [[_shown(r.get(c["key"]), words[c["key"]]) for c in columns] for r in rows]
     if blank:  # a reader must see how many rows the numbers do not speak about
         lines.append([f"Left out, a blank: {plural(blank, 'row')}", *[""] * (len(columns) - 1)])

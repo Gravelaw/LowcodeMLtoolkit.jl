@@ -1,6 +1,6 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { blob, button, checkbox, closer, copyText, dialog, empty, facts, field, fold, form, get, h, input, list, more, namesRows, notice, num, pct, plural, rowsGone, save, section, select, table, tell, tick, toast, upload, when } from "./core.js";
+import { blob, button, checkbox, closer, copyText, dialog, empty, facts, field, fold, form, get, h, input, list, more, namesRows, notice, num, pct, plural, rowsGone, save, section, select, table, tell, tick, toast, upload, when, isType, byProject } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { TRAINING, TRAINING_CHOICE } from "./pages-network.js";
@@ -21,7 +21,7 @@ export function patternForm({ app, name, holder }, task) {
   const groups = task === "clustering", info = app.view.tables[name], q = groups ? "alike" : "unusual";
   const methods = Object.entries(app.info.patterns).filter(([, m]) => m.task === task);
   const once = app.view.once[name], weight = once ?? Object.keys(info.roles).find((c) => info.roles[c] === "weight"), usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== weight || once);
-  const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && (info.roles[c] || (info.types[c] !== "text" && !namesRows(c))));
+  const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && (info.roles[c] || (!isType(info.types[c], "text") && !namesRows(c))));
   const features = columnPicker("Compare rows by", usable, usual), method = select(methods.map(([k, m]) => [k, m.label]), methods[0][0]);
   const number = input("", { type: "number", min: 2, max: 50, placeholder: "Find a good number" });
   const few = input(10, { type: "number", min: 1, required: true, "aria-label": "Rows you can check", style: { width: "5em" } }), many = input(1000, { type: "number", min: 3, required: true, "aria-label": "Out of how many rows", style: { width: "5em" } });
@@ -88,7 +88,7 @@ function rebuilder(app) {
   network.addEventListener("change", () => (sizes.hidden = network.value !== ""));
   app.act("networks", {}).then(({ networks }) => network.append(...networks.filter((n) => !n.damaged).map((n) => h("option", { value: n.name }, n.name))), () => {}); // without the list, the ready-made one is there
   const others = Object.entries(usual).filter(([key]) => !["network", "middle", "layers", "over_time"].includes(key)).map(([key, value]) => [key, choices[key] ? select(choices[key].map((c) => [c, TRAINING_CHOICE[c]]), value) : input(value, { type: "number", min: 0, step: "any", required: true })]);
-  const node = h("div", { class: "form", hidden: true }, field("Network", network), sizes, fold("How it learns", h("div", { class: "two" }, others.map(([key, box]) => field(WORDS[key], box)))));
+  const node = h("div", { class: "form", hidden: true }, app.info.networks.missing && notice("warn", app.info.networks.missing), field("Network", network), sizes, fold("How it learns", h("div", { class: "two" }, others.map(([key, box]) => field(WORDS[key], box)))));
   return { node, params: () => ({ network: network.value, middle: Number(middle.value), layers: layers.value, over_time: series.value, ...Object.fromEntries(others.map(([key, box]) => [key, choices[key] ? box.value : Number(box.value)])) }) };
 }
 
@@ -201,7 +201,7 @@ function readList(app, run, one) {
 }
 
 /** The lists made from a search, and what was found on them. Redrawn where it stands. */
-const places = new Map();
+const places = byProject(new Map());
 function listsOf(app, run) {
   const key = `${app.id}/${run.id}`, box = places.get(key) ?? h("div", { class: "form" });
   places.set(key, box);

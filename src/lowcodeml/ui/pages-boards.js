@@ -1,7 +1,7 @@
 // Dashboards: up to eight charts on one page that share filters. A value that is kept
 // on a chart has a button that sets a filter.
 // The server keeps the choices and draws every chart from its table as it is now (dashboards.py).
-import { beneath, blob, button, checkbox, closer, dialog, empty, facts, field, form, h, input, more, notice, plural, problem, save, section, select, tell, tick, toast } from "./core.js";
+import { beneath, blob, button, checkbox, closer, dialog, empty, facts, field, form, h, input, more, notice, plural, problem, save, section, select, tell, tick, toast, isType } from "./core.js";
 import { drawChart, HOW } from "./pages-charts.js";
 import { whatItHolds } from "./pages-report.js";
 
@@ -24,10 +24,10 @@ function numberForm(app, start, act) {
   const names = Object.keys(app.view.tables), name = select(names, start?.table ?? names[0]), rest = h("div", { class: "form" });
   let settings;
   const fill = (old) => {
-    const { types } = app.view.tables[name.value], of = (kinds) => Object.keys(types).filter((c) => kinds.includes(types[c]));
+    const { types } = app.view.tables[name.value], of = (...families) => Object.keys(types).filter((c) => isType(types[c], ...families));
     const [day, period] = old.across?.split(/:(?=[a-z]+$)/) ?? [""];
-    const up = select([["", "Number of rows"], ...of(["number", "integer", "boolean"])], old.up ?? ""), how = select(Object.entries(HOW).filter(([key]) => key !== "rows"), old.summary ?? "mean");
-    const date = select([["", "All rows together"], ...of(["date", "datetime"])], day), each = select([["day", "Day"], ["week", "Week"], ["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]], period ?? "month");
+    const up = select([["", "Number of rows"], ...of("whole", "decimal", "yes or no")], old.up ?? ""), how = select(Object.entries(HOW).filter(([key]) => key !== "rows"), old.summary ?? "mean");
+    const date = select([["", "All rows together"], ...of("date", "moment")], day), each = select([["day", "Day"], ["week", "Week"], ["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]], period ?? "month");
     const parts = [field("Number", up), field("Summary", how), field("Compare over", date), field("Period", each, "The last complete one stands beside the one before it.")];
     const fit = () => {
       parts[1].hidden = !up.value;
@@ -41,7 +41,7 @@ function numberForm(app, start, act) {
   };
   name.addEventListener("change", () => fill(usual()));
   const usual = () => {
-    const { types } = app.view.tables[name.value], day = Object.keys(types).find((c) => types[c].startsWith("date"));
+    const { types } = app.view.tables[name.value], day = Object.keys(types).find((c) => isType(types[c], "date", "moment"));
     return day ? { across: `${day}:month` } : {};
   };
   fill(start?.settings ?? usual());

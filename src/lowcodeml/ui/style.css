@@ -51,7 +51,6 @@ h1 {
   font-size: var(--text-title);
   letter-spacing: -0.015em;
   line-height: 1.15;
-  overflow-wrap: anywhere;
 }
 h1:focus {
   outline: none;
@@ -85,6 +84,21 @@ ol {
 p,
 li {
   max-width: 72ch;
+}
+/* A name can have 64 letters without a space. It breaks where its line ends and never makes the page or a dialog wider. */
+h1,
+h2,
+h3,
+h4,
+p,
+li,
+a,
+small,
+label,
+legend,
+.stage,
+.toast {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 a {
@@ -350,7 +364,12 @@ fieldset {
   gap: var(--space-4) var(--space-12);
   align-items: baseline;
 }
-.option > :first-child {
+.lines,
+.option > .cell {
+  display: contents; /* only for screen readers: a line and its cell in the list */
+}
+.option > :first-child:not(.cell),
+.option > .cell > :first-child {
   flex: 1;
   min-width: 0;
 }
@@ -758,6 +777,98 @@ details[open] > summary::before {
 .entry > .icon:first-child {
   fill: var(--tint);
 }
+/* "A database" in "Add data": one view at a time. Its lists scroll by themselves, as the list of files does. */
+.remote {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-14);
+}
+.remote .entries {
+  max-height: min(360px, 52vh);
+  margin: 0;
+  padding: var(--space-6) !important;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+  list-style: none;
+}
+.remote :empty:is(div) {
+  display: none;
+}
+.remote .two {
+  align-items: start;
+}
+.remote .crumbs {
+  align-items: baseline;
+  padding: 0;
+  list-style: none;
+}
+.remote li {
+  max-width: none;
+}
+.remote .group {
+  padding: var(--space-10) var(--space-10) var(--space-4);
+}
+.remote .entry > span > small {
+  display: block;
+  font-weight: 400;
+}
+.remote .address {
+  grid-template-columns: minmax(0, 1fr) 120px;
+}
+/* How a finished table is made: a box per table, in lanes from left to right. */
+.made-board {
+  position: relative;
+  display: flex;
+  gap: var(--space-32);
+  align-items: center;
+  overflow-x: auto;
+}
+.made-board > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.made-board path {
+  fill: none;
+  stroke: var(--control);
+  stroke-width: 2;
+}
+.made-board > .lane {
+  display: grid;
+  flex: 1 1 0;
+  gap: var(--space-14);
+  min-width: 180px;
+  max-width: 320px;
+}
+.made-box {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-10) var(--space-14);
+  overflow-wrap: anywhere;
+  color: inherit;
+  text-decoration: none;
+  background: var(--bg);
+  border: 1px solid var(--control);
+  border-radius: var(--radius-12);
+}
+.made-box:hover {
+  border-color: var(--accent);
+}
+.made-box.end {
+  border-width: 2px;
+}
+@container page (width < 640px) {
+  .made-board {
+    flex-direction: column;
+    align-items: stretch;
+    padding-left: var(--space-16); /* the lines run down beside the boxes */
+  }
+  .made-board > .lane {
+    max-width: none;
+  }
+}
 .nothing {
   padding: var(--space-20) var(--space-10);
   color: var(--soft);
@@ -848,6 +959,11 @@ details[open] > summary::before {
 }
 .kinds td {
   min-width: 118px;
+  vertical-align: top;
+  white-space: normal;
+}
+.kinds select + select {
+  margin-top: var(--space-4);
 }
 .kinds select {
   width: 100%;
@@ -1547,7 +1663,8 @@ section,
 .jumps ~ * {
   scroll-margin-top: 60px;
 }
-.jumps ~ * > * {
+.jumps ~ * > *,
+.jumps ~ * :is(a, button, input, select, textarea, summary) {
   scroll-margin-top: 60px;
 }
 [tabindex="-1"]:focus {
@@ -1807,7 +1924,7 @@ form > [role="alert"]:empty,
       top: 16px;
       max-height: calc(100vh - 32px);
       overflow: hidden auto;
-      scroll-padding-bottom: calc(var(--below, 0px) + 76px);
+      scroll-padding-bottom: var(--below, 0px);
       scrollbar-color: var(--control) transparent;
       scrollbar-width: thin;
     }
@@ -2155,11 +2272,6 @@ section > header {
   justify-content: space-between;
   align-items: center;
 }
-/* A long name of a column, without a space, breaks where the line ends. */
-section > header > h2 {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 /* A part of a panel is not a panel of its own. */
 section section,
 dialog section,
@@ -2315,8 +2427,17 @@ dialog section,
 .holds-savebar {
   display: contents; /* so that the bar sticks to the window, not to a box of its own height */
 }
+html {
+  scroll-padding-bottom: var(--bar, 0px); /* settings that stand below a list, at the lower edge (core.js) */
+}
+#top :is(a, button, input) {
+  scroll-margin-bottom: calc(-1 * var(--bar, 0px)); /* the menu is not behind them */
+}
 html:has(.savebar) {
   scroll-padding-bottom: 96px; /* what has the keyboard focus never lies behind the bar */
+}
+.panel :is(a, button, input, select, textarea, summary):not(.go *, .stay *) {
+  scroll-margin-bottom: calc(var(--bar, 0px) + var(--space-8)); /* the button of the settings */
 }
 .savebar kbd {
   margin-left: var(--space-8);
@@ -2455,6 +2576,40 @@ tr.on td:first-child {
 tr.on td:last-child {
   border-radius: 0 var(--radius-6) var(--radius-6) 0;
 }
+/* What the keys do, below a list or in its last line, while the keyboard is in the list. */
+.keys {
+  display: none;
+  margin: 0;
+  color: var(--soft);
+  font-size: var(--text-small);
+}
+.keys.room {
+  display: block;
+  visibility: hidden; /* its room stays, so that a click on what is below does not miss */
+}
+.keys.on {
+  visibility: visible;
+}
+.scroll > .keys {
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  max-width: none;
+  width: 100%;
+  padding: var(--space-6) var(--space-10) var(--space-14); /* room for the edge that changes the height */
+  background: var(--bg);
+}
+/* A line that the keys lead to is not left below the headings, or behind the words about the keys. */
+.scroll > table [data-stop] {
+  scroll-margin: 40px 0;
+}
+table [data-stop]:focus-visible {
+  outline-offset: -2px; /* a cell hides what goes beyond it */
+}
+tr.here > * {
+  background: var(--tint);
+}
 tr.more td {
   position: static;
   max-width: none;
@@ -2546,6 +2701,27 @@ dialog {
   border-radius: var(--radius-12);
   color: var(--ink);
   box-shadow: var(--shadow-dialog);
+}
+/* What a column means: the choices beside the values and the picture. */
+dialog:has(.meaning) {
+  width: min(1080px, calc(100vw - 24px));
+}
+.meaning {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+@media (width < 900px) {
+  .meaning {
+    grid-template-columns: 1fr;
+  }
+}
+.meaning > .form {
+  align-content: start;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+.meaning .picks {
+  grid-template-columns: 1fr;
 }
 /* The scrollbar ends before the round corners. That needs the older way to style it. */
 dialog {
@@ -2779,6 +2955,12 @@ dialog.large {
 }
 .evidence:empty {
   display: none;
+}
+/* The first column stays in place, so a long name must not cover the next one. */
+.quality th:first-child .column > a {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .quality small {
   display: block;
@@ -3307,6 +3489,11 @@ dialog.large {
   .split > .panel,
   .says > details {
     padding: var(--space-16);
+  }
+  .panel form > .go,
+  .panel > .stay {
+    margin-inline: calc(-1 * var(--space-16));
+    padding-inline: var(--space-16);
   }
   .next {
     width: 100%;

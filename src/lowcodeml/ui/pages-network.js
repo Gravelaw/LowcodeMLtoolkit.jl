@@ -1,10 +1,10 @@
 // The network builder: blocks at the left, the drawing in the middle, the settings of the chosen block at the right.
 // Also the part of the Model page that trains a network, and the picture of one in a run.
-import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when } from "./core.js";
-import { bars, chart } from "./charts.js";
+import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when, byProject } from "./core.js";
+import { bars, chart, heatmap } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
-import { STEP_DOWN, lossName, after, arrange, before, bendName, brief, canvas, downstream, nameOf, picture, places } from "./network-canvas.js";
+import { STEP_DOWN, lossName, after, arrange, before, bendName, brief, canvas, downstream, inOrder, nameOf, picture, places } from "./network-canvas.js";
 import { fill as fillIn, searchForm } from "./tuning.js";
 import { savedDialog } from "./saved.js";
 
@@ -14,12 +14,12 @@ import { savedDialog } from "./saved.js";
 const HINTS = {
   input: "what the table holds", embedding: "for many labels", tokens: "what Attention reads", dense: "the usual layer", attention: "compares lines", activation: "bends the numbers",
   readings: "a log, in order", recurrent: "reads line by line", window: "short patterns", per_step: "for whole forecasts", cut: "pieces of a series", neighbours: "smooths a series",
-  normalize: "keeps one scale", dropout: "less learning by heart", join: "brings paths together", pool: "after Attention", output: "the prediction",
+  normalize: "keeps one scale", dropout: "less learning by heart", factor: "some count more", join: "brings paths together", pool: "after Attention", output: "the prediction",
 };
 const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
   part: "Part of the series", length: "Lines in each piece", columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
-  slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
+  share: "Share of the rows it should hold", slope: "Slope below zero", alpha: "How far below zero it goes", like: "Width", times: "Times that", hides: "Ignore", smoothing: "Share of doubt in each class", starts_at: "Before learning, it answers", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
   loss: "Loss, what it learns to get right", level: "Level, 0.9: 9 in 10 stay below", extreme_from: "Extreme from this distance, in usual spreads", focus: "Focus on the hard rows", members: "Members, networks that learn side by side",
   latest: "The latest reading is", longest: "Longest series", memory: "Kind of memory", layers: "Layers", direction: "Reads", gives: "Gives on", window: "Lines at a time", gaps: "Distance between them", sees: "Looks at", order: "Order of the lines",
   momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift", learns: "Learns",
@@ -27,6 +27,10 @@ const FIELDS = {
 const FIELD_HINTS = {
   part: "In a forecast of whole series, the past is what is known up to the start. Ahead is what is known in advance about each period to forecast.", length: "The number of lines must divide by it. 7 makes a line for each week of daily values.",
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
+  share: "0.8: eight in ten real values should lie between the low and the high answer. The run says how many really did.",
+  alpha: "ELU ends at this number below zero. 1 is usual.", like: "Follow another width, and the block fits wherever you put it.", times: "2 is twice as wide. Residual networks often widen their inside.",
+  hides: "Whole lines teach Attention not to lean on a single column or moment.", smoothing: "0.1 lets it learn 90% yes instead of a plain yes, so it is less sure of itself. Its chances then lie closer to the middle. Only while it learns. Known as label smoothing.",
+  starts_at: "With a rare class, the first rounds then do not go into learning how rare it is. Class weights count.",
   slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others.", waves: "More waves can follow finer patterns.", ranges: "Each column is cut so that about as many rows fall into each range. More can follow finer patterns, and need more rows.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
   bias: "One learned number per unit that is added. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
   penalty: "Multiplies the penalty of the training for this block. 0: none. Known as weight decay.", speed: "Multiplies the size of a step for this block. Known as learning rate.", learns: "No keeps the weights as they begin.",
@@ -38,30 +42,32 @@ const FIELD_HINTS = {
 };
 // What the settings are called in PyTorch, for people who look them up there.
 const IN_PYTORCH = {
+  alpha: "alpha", hides: "Dropout, Dropout1d", smoothing: "label_smoothing",
   units: "out_features", size: "embedding_dim", slope: "negative_slope", heads: "num_heads", dropout: "dropout", rate: "p", over: "BatchNorm1d, LayerNorm, RMSNorm", momentum: "momentum", epsilon: "eps", learned: "affine", bias: "bias",
   memory: "GRU, LSTM", layers: "num_layers", direction: "bidirectional", window: "kernel_size", gaps: "dilation",
   start: "kaiming_normal_, xavier_normal_", penalty: "weight_decay", speed: "lr", learns: "requires_grad",
 };
 const VALUES = {
-  relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
-  batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", take_away: "Take the others from the first", average: "Their average", largest: "The largest", last: "The last one", all: "All of them, side by side",
+  relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", elu: "ELU, bends softly below zero", mish: "Mish, a smoother ReLU", softplus: "Softplus, always above zero", prelu: "PReLU, learns its slope below zero", softmax: "Softmax, shares that add up to 1", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
+  batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", take_away: "Take the others from the first", likeness: "How alike two paths are (cosine)", average: "Their average", largest: "The largest", last: "The last one", all: "All of them, side by side",
   yes: "Yes", no: "No", auto: "To suit the activation", he: "He, for ReLU", glorot: "Glorot (Xavier), for tanh and sigmoid",
   squared: "Squared error, aims for the average", huber: "Huber, extreme values count less", absolute: "Absolute error, aims for the middle", percentage: "Error in percent", quantile: "A low or high level (quantile)", poisson: "Poisson, for counts", tweedie: "Tweedie, for amounts with many zeros",
-  cross_entropy: "Cross-entropy, for chances", focal: "Focal, for rare outcomes",
+  cross_entropy: "Cross-entropy, for chances", focal: "Focal, for rare outcomes", range: "A range: low, middle and high",
   straight: "one weight each", waves: "waves, for patterns that repeat or jump", ranges: "ranges, for jumps and bends",
 };
 // Where the same value means something else in one setting.
 const VALUES_OF = {
   part: { all: "All of it", past: "The past", ahead: "The periods ahead" }, latest: { first: "Number 1", last: "The highest number" }, memory: { gru: "GRU, the usual one", lstm: "LSTM" }, direction: { forward: "From the oldest to the latest", both: "Both ways" },
   gives: { last: "What it knows at the end", every: "What it knows at every line" }, sees: { earlier: "Only earlier lines", around: "Lines on both sides" },
+  like: { units: "This many units", input: "As wide as what comes in", block: "As wide as what comes into this block" }, hides: { numbers: "Single numbers", lines: "Whole lines" }, starts_at: { zero: "The same for every class", share: "The usual share of each class" },
   order: { none: "Does not matter", waves: "Counted back from the last (waves)", learned: "Learned for each place" },
 };
 /** The settings of the training, in the words of the Model page. */
 export const TRAINING = {
-  learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", momentum: "Share of the last step to keep", gradient_limit: "Longest gradient allowed, 0 for any", refit: "Learn from the left-out rows at the end", device: "Runs on",
+  learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", momentum: "Share of the last step to keep", gradient_limit: "Longest gradient allowed, 0 for any", warm_up: "Rounds of small steps first, 0 for none", average_weights: "Answer with the average of the last weights", second_memory: "How long it remembers past gradients (beta 2)", refit: "Learn from the left-out rows at the end", device: "Runs on",
   rebuild_first: "Rounds of learning the rows first, 0 for none", noise: "Share of values hidden meanwhile", noise_kind: "Hide a value by",
 };
-export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No", swap: "Taking it from another row", blank: "Leaving it at the average" };
+export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", muon: "Muon, for the weights between layers", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No", swap: "Taking it from another row", blank: "Leaving it at the average" };
 
 const said = (text) => `${text[0].toUpperCase()}${text.slice(1)}`;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -74,7 +80,8 @@ function partsOf(app) {
   const { parts } = app.info.networks, { settings } = parts.output, may = settings.loss.for[app.view.task === "forecasting" ? "regression" : app.view.task];
   if (!may) return parts;
   const loss = { ...settings.loss, choices: may, usual: may[1], words: { auto: `${said(lossName(may[1]))}, the usual one` } };
-  return { ...parts, output: { ...parts.output, settings: { ...settings, loss } } };
+  const fits = Object.fromEntries(Object.entries(settings).filter(([, rule]) => !rule.only || rule.only === app.view.task));
+  return { ...parts, output: { ...parts.output, settings: { ...fits, loss } } };
 }
 /** A choice of values. One that no longer suits is still shown, so that it can be changed. */
 const choiceOf = (rule, value, use, key) => select([...new Set([...rule.choices, value])].map((c) => [c, wordOf(rule, c, key)]), value, use);
@@ -85,7 +92,7 @@ const sizesOf = (found) => Object.fromEntries((found?.layers ?? []).map((l) => [
 
 // ---- the page
 
-const drafts = new Map(); // by project and network, so nothing that was drawn is lost by looking at another page
+const drafts = byProject(new Map()); // by project and network, so nothing that was drawn is lost by looking at another page
 const draftKey = (app, name) => `${app.id}/${name}`;
 /** Whether a drawing has changes that are not saved. */
 export const unsavedNetwork = () => [...drafts.values()].some((d) => d.changed());
@@ -105,8 +112,8 @@ export async function networkPage(app) {
   return { title: `Network ${draft.state.name ?? "without a name yet"}`, heading: draft.heading, about: "Blocks and arrows, from the columns at the top to the answer at the bottom.", actions: draft.actions, body: draft.node };
 }
 
-function startPage(app, { networks, templates, blocks, parts, pytorch }) {
-  const card = (title, about, to, graph, more) => h("li", null, h("h2", null, h("a", { href: to }, title)), graph && picture(graph, parts, { height: 170 }), h("p", null, about), more);
+function startPage(app, { networks, templates, recommended, blocks, parts, pytorch }) {
+  const card = (title, about, to, graph, why) => h("li", null, h("h2", null, h("a", { href: to }, title)), why && h("p", null, h("span", { class: "tag" }, "Recommended here"), ` ${why}`), graph && picture(graph, parts, { height: 170 }), h("p", null, about));
   const mine = networks.map((n) => {
     const spot = h("div");
     if (n.damaged) return h("li", null, h("h2", null, n.name), h("p", null, "The file of this network is damaged."));
@@ -136,9 +143,9 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
     title: "Networks", heading: "Build a neural network", about: "Put blocks together, connect them with arrows, and train the result like every other model.",
     actions: [h("a", { href: app.address("model") }, "Back to the models")],
     body: [
-      pytorch && notice("warn", pytorch.replace("Training a network of your own needs PyTorch, which is not installed.", "You can draw and check networks now. Training them needs PyTorch, which is not installed.")),
+      pytorch && notice("warn", pytorch.replace("This needs", "You can draw and check networks now. Training them needs")),
       networks.length > 0 && section("Your networks", null, h("ul", { class: "cards" }, mine)),
-      section(networks.length ? "Begin a new one" : "Begin with one of these", null, h("p", null, "Each can be trained as it is, and changed as you like."), h("ul", { class: "cards" }, templates.map((t) => card(t.label, t.about, app.address("model", { view: "network", from: t.name }), t.graph)),
+      section(networks.length ? "Begin a new one" : "Begin with one of these", null, h("p", null, "Each can be trained as it is, and changed as you like."), h("ul", { class: "cards" }, [...templates].sort((a, b) => (b.name === recommended.name) - (a.name === recommended.name)).map((t) => card(t.label, t.about, app.address("model", { view: "network", from: t.name }), t.graph, t.name === recommended.name && recommended.why)),
         card("Empty sheet", "Only the columns and the answer. Everything between them is yours.", app.address("model", { view: "network", from: "empty" }), null))),
       section("Blocks to use again", button("Saved…", () => savedDialog(app, "block", { changed: () => app.reload() }), "", { title: "Save blocks as files, or add one from a file" }), h("p", null, "Several blocks that you choose on the drawing can be saved as one. It then stands in the list of blocks, in every project on this computer."),
         h("ul", { class: "cards" }, blocks.map((b) => h("li", null, h("h2", null, b.name), picture(b, parts, { height: 170 }), h("p", null, b.about), h("div", { class: "row above" }, h("small", null, b.built_in ? "Comes with the app" : `Your own, version ${b.version}`), !b.built_in && button("Delete…", () => forget(b), "text", { "aria-label": `Delete the block ${b.name}` })))))),
@@ -165,6 +172,33 @@ function builder(app, state) {
     },
     open: () => side.querySelector(".net-settings :is(input, select, button)")?.focus(),
   });
+
+  // The same blocks as a list, for a small window, large letters or a screen reader. It chooses and marks like the drawing.
+  let listed = innerWidth < 640;
+  const rows = h("ol", { class: "net-lines", "aria-label": "The blocks in order" });
+  const focusOn = (id) => (listed ? rows.querySelector(`[data-id="${CSS.escape(id)}"] button`)?.focus() : board.focus(id));
+  function fillList(marks) {
+    const active = rows.contains(document.activeElement) ? document.activeElement.closest("li")?.dataset.id : null, gives = sizesOf(found);
+    rows.replaceChildren(...inOrder(state.graph).map((one) => {
+      const from = before(state.graph, one.id), mark = marks[one.id], reading = parts[one.kind].takes[1] !== 0;
+      return h("li", { "data-id": one.id, class: mark?.level ?? "" },
+        h("button", { type: "button", class: "text", "aria-pressed": String(picked.has(one.id)), onclick: () => choose([one.id], null) }, name(one.id)), h("span", null, brief(one, state.graph, parts)),
+        reading && h("small", null, from.length ? `Reads ${from.map(name).join(" and ")}` : "Reads nothing yet"), gives[one.id] && h("small", null, `Gives on ${gives[one.id]}`), mark && h("small", { class: mark.level === "error" ? "bad" : "warn" }, mark.text));
+    }));
+    if (active) focusOn(active);
+  }
+  function turn() {
+    listed = !listed;
+    layOut();
+    tell(listed ? "The blocks are a list now." : "The blocks are a drawing now.");
+  }
+  function layOut() {
+    tools.list.textContent = listed ? "As a drawing" : "As a list";
+    for (const one of [board.node, board.hint, board.tools, lower]) one.hidden = listed;
+    rows.hidden = !listed;
+    tools.arrange.hidden = listed;
+    if (!listed) paint();
+  }
 
   // ---- changing the drawing
 
@@ -267,7 +301,7 @@ function builder(app, state) {
       insert(g, made, target);
     });
     choose([made.id], null);
-    board.focus(made.id);
+    focusOn(made.id);
     const [from, to] = [before(state.graph, made.id), after(state.graph, made.id)];
     tell(`${name(made.id)} added${from.length ? ` after ${from.map(name).join(" and ")}` : ""}${to.length ? `, before ${to.map(name).join(" and ")}` : ""}.`);
   }
@@ -306,7 +340,7 @@ function builder(app, state) {
       tidy(g);
     });
     choose(near ? [near] : [], null);
-    if (near) board.focus(near);
+    if (near) focusOn(near);
     return undefined;
   }
   /** Definitions of blocks that nothing uses any more go, as `_used` in networks.py does it. */
@@ -339,7 +373,7 @@ function builder(app, state) {
     if (!made.size) return;
     const ids = [...made.values()];
     choose(ids, null);
-    board.focus(ids[0]);
+    focusOn(ids[0]);
     tell(`${plural(ids.length, "copy")} made. Draw an arrow to use ${ids.length === 1 ? "it" : "them"}.`.replace("copys", "copies"));
   }
   const taken = () => ({ nodes: copy(state.graph.nodes.filter((n) => picked.has(n.id))), edges: copy(state.graph.edges.filter((e) => e.every((id) => picked.has(id)))), blocks: copy(state.graph.blocks ?? {}) });
@@ -420,7 +454,7 @@ function builder(app, state) {
     const line = (p) => h("li", { class: p.level }, h("span", null, p.text), h("span", { class: "row" },
       p.fix && button(p.fix.words, () => solve(p.fix), "", { "data-does": "fix" }), p.node && node(p.node) && button("Show", () => {
         choose([p.node], null);
-        board.focus(p.node);
+        focusOn(p.node);
       }, "text", { "aria-label": `Show ${name(p.node)}` })));
     return status.replaceChildren(...[
       h("p", { class: "net-state" }, errors.length ? h("b", { class: "bad" }, "Not ready yet.") : h("b", null, "Ready to train."), !errors.length && ` ${plural(total, "weight")} learn from ${plural(t.rows, "row")} to predict ${t.target}.`),
@@ -599,7 +633,7 @@ function builder(app, state) {
           if (g.nodes.some((n) => n.x != null)) for (const n of g.nodes) for (const k of ["x", "y"]) delete n[k];
         });
         choose(made.nodes, null);
-        board.focus(made.nodes[0]);
+        focusOn(made.nodes[0]);
       }), h("small", null, "Puts the blocks inside in its place, to change them.")),
     ];
   }
@@ -617,7 +651,7 @@ function builder(app, state) {
       edit(null, (g) => Object.assign(g, made.graph));
       fillPalette();
       choose([made.node], null);
-      board.focus(made.node);
+      focusOn(made.node);
       toast(`${made.block.name} is saved. It is in the list at the left, in every project on this computer.`);
     }, h("p", null, `${ids.map(name).join(", ")} become one block. You can open it again at any time.`), field("Name", title), again, field("What it is good for", about)), [closer("Cancel")]);
   }
@@ -628,6 +662,7 @@ function builder(app, state) {
     const marks = {};
     for (const p of found?.problems ?? []) if (p.node && !(marks[p.node]?.level === "error")) marks[p.node] = p;
     board.draw({ graph: state.graph, parts, sizes: sizesOf(found), marks, selected: picked, edge });
+    fillList(marks);
     const several = [...picked].filter((id) => node(id));
     tools.undo.disabled = !past.length;
     tools.redo.disabled = !future.length;
@@ -654,6 +689,7 @@ function builder(app, state) {
       board.fit(0.7);
     }, "", { title: "Put all blocks in rows again" }),
     make: button("Make one block…", makeBlock, "", { title: "Ctrl+G" }),
+    list: button("As a list", () => turn(), "", { "data-does": "list" }),
   };
   function fillPalette() {
     const one = (label, hint, act, carry) => h("li", null, h("button", { type: "button", class: "net-part", onclick: act, onpointerdown: (e) => carry(e) }, h("b", null, label), h("small", null, hint)));
@@ -716,9 +752,9 @@ function builder(app, state) {
     const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey, key = e.key.toLowerCase(), typing = e.target.matches("input, select, textarea");
     if (key === "escape" && side.contains(e.target) && picked.size) {
       e.preventDefault();
-      return board.focus([...picked][0]);
+      return focusOn([...picked][0]);
     }
-    const act = ctrl && key === "s" ? save : typing ? null : ctrl && key === "z" ? (e.shiftKey ? redo : undo) : ctrl && key === "y" ? redo : !board.node.contains(e.target) ? null
+    const act = ctrl && key === "s" ? save : typing ? null : ctrl && key === "z" ? (e.shiftKey ? redo : undo) : ctrl && key === "y" ? redo : !(board.node.contains(e.target) || rows.contains(e.target)) ? null
       : ctrl && key === "a" ? () => choose(state.graph.nodes.map((n) => n.id), null) : ctrl && key === "d" ? duplicate : ctrl && key === "g" ? () => picked.size && makeBlock()
       : ctrl && key === "c" && !getSelection().toString() ? () => { clip = taken(); tell(`${plural(clip.nodes.length, "block")} copied.`); } : ctrl && key === "v" ? () => clip && paste(clip)
       : !ctrl && (key === "delete" || key === "backspace") ? remove : null;
@@ -727,9 +763,10 @@ function builder(app, state) {
     Promise.resolve(act()).catch((error) => toast(error.message, true));
   } }, h("div", { class: "net-builder", "data-whole": "true" }, palette, paneEdge("Width of the blocks", "blocks", { pane: () => palette, least: 150, usual: 196, most: () => Math.max(150, Math.min(400, Math.floor(root.clientWidth * 0.4 - (room(930).matches ? 157 : 0)))) }),
     paneEdge("Width of the settings", "block", { pane: () => side, least: 240, usual: 286, most: () => Math.max(240, Math.min(560, Math.floor(root.clientWidth * 0.6 - 236))), turned: true }),
-    h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.arrange, fullScreen()), board.tools), board.hint, board.node, lower, status), side), below);
+    h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.arrange, tools.list, fullScreen()), board.tools), board.hint, board.node, rows, lower, status), side), below);
 
   high(heightOf("drawing"));
+  layOut();
   const me = {
     state, node: root, heading, actions, changed, version,
     /** The page is opened, perhaps again: use what the app knows now. */
@@ -784,10 +821,32 @@ function rangeTable(ranges) {
 }
 
 /** The loss of a run, with the setting that belongs to it. */
-const lossWords = ({ loss, level, extreme_from: extreme, focus }) => `${lossName(loss)}${level != null ? ` at the ${num(100 * level)}% level` : extreme != null ? `, extreme from ${num(extreme)} usual spreads` : focus != null ? ` with a focus of ${num(focus)}` : ""}`;
+const lossWords = ({ loss, level, extreme_from: extreme, focus, share }) => `${lossName(loss)}${level != null ? ` at the ${num(100 * level)}% level` : extreme != null ? `, extreme from ${num(extreme)} usual spreads` : share != null ? ` for ${num(100 * share)}% of the rows` : focus != null ? ` with a focus of ${num(focus)}` : ""}`;
+const idleWords = ({ idle, units }) => `${num(idle)} of ${plural(units, "unit")} always give 0`;
+/** A step of a network in words, also one inside a block. */
+function stepName({ step, node, kind }, graph, parts) {
+  const one = graph.nodes.find((n) => n.id === node), inside = step.split(".").slice(1).at(-1), round = step.match(/#(\d+)/)?.[1];
+  return [one ? nameOf(one, graph, parts) : node, inside && nameOf({ id: inside.replace(/#\d+$/, ""), kind }, graph, parts), round && `round ${round}`].filter(Boolean).join(", ");
+}
+/** What each line of an Attention takes from the others, for one head or on average. */
+function looksPart(app, run, { looks, rows }, keep) {
+  const { graph } = run.network, parts = partsOf(app), spot = h("div"), average = (heads) => heads[0].map((line, i) => line.map((_, j) => heads.reduce((sum, one) => sum + one[i][j], 0) / heads.length));
+  const which = select(looks.map((one, i) => [String(i), stepName(one, graph, parts)]), "0", () => draw(true)), head = select([], "", () => draw(false));
+  const draw = (fresh) => {
+    const one = looks[Number(which.value)], names = one.lines ?? one.heads[0].map((_, i) => `Line ${i + 1}`);
+    if (fresh) head.replaceChildren(h("option", { value: "all" }, "Average of all"), ...one.heads.map((_, i) => h("option", { value: String(i) }, `Head ${i + 1}`)));
+    const values = head.value === "all" ? average(one.heads) : one.heads[Number(head.value)], title = "Which lines look at which", most = Math.max(...values.flat());
+    const text = `Read a row from left to right: how much this line takes from each of the others. A row adds up to 100%. ${head.value === "all" ? "Average of all heads" : head.selectedOptions[0].text}, over ${plural(rows, "training row")}. It shows where the network looks, and is no proof that a column causes the outcome.`;
+    spot.replaceChildren(chart({ title, keep: keep?.(title, text), note: text,
+      svg: heatmap(title, { rows: names, columns: names, values, row_tree: [], column_tree: [] }, { limit: most, lowest: 0, digits: 2, scaleLabel: "share taken", named: ["Looks", "At"], tip: (i, j) => `${names[i]} takes ${num(100 * values[i][j], 3)}%\nfrom ${names[j]}` }),
+      data: { columns: [{ key: "line", label: "Looks", head: true }, ...names.map((n, j) => ({ key: `c${j}`, label: n, num: true }))], rows: names.map((n, i) => ({ line: n, ...Object.fromEntries(values[i].map((v, j) => [`c${j}`, v])) })) } }));
+  };
+  draw(true);
+  return fold("What Attention looks at", h("div", { class: "row" }, looks.length > 1 && field("Attention", which), field("Head", head)), spot);
+}
 /** The network that a run learned with. */
-export function networkSection(app, run) {
-  const { name, graph, weights, layers } = run.network, parts = partsOf(app), [plain, version] = name.split("@");
+export function networkSection(app, run, keep) {
+  const { name, graph, weights, layers, inside } = run.network, parts = partsOf(app), [plain, version] = name.split("@"), idle = inside?.idle ?? [], many = idle.filter((one) => 2 * one.idle >= one.units);
   return h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, `The network: ${plain}, version ${version}`), button("Open this drawing", async () => {
     const { networks } = await app.act("networks", {});
     if (!networks.some((n) => n.name === plain)) await app.act("save_network", { name: plain, graph, note: `From run ${run.id}` });
@@ -795,7 +854,9 @@ export function networkSection(app, run) {
   }, "text")), h("p", null, `${num(weights)} weights. The drawing is kept with the run, so it stays as it was when the network learned.`),
   run.network.loss && h("p", null, `It learned with this loss: ${lossWords(run.network.loss)}.${run.network.members > 1 ? ` Its answer is the average of ${run.network.members} members.` : ""}`),
   run.network.ranges && fold(`Ranges of the numbers, ${plural(Object.keys(run.network.ranges).length, "column")}`, rangeTable(run.network.ranges)),
-  picture(graph, parts, { height: 420, label: plain, sizes: Object.fromEntries(layers.map((l) => [l.node, l.out])) }), fold(`Step by step, ${plural(layers.length, "step")}`, layerTable(layers, graph, parts)));
+  picture(graph, parts, { height: 420, label: plain, sizes: Object.fromEntries(layers.map((l) => [l.node, l.out])), marks: Object.fromEntries(many.map((one) => [one.node, idleWords(one)])) }),
+  idle.length > 0 && h("small", null, `${idle.map((one) => `${stepName(one, graph, parts)}: ${idleWords(one)}`).join(". ")}. That was so for each of ${plural(inside.rows, "training row")}. Nothing is learned through such a unit any more.${many.length ? " Smaller steps or Leaky ReLU keep more of them alive." : " A few are normal."}`),
+  inside?.looks.length > 0 && looksPart(app, run, inside, keep), fold(`Step by step, ${plural(layers.length, "step")}`, layerTable(layers, graph, parts)));
 }
 
 /** A setting of a network in words, such as "dense_1.units". */
@@ -815,8 +876,8 @@ export function networkSetting(app, graph, key) {
  * `own` are the fields of the training settings, `now()` gives {features, prep, log_target} as the form has them.
  * Forecasts are not compared while they are trained (`compares`).
  */
-export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve, compares = true }) {
-  const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? old.spec.params : {};
+export function networkPart(app, { own, tip, stops, old, advised, wanted, task, now, changed, solve, compares = true }) {
+  const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? { ...old.spec.params, ...advised?.change } : {};
   let read = () => { throw new Error("Draw a network first."); }, ask = () => {}, opened = false;
   // What a network is compared with. A run that was trained in the same way before is used again.
   const tree = checkbox(true), again = checkbox(true), before = checkbox(!old), againWords = h("span"), beforeWords = h("span"), latestRun = tick(againWords, again), earlier = tick(beforeWords, before);
@@ -868,7 +929,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       state.replaceChildren(h("small", { role: "status" }, "Checking the network against the table…"));
       let answer, graph;
       try {
-        [answer, { graph }] = await Promise.all([app.act("check_network", { network: ref(), ...form_ }), app.act("get_network", { network: ref() })]);
+        [answer, { graph }] = await Promise.all([app.act("check_network", { network: ref(), places: true, ...form_ }), app.act("get_network", { network: ref() })]);
       } catch (error) {
         if (turn === mine) state.replaceChildren(problem(error));
         return;
@@ -905,7 +966,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       const optimizer = own.boxes.optimizer, sizes = app.info.models.custom_network.usual.learning_rate.optimizer;
       const search = () => { // the check gives the ranges for the first optimizer; another one takes other steps
         const { from, to } = answer.ranges.learning_rate, by = sizes[optimizer.value] / sizes.adamw, right = (v) => Number((v * by).toPrecision(6));
-        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } }, saved: { params: () => plain().params, apply: (params) => fillIn({ ...own.boxes, ...Object.fromEntries(boxes.map((b) => [b.key, b.box])) }, params) } });
+        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys({ ...answer.ranges, ...answer.other_ranges }).map((k) => [k, word(k)])), others: Object.fromEntries(Object.entries(answer.other_ranges ?? {}).filter(([k]) => own.boxes[k] || k.includes("."))), changed, space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } }, saved: { params: () => plain().params, apply: (params) => fillIn({ ...own.boxes, ...Object.fromEntries(boxes.map((b) => [b.key, b.box])) }, params) } });
       };
       let usual = search();
       optimizer.onchange = () => {
@@ -961,7 +1022,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "", compares ? compareWith : "");
     }
     spot.replaceChildren(...[
-      pytorch && notice("bad", pytorch),
+      pytorch && notice("warn", pytorch),
       field("Network", which), versionField, h("div", { class: "row" }, edit, link({}, "All networks")), state, settings,
     ].filter(Boolean));
     ask();

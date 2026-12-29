@@ -1,5 +1,5 @@
 // Time until something happens: the two questions on Explore, and what a survival model says and is worth on Model.
-import { ApiError, chain, field, fold, form, h, input, num, pct, pText, range, section, select, table } from "./core.js";
+import { ApiError, chain, field, fold, form, h, input, num, pct, pText, range, section, select, table, isType } from "./core.js";
 import { belongs, listed, put } from "./test-log.js";
 import { columnPicker } from "./columns.js";
 import { datesLink, madeOf } from "./pages-watched.js";
@@ -185,7 +185,7 @@ export function rowCurve(run, r, name, keep) {
 /** The two choices that only survival models have. `use(name)` chooses a score. */
 export function survivalChoices(app, now, info, spec) {
   const at = input(spec ? spec.times[0] : "", { type: "number", min: 0, step: "any", placeholder: "Halfway" });
-  const groups = Object.keys(info.types).filter((c) => c !== now.target && c !== now.event.column && ["category", "boolean", "integer"].includes(info.types[c]) && info.roles[c] !== "id");
+  const groups = Object.keys(info.types).filter((c) => c !== now.target && c !== now.event.column && isType(info.types[c], "label", "yes or no", "whole") && info.roles[c] !== "id");
   const within = inside(groups, [spec?.within ?? []].flat(), "Which rows the concordance puts in order. Choose a column when each study or place is judged on its own.");
   const bare = h("p", { hidden: true }, riskOnly(now) && `${now.event.ended_by.join(" or ")} ended many rows before it could happen, so most models say who comes first but give no chances. Trees that let effects change give both.`);
   const when = field(`Give chances for this time (${now.target})`, at, "The model gives a risk, a curve, and the chance that it has happened by this time.");

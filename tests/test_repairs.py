@@ -115,7 +115,7 @@ def test_amounts_in_several_currencies_stay_text(tmp_path):
     mixed = [f"{s}{i}" for i, s in enumerate(["$", "€"] * 40)]
     meta = p.add(file(tmp_path, "mixed", {"cost": mixed, "fee": [f"${i}" for i in range(80)]}))
     assert meta["types"]["cost"] in ("text", "category")
-    assert meta["types"]["fee"] == "amount"
+    assert meta["types"]["fee"] == "amount_2"
     [note] = [n for n in meta["notes"] if "'cost'" in n]
     assert "$ and €" in note and "choose amount" in note
     p.types("mixed", cost="amount")  # somebody who knows better can say so

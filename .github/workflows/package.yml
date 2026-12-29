@@ -62,7 +62,9 @@ jobs:
       - if: runner.os == 'macOS'
         run: brew install libomp
       - shell: bash
-        run: uv tool install --python "${{ matrix.python }}" dist/*.whl
+        run: |
+          uv tool install --python "${{ matrix.python }}" dist/*.whl
+          du -sm "$(uv tool dir)/ithax-ml"  # how many MB it takes
       - shell: bash
         run: |
           export PATH="$(uv tool dir --bin):$PATH"

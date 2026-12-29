@@ -12,7 +12,7 @@ pytest.importorskip("mcp")
 from test_gate import NO, YES, ask, server
 
 import lowcodeml as lc
-from lowcodeml import check, counted, gate, net
+from lowcodeml import check, counted, data, gate, net
 
 pytestmark = pytest.mark.anyio
 P = {"project": "demo"}
@@ -193,8 +193,19 @@ def test_a_second_column_of_people_is_ticked_too(tmp_path):
     assert ward["admission"] and not ward.get("cost")
 
 
-async def test_a_new_file_brings_a_ward_with_one_person(tmp_path):
-    """A label that is new and rare stays here: in the look before, in what was made again and in the project."""
+@pytest.mark.parametrize("told", [False, True])
+async def test_a_new_file_brings_a_ward_with_one_person(tmp_path, monkeypatch, told):
+    """A label that is new and rare stays here: in the look before, in what was made again and in the project. Also
+    when a message about the progress was looked at after the tables changed (`told`)."""
+    if told:
+        clean = gate.Gate.clean
+
+        def later(self, tool, *others):
+            said = self.words(f"Columns that 'wards' did not have: hours_{ALONE}.")
+            assert tool != "do_again" or ALONE not in said
+            return clean(self, tool, *others)
+
+        monkeypatch.setattr(gate.Gate, "clean", later)
     for name in ("work", "shared"):
         (tmp_path / name).mkdir()
     staff().with_columns(ward=pl.col("ward").replace(ALONE, "North")).write_csv(tmp_path / "staff.csv")
@@ -239,13 +250,15 @@ async def test_an_error_shows_no_row_and_no_value(home):
     ]
     values = "|".join(f"{v:.0f}|{v:,.0f}" for v in staff()["salary"].unique())
     for answered in (False, True):
+        waits = not answered and "salary" in counted.by_place(home[0].store).get("staff", {})
         for tool, _, text in await ask(server(folder), calls, answered=answered):
             assert not re.search(rf"\b(?:row|value) \d|\b\d+\.25\b|{values}|value (?:North|South)", text), (
                 tool,
                 text,
             )
             if tool == "set_columns":
-                assert "column salary" in text and "count" in text, text
+                assert ("column 5" if waits else "column salary") in text and "count" in text, text
+                assert "column column" not in text and waits != ("salary" in text), text
 
 
 async def test_a_column_of_people_can_only_be_counted(home):
@@ -363,7 +376,52 @@ async def test_a_file_in_which_all_is_text_needs_a_person_for_its_heading(tmp_pa
     [(_, error, text)] = await ask(server(tmp_path), calls[:1], YES)
     assert error and "already" in text
     [(_, error, text)] = await ask(server(tmp_path), [(calls[0][0], {**calls[0][1], "table": "said"})], YES)
-    assert not error and "Oslo" in text, "a person said that these are names"
+    assert not error and "column 2" in text and "Oslo" not in text, "the names wait for the answer on people"
+    [(_, _, text)] = await ask(server(tmp_path), [("describe_project", P)])
+    assert "Oslo" in text, "a person has seen the names and said who the rows are about"
+
+
+async def test_blanks_beside_the_word_none_are_not_counted_out(tmp_path):
+    """All real blanks belong to one patient, so their number is the number of rows of that patient."""
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    who = [*(i % 79 for i in range(1600)), *[79] * 37]
+    words = ["" if w == 79 else ("none", "knee", "hip")[w % 3] for w in who]
+    pl.DataFrame({"emp_no": [4001 + w for w in who], "injury": words}).write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "work" / "demo")
+    p.add(tmp_path / "s.csv", "staff")
+    assert "in 37 rows" in str(data.table_meta(p.store, "staff")["notes"])
+    for tool, error, text in await ask(server(tmp_path), [("describe_project", P), ("profile_table", S)]):
+        assert not error and not re.search(r"\b37\b", re.sub(r"\d\d:\d\d:\d\d", "", text)), (tool, text)
+        assert tool != "describe_project" or "real blanks there" in text
+
+
+async def test_the_rows_of_one_person_under_a_new_number_are_not_counted_out(tmp_path):
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    df = staff(3200).drop("salary").with_columns(hours=pl.Series(range(3200)) / 7)
+    again = df.filter(pl.col("emp_no").is_in(range(4001, 4021))).with_columns(pl.col("emp_no") + 500)
+    pl.concat([df, again]).write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(tmp_path / "s.csv", "staff")
+    p.roles("staff", left="target", emp_no="group")
+    [(_, error, text)] = await ask(server(tmp_path), [("split_data", S)], YES)
+    assert not error and '"Some test rows are the same as a row that models learn from, apart from' in text, (
+        text
+    )
+    [said] = [w for w in p.split("staff", seed=1)["warnings"] if "new numbers" in w]
+    assert re.match(r"\d+ of \d+ test rows", said), "a person sees the number"
+    run = p.train("logistic")["id"]
+    p.register(run, "leaver")
+    assert re.search(r"\d+ of \d+ test rows are the same", str(p.model_card("leaver@1")))
+    calls = [
+        ("model_card", {**P, "model": "leaver@1"}),
+        ("get_run", {**P, "run": run}),
+        ("describe_project", P),
+    ]
+    for tool, error, text in await ask(server(tmp_path), calls):
+        assert not error and not re.search(r"\d test rows are the same", text), (tool, text)
+        assert tool != "model_card" or "ome test rows are the same" in text, text
 
 
 async def test_blanks_of_a_few_people_are_not_counted_out(tmp_path):
@@ -400,7 +458,8 @@ async def test_blanks_of_a_few_people_are_not_counted_out(tmp_path):
         ("preview_table_step", {**S, "step": {"op": "drop_missing", "columns": ["hours"]}}),
     ]
     for tool, error, text in await ask(server(tmp_path), calls):
-        assert not error and not re.search(r"(?<![\d.,])(?:37|1,?600|2\.26\d*)(?![\d]|[.,]\d)", text), (
+        numbers = re.sub(r"\d\d:\d\d:\d\d", "", text)  # the time of an answer can hold a 37 by chance
+        assert not error and not re.search(r"(?<![\d.,])(?:37|1,?600|2\.26\d*)(?![\d]|[.,]\d)", numbers), (
             tool,
             text,
         )

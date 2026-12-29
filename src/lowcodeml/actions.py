@@ -15,6 +15,7 @@ from typing import Any
 import polars as pl
 
 from . import (
+    ab_tests,
     about,
     again,
     against,
@@ -33,6 +34,7 @@ from . import (
     codes,
     collected,
     combine,
+    connections,
     corrections,
     dashboards,
     data,
@@ -43,6 +45,7 @@ from . import (
     forecasting,
     formulas,
     insight,
+    keep_running,
     library,
     locked,
     look,
@@ -59,6 +62,7 @@ from . import (
     own_code,
     parts,
     patterns,
+    pipelines,
     places,
     plans,
     prepared,
@@ -67,12 +71,15 @@ from . import (
     refresh,
     registry,
     related,
+    remote,
     renames,
     renewal,
     reshape,
     reuse,
     samples,
+    schedule,
     scores,
+    several,
     share_tests,
     side_by_side,
     similar,
@@ -96,6 +103,7 @@ from . import (
     watched,
     weak,
 )
+from . import locked as test_rows
 from . import rules as table_rules
 from .portable import PipelineError, sha256_file
 from .profile import profile
@@ -214,6 +222,7 @@ def set_task(store: Store, task: str) -> dict:
             if task == "analysis":
                 for entry in manifest["tables"].values():
                     entry.pop("locked", None)
+                    entry.pop("unsure", None)
 
     store.update(change)
     if before != task:
@@ -226,7 +235,9 @@ def set_task(store: Store, task: str) -> dict:
 def set_types(
     store: Store, table: str, types: dict, accept_blanks: bool = False, revision: int | None = None
 ) -> dict:
-    return {"blanks": data.set_types(store, table, types, accept_blanks=accept_blanks, revision=revision)}
+    out = {"blanks": data.set_types(store, table, types, accept_blanks=accept_blanks, revision=revision)}
+    notes = [data.said_twice(c, n) for c, n in data.hour_twice(store, table).items() if c in types]
+    return out | ({"notes": notes} if notes else {})
 
 
 def set_roles(store: Store, table: str, roles: dict, revision: int | None = None) -> dict:
@@ -301,6 +312,7 @@ def score(
         scorer.learned = training.learned(store, training.get_run(store, run_id), scorer)
     elif model:
         folder = registry.resolve(store, model)
+        versions.refuse_withdrawn(folder)
         registry.verify(folder)
         scorer = Scorer(folder, model)
     else:
@@ -496,6 +508,11 @@ def _a_table(store: Store, source: str) -> str:
 
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
+    "copy_table": remote.copy_table,
+    "update_copy": remote.update,
+    "save_pipeline": pipelines.save,
+    "refresh_pipeline": pipelines.refresh,
+    "pipeline_proposal": pipelines.proposal,
     "import_together": import_together,
     "refresh": refresh.refresh,
     "look": look_at_file,
@@ -548,14 +565,45 @@ BACKGROUND: dict[str, Callable] = {
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,
     "register": registry.register,
+    "add_model": registry.add_model,
     "score": score,
     "drift": drift_check,
     "add_outcomes": watch.add_outcomes,
     "free_space": space.free_space,
     "update_report": renewal.prepare_all,
     "pack_report": pack_report,
+    "report_from_saved": several.from_saved,
 }
 IMMEDIATE: dict[str, Callable] = {
+    "connections": remote.about,
+    "read_address": lambda store, address: connections.parse_address(address),
+    "test_connection": lambda store, connection, password=None: remote.page_test(connection, password),
+    "save_connection": lambda store, connection, password=None, before=None: remote.page_save(
+        connection, password, before
+    ),
+    "give_password": lambda store, connection, password: connections.give_password(connection, password),
+    "remove_connection": lambda store, connection: remote.forget(connection),
+    "remote_tables": lambda store, connection: remote.list_tables(connection),
+    "remote_columns": lambda store, connection, table: remote.list_columns(connection, table),
+    "remote_estimate": lambda store, connection, table, columns=None, where=None, since=None: remote.estimate(
+        connection, table, columns, where, since
+    ),
+    "remote_preview": lambda store, connection, table, columns=None, where=None, since=None: remote.preview(
+        connection, table, columns, where, since
+    ),
+    "pipelines": pipelines.overview,
+    "pipeline_history": lambda store, name, limit=50: {"runs": pipelines.history(store, name, limit)},
+    "pipeline_rows": pipelines.broken_rows,
+    "pipeline_choices": pipelines.choices,
+    "pipeline_schedule": lambda store, name, at="09:00", system=None: schedule.plan(store, name, at, system),
+    "pipeline_standing": lambda store, name: (
+        (found := schedule.standing(store, name)) | {"says": schedule.in_words(found)}
+    ),
+    "pipeline_back": pipelines.back,
+    "accept_rows": test_rows.accept,
+    "remove_pipeline": pipelines.remove,
+    "allow_connection": connections.consent,
+    "stop_remote": lambda store, connection: remote.stop(connection),
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
@@ -569,6 +617,7 @@ IMMEDIATE: dict[str, Callable] = {
     "measures": measures.set_measures,
     "independent": related.set_independent,
     "count_once": data.set_counts_once,
+    "count_over": data.set_counted_over,
     "rows_per_id": data.rows_per_id,
     "look_at_outcomes": outcomes.look,
     "rename_outcomes": outcomes.rename,
@@ -581,6 +630,7 @@ IMMEDIATE: dict[str, Callable] = {
     "try_query": queries.try_query,
     "suggest_link": queries.suggest_link,
     "column_values": queries.column_values,
+    "ways_written": data.ways_written,
     "event_values": lambda store, table, column: {
         "values": (values := data.event_choices(store, table, column)),
         "likely": data.likely_event(values),
@@ -637,7 +687,7 @@ IMMEDIATE: dict[str, Callable] = {
     "compare_groups": stats.compare_groups,
     "compare_visits": visits.compare_visits,
     "compare_shares": share_tests.compare_shares,
-    "compare_ab": versions.compare_ab,
+    "compare_ab": ab_tests.compare_ab,
     "compare_steps": trends.compare_steps,
     "check_agreement": agreement.check_agreement,
     "survey_estimates": surveys.survey_estimates,
@@ -704,6 +754,7 @@ IMMEDIATE: dict[str, Callable] = {
     "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,
+    "find_period": forecasting.find_period,
     "time_pattern": forecasting.time_pattern,
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,
@@ -721,13 +772,21 @@ IMMEDIATE: dict[str, Callable] = {
     "delete_forecast": corrections.delete,
     "live_use": watch.live_use,
     "outcomes_arrive": watch.set_arrival,
+    "keep_record": lambda store, model, days=None: watch.set_keep(store, model, days),
     "describe_model": describe_model,
+    "keep_running": keep_running.text_for,
     "gates": registry.gates,
     "model_card": registry.model_card,
     "lineage": registry.lineage,
     "prediction_files": registry.prediction_files,
     "promote": registry.promote,
     "rollback": registry.rollback,
+    "withdraw": lambda store, name, version, by, reason: registry.withdraw(
+        store, f"{name}@{version}", by=by, reason=reason
+    ),
+    "put_back": lambda store, name, version, by, reason: registry.put_back(
+        store, f"{name}@{version}", by=by, reason=reason
+    ),
     "contract": check.draft_contract,
 }
 
@@ -789,6 +848,8 @@ _NEW_ROWS = {
     "import",
     "import_together",
     "refresh",
+    "copy_table",
+    "update_copy",
     "save_query",
     "save_combine",
     "save_alone",

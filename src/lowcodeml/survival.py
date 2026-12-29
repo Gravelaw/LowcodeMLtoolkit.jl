@@ -777,7 +777,7 @@ def survival_curves(
         if groups
         else sorted(side.unique().to_list())
     )
-    counts = dict(side.value_counts().iter_rows())
+    counts = dict(side.value_counts(name="__rows").iter_rows())
     if absent := [g for g in names if g not in counts]:
         raise PipelineError(f"'{group}' has no value {', '.join(absent)} in these rows.")
     if len(names) > MOST_GROUPS:
@@ -796,10 +796,14 @@ def survival_curves(
     n["events"] = int(status.sum())
     strata = core.alike(df, apart).to_numpy()[keep] if apart else None
     if len(names) == 2:  # the second one is compared with the first
-        first = usual_reference(sorted(names, key=lambda g: -counts[g])) if cut is None else names[-1]
+        usual = codes.compared_with(known.get(group), names) or usual_reference(
+            sorted(names, key=lambda g: -counts[g])
+        )
+        first = usual if cut is None else names[-1]
         names = [first, *(g for g in names if g != first)]
     else:
-        names.sort(key=_in_order)
+        order = known.get(group, {}).get("order", [])
+        names.sort(key=lambda g: (order.index(g) if g in order else len(order), _in_order(g)))
     said = names if cut else codes.say(known, group, names)
     curves = [curve_of(s, side == g) for g, s in zip(names, said, strict=True)]
     averages(curves, [side == g for g in names])
@@ -1351,6 +1355,7 @@ def survival_factors(
         n["ended_otherwise"] = ended
         checks.append(_check("how fast, not how many", False, HOW_FAST))
     shown = _shown(df, event, found, known)
+    df = codes.as_labels(df, known, factors)
     checks += _code_checks(df, factors)
     terms, x, compared = factor_matrix(df, factors, references, known)
     if np.linalg.matrix_rank(np.column_stack([np.ones(len(x)), x])) <= x.shape[1]:

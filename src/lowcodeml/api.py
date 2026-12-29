@@ -36,6 +36,7 @@ from . import (
     alerts,
     assistants,
     combine,
+    connections,
     data,
     doors,
     editions,
@@ -43,14 +44,18 @@ from . import (
     formulas,
     further,
     holds,
+    locked,
     look,
     made_up,
     methods,
     parts,
     patterns,
+    pipelines,
     pretrained,
     refresh,
     registry,
+    remote,
+    removal,
     renewal,
     report,
     report_page,
@@ -58,16 +63,18 @@ from . import (
     reuse,
     scores,
     several,
+    space,
     storage,
     summary,
     training,
     tuning,
+    types_file,
     writer,
 )
 from . import portable as core
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .advice import near
-from .jobs import JobRunner, get_job, list_jobs
+from .jobs import FINISHED, JobRunner, get_job, list_jobs
 from .portable import (
     AUTO_PREP,
     DEFAULT_PREP,
@@ -76,13 +83,14 @@ from .portable import (
     MODELS,
     MORE_PREP,
     PATTERNS,
+    REGISTER,
     SCORE_FUNCTIONS,
     TYPES,
     UNITS,
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS, READS
-from .portable_network import BLOCKS
+from .portable_network import BLOCKS, installed
 from .project import (
     ROLES,
     TASKS,
@@ -93,9 +101,12 @@ from .project import (
 )
 from .serve import STOP_SECONDS
 from .statfiles import CATALOG
+from .watch import forget_old
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = parts.data_files() | parts.PACKED
+# Jobs that a page starts without being asked, the same as QUIET in ui/core.js.
+BY_ITSELF = {"profile", "suggest_cleaning", "related_rows", "overview", "about", "look"}
 NO_DATA = {
     "node_modules",
     "__pycache__",
@@ -120,13 +131,17 @@ STATUS = {
 # Settings that name a place on disk. Only the command line and Python may set them.
 NOT_FROM_BROWSER = {
     "import": {"path"},
+    "copy_table": {"consent"},
+    "refresh_pipeline": {"who"},
     "import_together": {"place"},
     "look": {"path", "folder"},
     "read_list": {"path", "options"},
     "look_again": {"path"},
     "again": {"path"},
     "export": {"out", "contract"},
+    "add_model": {"file", "allow_code"},  # code of somebody else comes in on the command line only
 }
+MODEL_FILES = {".lcml"}
 
 
 def _there(what: str, names: Iterable[str]) -> str:
@@ -204,6 +219,17 @@ class Workspace:
                 )
             outside_projects(real.parent)
 
+    def may_connect(self, connection: Any) -> None:
+        """A folder with Delta tables lies in an approved folder, too, or was connected on the command line."""
+        folder = remote.folder_of(connection) if isinstance(connection, dict) else None
+        if folder and not any(folder.resolve().is_relative_to(r) for r in self.roots.values()):
+            raise PipelineError(
+                f"The app may only read these folders here: {', '.join(map(str, self.roots.values()))}. Start it with "
+                "--root for another one, or connect it with ithax-ml connect add.",
+                "forbidden",
+                [{"field": "folder"}],
+            )
+
     def list(self, root: str, relative: str) -> dict:
         folder = self.resolve(root, relative)
         if not folder.is_dir():
@@ -217,7 +243,7 @@ class Workspace:
                     inside = Path(entry.path).resolve().is_relative_to(self.roots[root])
                     if inside and not (Path(entry.path) / "project.toml").is_file():
                         entries.append({"name": entry.name, "folder": True, **_peek(entry, until)})
-                elif entry.is_file() and Path(entry.name).suffix.lower() in DATA_FILES:
+                elif entry.is_file() and _is_data(entry.name):
                     about = entry.stat()
                     changed = datetime.fromtimestamp(about.st_mtime, UTC).isoformat(timespec="seconds")
                     entries.append(
@@ -253,7 +279,7 @@ def _peek(folder: os.DirEntry, until: float) -> dict:
                         sure = False
                     elif entry.is_dir():
                         below.append(entry.path)
-                    elif Path(entry.name).suffix.lower() in DATA_FILES:
+                    elif _is_data(entry.name):
                         count += 1
         except OSError:
             sure = False
@@ -274,9 +300,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     )
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
+    for path in [workspace.folder, *workspace.folder.iterdir()]:
+        if path.is_dir():
+            removal.finish(path, keep_folder=path == workspace.folder)
     for path in workspace.stores().values():
-        _tidy(path)
+        space.tidy(path)
         runner.recover(Store(path))
+        with contextlib.suppress(PipelineError):  # the page of this project says what is wrong with it
+            forget_old(Store(path))
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -323,6 +354,23 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             },
             "tasks": TASKS,
             "types": TYPES,
+            "families": {
+                name: "decimal" if t.family in ("exact", "clock", "length") else t.family
+                for name, t in REGISTER.items()
+            },
+            "kinds": {
+                name: {
+                    "base": core.ways_of(name)[0],
+                    "called": REGISTER[core.ways_of(name)[0]].called,
+                    "example": t.example,
+                    "native": core.native(name),
+                    "sql": t.duckdb,
+                    "size": name in core.SIZES,
+                    "length": name in core.LENGTHS,
+                    "places": getattr(t.polars, "scale", None),
+                }
+                for name, t in REGISTER.items()
+            },
             "roles": ROLES,
             "functions": sorted(FUNCTIONS),
             "formula_help": {n: {"example": how, "gives": what} for n, (how, what) in formulas.HELP.items()},
@@ -348,7 +396,6 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 "auto": tuning.AUTO,
                 "auto_rows": tuning.AUTO_ROWS,
                 "card_rows": core.CARD_ROWS,
-                "xgboost": "xgboost" in tuning.auto_models("regression", 1),
                 "trials": {
                     "one": tuning.USUAL_TRIALS,
                     "auto": tuning.USUAL_TRIALS_AUTO,
@@ -356,10 +403,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "more": further.MORE,
                 },
             },
-            "networks": {"parts": BLOCKS},
+            "networks": {"parts": BLOCKS, "missing": installed()},
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
-            "prep": {"standard": {**DEFAULT_PREP, **MORE_PREP}, "automatic": AUTO_PREP},
+            "prep": {
+                "standard": {**DEFAULT_PREP, **MORE_PREP},
+                "automatic": AUTO_PREP,
+                "no_network": installed(),
+            },
             "patterns": {
                 name: {k: m.get(k, {}) for k in ("label", "task", "params", "choices")}
                 for name, m in PATTERNS.items()
@@ -445,10 +496,13 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "titles": {n: t["titles"] for n, t in manifest["tables"].items() if "titles" in t},
             "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
+            "counted_over": {n: c for n, t in manifest["tables"].items() if (c := data.counted_over(t))},
             "checked": [n for n in manifest["tables"] if data.was_checked(store, n)],
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
+            "pipelines": pipelines.brief(store),
+            "connections": connections.brief(),
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")
@@ -516,11 +570,13 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def run_view(project: str, run: str) -> dict:
         store = workspace.store(project)
         found = training.get_run(store, run)
+        split = training.get_split(store, found["split"]) if found["split"] else None
         return {
             **found,
             "folder": str(store.path / "runs" / found["id"]),
             "quicker": tuning.quicker(found),
-            "split_info": training.get_split(store, found["split"]) if found["split"] else None,
+            "split_info": split,
+            "open": data.locked.open_words(split["open"], summary.score_of(found, split)) if split else None,
             "rows_deleted": data.rows_deleted(store, found),
             "suspects": training.open_suspects(store, found),
             "calmer": training.calmer(found["spec"], found.get("trees")),
@@ -590,26 +646,60 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
 
     # ---- changing a project
 
+    @app.get("/api/projects/{project}/deletion")
+    def before_deleting(project: str) -> dict:
+        """What would go with the project, what stays, and what else would notice."""
+        return removal.before_deleting(workspace.store(project))
+
+    @app.post("/api/projects/{project}/deletion")
+    def delete_project(
+        project: str,
+        name: str = Body(),
+        created: str = Body(),
+        accept_losses: bool = Body(False),
+        keep_exports: bool = Body(False),
+    ) -> dict:
+        store = workspace.store(project)
+        for job in list_jobs(store, 10_000):  # nobody waits for these: a page had started them by itself
+            if job["kind"] in BY_ITSELF and job["state"] not in FINISHED:
+                runner.cancel(store, job["id"])
+        return removal.delete_project(
+            store,
+            name,
+            created=created,
+            accept_losses=accept_losses,
+            keep_exports=keep_exports,
+            keep_folder=store.path == workspace.folder,
+        )
+
     @app.post("/api/projects/{project}/actions/{action}")
     def act(project: str, action: str, params: dict = Body(default={})) -> Any:
         if action not in IMMEDIATE:
             raise PipelineError(f"Unknown action '{action}'.", "not_found")
+        if action in ("test_connection", "save_connection"):
+            workspace.may_connect(params.get("connection"))
         return run_action(workspace.store(project), action, params)
 
     @app.post("/api/projects/{project}/uploads", status_code=201)
-    async def upload(project: str, name: str, request: Request) -> dict:
+    async def upload(project: str, name: str, request: Request, beside: str | None = None) -> dict:
+        """`beside` is the key of an earlier upload, when this file holds the types of that one."""
         store = workspace.store(project)
         if (
-            Path(name).suffix.lower() not in DATA_FILES | {CATALOG, ".geojson"}
+            Path(name).suffix.lower() not in DATA_FILES | MODEL_FILES | {CATALOG, ".geojson"}
             or name != Path(name.replace("\\", "/")).name
         ):
             raise PipelineError(
-                "Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file.",
+                "Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file, or a model file (.lcml).",
                 "unsupported",
             )
-        key = uuid.uuid4().hex
+        key = beside or uuid.uuid4().hex
         folder = store.path / ".tmp" / f"upload-{key}"
-        folder.mkdir(parents=True)
+        if beside:
+            first = name.removesuffix(types_file.ENDING)
+            if not (beside.isalnum() and first != name and (folder / first).is_file()):
+                raise PipelineError(f"{name} does not belong to that file.", "unsupported")
+        else:
+            folder.mkdir(parents=True)
         size = 0
         try:
             with open(folder / name, "wb") as handle:
@@ -659,8 +749,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             kind in ("look_again", "again") and params.keys() & {"upload", "root", "file"}
         ):
             params = _import_source(workspace, store, dict(params))
+        if kind == "add_model":
+            sent = _import_source(workspace, store, {k: v for k, v in params.items() if k == "upload"})
+            params = {"file": sent["path"], "name": params.get("name")}
         if kind == "refresh":
             workspace.may_refresh(store, params.get("table", ""))
+        if kind == "refresh_pipeline":
+            for table in pipelines.watched(store, params.get("name", "")):
+                workspace.may_refresh(store, table)
         if kind == "import_together":
             params = _import_sources(workspace, store, dict(params))
         return runner.submit(store, kind, params, title)
@@ -915,13 +1011,19 @@ def _table(store: Store, name: str) -> dict:
         "steps": entry["steps"],
         "rules": entry.get("rules", []),
         "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
+        "keepable": data.locked.keepable(store, name),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
         "prep_from": entry.get("prep_from"),
         "newer": reuse.newer(store, name),
         "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
+        "offsets": [c for c in data.no_zone_yet(store, name) if c not in hidden],
+        "came_twice": {c: n for c, n in data.hour_twice(store, name).items() if c not in hidden},
         "outdated": data.outdated(store, name),
+        "aside_before": locked.aside(store, name),
+        "question": locked.question(store, name),
+        "refreshable": pipelines.refreshable(store, name),
     }
 
 
@@ -943,12 +1045,18 @@ def _settings(run: dict) -> dict:
     }
 
 
+def _is_data(name: str) -> bool:
+    """Whether a file can become a table. One with the types of another file is no table."""
+    return Path(name).suffix.lower() in DATA_FILES and not name.endswith(types_file.ENDING)
+
+
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     if "catalog" in params:
         params = {**params, "catalog": _catalog(workspace, store, params["catalog"])}
     if key := params.pop("upload", None):
         folder = store.path / ".tmp" / f"upload-{key}"
         files = list(folder.iterdir()) if str(key).isalnum() and folder.is_dir() else []
+        files = [f for f in files if _is_data(f.name)] or files
         if len(files) != 1:
             raise PipelineError("The uploaded file is gone. Add it again.", "not_found")
         return {**params, "path": str(files[0])}
@@ -959,9 +1067,7 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     # A folder or a pattern would be expanded later and could then follow a link out of the approved folder.
     if any(c in file for c in "*?[") or not path.is_file():
         folder = path.parent
-        files = (
-            [f.name for f in folder.iterdir() if f.suffix.lower() in DATA_FILES] if folder.is_dir() else []
-        )
+        files = [f.name for f in folder.iterdir() if _is_data(f.name)] if folder.is_dir() else []
         raise PipelineError(
             f"Choose one file. There is no {path.name} here.{near([path.name], files)}", "not_found"
         )
@@ -1013,16 +1119,6 @@ def outside_projects(folder: Path) -> None:
     home = next((p for p in (folder, *folder.parents) if (p / "project.toml").is_file()), None)
     if home and folder not in (home, home / "exports"):
         raise PipelineError("Files inside a project cannot be imported, except from exports.", "forbidden")
-
-
-def _tidy(project: Path) -> None:
-    """Remove what uploads and stopped jobs left behind more than a day ago."""
-    for path in (project / ".tmp").glob("*"):
-        if time.time() - path.stat().st_mtime > 86400:
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
 
 
 def free_port(wanted: int) -> int:

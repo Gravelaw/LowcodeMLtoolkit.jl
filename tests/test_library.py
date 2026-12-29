@@ -27,7 +27,18 @@ BLOCK = {
     "edges": [["entry", "dense_1"], ["dense_1", "exit"]],
     "blocks": {},
 }
-ALL = {"fixes": FIXES, "preparation": PREP, "search": SEARCH, "block": BLOCK}
+REPORT = {
+    "title": "Monthly",
+    "style": "plain",
+    "entries": [
+        {"block": "heading", "text": "Pay", "level": 1},
+        {
+            "title": "Rows by city",
+            "asks": {"action": "summarize", "params": {"table": "people", "by": ["city"]}},
+        },
+    ],
+}
+ALL = {"fixes": FIXES, "preparation": PREP, "search": SEARCH, "block": BLOCK, "report": REPORT}
 
 
 def other(kind):
@@ -39,6 +50,8 @@ def other(kind):
         new["prep"]["scale"] = "minmax"
     elif kind == "search":
         new["search"]["trials"] = 4
+    elif kind == "report":
+        new["entries"][0]["text"] = "Income"
     else:
         new["nodes"][1]["settings"]["units"] = 16
     return new

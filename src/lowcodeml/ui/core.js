@@ -1,6 +1,7 @@
 // Building blocks shared by every page: elements, requests, background jobs, tables and dialogs.
 // Text always goes in through textContent, so data can never become markup.
 import { icon } from "./icons.js";
+import { oneStop, stopIn } from "./keys.js";
 
 export function h(tag, props, ...children) {
   return fill(document.createElement(tag), props, children);
@@ -27,6 +28,11 @@ const WORDS_IN_ID = /(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|r
 const inSmall = (column) => ((word) => Boolean(word) && !WORDS_IN_ID.test(word))(column.match(/(?:^|[^A-Za-z])([a-z]+id)$/)?.[1]);
 export const namesRows = (column) => (/(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) || inSmall(column)) && !/^(number_of|different|average|total|median|spread)_/.test(column);
 
+/** A column with a time of day and the nearest one with a date, which are one moment together, or nothing. `columns`: [{name, type}]. `day_beside` in data.py finds the same. */
+export const dayAndClock = (columns) => {
+  const at = columns.findIndex((c) => c.type === "time"), far = (c) => Math.abs(columns.indexOf(c) - at), days = columns.filter((c) => isType(c.type, "date"));
+  return at < 0 || !days.length ? null : { day: days.reduce((a, b) => (far(b) < far(a) ? b : a)).name, clock: columns[at].name };
+};
 /** Columns that a fix made as dates. The other new columns do not say what they hold. */
 export const madeDates = (info) => info.steps.filter((s) => s.op === "derive" && /^\s*(with_time|read_date|from_unix)\(/.test(s.formula) && info.derived.includes(s.name)).map((s) => s.name);
 
@@ -126,6 +132,16 @@ export const del = async (path) => (await send("DELETE", path)).json();
 export const blob = async (path, body) => (await send(body ? "POST" : "GET", path, body)).blob();
 export const url = encodeURIComponent;
 
+// ---- what the pages remember while the app is open
+
+const remembered = [];
+/** For a Map or Set whose keys begin with the project, as JSON or before a slash: it is emptied when the project is deleted, so that a new one of the same name begins without it. */
+export const byProject = (kept) => (remembered.push(kept), kept);
+export function forgetProject(id) {
+  const begins = JSON.stringify([id]).slice(0, -1);
+  for (const kept of remembered) for (const key of [...kept.keys()]) if (key === id || key.startsWith(`${id}/`) || key === `${begins}]` || key.startsWith(`${begins},`)) kept.delete(key);
+}
+
 // ---- numbers and words
 
 export function num(value, digits = 4) {
@@ -147,12 +163,71 @@ export const size = (bytes) =>
   bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 /** For a run whose rows were deleted under Disk space. */
 export const rowsGone = (run) => run.rows_deleted && notice("warn", "The rows behind this run were deleted to free up disk space. Its scores stay and it can still predict. Explanations from its own rows, the test score, registering and exporting may no longer work.");
-const SPELLED = { date_dmy: "date such as 25/07/2024", date_mdy: "date such as 07/25/2024", amount_comma: "amount such as 1.200,50" };
-/** The type of a column in words. */
-export const typeWords = (type) => SPELLED[type] ?? type.replaceAll("_", " ");
+let families = {}, kinds = {};
+/** The families of the column types, as the server lists them. */
+export const learnTypes = (known, named) => ([families, kinds] = [known, named]);
+const ZONED = "datetime:"; // and a time zone behind it
+/** The time zone of a type, or nothing. */
+export const zoneOf = (type) => (type?.startsWith(ZONED) ? type.slice(ZONED.length) : "");
+/** Date and time in this zone, or without one. */
+export const inZone = (zone) => (zone ? ZONED + zone : "datetime");
+/** Every zone that the browser knows, by continent, with the one of this computer first. */
+export const zoneGroups = (now) => {
+  const all = Intl.supportedValuesOf?.("timeZone") ?? [], first = [...new Set([now, Intl.DateTimeFormat().resolvedOptions().timeZone].filter(Boolean))], groups = new Map();
+  for (const zone of all) groups.set(zone.split("/")[0], [...(groups.get(zone.split("/")[0]) ?? []), zone]);
+  return [["Nearest", first], ...groups].map(([group, zones]) => ({ group, options: zones.filter((z) => group === "Nearest" || !first.includes(z)).map((z) => [z, z.replaceAll("_", " ")]) }));
+};
+const plainType = (type) => (zoneOf(type) ? "datetime" : type);
+/** Whether a column type belongs to one of these families: whole, decimal, yes or no, date, moment, label, text. */
+export const isType = (type, ...wanted) => wanted.includes(families[plainType(type)]);
+/** The type of a column in words, with the way it is written when that is not the usual one. */
+export const typeWords = (type) => {
+  const kind = kinds[plainType(type)];
+  if (zoneOf(type)) return `${kind.called.toLowerCase()} in ${zoneOf(type).replaceAll("_", " ")}`;
+  return !kind ? type : `${kind.called.toLowerCase()}${kind.base === type ? "" : ` such as ${kind.example}`}`;
+};
+/** What a type is stored as: `base` without its way of writing, `native` in Polars and `sql` in DuckDB. */
+export const kindOfType = (type) => (zoneOf(type) ? { ...kinds.datetime, base: type, native: `Datetime("us", "${zoneOf(type)}")`, sql: "TIMESTAMP WITH TIME ZONE" } : kinds[type]);
+const GROUPS = [["Numbers", "whole", "decimal"], ["Yes or no", "yes or no"], ["Time", "date", "moment", "of time"], ["Words", "label", "text"]];
+const EXACT = "decimal_2"; // stands for every number of places in the list
+/** The type in the list that a type belongs to, without its way of writing and its places. */
+export const inList = (type) => (zoneOf(type) ? "datetime" : kinds[type].places == null ? kinds[type].base : EXACT);
+/** The types that a person can choose, in groups, each with its name in Polars. */
+export const typeGroups = () => {
+  const listed = Object.keys(kinds).filter((k) => inList(k) === k);
+  const named = (k) => { const { called, native, places } = kinds[k]; return [k, places != null ? "Exact decimal (Decimal)" : called === native ? called : `${called} (${native})`]; };
+  const family = (k) => (kinds[k].length || k === "time" ? "of time" : families[k]); // numbers for a chart, but time for whoever chooses
+  return [...GROUPS.map(([group, ...wanted]) => ({ group, options: listed.filter((k) => wanted.includes(family(k)) && !kinds[k].size).map(named) })), { group: "Other sizes, for other programs", options: listed.filter((k) => kinds[k].size).map(named) }];
+};
+/** An exact decimal with another number of places, written in the same way. */
+export const withPlaces = (type, places) => type.replace(/\d$/, places);
+/** The ways to write a type, as choices, or none when there is only one. */
+export const writtenAs = (type) => {
+  const ways = Object.keys(kinds).filter((k) => kinds[k].base === kinds[type]?.base);
+  return ways.length > 1 ? ways.map((k) => [k, kinds[k].example]) : [];
+};
 /** A note from the import, with the types called as in the lists. */
 export const inWords = (note) => note.replace(/\b(date_dmy|date_mdy|amount_comma)\b/g, (type) => `"${typeWords(type)}"`);
 export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+/** The length of one period of a forecast, in words. */
+export const onePeriod = (every) => (every === "number" ? "one step" : /^\d/.test(every) ? every : `one ${every}`);
+const LENGTHS = [["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]], IN_YEAR = { month: 12, quarter: 4, year: 1 };
+/** What so many periods are in real time: 300 of one second are "300 seconds (5 minutes)". The same as `real_time` in forecasting.py. */
+export function realTime(n, every) {
+  if (every === "number") return plural(n, "step");
+  const [, size, unit] = every.match(/^(\d*) ?(.*?)s?$/), said = plural(n * (size || 1), unit), parts = [];
+  if (IN_YEAR[unit]) parts.push([Math.floor(n / IN_YEAR[unit]), "year"], [n % IN_YEAR[unit], unit]);
+  else if (unit === "weekday") parts.push([n % 5 ? 0 : n / 5, "week"]);
+  else {
+    let left = n * (size || 1) * LENGTHS.find(([name]) => name === unit)[1];
+    for (const [name, length] of LENGTHS) if (name !== "week" || left % length === 0) { // 10 days stay 10 days, and 14 are 2 weeks
+      parts.push([Math.floor(left / length), name]);
+      left %= length;
+    }
+  }
+  const longer = parts.filter(([count]) => count).map(([count, name]) => plural(count, name)).join(" ");
+  return longer && longer !== said ? `${said} (${longer})` : said;
+}
 
 // ---- keeping what somebody was doing
 
@@ -186,7 +261,7 @@ function mend() {
   const now = document.activeElement ?? document.body;
   if (!held || usable(held.node) || (now !== document.body && now !== held.node)) return;
   const near = held.around.filter((n) => n.isConnected), { tag, name } = describe(held.node);
-  let next = near.length && [...near[0].querySelectorAll(tag)].find((n) => usable(n) && describe(n).name === name);
+  let next = near.length && ([...near[0].querySelectorAll(tag)].find((n) => usable(n) && describe(n).name === name) ?? stopIn(near[0]));
   for (const part of near) {
     if (next || part === document.body) break;
     next = [...part.querySelectorAll('h1, h2, h3, h4, [aria-current="step"]')].find(usable);
@@ -563,12 +638,23 @@ export function room(wide = 700, node, changed) {
   }
   return { get matches() { return look(); } };
 }
-/** Tell the styles how much of the panel lies below the edge of the screen. */
+/**
+ * Tell the styles how much of the panel lies below the edge of the screen, and how high the bar with its button is: what
+ * gets the keyboard focus must not lie behind it.
+ */
 const reach = () => {
-  const beside = innerHeight >= 480 && room().matches;
-  for (const panel of document.querySelectorAll(".split > .panel")) panel.style.setProperty("--below", `${beside ? Math.max(0, Math.round(panel.getBoundingClientRect().bottom - innerHeight)) : 0}px`);
+  const beside = innerHeight >= 480 && room().matches, sticks = (n) => n.offsetHeight > 0 && getComputedStyle(n).position === "sticky";
+  let over = 0; // what covers the answer: a panel that stands below it, at the lower edge
+  for (const panel of document.querySelectorAll(".split > .panel")) {
+    const bars = [...panel.querySelectorAll(":scope > .stay, form > .go")];
+    for (const n of bars) if (!seen.has(n)) seen.add(n) && heights.observe(n);
+    panel.style.setProperty("--below", `${beside ? Math.max(0, Math.round(panel.getBoundingClientRect().bottom - innerHeight)) : 0}px`);
+    panel.style.setProperty("--bar", `${Math.max(0, ...bars.filter(sticks).map((n) => n.offsetHeight))}px`);
+    if (!beside && sticks(panel)) over = panel.offsetHeight;
+  }
+  document.documentElement.style.setProperty("--bar", `${over}px`);
 };
-const heights = new ResizeObserver(reach);
+const seen = new WeakSet(), heights = new ResizeObserver(reach);
 addEventListener("scroll", reach, { passive: true });
 addEventListener("resize", reach);
 
@@ -614,10 +700,12 @@ export const tick = (label, box) => h("label", { class: "check" }, box, h("span"
 export const checkbox = (checked = false, more = {}) => h("input", { type: "checkbox", checked, ...more });
 export function select(options, value, onchange, more = {}) {
   const node = h("select", { ...more, onchange: onchange && (() => onchange(node.value)) });
-  for (const o of options) {
+  const add = (to, o) => {
+    if (o.options) return to.append(o.options.reduce((part, one) => (add(part, one), part), h("optgroup", { label: o.group })));
     const [key, label] = Array.isArray(o) ? o : [o, o];
-    node.append(h("option", { value: key, selected: key === value }, label));
-  }
+    to.append(h("option", { value: key, selected: key === value }, label));
+  };
+  for (const o of options) add(node, o);
   if (options.length > MANY) searchable(node);
   return node;
 }
@@ -872,10 +960,10 @@ const beyond = (box) => {
   box.classList.toggle("beyond", box.scrollWidth - box.clientWidth - box.scrollLeft > 24);
   box.style.setProperty("--bar", `${box.offsetWidth - box.clientWidth}px`); // the shadow belongs beside the scrollbar, not under it
 };
-/** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. */
+/** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. In a list the focus moves it up and down. */
 const sizes = new ResizeObserver((seen) => {
   for (const { target: box } of seen) beyond(box);
-  for (const { target: box } of seen) box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
+  for (const { target: box } of seen) box.scrollWidth > box.clientWidth || (box.scrollHeight > box.clientHeight && !box.querySelector("[role=grid]")) ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
 });
 /**
  * columns: [{key, label, num, render, wrap, sort, head}]; sort: a key or a function of the row; head: this column names
@@ -883,9 +971,10 @@ const sizes = new ResizeObserver((seen) => {
  * {key, down} for a table that is drawn again. With `sorting`, the rows are a part of a larger table that somebody
  * else sorts: every heading calls it with its key, except those with sort: false. Of a table longer than `few`, the first
  * rows are drawn, with a button for all of them: thousands of rows slow down a chart beside them. The result has again(row), which draws one line anew, and
- * listed(), the rows in the order they have now.
+ * listed(), the rows in the order they have now. Where a row or a heading has something to use, the table is one stop of
+ * the Tab key, with the arrow keys inside; `each` says what its rows are, such as "columns".
  */
-export function table(columns, rows, { picked, label, more, order = {}, sorting, few = Infinity } = {}) {
+export function table(columns, rows, { picked, label, more, order = {}, sorting, few = Infinity, each = "rows" } = {}) {
   const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : [], String(c.label ?? c.key)) }));
   const body = h("tbody"), lines = new Map();
   let listed = rows;
@@ -916,9 +1005,9 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
   let first = rows;
   const heads = shown.map((c) => {
     if (sorting && c.sort !== false) {
-      return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(c.label ?? c.key, () => sorting(c.key)));
+      return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(heading(c), () => sorting(c.key)));
     }
-    if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : c.label ?? c.key);
+    if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : heading(c));
     const of = typeof c.sort === "function" ? c.sort : (r) => r[c.key];
     const sorted = (down) => {
       head.setAttribute("aria-sort", down ? "descending" : "ascending");
@@ -929,7 +1018,7 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
         return (down ? -1 : 1) * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y)));
       });
     };
-    const head = h("th", { scope: "col", class: c.num ? "num" : "" }, button(c.label ?? c.key, () => {
+    const head = h("th", { scope: "col", class: c.num ? "num" : "" }, button(heading(c), () => {
       const down = head.getAttribute("aria-sort") === "ascending";
       for (const other of heads) other.removeAttribute("aria-sort");
       Object.assign(order, { key: c.key, down });
@@ -939,7 +1028,9 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
     return head;
   });
   draw(first);
-  const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, h("table", null, h("thead", null, h("tr", null, heads)), body));
+  const top = h("tr", null, heads), whole = h("table", null, h("thead", null, top), body), naming = (line) => line.querySelector("th") ?? line.cells[0];
+  const keys = oneStop(whole, { lines: () => [...body.children].filter((line) => !line.matches(".more")), head: () => top, grid: whole, label, each, name: (line) => (naming(line).querySelector("button, a") ?? naming(line)).textContent });
+  const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, whole, keys);
   sizes.observe(box);
   sizable(box, label ?? "the table", () => label ?? box.closest("section")?.querySelector("h2")?.textContent ?? "");
   box.addEventListener("scroll", () => beyond(box), { passive: true });
@@ -958,9 +1049,17 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
 }
 const plain = (v) => (v == null ? "" : String(v));
 
+/** What stands above a column, with the unit where it is known. Like `heading` in units.py. */
+const heading = (c) => {
+  if (c.label instanceof Node) return c.label;
+  const name = String(c.label ?? c.key), unit = c.unit?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!unit || new RegExp(`(?:^|[^\\p{L}\\p{N}])${unit}[^\\p{L}\\p{N}]*$`, "iu").test(name)) return name;
+  return name.endsWith(")") ? `${name}, ${c.unit}` : `${name} (${c.unit})`;
+};
+
 /** Copies as a real table for Word, Outlook and Excel, and as tab-separated text for everything else. */
 export async function copyTable(columns, rows) {
-  const names = columns.map((c) => c.label ?? c.key);
+  const names = columns.map(heading).map((name) => name.textContent ?? name);
   const values = rows.map((r) => columns.map((c) => plain(r[c.key])));
   const text = [names, ...values].map((line) => line.map((v) => v.replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
   const markup = h("table", null, h("tr", null, names.map((n) => h("th", null, n))), values.map((r) => h("tr", null, r.map((v) => h("td", null, v)))));
@@ -1043,12 +1142,13 @@ export async function follow(project, job, title, say = () => {}) {
   }
   throw new ApiError({ title: [state.error?.message ?? "The job stopped before it was done.", state.kept?.said].filter(Boolean).join(" "), code: state.error?.code, details: state.error?.details });
 }
-/** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. */
-export async function upload(project, file, say) {
+/** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. `beside`: the
+ * upload whose types this file holds. */
+export async function upload(project, file, say, beside = null) {
   const id = crypto.randomUUID(), entry = { title: `Upload ${file.name}`, stage: "", share: 0, project };
   jobs.going.set(id, entry); // the top bar shows it too, for when the dialog is closed
   try {
-    return await sendFile(`projects/${url(project)}/uploads?name=${url(file.name)}`, file, (share, cancel) => {
+    return await sendFile(`projects/${url(project)}/uploads?name=${url(file.name)}${beside ? `&beside=${url(beside)}` : ""}`, file, (share, cancel) => {
       // Everything has left, but the app is still writing it down.
       const stage = share < 1 ? `Uploading ${file.name} (${size(file.size)})` : `Saving ${file.name}`;
       Object.assign(entry, { stage: size(file.size), share, cancel });

@@ -14,14 +14,15 @@ import functools
 import itertools
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import polars as pl
 
+from . import codes, library, store_files
 from . import data as tables
-from . import library, store_files
 from . import portable as core
 from . import portable_forecast as pf
 from . import portable_network as pn
@@ -91,6 +92,23 @@ BUILT_IN = {
             ["join_2", "exit"],
         ],
     },
+}
+BUILT_IN["Gated block"] = {
+    "about": "One half of it decides how much of the other half passes. Known as a gated linear unit.",
+    "nodes": [
+        _node("entry", "entry"),
+        _node("dense_1", "dense", units=64, activation="none"),
+        _node("dense_2", "dense", units=64, activation="sigmoid"),
+        _node("join_1", "join", how="multiply"),
+        _node("exit", "exit"),
+    ],
+    "edges": [
+        ["entry", "dense_1"],
+        ["entry", "dense_2"],
+        ["dense_1", "join_1"],
+        ["dense_2", "join_1"],
+        ["join_1", "exit"],
+    ],
 }
 _INSIDE = ("name", "nodes", "edges")
 
@@ -309,6 +327,16 @@ def _simple() -> dict:
     )
 
 
+def _eight() -> dict:
+    return _chain(
+        _node("input_1", "input"),
+        _node("dense_1", "dense", units=128),
+        _node("dropout_1", "dropout", rate=0.1),
+        _node("dense_2", "dense", units=64),
+        _node("output", "output", members=8),
+    )
+
+
 def _careful() -> dict:
     return _chain(
         _node("input_1", "input"),
@@ -431,11 +459,23 @@ def _trend_and_rest() -> dict:
     return graph
 
 
+# Measured against "simple" on real tables, with three folds each.
+EIGHT = (
+    "Eight answers together are steadier than one. On real tables it erred up to 15% less than Simple, and never "
+    "clearly more."
+)
+
 TEMPLATES: dict[str, dict] = {
     "simple": {
         "label": "Simple",
         "about": "Two layers. A good first network, and quick to train.",
         "make": _simple,
+    },
+    "eight": {
+        "label": "Eight at once",
+        "about": "Two layers and eight answers that learn side by side, in one network. Their average is steadier than one "
+        "answer. Takes several times as long as Simple. Known as an ensemble.",
+        "make": _eight,
     },
     "careful": {
         "label": "With brakes",
@@ -498,6 +538,25 @@ TEMPLATES: dict[str, dict] = {
 }
 
 
+def recommended(store: Store) -> dict:
+    """The ready-made network to begin with for the table of this project: {name, why}."""
+    if store.manifest()["task"] == "forecasting":
+        return {
+            "name": "whole_past",
+            "why": "This project forecasts, and it reads the past of each series in order.",
+        }
+    try:
+        table = look(store)
+        if pn.inspect(template("over_time"), table["inputs"], table["outputs"])["ready"]:
+            return {
+                "name": "over_time",
+                "why": "This table holds readings over time, and it reads them in order.",
+            }
+    except PipelineError:  # no split yet, or one that has to be made again
+        pass
+    return {"name": "eight", "why": EIGHT}
+
+
 def templates(task: str = "forecasting") -> list[dict]:
     """The ready-made networks. Those that forecast whole series show only where there is something to forecast."""
     return [
@@ -512,6 +571,7 @@ def options(store: Store) -> dict:
     return {
         "networks": list_networks(store),
         "templates": templates(store.manifest()["task"]),
+        "recommended": recommended(store),
         "blocks": list_blocks(),
         "parts": pn.BLOCKS,
         "pytorch": pn.installed(),
@@ -690,6 +750,13 @@ def loss_of(params: dict, graphs: dict[str, dict], task: str) -> str:
 # ---------------------------------------------------------------- against the table
 
 
+def no_range(per: dict) -> str:
+    return (
+        f"A range does not work yet for {per['count']} counted over {per['over']}: a row that covers little varies much "
+        f"more than one that covers a lot, and the network cannot see that. Choose another loss, such as poisson."
+    )
+
+
 @functools.lru_cache(maxsize=16)
 def _look(
     path: str, split_id: str, features: tuple[str, ...], prep: str, log_target: bool, scale: str = "none"
@@ -755,6 +822,7 @@ def _look(
         "table": split["table"],
         "text": [s["name"] for s in state if s["kind"] in ("words", "pieces")],
         "averaged": [s["name"] for s in state if s["kind"] == "target"],
+        "counted": split.get("counted"),
     }
 
 
@@ -766,6 +834,7 @@ def look(
     split_id: str | None = None,
     target_scale: dict | str | None = None,
     graph: dict | None = None,
+    meanings: dict[str, str] | str | None = None,
 ) -> dict:
     """The columns a network would see with the present split, and what the preparation should change for it. For a
     forecast they depend on the drawing (`graph`)."""
@@ -781,7 +850,10 @@ def look(
     names, _ = training.feature_choice(store, split, features, prep)
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
-    settings = core.check_prep(training.prep_settings(prep, names), names)
+    meant, _ = codes.for_models(
+        store, split["table"], store_files.scan(tables.split_file(store, split["id"], "dev")), names, meanings
+    )
+    settings = core.check_prep(codes.add_to(training.prep_settings(prep, names), meant), names)
     numbers = store.manifest()["task"] == "regression"
     log_target = bool(log_target) and numbers
     scale = (core.check_target_scale(target_scale) or {}).get("scale", "none") if numbers else "none"
@@ -856,9 +928,11 @@ def check_network(
     prep: dict | str | None = None,
     log_target: bool = False,
     target_scale: dict | str | None = None,
+    places: bool = False,
 ) -> dict:
     """What there is to say about a network before it is trained: the size of every step, the number of weights, problems
-    with a change that solves them, and what the preparation of the table should do for it."""
+    with a change that solves them, and what the preparation of the table should do for it. With `places`, also where a
+    search could look for each of the other settings."""
     from . import tuning
 
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
@@ -889,6 +963,19 @@ def check_network(
         said["problems"].append(
             {"node": None, "level": "note", "text": f"No block reads {_some(sorted(lonely))}."}
         )
+    per, answer = table.get("counted"), next((n for n in graph["nodes"] if n["kind"] == "output"), {})
+    if per and (answer.get("settings") or {}).get("loss") == "range":
+        said["ready"] = False
+        fix = {
+            "do": "set",
+            "node": answer["id"],
+            "key": "loss",
+            "value": "poisson",
+            "words": "Learn by poisson",
+        }
+        said["problems"].insert(
+            0, {"node": answer["id"], "level": "error", "text": no_range(per), "fix": fix}
+        )
     said["layers"] = layers(said["steps"])
     said["steps"] = [{k: v for k, v in s.items() if k not in ("weights", "reads")} for s in said["steps"]]
     said["columns"] = [
@@ -898,7 +985,14 @@ def check_network(
     said["table"]["log_target"] = any(p.get("log_target") for p in table["advice"])
     found = ranges(graph, table["inputs"], table["outputs"], ahead=ahead) if said["ready"] else {}
     said["ranges"] = {name: tuning.shown(place) for name, place in found.items()}
-    said["settings"] = pn.tunable(graph) if said["ready"] else {}
+    said["settings"] = {
+        name: rule
+        for name, rule in (pn.tunable(graph) if said["ready"] else {}).items()
+        if rule.get("only") in (None, _task(store))
+    }
+    if places and said["ready"]:
+        others = {k: rule for k, rule in said["settings"].items() if k not in found}
+        said["other_ranges"] = other_ranges(graph, others, table["inputs"], table["outputs"], ahead)
     said["pytorch"] = pn.installed()
     return said
 
@@ -949,6 +1043,20 @@ def ranges_read(df: pl.DataFrame, fitted: dict) -> dict[str, list[float]]:
 # ---------------------------------------------------------------- how the training went
 
 
+def advice_of(run: dict) -> dict:
+    """What a run said to try next, to be kept with the run that does it."""
+    advice = run.get("training_advice") or {}
+    if not advice.get("change"):
+        raise PipelineError(f"Run {run['id']} does not say what to try next.", "usage")
+    return {"run": run["id"], **{k: advice[k] for k in ("said", "change", "now")}}
+
+
+def because(advised: dict | None, params: dict) -> dict:
+    """The reason to keep with a run, if its settings do what the run before it said."""
+    done = advised and all(params.get(k) == v for k, v in advised["change"].items())
+    return {"because": advised} if done else {}
+
+
 def training_advice(spec: dict, model: dict) -> dict | None:
     """What the curves say about the training: {case, said, change, now}. `change` holds the setting to try instead and
     `now` its value so far. None for a model without curves. The limits were measured on made-up tables."""
@@ -974,6 +1082,8 @@ def training_advice(spec: dict, model: dict) -> dict | None:
             return says("steps", "It learned nothing: the steps are too large.", "learning_rate", usual)
         words = "It learned next to nothing. The inputs may say little about the target."
         return {"case": "nothing", "said": words, "change": {}, "now": {}}
+    if stuck := _stuck(spec, model, says_rate=rate > usual / 2):
+        return stuck if stuck["change"] else says("idle", stuck["said"], "learning_rate", _round(rate / 3))
     rounds = int(params["max_epochs"])
     if (
         curve["stopped"] == "rounds"
@@ -1007,6 +1117,30 @@ def training_advice(spec: dict, model: dict) -> dict | None:
     return {"case": None, "said": "The training looks normal.", "change": {}, "now": {}}
 
 
+def _stuck(spec: dict, model: dict, says_rate: bool) -> dict | None:
+    """Blocks in which at least half of the units always give 0. Steps that are too large throw them there. If the steps
+    are small already, another activation keeps them learning."""
+    found = [one for one in (model.get("inside") or {}).get("idle", ()) if 2 * one["idle"] >= one["units"]]
+    if not found:
+        return None
+    worst = max(found, key=lambda one: one["idle"] / one["units"])
+    step = next(s for s in model["steps"] if s["id"] == worst["step"])
+    graph = pn.graph_of(spec)
+    top = next(n for n in graph["nodes"] if n["id"] == step["node"])
+    where = pn.name_of(top, graph.get("blocks"))
+    if inside := step["id"].partition(".")[2]:
+        where += f", {pn.name_of({'id': inside.rpartition('.')[2], 'kind': step['kind']})}"
+    said = (
+        f"{worst['idle']} of {worst['units']} units of {where} always give 0, so they learn nothing any more."
+    )
+    if says_rate:
+        return {"said": said, "change": {}}
+    setting = "kind" if step["kind"] == "activation" else "activation"
+    name = re.sub(r"#\d+", "", f"{step['id']}.{setting}")
+    change, now = {name: "leaky_relu"}, {name: step["settings"][setting]}
+    return {"case": "idle", "said": f"{said} Leaky ReLU keeps them learning.", "change": change, "now": now}
+
+
 def _round(value: float) -> float:
     """To one digit, such as 0.0003."""
     return float(f"{value:.0e}")
@@ -1028,7 +1162,7 @@ def ranges(
     kinds = {"units": [], "rate": [], "repeat": [], "size": []}
     for name, one in pn.tunable(graph).items():
         value, setting = one["value"], one["setting"]
-        if setting == "units" and value:
+        if setting == "units" and value and one.get("like", "units") == "units":
             place = (max(4, value // 4), min(4096, value * 4), "log")
         elif setting == "rate":
             place = (0.0, 0.5, "even")
@@ -1045,6 +1179,45 @@ def ranges(
     for name, place in [*kinds["units"], *kinds["rate"], *kinds["repeat"], *kinds["size"]][:MOST_TRIED]:
         found[name] = place
     return found
+
+
+def other_ranges(graph: dict, rules: dict[str, dict], inputs: list[dict], outputs: int, ahead: bool) -> dict:
+    """Where a search could look for the settings that it leaves alone by itself. A list holds only what works in this
+    drawing. Settings that say what is asked, such as the loss, are left out: runs could not be compared by them."""
+    # The training first, as `portable.MODELS` has it.
+    out: dict[str, Any] = {
+        "warm_up": {"from": 0, "to": 10},
+        "average_weights": ["no", "yes"],
+        "optimizer": ["adamw", "sgd", "muon"],
+        "schedule": ["careful", "steady", "falling"],
+        "gradient_limit": [0.5, 1.0, 5.0, 0],
+        "batch_size": [32, 64, 128, 256, 512],
+        "second_memory": [0.95, 0.99, 0.999],
+    }
+    asks = {*pn._LOSS, "part", "latest"}
+    for name, rule in rules.items():
+        if rule["setting"] in asks:
+            continue
+        works = lambda v, name=name: _works(graph, {name: v}, inputs, outputs, ahead)  # noqa: E731
+        if "choices" in rule:
+            some = [v for v in rule["choices"] if works(v)]
+            place = some if len(some) > 1 else None
+        else:
+            low, high, now = rule["low"], rule["high"], rule["value"]
+            if rule.get("whole"):
+                some = [
+                    v for v in (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256, 512) if low <= v <= high
+                ]
+                some = [v for v in some if (now or 64) / 4 <= v <= max(8, 4 * (now or 64)) and works(v)]
+                place = some if len(some) > 1 else None
+            elif (now and high / max(low, 1e-12) >= 100) or (low == 0 and high > 1):
+                ends = max(low, (now or 1) / 10), min(high, (now or 1) * 10)
+                place = {"from": ends[0], "to": ends[1]}
+            else:
+                place = {"from": low, "to": min(high, max(0.5, 2 * now))}
+        if place:
+            out[name] = place
+    return out
 
 
 def _works(graph: dict, change: dict, inputs: list[dict], outputs: int, ahead: bool = False) -> bool:
@@ -1064,6 +1237,10 @@ _TORCH = {
     "leaky_relu": "nn.LeakyReLU()",
     "tanh": "nn.Tanh()",
     "sigmoid": "nn.Sigmoid()",
+    "mish": "nn.Mish()",
+    "softplus": "nn.Softplus()",
+    "prelu": f"nn.PReLU(init={pn.FIRST_SLOPE})",
+    "softmax": "nn.Softmax(dim=-1)",
 }
 
 
@@ -1076,6 +1253,8 @@ _STARTS = {
 def _bend_code(settings: dict, key: str) -> str | None:
     if settings.get(key) == "leaky_relu":
         return f"nn.LeakyReLU({settings['slope']})"
+    if settings.get(key) == "elu":
+        return f"nn.ELU({settings['alpha']})"
     return _TORCH.get(settings.get(key, "none"))
 
 
@@ -1127,10 +1306,19 @@ def ranges(x, edges):
 '''
 
 
+_LABELS_CODE = '''def one_of(x, codes, shares):
+    """A column for each label, 1 where it holds. A label that was never there counts as the average row."""
+    held = x == torch.tensor(codes, device=x.device)
+    return torch.where(held.any(dim=1, keepdim=True), held.to(x.dtype), torch.tensor(shares, dtype=x.dtype, device=x.device))
+
+
+'''
+
+
 _READINGS_CODE = '''def moments(x, places, blanks, told):
     """Readings as (rows, moments, series), the oldest first, and which moments hold any. A column of zeros and one of
     ones behind x stand for what no column holds. A blank is 0, and the series in `told` say when they are blank."""
-    x = torch.cat([x, x.new_zeros(len(x), 1), x.new_ones(len(x), 1)], dim=1)
+    x = torch.cat([x, x.new_zeros(x.shape[0], 1), x.new_ones(x.shape[0], 1)], dim=1)
     blank = x[:, torch.tensor(blanks)]
     return torch.cat([x[:, torch.tensor(places)] * (1 - blank), blank[:, :, told]], dim=2), blank.amin(dim=2) < 0.5
 
@@ -1190,6 +1378,7 @@ _LOSS_CODE = {
     "absolute": "nn.functional.l1_loss(said, truth)",
     "percentage": "((truth - said) / truth).abs().mean()",
     "quantile": "torch.maximum({level} * (truth - said), ({level} - 1) * (truth - said)).mean()",
+    "range": "torch.maximum(levels * (truth[:, None] - said), (levels - 1) * (truth[:, None] - said)).mean()",
     "poisson": "nn.functional.poisson_nll_loss(said, truth)",
     "tweedie": "((2 - {p}) * said).exp().div(2 - {p}).sub(truth * ((1 - {p}) * said).exp() / (1 - {p})).mean()",
     "cross_entropy": "nn.functional.{entropy}(said, truth)",
@@ -1249,11 +1438,23 @@ def _loss_code(answer: dict, task: str) -> list[str]:
         about += " The network gives the logarithm of the answer."
     if s["members"] > 1:
         about += " Every member learns by itself."
-    lines += [f'    """{about}"""'] + ([] if many else ["    said = said[:, 0]"])
+    if loss == "range":
+        about += " The network gives three numbers: low, middle and high."
+        ends = [round((1 - s["share"]) / 2, 6), 0.5, round((1 + s["share"]) / 2, 6)]
+        lines += [f'    """{about}"""', f"    levels = torch.tensor({ends}, device=said.device)"]
+    else:
+        lines += [f'    """{about}"""'] + ([] if many else ["    said = said[:, 0]"])
     if s["members"] > 1:
         lines.append(f"    truth = truth.repeat_interleave({s['members']}, dim=0)")
     if loss == "focal":
         lines.append(f'    each = nn.functional.{entropy}(said, truth, reduction="none")')
+    if loss == "cross_entropy" and s["smoothing"]:
+        if many:
+            return [
+                *lines,
+                f"    return nn.functional.{entropy}(said, truth, label_smoothing={s['smoothing']})",
+            ]
+        lines.append(f"    truth = truth * (1 - {s['smoothing']}) + {s['smoothing']} / 2")
     kept = {k: v for k, v in s.items() if isinstance(v, int | float)}
     return [*lines, f"    return {_LOSS_CODE[loss].format(**kept, p=core.TWEEDIE_POWER, entropy=entropy)}"]
 
@@ -1266,7 +1467,7 @@ def _pool_code(me: str, come: str, how: str, there: str | None) -> list[str]:
     held, some = f"{there}[:, :, None]", f"{there}.any(dim=1, keepdim=True)"
     if how == "last":
         at = f"{there}.shape[1] - 1 - {there}.flip(1).long().argmax(dim=1)"
-        return [f"{me} = {come}[torch.arange(len(x)), {at}] * {some}"]
+        return [f"{me} = {come}[torch.arange(x.shape[0]), {at}] * {some}"]
     return [
         f"{me} = "
         + {
@@ -1277,14 +1478,20 @@ def _pool_code(me: str, come: str, how: str, there: str | None) -> list[str]:
     ]
 
 
-def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
+def code_names(steps: list[dict]) -> dict[str, str]:
+    """What each step is called in the code."""
     names: dict[str, str] = {}
-    there: dict[str, str] = {}  # what says which lines of a step hold something
     for step in steps:
         plain = "".join(c if c.isalnum() else "_" for c in step["id"])
         while plain in names.values() or not plain[0].isalpha():
             plain = f"x_{plain}" if not plain[0].isalpha() else f"{plain}_"
         names[step["id"]] = plain
+    return names
+
+
+def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
+    names = code_names(steps)
+    there: dict[str, str] = {}  # what says which lines of a step hold something
     make, run, members = [], [], pn.members_of(steps)
     if members > 1:
         run.append(f"x = x.repeat_interleave({members}, dim=0)  # each row once for each member")
@@ -1307,7 +1514,7 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
         come, size = got[0] if got else "x", step["in"][0][-1] if step["in"] else 0
         known = [there.get(f) for f in step["from"]]
         full = " | ".join(dict.fromkeys(known)) if known and all(known) else None
-        if full and len(step["out"]) == 2:
+        if full and len(step["out"]) == 2 and kind != "cut":  # its lines are pieces, not moments
             there[step["id"]] = f"({full})" if "|" in full else full
         if kind == "readings":
             spots = [at.tolist() for at in pn._spots(step["reads"], len(inputs))]
@@ -1325,7 +1532,9 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             parts = [f"x[:, {numbers}]"] if numbers else []
             if kind == "input":
                 parts += [
-                    f"(x[:, [{one['at']}]] == torch.tensor({one['codes']}, device=x.device)).float()"
+                    f"one_of(x[:, [{one['at']}]], {one['codes']}, {[round(v, 9) for v in one['shares']]})"
+                    if "shares" in one
+                    else f"(x[:, [{one['at']}]] == torch.tensor({one['codes']}, device=x.device)).to(x.dtype)"
                     for one in labels
                 ]
             else:
@@ -1387,10 +1596,10 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             if bend := _bend_code(s, "activation"):
                 make.append(f"self.{me}_bend = {bend}")
             said = f"self.{me}_bend(self.{me}({come}))" if bend else f"self.{me}({come})"
-            run.append(f"{me} = {said}.reshape(len(x), {step['out'][0]}, {s['size']})")
+            run.append(f"{me} = {said}.reshape(x.shape[0], {step['out'][0]}, {s['size']})")
         elif kind == "cut":
             held = f"({come} * {full}[:, :, None])" if full else come
-            run.append(f"{me} = {held}.reshape(len(x), {step['out'][0]}, {s['length']})")
+            run.append(f"{me} = {held}.reshape(x.shape[0], {step['out'][0]}, {s['length']})")
         elif kind == "neighbours":
             run.append(f"{me} = around({come}, {s['window']}{f', {full}' if full else ''})")
         elif kind == "output" and len(step["in"][0]) == 2:  # one number from each line
@@ -1433,7 +1642,7 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             make.append(f"self.{me} = {_bend_code(s, 'kind')}")
             run.append(f"{me} = self.{me}({come})")
         elif kind == "dropout":
-            make.append(f"self.{me} = nn.Dropout({s['rate']})")
+            make.append(f"self.{me} = nn.Dropout{'1d' if s['hides'] == 'lines' else ''}({s['rate']})")
             run.append(f"{me} = self.{me}({come})")
         elif kind == "normalize":
             what = (
@@ -1489,6 +1698,11 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             make.append(f"self.{me} = nn.MultiheadAttention({', '.join(asked)})")
             hide = f", key_padding_mask=(~{full}) * {pn.FAR}" if full else ""
             run.append(f"{me} = self.{me}({come}, {come}, {come}, need_weights=False{hide})[0]")
+        elif kind == "factor":
+            make.append(f"self.{me} = nn.Parameter(torch.ones({size}))")
+            run.append(f"{me} = {come} * self.{me}")
+        elif kind == "join" and s["how"] == "likeness":
+            run.append(f"{me} = nn.functional.cosine_similarity({got[0]}, {got[1]}, dim=-1)[..., None]")
         elif kind == "join":
             sign = {"add": " + ", "multiply": " * ", "take_away": " - "}.get(s["how"])
             if s["how"] == "take_away":  # one row can be taken from every line
@@ -1519,6 +1733,7 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
         helper += _RANGES_CODE.splitlines()
     kinds = {s["kind"] for s in steps}
     for text, used in (
+        (_LABELS_CODE, any("shares" in o for s in steps for o in (s.get("reads") or {}).get("labels", []))),
         (_READINGS_CODE, "readings" in kinds),
         (_MEMORY_CODE, "recurrent" in kinds),
         (_AROUND_CODE, "neighbours" in kinds),

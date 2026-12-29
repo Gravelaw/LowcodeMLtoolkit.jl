@@ -1,5 +1,5 @@
 """The numbers behind decisions: small enough to ignore, how sure one group is larger, averages by shuffled groups, and
-how many rows a test needs. Everything takes plain arrays and numbers; `stats.py`, `versions.py` and `plans.py` put it
+how many rows a test needs. Everything takes plain arrays and numbers; `stats.py`, `ab_tests.py` and `plans.py` put it
 into words."""
 
 from __future__ import annotations

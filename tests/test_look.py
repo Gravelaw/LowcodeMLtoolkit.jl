@@ -384,9 +384,9 @@ def test_a_wide_file_is_soon_there(tmp_path):
     asked_for: list[str] = []
     real = core.cast_expr
 
-    def cast(name, kind, dtype):
+    def cast(name, kind, dtype, **more):
         asked_for.append(kind)
-        return real(name, kind, dtype)
+        return real(name, kind, dtype, **more)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(core, "cast_expr", cast)
@@ -450,3 +450,54 @@ def test_whole_amounts_with_dots_are_a_question(tmp_path, values):
     assert not right["questions"] and not right["misfits"]
     path.write_text(path.read_text(encoding="utf-8").replace("1.", "1.5"), encoding="utf-8")
     assert asked(look(path)) == []
+
+
+@pytest.mark.parametrize("rows", [30, 30_000])  # a large file is settled another way
+def test_times_of_day_are_found(tmp_path, rows):
+    made = pl.DataFrame(
+        {
+            "day": [f"{1 + i % 28:02}/03/2024" for i in range(rows)],
+            "at": [f"{i % 24:02}:{i % 60:02}:07" for i in range(rows)],
+            "short": [f"{i % 24}:{i % 60:02}" for i in range(rows)],
+            "half": [f"{1 + i % 12}:{i % 60:02} {'AP'[i % 2]}M" for i in range(rows)],
+            "lap": [f"{10 + i % 40}:{i % 60:02}" for i in range(rows)],  # minutes and seconds
+        }
+    )
+    made.write_csv(tmp_path / "t.csv")
+    seen = look(tmp_path / "t.csv")
+    assert [c["type"] for c in seen["columns"]] == [
+        "date_dmy",
+        "time",
+        "time",
+        "time",
+        "category",
+    ]
+    assert seen["rows"][1]["at"] == "01:01:07" and seen["rows"][1]["half"] == "14:01:00"
+    assert any("'at' is read as a time of day. If it says how long" in n for n in seen["notes"])
+    assert not any(n.startswith("'half' is read") for n in seen["notes"])  # AM and PM leave no doubt
+    assert any("'day' has the date and 'at' the time of day" in n for n in seen["notes"])
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "t.csv")
+    assert p.types("t") == {c["name"]: c["type"] for c in seen["columns"]}
+    assert p.frame("t", exact=True)["at"][1] == dt.time(1, 1, 7)
+    found = [f["steps"][0]["formula"] for f in p.suggest_cleaning("t")["found"] if f["kind"] == "dates"]
+    assert "with_time([day], at)" in found and "with_time([day], lap)" not in found
+
+
+def test_a_chosen_type_says_how_it_is_written(tmp_path):
+    (tmp_path / "t.csv").write_text("day,paid\n25/01/2024,1.125\n26/01/2024,2.5\n")
+    seen = look(tmp_path / "t.csv", types={"day": "date", "paid": "decimal_2"})
+    assert {c: f["written"] for c, f in seen["misfits"].items()} == {"day": "date_dmy", "paid": "decimal_3"}
+    (tmp_path / "t.csv.types.json").write_text(
+        '{"format": 1, "types": {"paid": "decimal_3", "day": "integer"}}'
+    )
+    seen = look(tmp_path / "t.csv")
+    assert [c["type"] for c in seen["columns"]] == ["date_dmy", "decimal_3"]
+    assert any("gives 'day' the type integer" in n for n in seen["notes"])
+
+
+@pytest.mark.parametrize("other, likely", [("2,5", "amount_comma"), ("2,500", "number"), ("x", "number")])
+def test_a_decimal_comma_elsewhere_says_what_a_dot_is(tmp_path, other, likely):
+    (tmp_path / "t.csv").write_text(f"price;w\n1.200;{other}\n3.400;{other}\n")
+    (question,) = look(tmp_path / "t.csv")["questions"]
+    assert question["setting"] == {"types": {"price": likely}}

@@ -69,7 +69,7 @@ def _about(folder: Path, run_id: str) -> tuple[pl.DataFrame, dict[str, dict]]:
         usual = None
         if there.len() and entry["kind"] in ("label", "yes or no"):
             # The first of equally common ones by name, so that the row is the same every time.
-            counts = there.value_counts(sort=False).sort(["count", name], descending=[True, False])
+            counts = there.value_counts(name="__rows").sort(["__rows", name], descending=[True, False])
             usual = counts[name][0]
             entry["labels"] = counts[name].to_list() if counts.height <= CHOICES else None
         elif there.len():
@@ -128,18 +128,23 @@ def row_form(store: Store, model: str | int, id: str | int | None = None, row: i
     that it learned from by its id or number. The columns that matter most come first."""
     run, scorer = _open(store, model)
     start, frame, about = _start(store, run, scorer, id, row)
-    values = tables.json_rows(frame.drop(ROW))[0]
+    types = core.read_inputs(scorer.spec)
+    values = tables.json_rows(core.as_clocks(frame.drop(ROW), types))[0]
     relied = [p["feature"] for p in (run.get("explanation") or {}).get("permutation") or []]
     names = sorted(about, key=lambda n: relied.index(n) if n in relied else len(relied))
     inputs = []
     for name in (n for n in names if n != scorer.spec.get("id") or n in scorer.spec["features"]):
         entry = about[name]
-        ends = tables.json_rows(pl.DataFrame({k: [entry[k]] for k in ("low", "high") if k in entry}))
+        ends = pl.DataFrame({k: [entry[k]] for k in ("low", "high") if k in entry})
+        clock = types.get(name) in core.CLOCK_TYPES
+        ends = tables.json_rows(
+            core.as_clocks(ends, dict.fromkeys(ends.columns, types[name])) if clock else ends
+        )
         labels = entry.get("labels", [])  # None: too many for a list
         inputs.append(
             {
                 "name": name,
-                "kind": entry["kind"],
+                "kind": "time" if clock else entry["kind"],
                 "value": values[name],
                 "had_blanks": entry["had_blanks"],
                 **(ends[0] if ends else {}),
@@ -298,7 +303,7 @@ def try_row(
     reasons, scale = _reasons(store, run, scorer, new, outcome) if endable else (None, None)
     if reasons is None:
         notes.append("No reasons: the answer is outside of all learned values.")
-    row_now = tables.json_rows(after.drop(ROW))[0]
+    row_now = tables.json_rows(core.as_clocks(after.drop(ROW), core.read_inputs(spec)))[0]
     return {
         "run": run["id"],
         "label": run["label"],

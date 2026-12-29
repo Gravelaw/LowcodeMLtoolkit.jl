@@ -260,7 +260,7 @@ def _measures(i: int, column: str, kind: str, dtype: pl.DataType) -> list[pl.Exp
     if kind == "label":
         value = stats._label(column, dtype)
         # Labels are counted in the same pass. A column of free text would make a list as long as the table.
-        counts = value.drop_nulls().value_counts(sort=True)
+        counts = value.drop_nulls().value_counts(sort=True, name="__rows")
         return [
             value.count().alias(f"{i} count"),
             value.drop_nulls().n_unique().alias(f"{i} different"),
@@ -332,7 +332,7 @@ def _part(found: pl.DataFrame, i: int, column: str, kind: str, dtype: pl.DataTyp
                 {"label": str(low), "counts": [c["count"] - k for c, k in zip(cells, counts, strict=True)]}
             ]
     elif kind == "label":
-        counted = [{v[column]: v["count"] for v in cell.pop("labels")} for cell in cells]
+        counted = [{v[column]: v["__rows"] for v in cell.pop("labels")} for cell in cells]
         places = {name: i for i, name in enumerate(dtype.categories)} if isinstance(dtype, pl.Enum) else {}
         names = sorted({name for c in counted for name in c}, key=lambda n: (places.get(n, 0), n))
         if max(cell["different"] for cell in cells) > MOST_LABELS or len(names) > MOST_LABELS:

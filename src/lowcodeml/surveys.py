@@ -67,7 +67,7 @@ def survey_estimates(
             "Choose a different column for the outcome, the groups or factors, the weights and the units."
         )
     known = codes.codes_of(store, table)
-    from .versions import _is_share, _shown
+    from .ab_tests import _is_share, _shown
 
     schema = stats.filtered(store, table, where)[0].collect_schema()
     if label is not None and outcome in schema:

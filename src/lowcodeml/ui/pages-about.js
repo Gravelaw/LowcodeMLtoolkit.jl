@@ -1,6 +1,6 @@
 // Below a chart of one column: its blanks, odd values, the columns that go with it, and its last months. Below a chart
 // of two: how strongly they go together, and whether that may be chance. The server works everything out (about.py).
-import { button, facts, h, num, plural, section } from "./core.js";
+import { button, facts, h, num, plural, section, isType } from "./core.js";
 import { openClean } from "./pages-quality.js";
 
 /** The columns that a drawn chart is about: one, two, or none when it shows more than that. */
@@ -34,7 +34,7 @@ function one(app, name, r, { where }) {
 
 /** Which of the two goes where, so that the chart of the two fits. */
 function pairOf(app, name, other, column) {
-  const { types } = app.view.tables[name], number = (c) => ["integer", "number", "amount", "amount_comma"].includes(types[c] ?? "number");
+  const { types } = app.view.tables[name], number = (c) => !types[c] || isType(types[c], "whole", "decimal");
   if (number(column)) return { across: other, up: column };
   return number(other) ? { across: column, up: other } : { across: other, colour: column };
 }

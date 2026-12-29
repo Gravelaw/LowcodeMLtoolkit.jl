@@ -39,7 +39,7 @@ from typing import Any
 
 import tomli_w
 
-from .portable import PipelineError
+from .portable import FIRST_TYPES, PipelineError
 
 # Who does what happens now, when it is not a person: "an assistant". The logs of the project say so.
 ACTOR: contextvars.ContextVar[str | None] = contextvars.ContextVar("ACTOR", default=None)
@@ -53,6 +53,23 @@ class Threads(ThreadPoolExecutor):
 
 
 FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1 only
+EXACT_FORMAT = (
+    3  # also exact decimals, sizes of numbers and time zones, which older versions would refuse one by one
+)
+READABLE = {*FORMATS.values(), EXACT_FORMAT}
+# The .gitignore of a new project. `removal.py` knows by these lines that nobody added their own.
+IGNORED = [
+    "data/",
+    "splits/",
+    "runs/",
+    "models/",
+    "jobs/",
+    "exports/",
+    "searches/",
+    "pipelines/",
+    ".tmp/",
+    ".*lock",
+]
 STORAGE = "duckdb"  # how a new project keeps its tables, see store_files.py
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
 ROLES = ("target", "event", "id", "feature", "ignore", "group", "time", "weight")
@@ -82,6 +99,35 @@ def check_name(name: str, what: str = "name") -> str:
             f"'{name}' is not a usable {what}. Use letters, digits, spaces, - and _ (up to 64)."
         )
     return name
+
+
+NO_ROOM = 50_000_000  # bytes of free space below which a disk counts as full
+
+
+def no_room(path: Path, error: BaseException) -> PipelineError | None:
+    """What to say when something failed and the disk is full. The programs that write often do not say so: what they wrote
+    is cut off, and whoever reads it back takes it for a wrong file. By then the space can be free again, because what was begun is
+    deleted, so the words of the `error` count too."""
+    if isinstance(error, PipelineError) and error.code in (
+        "disk",
+        "source",
+    ):  # it says so already, or a server is full
+        return None
+    said, one = False, error
+    while one is not None and not said:
+        said = (
+            re.search(r"no space left|not enough space|disk (is )?full", str(one), re.IGNORECASE) is not None
+        )
+        one = one.__cause__ or one.__context__
+    if not said:
+        with contextlib.suppress(OSError):
+            said = shutil.disk_usage(path).free < NO_ROOM
+    if not said:
+        return None
+    return PipelineError(
+        "There is not enough free space on this disk, so this step changed nothing. Free some space and try again.",
+        "disk",
+    )
 
 
 def digest(value: Any, length: int = 12) -> str:
@@ -202,7 +248,9 @@ def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
     while True:
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR)
-            _lock_byte(handle)
+            if _lock_byte(handle) is False:  # so slow that another program took it for one left behind
+                os.close(handle)
+                continue
             os.lseek(handle, 0, os.SEEK_SET)
             os.write(
                 handle, _HERE
@@ -248,11 +296,13 @@ def _take_over(path: Path) -> int | None:
     """The open lock file of a program that was killed. None while its holder may still be at work."""
     handle, ours = os.open(path, os.O_RDWR), False
     try:
-        free = _lock_byte(handle) if os.read(handle, 4096) == _HERE else None
+        text, age = os.read(handle, 4096), time.time() - os.fstat(handle).st_mtime
+        # Without a text, its program was killed between making the file and writing it, or is about to write.
+        free = _lock_byte(handle) if text == _HERE or (not text and age > 1) else None
         # A holder that has just finished may have removed the file, and another program may have made a new one.
         same = os.path.samestat(os.fstat(handle), os.stat(path))
         ours = bool(free) and same
-        old = same and time.time() - os.fstat(handle).st_mtime > 60
+        old = same and age > 60
     finally:
         if not ours:
             os.close(handle)
@@ -347,9 +397,10 @@ class Store:
         if not (self.path / "project.toml").is_file():
             raise PipelineError(f"No project found in {self.path}.", "not_found")
         version = self.manifest().get("format_version")
-        if version not in FORMATS.values():
+        if version not in READABLE:
             raise PipelineError(
-                f"This project uses format {version}; this version of Ithax-ML reads formats up to {max(FORMATS.values())}."
+                f"This project uses format {version}; this version of Ithax-ML reads formats up to {max(READABLE)}. "
+                "Update the app to open it."
             )
 
     @classmethod
@@ -358,6 +409,10 @@ class Store:
         name = check_name(name or path.name, "project name")
         if task not in TASKS:
             raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
+        if path.exists() and any(path.iterdir()):
+            from .removal import finish
+
+            finish(path, keep_folder=True)  # an earlier project of this name whose deletion was cut off
         if path.exists() and any(path.iterdir()):
             raise PipelineError(f"{path} already exists and is not empty.", "exists")
         for folder in ("data", "splits", "runs", "models", "jobs", "exports", ".tmp"):
@@ -372,9 +427,7 @@ class Store:
             "tables": {},
         }
         write_atomic(path / "project.toml", tomli_w.dumps(manifest))
-        write_atomic(
-            path / ".gitignore", "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\nsearches/\n.tmp/\n.*lock\n"
-        )
+        write_atomic(path / ".gitignore", "\n".join(IGNORED) + "\n")
         store = cls(path)
         store.audit("project created", task=task)
         return store
@@ -393,10 +446,25 @@ class Store:
             manifest = self.manifest()
             if revision is not None and revision != manifest["revision"]:
                 raise PipelineError("The project changed since you loaded it. Reload and try again.", "stale")
+            before = {t["snapshot"] for t in manifest["tables"].values()}
             change(manifest)
+            if any(self._newer_types(t, before) for t in manifest["tables"].values()):
+                manifest["format_version"] = EXACT_FORMAT
             manifest["revision"] += 1
             write_atomic(self.path / "project.toml", tomli_w.dumps(manifest))
         return manifest
+
+    def _newer_types(self, entry: dict, before: set[str]) -> bool:
+        """Whether a table has a type that older versions of the app don't know: chosen by a person, or found when rows
+        that are not among those `before` were added."""
+        found = {*entry.get("types", {}).values()}
+        about = self.path / "data" / entry["snapshot"] / "meta.json"
+        if entry["snapshot"] not in before and about.is_file():
+            found |= {*read_json(about)["types"].values()}
+        return not found <= FIRST_TYPES
+
+    def coming(self, snapshot: str) -> None:
+        """Stored rows are put in place next. A `Draft` writes that down first, in case the program is stopped."""
 
     def table_entry(self, table: str) -> dict:
         tables = self.manifest()["tables"]

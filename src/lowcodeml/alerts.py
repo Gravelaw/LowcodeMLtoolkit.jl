@@ -93,6 +93,7 @@ def run_command(command: str, message: dict) -> str | None:
 
 def current(store: Store) -> list[dict]:
     """The models with an alert now. For each, the version in production counts, or the newest one that was watched."""
+    watch.forget_old(store)
     out = []
     for model in registry.list_models(store):
         versions = [model["production"]] if model["production"] else [v["version"] for v in model["versions"]]

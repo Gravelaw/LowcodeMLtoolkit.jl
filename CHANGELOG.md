@@ -4,37 +4,83 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
-## Not released yet
+## 0.2.0b3 (soon)
 
-- "Is a share different?" on Explore: how large a share is, whether it differs from the one you expected, and whether the same people changed their answers.
-- "Do two things go together?" can hold up to 10 other columns equal, and always shows the points of two numbers. For labels you can choose the exact test.
-- "Do groups differ?" can compare all groups with one control, hold a value from before equal, and compare the same people at three or more times.
-- "Which of two versions is better?" on Explore reads an A/B test: whether the visitors were shared out as planned, whether it is too early to decide, and how large the difference is.
-- "How many rows do I need?" plans a test before you collect data, or says what your rows can show.
-- "Do groups differ?" can also say whether a difference is small enough to ignore, and how sure it is that one average is larger. Averages can be compared by shuffling the groups when there are few rows.
-- A regression can give the average of each group with the other factors held equal, and let the effect of one factor depend on another.
-- A regression also takes counts, steps in an order such as mild to severe, amounts with a few rows far from the rest, and rows in groups that resemble each other.
-- "Does it rise or fall from step to step?" on Explore looks for a trend over doses, grades or other steps in an order.
-- "Do raters or instruments agree?" gives kappa for labels, and the limits of Bland and Altman for two instruments.
-- "What does a survey say about everybody?" gives averages, shares and regressions with weights, layers and first units.
-- "Is there a trend or a season?" can test whether the trend is more than chance.
-- Two columns with two labels each can be compared inside layers, such as sites, and a regression can fill blanks 20 times instead of leaving rows out.
-- A chart can be a map, with your own file of borders. Nothing is loaded from the internet.
-- Notes on a chart, at a bar, a point, a line or a stretch. They move with zoom and appear in images, reports and dashboards. They replace the line at a value of your own.
-- A regression leaves out a label that has a single row, or whose rows all lie in one cluster, and names it. Nobody can say how sure a number for it would be.
-- Omega squared, Cramér's V and Cohen's dz for pairs now come with a 95% range.
+- **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
+- **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
+- **More questions on Explore:** is a share different, which of two versions is better (A/B test), how many rows do I need, does it rise or fall from step to step, do raters agree, and what does a survey say about everybody.
+- **"Do groups differ?"** can compare all groups with one control, hold a value from before equal, compare the same people three times or more, and say whether a difference is small enough to ignore.
+- **Regressions** also take counts, steps in an order, amounts with a few rows far from the rest, and rows that resemble each other. They give the average of each group with the others held equal, and can fill blanks 20 times.
+- **"Do two things go together?"** can hold up to 10 other columns equal, compare inside each site, and use the exact test. "Is there a trend or a season?" can test the trend.
+- **Maps** on your own file of borders. Nothing is loaded from the internet.
+- **Notes on a chart,** at a bar, a point, a line or a stretch. They replace the line at a value of your own, and appear in images, reports and dashboards.
 
-**Do again:** tests of two labels with two values each and few rows. Until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you, so choose the exact test if you want it. Also regressions with a label that has a single row, or that lies in one cluster only: its p-value could be far too small.
+**Do again**
+
+- **Tests of two labels with two values each, and few rows:** until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you. Choose the exact test if you want it.
+- **Regressions with a label that has a single row, or lies in one cluster only:** its p-value could be far too small. Such labels are now left out and named.
+
+## 0.2.0b2
+
+Update with `uv tool upgrade ithax-ml`, then read **Do again** below: some scores and test rows of the first beta need a second look.
+
+**New**
+
+- **Databases:** copy tables from PostgreSQL, TimescaleDB and ClickHouse, all rows or only what changed. Passwords stay in the password store of your system.
+- **Pipelines** bring a finished table up to date, by hand or on a schedule: copy the sources, make the tables, check your rules. All tables are replaced or none, and you can go back.
+- **Data types:** exact decimals for money, times of day, lengths of time, time zones and smaller numbers, also before a file is added. A date and a clock column can become one.
+- **What a column means:** steps in an order, labels, amounts or counts. Charts, tests and new trainings follow it, with every kind of model.
+- **Drawn networks:** a recommended start for your table, a range as the answer, a search over any setting, a look inside, and export as PyTorch or ONNX.
+- **Counts over a time or a size,** such as visits in some days, can be predicted for one of it, with every kind of model.
+- **Live models:** add a model file from another project, take a version out of use, start a model with the computer, and read a new file every day.
+- **XGBoost comes with every installation.** The download grows by about 56 MB on Windows, 3 MB on a Mac and 270 MB on Linux.
+- **Forecasts** say what a number of periods is in real time, such as "5 periods = 5 seconds".
+- **Delete a project** under "Project settings and log" or with `ithax-ml delete`. You see first what goes.
+- **Keep the test rows** of a file for its newer version, so that the scores of both can be compared.
+- **Lists and tables with the keyboard:** one stop of the Tab key each, arrow keys inside, letters go to a name.
+- **Reports:** save the pattern for other projects. Tables show the unit in the heading.
+- **Docs:** a [site](https://gravelaw.github.io/LowcodeMLtoolkit.jl/) with one short page for each task.
+
+**Repaired**
+
+- Locked test rows could be seen in another table with the same rows: in copies, queries, combined tables, newer files, and after "remove repeated rows" was undone. They are found there now, and a note says so where nobody can tell.
+- An AI assistant could get the name of a very small group during "Do it again". It also hears new columns of a newer file only by place, such as "column 3", until you have seen their names.
+- "Fix…" for repeated rows removed nothing beside a column with row numbers.
+- Columns named "count", "rows" or "sum" stopped about twenty parts of the app.
+- Rows are called copies only when there are far more than chance makes. Otherwise you get the number and decide.
+- The app asks about columns that together give the target also when the target was cut, such as "at most 130 days".
+- With Python 3.11, XGBoost could move against a direction that you set for a column. The app now says when this needs Python 3.12.
+
+**Changed for programs**
+
+- A request over HTTP that can't be read gets error 422, not 400.
+- To bring in the record of a watched model from another computer, copy `use.secret.json` beside it as well.
+
+**Do again**
+
+- **Two tables hold the same rows,** such as a file and its newer version: set test rows aside again in the second, choose "Keep the test rows of" the first, and train again.
+- **A formula, two dates or a query made what you predict,** and another table holds the same rows: set test rows aside again, then train again what learned from the other table.
+- **A table may hold copies of rows,** also under different numbers such as a second patient number: remove repeated rows on the Data page, set test rows aside and train again. Do this also if you used "Fix…" beside a column with row numbers.
+- **Your target was cut** at a highest or lowest value: look at the notes on the Data page. If a column gives the target away, leave it out and train again.
+- **A column of clock times,** such as 16:55:52, was added as text: tables from before keep it so. Choose "Time of day" for it on the Data page, then train again if a model uses it.
+- **You use Python 3.11 and trained XGBoost with a direction for a column,** aiming for the middle, for small errors in percent or for a level: train again with Python 3.12 or newer, or aim for the average.
 
 ## 0.2.0b1
 
-The first beta.
+The first beta on PyPI: `uv tool install ithax-ml`.
 
 - From a data file to a cleaned table, a chart, a test, a model or a forecast, in the browser, on the command line or in Python.
 - Test rows are set aside before a model learns, and stay closed until you open them.
 - Models can be compared, explained, registered, served and exported as a project that runs without the app.
 - AI assistants that speak MCP can do the same work, within the limits you set.
 
-**Came from GitHub before?** Run `uv tool uninstall lowcodeml` once, then install `ithax-ml` as the [README](https://github.com/Gravelaw/LowcodeMLtoolkit.jl#install) says. If you had extras, name them again, such as `ithax-ml[mcp]`. If an AI assistant is connected, run `ithax-ml mcp my-projects --setup` and paste the new text. Projects, saved models and scripts with `import lowcodeml` work as they are; `import ithax_ml` is the same thing under the new name. A folder that was packed to repeat a report may ask for Ithax-ML 0.1.0, which was only on GitHub: install this version instead.
+**Came from GitHub before?** Run `uv tool uninstall lowcodeml` once, then install `ithax-ml`. If you had extras, name them again, such as `"ithax-ml[mcp]"`. If an AI assistant is connected, run `ithax-ml mcp my-projects --setup` and paste the new text. Projects, saved models and scripts with `import lowcodeml` work as they are; `import ithax_ml` is the same thing under the new name. A folder that was packed to repeat a report may ask for Ithax-ML 0.1.0, which was only on GitHub: install this version instead.
 
-**Do again:** add Excel files again that hold numbers with more than 9 decimals, if you added them before 27 December 2026. Earlier versions cut those numbers. Then make again what you built on them; the app marks it as out of date.
+**Do again,** if you used it from GitHub before 28 December 2026:
+
+- Set test rows aside again and train again if rows are kept together by a group, if a table may hold copies of rows or was made by stacking, or if a column says how a series ended. The score on the test rows could be off.
+- Train random forests again on tables with up to a few thousand rows. They hardly used columns with four or more labels.
+- Predict again where a table of the project had fixes of its own. They were left out.
+- Run a logistic regression again if one of its groups had no case, or only cases.
+- Add Excel files again that hold numbers with more than 9 decimals. They were cut. Then make again what you built on them.
+- In scores of your own, use `smallest` or `largest` instead of `min` or `max` of a single value.

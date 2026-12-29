@@ -471,7 +471,7 @@ def _by_new_names(asked: dict, names: dict[str, str]) -> dict:
 
 def test_again(store: Store, number: int) -> dict:
     """Do a test of the log again with the same settings. `earlier` in the answer compares the two."""
-    from . import describe, explore, share_tests, stats, survival, versions, visits  # noqa: F401  they hold the tests
+    from . import ab_tests, describe, explore, share_tests, stats, survival, visits  # noqa: F401  they hold the tests
 
     entry = logged_test(store, number)
     return _TESTS[entry["asked"]["test"]](store, **entry["asked"]["settings"])

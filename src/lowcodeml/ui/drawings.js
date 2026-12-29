@@ -320,7 +320,7 @@ export async function drawAgain(app, old, answer) {
     [...box.querySelectorAll("*")].find((n) => n.keep)?.keep();
     return kept;
   }
-  if (action === "query") return old.image && old.columns?.length === 2 ? asPart(queryChart(answer.rows, old.columns[0].label, old.columns[1].label)) : {};
+  if (action === "query") return (old.image || old.drawing) && old.columns?.length === 2 ? asPart(queryChart(answer.rows, old.columns[0].label, old.columns[1].label)) : {};
   const drawn = drawAnswer(action, answer, params), one = drawn.figures.find((f) => f.title === old.title);
   if (one && !drawn.plain) return asPart(one);
   return findingOf(answer, drawn);

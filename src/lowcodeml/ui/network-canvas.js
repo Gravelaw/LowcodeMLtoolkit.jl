@@ -5,9 +5,9 @@ import { button, h, num, s } from "./core.js";
 const WIDTH = 184, HEIGHT = 54, ROW = 104, GAP = 34, EDGE = 48; // of a block, from row to row, between neighbours, around everything
 export const STEP_DOWN = ROW;
 
-const BEND = { relu: "ReLU", gelu: "GELU", silu: "SiLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh", sigmoid: "Sigmoid", none: "straight" };
+const BEND = { relu: "ReLU", gelu: "GELU", silu: "SiLU", selu: "SELU", leaky_relu: "Leaky ReLU", elu: "ELU", mish: "Mish", softplus: "Softplus", prelu: "PReLU", softmax: "Softmax", tanh: "tanh", sigmoid: "Sigmoid", none: "straight" };
 export const bendName = (key) => BEND[key] ?? key;
-const HOW = { beside: "side by side", add: "added up", multiply: "multiplied", take_away: "the first less the others", average: "their average", largest: "the largest", last: "the last one", all: "all of them" };
+const HOW = { beside: "side by side", add: "added up", multiply: "multiplied", take_away: "the first less the others", likeness: "how alike they are", average: "their average", largest: "the largest", last: "the last one", all: "all of them" };
 const OF = { all: "all columns", numbers: "numbers", labels: "labels" };
 
 /** What a person calls a block. `name_of` in portable_network.py says the same. */
@@ -20,9 +20,10 @@ export function nameOf(node, graph, parts) {
 }
 /** How many of the settings that are folded away are not as usual. */
 const rarely = (node, parts) => Object.entries(parts[node.kind].settings).filter(([k, rule]) => rule.more && (node.settings?.[k] ?? rule.standard) !== rule.standard).length;
-const LOSS = { squared: "squared error", huber: "Huber loss", absolute: "absolute error", percentage: "error in percent", quantile: "quantile loss", poisson: "Poisson loss", tweedie: "Tweedie loss", cross_entropy: "cross-entropy", focal: "focal loss" };
+const LOSS = { squared: "squared error", huber: "Huber loss", absolute: "absolute error", percentage: "error in percent", quantile: "quantile loss", poisson: "Poisson loss", tweedie: "Tweedie loss", cross_entropy: "cross-entropy", focal: "focal loss", range: "range loss" };
 /** What a network learns to get right, inside a sentence. */
 export const lossName = (loss) => LOSS[loss] ?? loss;
+const markOf = () => h("span", { class: "net-mark", "aria-hidden": "true" }, "!");
 /** The settings of a block in a few words. */
 export function brief(node, graph, parts) {
   const rare = rarely(node, parts);
@@ -31,12 +32,13 @@ export function brief(node, graph, parts) {
 function main(node, graph, parts) {
   const all = Object.fromEntries(Object.entries(parts[node.kind].settings).map(([k, rule]) => [k, node.settings?.[k] ?? rule.standard]));
   const columns = Array.isArray(all.columns) ? (all.columns.length === 1 ? all.columns[0] : `${all.columns.length} columns`) : OF[all.columns];
-  const units = all.units === 0 ? "same size" : `${num(all.units)} units`;
+  const wide = { input: "as wide", block: "as wide as the block" }[all.like];
+  const units = wide ? `${wide}${all.times === 1 ? "" : `, times ${num(all.times)}`}` : all.units === 0 ? "same size" : `${num(all.units)} units`;
   return {
     input: () => columns, embedding: () => columns, tokens: () => `${columns}, ${all.size} each`,
     readings: () => (all.columns !== "all" ? columns : { all: "the oldest first", past: "the past, the oldest first", ahead: "the periods ahead" }[all.part]), per_step: () => `${num(all.size)} for each period`, cut: () => `${num(all.length)} lines in each`, neighbours: () => `${num(all.window)} at a time`, recurrent: () => `${all.memory.toUpperCase()}, ${num(all.units)} units${all.layers > 1 ? `, ${all.layers} layers` : ""}`, window: () => `${all.window} at a time, ${num(all.units)} units`,
     dense: () => `${units}, ${bendName(all.activation)}`, attention: () => `${all.heads} heads`, activation: () => bendName(all.kind),
-    normalize: () => ({ batch: "over the rows", layer: "within a row", rms: "by the size of a row" })[all.over], dropout: () => `ignores ${num(100 * all.rate)}%`, join: () => HOW[all.how], pool: () => HOW[all.how],
+    normalize: () => ({ batch: "over the rows", layer: "within a row", rms: "by the size of a row" })[all.over], dropout: () => `ignores ${num(100 * all.rate)}%${all.hides === "lines" ? " of the lines" : ""}`, factor: () => "one factor each", join: () => HOW[all.how], pool: () => HOW[all.how],
     output: () => {
       const loss = lossName(all.loss === "auto" ? parts.output.settings.loss.usual ?? "the usual loss" : all.loss);
       return all.members > 1 ? `${all.members} members, ${loss}` : `learns by ${loss}`;
@@ -47,6 +49,11 @@ function main(node, graph, parts) {
 
 export const before = (graph, id) => graph.edges.filter(([, b]) => b === id).map(([a]) => a);
 export const after = (graph, id) => graph.edges.filter(([a]) => a === id).map(([, b]) => b);
+/** The blocks from the columns to the answer, as somebody would read them aloud. */
+export function inOrder(graph) {
+  const spots = places(graph);
+  return graph.nodes.toSorted((a, b) => spots.get(a.id).y - spots.get(b.id).y || spots.get(a.id).x - spots.get(b.id).x);
+}
 /** Everything that is reached from a block along the arrows. */
 export function downstream(graph, id) {
   const seen = new Set(), todo = [id];
@@ -155,7 +162,7 @@ const words = (node, graph, parts) => {
 };
 
 /** A picture of a network that cannot be changed, small enough for `height`. */
-export function picture(graph, parts, { height = 220, label = "", sizes = {} } = {}) {
+export function picture(graph, parts, { height = 220, label = "", sizes = {}, marks = {} } = {}) {
   const { arrow, lines, svg } = sheet(), spots = places(graph), tight = Object.keys(sizes).length ? 1 : 0.76, pad = 34; // without words between the rows they can stand closer
   for (const spot of spots.values()) spot.y *= tight;
   const all = extent(spots);
@@ -164,10 +171,10 @@ export function picture(graph, parts, { height = 220, label = "", sizes = {} } =
   for (const [a, b] of graph.edges) lines.append(s("path", { d: way(at(a), at(b), graph.nodes.filter((n) => n.id !== a && n.id !== b).map((n) => at(n.id))).d, "marker-end": `url(#${arrow})` }));
   for (const node of graph.nodes) {
     const spot = at(node.id);
-    stage.append(h("div", { class: `net-node of-${parts[node.kind].group}`, style: { left: `${spot.x}px`, top: `${spot.y}px` } }, h("div", { class: "net-box" }, words(node, graph, parts))));
+    stage.append(h("div", { class: `net-node of-${parts[node.kind].group}`, style: { left: `${spot.x}px`, top: `${spot.y}px` } }, h("div", { class: "net-box" }, words(node, graph, parts), marks[node.id] && markOf())));
     if (sizes[node.id] && after(graph, node.id).length) stage.append(h("span", { class: "net-size", style: { left: `${spot.x + WIDTH / 2 + 8}px`, top: `${spot.y + HEIGHT + 3}px` } }, sizes[node.id]));
   }
-  const said = `${label ? `${label}: ` : ""}${graph.nodes.map((n) => `${nameOf(n, graph, parts)}${before(graph, n.id).length ? ` after ${before(graph, n.id).map((a) => nameOf(graph.nodes.find((o) => o.id === a), graph, parts)).join(" and ")}` : ""}`).join("; ")}`;
+  const said = `${label ? `${label}: ` : ""}${graph.nodes.map((n) => `${nameOf(n, graph, parts)}${before(graph, n.id).length ? ` after ${before(graph, n.id).map((a) => nameOf(graph.nodes.find((o) => o.id === a), graph, parts)).join(" and ")}` : ""}${marks[n.id] ? ` (${marks[n.id]})` : ""}`).join("; ")}`;
   const room = h("div", { class: "net-room" }, stage), box = h("div", { class: "net-picture", role: "img", "aria-label": said }, room);
   Object.assign(stage.style, { width: `${wide}px`, height: `${high}px` });
   new ResizeObserver(([{ contentRect: { width } }]) => {
@@ -250,13 +257,13 @@ export function canvas(on) {
     }
     if (!spots.has(active)) active = [...selected].find((id) => spots.has(id)) ?? null;
     if (linking && !spots.has(linking)) linking = null;
-    const order = [...graph.nodes].sort((a, b) => spots.get(a.id).y - spots.get(b.id).y || spots.get(a.id).x - spots.get(b.id).x);
+    const order = inOrder(graph);
     for (const one of order) {
       const element = shown.get(one.id) ?? make(one.id), box = element.firstChild, name = (id) => nameOf(graph.nodes.find((n) => n.id === id), graph, parts);
       shown.set(one.id, element);
       const from = before(graph, one.id), to = after(graph, one.id), mark = now.marks[one.id], own = one.kind === "custom" && one.settings?.repeat > 1;
       element.className = `net-node of-${parts[one.kind].group} ${selected.has(one.id) ? "picked" : ""} ${mark ? mark.level : ""} ${own ? "again" : ""} ${linking === one.id ? "source" : ""}`;
-      box.replaceChildren(...words(one, graph, parts), ...(mark ? [h("span", { class: "net-mark", "aria-hidden": "true" }, "!")] : []));
+      box.replaceChildren(...words(one, graph, parts), ...(mark ? [markOf()] : []));
       box.setAttribute("aria-pressed", String(selected.has(one.id)));
       box.setAttribute("aria-label", [`${nameOf(one, graph, parts)}, ${brief(one, graph, parts)}`, from.length && `reads ${from.map(name).join(" and ")}`, to.length ? `leads to ${to.map(name).join(" and ")}` : one.kind !== "output" && "leads nowhere yet", mark?.text].filter(Boolean).join(". "));
       box.tabIndex = one.id === (active ?? order[0].id) ? 0 : -1;

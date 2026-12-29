@@ -101,7 +101,7 @@ def several_now(rows: pl.LazyFrame, table: str, keys: list[tuple[list[str], bool
             for c in columns
         ]
         known = rows.select(by).drop_nulls()
-        more = known.group_by(columns).len().filter(pl.col("len") > 1).select(pl.len())
+        more = known.group_by(columns).len("__rows").filter(pl.col("__rows") > 1).select(pl.len())
         if count := more.collect(engine="streaming").item():
             said.append(
                 f"{table} had one row per {listed(columns)}. Now {count:,} {'has' if count == 1 else 'have'} more."

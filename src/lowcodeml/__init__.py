@@ -15,7 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import store_files
+from . import extras, portable, store_files
 from .portable import PipelineError
 from .project import Store
 
@@ -25,7 +25,39 @@ if TYPE_CHECKING:
     from .writer import Report
 
 __version__ = version("ithax-ml")
-__all__ = ["PipelineError", "Project", "create", "open", "practice"]
+portable.how_to_install = extras.how_to_install
+__all__ = ["PipelineError", "Project", "create", "databases", "open", "practice"]
+
+
+class Pipeline:
+    """All that leads to a finished table, run again as a whole. See `Project.pipeline`."""
+
+    def __init__(self, store: Any, name: str):
+        self.store, self.name = store, name
+
+    def refresh(self, *, large: bool = False, everything: bool = False, anyway: str | None = None) -> dict:
+        """Copy the sources again and make the tables behind them again. All are replaced at once, or none. `anyway` is
+        your reason for using rows that broke a rule in the last run. `everything` copies all rows, also where only what
+        changed is copied otherwise."""
+        from . import pipelines
+
+        return pipelines.refresh(self.store, self.name, large=large, everything=everything, anyway=anyway)
+
+    def status(self) -> dict:
+        from . import pipelines
+
+        return pipelines.status(self.store, self.name)
+
+    def history(self, limit: int = 50) -> list[dict]:
+        from . import pipelines
+
+        return pipelines.history(self.store, self.name, limit)
+
+    def back(self, version: int | None = None) -> dict:
+        """Use an earlier version again, without a number the one before."""
+        from . import pipelines
+
+        return pipelines.back(self.store, self.name, version)
 
 
 class Project:
@@ -76,11 +108,20 @@ class Project:
         With like="sales", or under the name of a table there is, the file is compared with that table. Values that
         do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
         the type of the new file. True stands for all columns.
+
+        A table of a database is named by its connection: p.add("shop:public.orders", since={"column": "day",
+        "last": 24, "unit": "months"}). Options then: columns (names, or "all"), where, since, large, see
+        `remote.copy_table`. `lowcodeml.databases()` lists the connections of this computer.
         """
         from . import parts as several
         from . import places
         from .data import add_rows, import_table, table_name
 
+        if isinstance(path, str) and ":" in path:
+            from . import remote
+
+            if found := remote.named(path):
+                return remote.copy_table(self.store, *found, name, **options)
         paths_ = isinstance(path, (str, Path)) or (
             isinstance(path, list) and all(isinstance(p, (str, Path)) for p in path)
         )
@@ -123,18 +164,43 @@ class Project:
 
         return refresh(self.store, table, **options)
 
-    def query(self, sql: str) -> pl.DataFrame:
-        """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""
+    def update(self, table: str, **options: Any) -> dict:
+        """Copy a table of a database once more, with the rows it has now. Options: large, accept_blanks, own_types."""
+        from .remote import update
+
+        return update(self.store, table, **options)
+
+    def keep_updated(self, table: str, name: str | None = None, **settings: Any) -> Pipeline:
+        """Make a pipeline that ends in this table. Settings: keep (versions), least (percent of the last rows that have
+        to come), expected ("1 day"), once ({table: columns that name a row}), answers (a registered model), and
+        changed_only ({table: {"changed": "updated_at", "id": "id"}}) to copy only what changed."""
+        from . import pipelines
+
+        pipelines.save(self.store, name or table, table, **settings)
+        return Pipeline(self.store, name or table)
+
+    def pipeline(self, name: str) -> Pipeline:
+        """A pipeline by its name, or by the table that it ends in."""
+        from . import pipelines
+
+        return Pipeline(self.store, pipelines.find(self.store, name))
+
+    def query(self, sql: str, large: bool = False, fresh: bool = False) -> pl.DataFrame:
+        """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out.
+
+        Tables of a connected database can stand beside them as `shop.orders` or `shop.public.orders`. Only the columns
+        and rows that the query needs are fetched, and kept for the next question; `fresh` asks the database again. More
+        than 10 million rows or 2 GB of one table are refused, unless `large` is set."""
         from .sql import frame
 
-        return frame(self.store, sql)
+        return frame(self.store, sql, large, fresh)
 
     def save_query(self, sql: str, name: str, like: str | None = None, **options: Any) -> dict:
         """Keep the result of a query as a table. `like` reuses types, roles and steps of another table.
-        Options: accept_blanks and own_types, as for `add`."""
+        Options: accept_blanks and own_types, as for `add`, and large and fresh, as for `query`."""
         from .sql import save_query
 
-        return save_query(self.store, sql, name, like, **options)
+        return save_query(self.store, sql, name, like, consent=True, **options)
 
     def combine(
         self,
@@ -235,6 +301,7 @@ class Project:
         )
 
     def types(self, table: str, accept_blanks: bool = False, **types: str) -> dict:
+        """The type of each column. With `types`, such as price="amount", change them first."""
         from .data import set_types, table_types
 
         set_types(self.store, table, types, accept_blanks=accept_blanks)
@@ -250,6 +317,13 @@ class Project:
             set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
 
+    def count_over(self, table: str, over: str | None) -> dict:
+        """Predict a count for each one of a time or size, such as `p.count_over("visits", "days")` where each row covers
+        other days. Rows that cover more count more. None goes back to the count itself."""
+        from .data import set_counted_over
+
+        return set_counted_over(self.store, table, over)
+
     def names(self, table: str, file: str | Path | None = None, **columns: dict | None) -> dict:
         """Names for the codes of columns: `names("trial", phase={2: "Phase II", 3: "Phase III"})`, or from a `file`
         with column, code and name, or a data dictionary of REDCap. None takes the names of a column away. Charts and
@@ -258,7 +332,8 @@ class Project:
 
         out = codes.from_file(self.store, table, file) if file else {}
         if columns:
-            codes.set_names(self.store, table, columns)
+            done = codes.set_names(self.store, table, columns)
+            out |= {k: done[k] for k in ("notes",) if k in done}
         return out | {"codes": codes.codes_of(self.store, table)}
 
     def measures(self, table: str, **columns: str | bool | None) -> dict:
@@ -462,7 +537,7 @@ class Project:
 
     def saved(self, kind: str | None = None, table: str | None = None) -> list[dict]:
         """What you keep for all projects on this computer: "fixes" (with new columns), "preparation", "search" (values
-        to try) and "block". With a table, `missing` names the columns it lacks."""
+        to try), "block" and "report" (a pattern). With a table, `missing` names the columns it lacks."""
         from .reuse import listed
 
         return listed(kind, self.store, table)
@@ -473,8 +548,9 @@ class Project:
         - `save_for_all("fixes", "bills", table="orders", which=[1, 3])`: all fixes, or those with these numbers
         - `save_for_all("preparation", "customers", table="orders")`: the one of the table, or `prep=...`
         - `save_for_all("search", "wide", model="lightgbm", search={...}, params={...})`
+        - `save_for_all("report", "monthly")`: headings, texts and questions of the open report, without its numbers
 
-        Use them with `use_fixes`, `prep` or `train(prep="customers@3", search="wide")`."""
+        Use them with `use_fixes`, `prep`, `train(prep="customers@3", search="wide")` or `report().from_saved(name)`."""
         from .reuse import save
 
         return save(self.store, kind, name, note, **what)
@@ -493,11 +569,15 @@ class Project:
 
         return use_fixes(self.store, table, name, columns, **options)
 
-    def frame(self, table: str, scope: str = "auto") -> pl.DataFrame:
-        """The typed table as a polars DataFrame. After a split the test rows are left out."""
+    def frame(self, table: str, scope: str = "auto", exact: bool = False) -> pl.DataFrame:
+        """The typed table as a polars DataFrame. After a split the test rows are left out.
+
+        All of it can be calculated with, as in the charts and models: decimals are Float64, moments are what the clocks
+        in their zone showed, and times of day are hours. With `exact` they keep their own types: pl.Decimal,
+        pl.Datetime with a zone and pl.Time."""
         from .data import scoped_scan
 
-        return scoped_scan(self.store, table, scope)[0].collect()
+        return scoped_scan(self.store, table, scope, exact=exact)[0].collect()
 
     def save_tables(self, kind: str = "parquet") -> dict:
         """Write every table to a file of its own, in a new folder of the exports: "parquet", "csv" or "duckdb"."""
@@ -543,6 +623,14 @@ class Project:
             raise PipelineError('by must be "assistant", or left out.', "usage")
         return assistants.log(self.store) if by else self.store.audit_log()
 
+    def delete(self, name: str, *, keep_exports: bool = False, accept_losses: bool = False) -> dict:
+        """Delete the whole project for good. `name` is the name of its folder, to say that you mean this one. Files that
+        Ithax-ML did not make stay, and the folder with them. While a model of it is live, or something else needs the
+        project, that is refused until you `accept_losses`. `keep_exports` leaves the exports folder."""
+        from .removal import delete_project
+
+        return delete_project(self.store, name, keep_exports=keep_exports, accept_losses=accept_losses)
+
     def disk_space(self) -> dict:
         """What the project takes up, and what no table uses any more."""
         from .space import disk_space
@@ -556,6 +644,7 @@ class Project:
         return free_space(self.store, items, accept_losses)
 
     def profile(self, table: str, **options: Any) -> dict:
+        """Describe every column, and warn about columns that give the answer away. Options: columns, scoring_table."""
         from .profile import profile
 
         return profile(self.store, table, **options)
@@ -563,6 +652,7 @@ class Project:
     # ---- questions
 
     def summarize(self, table: str, by: str | list[str], **options: Any) -> dict:
+        """One row per group, with the number of rows behind each figure. Options: value, how, where, limit."""
         from .explore import summarize
 
         return summarize(self.store, table, [by] if isinstance(by, str) else by, **options)
@@ -634,6 +724,7 @@ class Project:
         return find_kind(text)
 
     def saved_charts(self) -> list[dict]:
+        """The charts saved in the project."""
         from .chartmaker import saved_charts
 
         return saved_charts(self.store)["charts"]
@@ -651,11 +742,13 @@ class Project:
         return with_unused(open_chart(self.store, name))
 
     def delete_chart(self, name: str) -> dict:
+        """Delete a saved chart. The tables stay as they are."""
         from .chartmaker import delete_chart
 
         return delete_chart(self.store, name)
 
     def dashboards(self) -> list[dict]:
+        """The dashboards of the project."""
         from .dashboards import dashboards
 
         return dashboards(self.store)
@@ -694,6 +787,7 @@ class Project:
         return one_number(self.store, table, up, summary, **options)
 
     def delete_dashboard(self, name: str) -> dict:
+        """Delete a dashboard. Its charts stay saved."""
         from .dashboards import delete_dashboard
 
         return delete_dashboard(self.store, name)
@@ -701,6 +795,7 @@ class Project:
     def explain_change(
         self, table: str, value: str, before: str, after: str, segments: list[str], **options
     ) -> dict:
+        """Why an average or total changed between two sets of rows, given as filters. Options: how, where, family."""
         from .explore import explain_change
 
         return explain_change(self.store, table, value, before, after, segments, **options)
@@ -727,6 +822,8 @@ class Project:
         return describe_groups(self.store, table, columns, group, **options)
 
     def compare_groups(self, table: str, value: str, group: str, **options: Any) -> dict:
+        """Whether a number differs between groups. Options: groups, pair, method, permutation, one_row,
+        smallest_effect, where, family."""
         from .stats import compare_groups
 
         return compare_groups(self.store, table, value, group, **options)
@@ -744,7 +841,7 @@ class Project:
         """An A/B test: which of two versions does better in a number or an answer? It first looks at the shares of the
         visitors and at the planned number. Options: control, versions, label, planned (per version), control_share,
         smallest_effect, chances, where, family."""
-        from .versions import compare_ab
+        from .ab_tests import compare_ab
 
         return compare_ab(self.store, table, version, outcome, **options)
 
@@ -943,10 +1040,18 @@ class Project:
         """Set test rows aside. Forecasting projects: horizon, every, combine, gaps, season,
         step, delay, level, and events with before_events and after_events. `events` are holidays and other special days:
         {"2024-12-25": "Christmas"}, pairs, or lines of text. `levels`, such as ["region", "shop"], also shows totals by
-        these columns and of all series."""
+        these columns and of all series. `keep` names another table with the same rows, such as an older version of the
+        file, whose test rows are the test rows here too."""
         from .training import make_split
 
         return make_split(self.store, table, strategy, **options)
+
+    def accept_rows(self, table: str, reason: str) -> dict:
+        """Let models learn from a table although a pipeline did not find all of its old test rows again. `reason` says why
+        that is all right, and is kept in the log of the project."""
+        from .locked import accept
+
+        return accept(self.store, table, reason)
 
     def preview_prep(self, model: str, prep: dict | str | None = "auto", **options: Any) -> dict:
         """What preparation settings would do to each column. Nothing is trained or stored."""
@@ -1114,6 +1219,7 @@ class Project:
         return allow_file(self.store, file, show_file(self.store, file)["sha256"])
 
     def remove_metric(self, name: str) -> dict:
+        """Take a score of your own off the list. Runs scored with it keep their numbers."""
         from .scores import remove_metric
 
         return remove_metric(self.store, name)
@@ -1154,6 +1260,7 @@ class Project:
         return show(self.store, _run_id(run), metric)
 
     def compare(self, *runs: dict | str | int, metric: str | None = None) -> dict:
+        """Compare runs fold by fold: the difference, its range, and whether it could be chance."""
         from .training import compare
 
         return compare(self.store, [_run_id(r) for r in runs], metric)
@@ -1324,6 +1431,7 @@ class Project:
         return store_files.read(self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof")
 
     def final_evaluation(self, run: dict | str | int, by: str = "") -> dict:
+        """Score a run on the locked test rows. This is recorded, with your name in `by`."""
         from .training import final_evaluation
 
         return final_evaluation(self.store, _run_id(run), by)
@@ -1467,6 +1575,7 @@ class Project:
         return lineage(self.store, file)
 
     def models(self) -> list[dict]:
+        """The registered models and their versions."""
         from .registry import list_models
 
         return list_models(self.store)
@@ -1533,14 +1642,40 @@ class Project:
         return compare_versions(self.store, first, second, source, key, actual, options, by)
 
     def promote(self, name: str, version: int, *, by: str, reason: str, **options: Any) -> dict:
+        """Make a version the one in use. A failed check stops it, unless `waive=True`."""
         from .registry import promote
 
         return promote(self.store, name, version, by=by, reason=reason, **options)
 
     def rollback(self, name: str, *, by: str, reason: str, **options: Any) -> dict:
+        """Go back to the version in use before, or to the version `to`."""
         from .registry import rollback
 
         return rollback(self.store, name, by=by, reason=reason, **options)
+
+    def package(self, model: str, out: str | Path) -> Path:
+        """Write a version, such as "churn@3", as one .lcml file for another project or computer."""
+        from .registry import package
+
+        return package(self.store, model, out)
+
+    def add_model(self, file: str | Path, name: str | None = None, *, allow_code: bool = False) -> dict:
+        """Take in a .lcml file as the next version of its name, or of `name`. It does not go live."""
+        from .registry import add_model
+
+        return add_model(self.store, file, name, allow_code=allow_code)
+
+    def withdraw(self, model: str, *, by: str, reason: str) -> dict:
+        """Take a version out of use. Services and streams that use this project folder stop answering with it."""
+        from .registry import withdraw
+
+        return withdraw(self.store, model, by=by, reason=reason)
+
+    def put_back(self, model: str, *, by: str, reason: str) -> dict:
+        """Put a version back into use. It is live again if it was, and nothing took its place."""
+        from .registry import put_back
+
+        return put_back(self.store, model, by=by, reason=reason)
 
     def drift(self, model: str, source: str | Path | dict[str, str | Path], **options: Any) -> dict:
         """Compare new rows with the rows a registered model was trained on. `source` as in `predict`."""
@@ -1572,6 +1707,13 @@ class Project:
 
         return set_arrival(self.store, model, **options)
 
+    def keep_live_use(self, model: str, days: int | None) -> dict:
+        """How many days the record of a model is kept, for all its versions; None is always. Older days are deleted
+        now and with every new day, and cannot be brought back."""
+        from .watch import set_keep
+
+        return set_keep(self.store, model, days)
+
     def collect_live_use(self, model: str, folder: str | Path) -> dict:
         """Bring the record of a model that was used on another computer into the project."""
         from .watch import collect
@@ -1588,9 +1730,17 @@ def _run_id(run: dict | str | int) -> str | int:
 
 
 def create(path: str | Path, task: str = "analysis", name: str | None = None) -> Project:
-    """Start a project in a new folder. Task: analysis, classification, regression or forecasting."""
+    """Start a project in a new folder. Task: analysis, classification, regression, survival or
+    forecasting."""
     Store.create(path, task, name)
     return Project(path)
+
+
+def databases() -> list[dict]:
+    """The connections to databases that this computer knows, by name and kind. Add one with `ithax-ml connect add`."""
+    from .connections import names
+
+    return names()
 
 
 def practice(path: str | Path = "practice") -> Project:

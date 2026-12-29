@@ -34,7 +34,9 @@ def filled(df: pl.DataFrame, factors: list[str], y: np.ndarray, sets: int = SETS
             start[f] = core._as_float(df[f])
         else:
             text = df[f].cast(pl.String)
-            common = text.drop_nulls().value_counts(sort=True).sort(["count", f], descending=[True, False])
+            common = (
+                text.drop_nulls().value_counts(name="__rows").sort(["__rows", f], descending=[True, False])
+            )
             levels[f] = common[f].to_list()
             if len(levels[f]) > MOST_LABELS:
                 raise PipelineError(f"'{f}' has {len(levels[f])} labels; use at most {MOST_LABELS}.")
