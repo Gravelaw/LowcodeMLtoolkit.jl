@@ -166,7 +166,11 @@ def _after(links: dict[Key, _Link], steps: list[dict]) -> dict[Key, _Link]:
     for step in steps:
         if step["op"] == "rename":
             links = {k: x.called(lambda c, names=step["names"]: {names.get(c, c)}) for k, x in links.items()}
-        elif changed := {step["name"]} if step["op"] == "derive" else core.changes(step):
+        elif (
+            changed := {step["name"]}
+            if step["op"] == "derive"
+            else {*core.changes(step), *step.get("take", {})}
+        ):
             links = {k: x.called(lambda c, changed=changed: {c} - changed) for k, x in links.items()}
     return links
 

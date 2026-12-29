@@ -8,6 +8,14 @@ A project made with one version opens in every later one. It may not open in an 
 
 - **Repaired:** a file with the word "none" in two or more text columns can be added again. 0.2.0b2 refused it with "projections contained duplicate output name".
 - The note on rows that were added again under new numbers no longer leaves out columns with a few labels, such as `admission_type_id`, when it compares rows.
+- **Clean by pointing:** "Choose these rows" beside a picture keeps, removes or fixes the rows you clicked on. "Correct one value…" changes one cell, found by its ID, with your reason in the log.
+- **Replace a part of a text** or a pattern, with or without capitals, also in numbers, dates and yes/no. Before you save, the page names different values that become the same.
+- **Broken letters:** `SÃ£o` becomes `São` again. "Tidy up text…" can take accents off.
+- **Split a column, put columns together, take a part out of a text,** without a formula. New in formulas: `part`, `part_by`, `rest`, `cut`, `inside`, `number_in`, `join`, `join_all` and `entry`.
+- **Repeated rows:** choose which one stays, and what it takes from the others.
+- **The same person twice:** pairs of nearly equal rows side by side. You say which are the same, and a split keeps them together.
+- **Lists in Parquet and JSON files** can be imported, and get a row or a column for each entry.
+- **Swap rows and columns** on "Combine tables", and order or leave out columns on "Clean this table".
 - **Columns from earlier rows** of the same patient, shop or machine: the last value, an average of the last few, the change, and how long ago. Only what came before a row counts, for new rows too. If you take earlier answers, a split that would give answers away is refused.
 - **Compare a number within its group,** such as a value with the average of its hospital, in every kind of model.
 - **Change against a base column** for tables with one column per visit, as a difference or in percent.

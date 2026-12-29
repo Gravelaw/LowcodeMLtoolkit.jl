@@ -278,7 +278,7 @@ def test_a_step_that_makes_text_or_a_copy_of_a_long_decimal_says_so(tmp_path):
     )
     assert [s.get("rounded") for s in data.step_log(p.store, "t")] == [["q"], None]
     assert p.types("t")["big"] == "decimal_2"
-    p.steps("t", [{"op": "replace", "column": "big", "values": {"0.5": "none"}}])
+    p.steps("t", [{"op": "replace", "column": "big", "type": "text", "values": {"0.5": "none"}}])
     assert data.step_log(p.store, "t")[0]["rounded"] == ["big"]
     assert p.types("t")["big"] == "text"
     assert p.frame("t", exact=True).schema["big"] == pl.String

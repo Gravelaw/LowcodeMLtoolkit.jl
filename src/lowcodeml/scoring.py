@@ -351,7 +351,8 @@ class Scorer:
         return Each([a for _, a in answers], [i for i, _ in answers], errors, notes)
 
     def read_records(self, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
-        return records_to_frame(rows, core.read_inputs(self.spec), self._truth_words)
+        named = core.names_of_rows(self.spec["steps"])
+        return records_to_frame(rows, core.read_inputs(self.spec), self._truth_words, named)
 
     @cached_property
     def _truth_words(self) -> dict[str, dict[bool, str]]:
@@ -620,8 +621,13 @@ def _as_text(value: object, column: str, truth: dict[str, dict[bool, str]] | Non
 
 
 def records_to_frame(
-    rows: list[dict], inputs: dict[str, str], truth: dict[str, dict[bool, str]] | None = None
+    rows: list[dict],
+    inputs: dict[str, str],
+    truth: dict[str, dict[bool, str]] | None = None,
+    named: dict[str, str] | None = None,
 ) -> tuple[pl.DataFrame, list[str]]:
+    """Rows as text, to be read like a file. `named` are columns that rows can have but need not: they say which row a
+    corrected value belongs to."""
     if not rows or not all(isinstance(r, dict) for r in rows):
         raise PipelineError("Send at least one row, each as an object with column names.", "empty")
     broken = live_rows.problems(rows, inputs)
@@ -629,13 +635,20 @@ def records_to_frame(
         raise PipelineError("Some rows are incomplete.", "column_missing", incomplete[:20])
     if broken:
         raise PipelineError("Some values are not valid text.", "encoding", broken[:20])
-    extra = sorted({_plain(k) for row in rows for k in row} - set(inputs))
+    also = [c for c in named or {} if c not in inputs and any(c in row for row in rows)]
+    extra = sorted({_plain(k) for row in rows for k in row} - {*inputs, *also})
     notes = [f"Ignored columns the model does not use: {', '.join(extra)}."] if extra else []
 
     columns = {
         c: pl.Series(c, [_as_text(row[c], c, truth, k in core.COMMA_TYPES) for row in rows], dtype=pl.String)
         for c, k in inputs.items()
     }
+    for c in also:  # a value that names no row corrects nothing
+        comma = named[c] in core.COMMA_TYPES
+        words = [
+            None if isinstance(v := row.get(c), list | dict) else _as_text(v, c, truth, comma) for row in rows
+        ]
+        columns[c] = pl.Series(c, [w and w.encode(errors="ignore").decode() for w in words], dtype=pl.String)
     frame = pl.DataFrame({ROW: pl.Series(range(len(rows)), dtype=pl.Int64), **columns})
     return frame, notes
 
@@ -904,8 +917,8 @@ def open_source(source: Path, folder: Path, options: dict) -> tuple[pl.LazyFrame
         sha = options.get("sha256") or core.sha256_file(source)
         return store_files.scan_source(source, options["dialect"]), {"name": source.name, "sha256": sha}
     if source.suffix.lower() == ".parquet" and source.is_file() and not options.get("sql"):
-        lf = core.scan(source)
         try:
+            lf = core.scan(source)
             lf.collect_schema()
         except (pl.exceptions.PolarsError, OSError) as error:
             raise PipelineError(

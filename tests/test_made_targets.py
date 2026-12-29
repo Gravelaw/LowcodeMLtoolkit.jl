@@ -186,5 +186,16 @@ def test_the_columns_of_the_file_behind_a_column(steps, found):
 def test_every_kind_of_step_is_followed():
     """`locked.in_file` follows the steps that make a column or give one a new name. A new kind of step belongs in this
     list if it does neither. Otherwise `in_file` has to follow it, or test rows are shown in other files."""
-    others = {"filter", "replace", "fill", "blank", "tidy", "drop_missing", "dedupe"}
+    others = {
+        "filter",
+        "replace",
+        "fill",
+        "blank",
+        "tidy",
+        "letters",
+        "drop_missing",
+        "dedupe",
+        "cell",
+        "columns",
+    }
     assert {"derive", "rename", "python"} | others == portable.STEPS
