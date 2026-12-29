@@ -105,7 +105,9 @@ export function makerForm({ app, name, columns, holder }) {
     kind.show({ kind: answer.kind, best: answer.suggested, fits: [...(fitsFor === chosenColumns() ? kindsThatFit : []), ...MAPS] }).catch(() => {});
     fit(answer.kind);
   };
-  const redraw = async () => {
+  let pending = null;
+  const redraw = () => (pending = work());
+  const work = async () => {
     const mine = ++latest, late = setTimeout(() => mine === latest && aged(holder, "Working on the new answer. This is the one before it."), 400);
     let shown, answer = null;
     try {
@@ -129,7 +131,9 @@ export function makerForm({ app, name, columns, holder }) {
   let drawn = null;
 
   /** Another kind. Where the columns do not fit it, the first ones that do are filled in. */
-  const use = (key) => {
+  const use = async (key) => {
+    // What fits columns that were changed a moment ago comes with their chart.
+    for (let last = null; last !== pending;) await (last = pending);
     const { labels, numbers, values } = columns, fits = kind.fits(key) && (MAPS.includes(key) || fitsFor === chosenColumns()), isLabel = labels.includes(across.value) && !numbers.includes(across.value);
     own.kind = key;
     if (!fits) {

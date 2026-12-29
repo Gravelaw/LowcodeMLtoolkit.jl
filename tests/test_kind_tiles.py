@@ -19,9 +19,12 @@ AXE = Path(__file__).parent / "assets" / "axe.min.js"
 
 @pytest.fixture
 def maker(page, workbench, tmp_path):  # noqa: F811
-    """Opens the chart builder with one label and one number, and returns the field and its list."""
+    """Opens the chart builder with labels and a number, and returns the field and its list."""
     rng = np.random.default_rng(0)
-    shops = {"region": rng.choice(["north", "south"], 90), "sales": rng.gamma(3, 9, 90).round(1)}
+    shops = {
+        **{"region": rng.choice(["north", "south"], 90), "brand": rng.choice(["a", "b"], 90)},
+        **{"shelf": rng.choice(["low", "high"], 90), "sales": rng.gamma(3, 9, 90).round(1)},
+    }
     pl.DataFrame(shops).write_parquet(tmp_path / "t.parquet")
     lc.create(tmp_path / "projects" / "shops").add(tmp_path / "t.parquet")
     problems = []
@@ -100,6 +103,25 @@ def test_the_keys_reach_every_picture(page, maker):  # noqa: F811
     expect(menu.get_by_role("status")).to_contain_text("1 kind found.")
     page.keyboard.press("Enter")
     expect(page.get_by_role("button", name="Kind of chart: Doughnut chart")).to_be_focused()
+
+
+def test_a_kind_chosen_at_once_keeps_the_columns(page, maker):  # noqa: F811
+    """The columns were just changed, and the server has not said yet what fits them."""
+    field, menu = maker(width=1366, height=768)
+    page.evaluate(
+        "() => { const ask = window.fetch;"
+        " window.fetch = async (...a) => { await new Promise((done) => setTimeout(done, 700)); return ask(...a); }; }"
+    )
+    across, colour = (
+        page.locator(f'label.field:has(> span:text-is("{name}")) > select') for name in ("Across", "Colour")
+    )
+    colour.select_option("shelf")
+    field.click()
+    menu.get_by_role("button", name=f"All {len(KINDS)}").click()
+    menu.locator('[data-kind="share"]').click()
+    expect(page.get_by_role("button", name="Kind of chart: 100% stacked bar chart")).to_be_visible()
+    expect(across).to_have_value("region")
+    expect(colour).to_have_value("shelf")
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
