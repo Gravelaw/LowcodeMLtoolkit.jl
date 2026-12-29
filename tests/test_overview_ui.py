@@ -69,13 +69,14 @@ def test_a_question_is_found_by_the_name_of_its_test(page, workbench, tmp_path):
         ("chi2", "Do two things go together?", 1),
         ("table one", "How do the groups compare at a glance?", 1),
         ("missing data", "Where are the blanks?", 1),
-        ("averages", "How do the groups compare at a glance?", 2),
+        ("averages", "How do the groups compare at a glance?", 3),  # and the error bar chart
         ("kaplan", "How long until it happens?", 2),
         ("trend", "Is there a trend or a season?", None),
         ("violin", "Violin plot", 1),
         ("pie graphs", "Pie chart", 1),
     ):
         search.fill(typed)
+        expect(says).to_contain_text("found.")  # the kinds of chart are there as well
         expect(found.first).to_contain_text(first)
         if count:
             expect(found).to_have_count(count)
