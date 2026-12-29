@@ -19,6 +19,7 @@ def test_a_question_over_a_database_and_a_table_of_the_project(shop, workbench, 
     box = page.locator("dialog")
     box.get_by_label("Password").fill("a secret")
     box.get_by_role("button", name="Go on").click()
+    expect(box).to_have_count(0)  # until then the page behind it takes no keys
     pad = page.get_by_role("combobox", name="Query").or_(page.get_by_label("Query", exact=True)).first
     pad.fill("")
     page.locator("details", has_text="shop (ClickHouse)").get_by_role("button", name="orders").click()
