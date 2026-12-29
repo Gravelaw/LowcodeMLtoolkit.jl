@@ -82,6 +82,7 @@ def test_a_question_is_found_by_the_name_of_its_test(page, workbench, tmp_path):
         ("pie graphs", "Pie chart", 1),
     ):
         search.fill(typed)
+        expect(says).to_contain_text("found.")  # the kinds of chart are there as well
         expect(found.first).to_contain_text(first)
         if count:
             expect(found).to_have_count(count)

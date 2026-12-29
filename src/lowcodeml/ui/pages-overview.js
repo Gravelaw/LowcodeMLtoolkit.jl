@@ -88,8 +88,8 @@ function questionList(app, name, dates) {
   let mine = 0;
   const find = async () => {
     const now = ++mine, asked = search.value.trim(), hits = STATIONS.map(([station, all]) => [station, all.map((q) => [q, asked ? meant(asked, q) : ""]).filter(([, called]) => called !== null).map(([q, called]) => one(q, called))]);
-    const found = hits.reduce((n, [, all]) => n + all.length, 0), show = (...more) => list.replaceChildren(...[...hits.map(([title, lines]) => group(title, lines)), ...more].flat().filter(Boolean));
-    show();
+    const found = hits.reduce((n, [, all]) => n + all.length, 0), nodes = (parts) => parts.flat().filter(Boolean);
+    list.replaceChildren(...nodes(hits.map(([title, lines]) => group(title, lines))));
     said.textContent = "";
     if (!asked) return;
     // A kind of chart is found by its name, too, and opens at once.
@@ -97,7 +97,7 @@ function questionList(app, name, dates) {
     if (now !== mine) return;
     // One that holds only some of the words is a guess, for when there is nothing better.
     const drawn = charts.filter((c) => c.drawn && (c.whole || !found)), out = found || drawn.length ? [] : charts.slice(0, 1);
-    show(group("Kinds of chart", drawn.map((c) => h("li", null, h("a", { href: app.address("explore", { table: name, q: "chart", kind: c.kind }) }, c.title)))), out.map((c) => h("p", null, `${c.title}: ${c.why}`)), !found && !charts.length && h("p", null, "No question goes by these words."));
+    list.append(...nodes([group("Kinds of chart", drawn.map((c) => h("li", null, h("a", { href: app.address("explore", { table: name, q: "chart", kind: c.kind }) }, c.title)))), out.map((c) => h("p", null, `${c.title}: ${c.why}`)), !found && !charts.length && h("p", null, "No question goes by these words.")]));
     said.textContent = [`${plural(found, "question")}${drawn.length ? ` and ${plural(drawn.length, "kind")} of chart` : ""} found.`, ...out.map((c) => `${c.title}: ${c.why}`)].join(" ");
   };
   search.oninput = find;
