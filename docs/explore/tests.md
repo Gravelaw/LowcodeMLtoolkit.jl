@@ -14,7 +14,7 @@ On **Explore**, choose a question such as **Is a difference real?**. Each answer
 | Fewer than 10 rows in a group? | add `permutation=True` | the same, by shuffling the groups |
 | Is a difference small enough to ignore? | add `equal_within=5` | two one-sided t-tests (TOST) |
 | How sure is it that one average is larger? | add `chances=True` | Bayes' rule with weak assumptions |
-| Does it rise or fall from step to step? | `p.compare_steps("stays", "healed", "dose")` | Cochran-Armitage for a share, Jonckheere-Terpstra for a number |
+| Does it rise or fall by step? | `p.compare_steps("stays", "healed", "dose")` | Cochran-Armitage for a share, Jonckheere-Terpstra for a number |
 | Is a share different? Which version is better? How many rows do I need? | see [Shares and A/B tests](ab-tests.md) | Wilson, McNemar, chi-squared |
 | Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared. Add `exact=True` for Fisher's exact test |
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |

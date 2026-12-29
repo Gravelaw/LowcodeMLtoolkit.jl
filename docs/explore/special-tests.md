@@ -3,7 +3,7 @@
 | Question | In Python | Method |
 | --- | --- | --- |
 | Do raters or instruments agree? | `p.check_agreement("scans", ["reader_one", "reader_two"])` | Cohen's or Fleiss' kappa; Bland-Altman limits for numbers |
-| What does a survey say about everybody? | `p.survey_estimates("answers", "smokes", weight="w", layers="region", units="village")` | weighted estimates with linearised errors |
+| What does a survey say? | `p.survey_estimates("answers", "smokes", weight="w", layers="region", units="village")` | weighted estimates with linearised errors |
 | Does it rise or fall over time? | `p.time_trend("sales", "sold", "day")` | Mann-Kendall with Sen's slope |
 | Is a link the same inside each site? | `p.relate("stays", "arm", "healed", within="site")` | Mantel-Haenszel, Breslow-Day |
 

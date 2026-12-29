@@ -75,7 +75,7 @@ def test_a_question_is_found_by_the_name_of_its_test(page, workbench, tmp_path):
         ("violin", "Violin plot", 1),
         ("choropleth", "Choropleth map", 1),
         ("sample size", "How many rows do I need?", 1),
-        ("A/B test", "Which of two versions is better?", 1),
+        ("A/B test", "Which version is better?", 1),
         ("dunnett", "Is a difference real?", 1),
         ("kappa", "Do raters or instruments agree?", 1),
         ("mann-kendall", "Does it rise or fall over time?", 1),
@@ -299,6 +299,8 @@ def test_the_record_of_tests(page, workbench, tmp_path):  # noqa: F811
     assert {q["adjustment"] for q in p.test_questions()} == {"fdr"}
     # A closed list takes no new test, and the form says so.
     page.goto(page.url.split("?")[0] + "?table=customers&q=groups")
+    # The page of the last answer has the same words, until the new question is there.
+    expect(page.locator(".lead")).to_have_count(0)
     page.locator(".panel").first.get_by_text("Options", exact=True).click()
     page.get_by_role("combobox", name="Belongs to question").fill("fees")
     page.get_by_role("button", name="Test", exact=True).click()

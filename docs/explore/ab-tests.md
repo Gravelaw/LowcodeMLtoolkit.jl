@@ -18,7 +18,7 @@ ithax-ml test shares visits pain_free --person patient --moment week
 ithax-ml test shares visits pain_free --expected 0.4
 ```
 
-## Which of two versions is better?
+## Which version is better?
 
 You need one row for each visitor. The answer comes in this order:
 
