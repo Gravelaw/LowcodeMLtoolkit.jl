@@ -61,17 +61,21 @@ def _rows(
     groups: Sequence[str] = (),
     counts: Sequence[str] = (),
     carry: Sequence[str] = (),
+    factors: Sequence[str] = (),
     crossed: bool = False,
 ):
     """The complete rows to test, how many were left out and why. `only` keeps some labels of one column, and
     `groups` are the columns whose groups are compared, also when they hold numbers, and `counts` those of which only
-    rows are counted. `carry` are columns that come along and may be blank. `crossed`: the first two columns are looked
+    rows are counted. `carry` are columns that come along and may be blank. `factors` are those whose codes become text
+    where somebody said that they are no amounts. `crossed`: the first two columns are looked
     at together."""
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
     unknown = [c for c in columns if c not in schema]
     if unknown:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
+    coded = codes.as_labels(lf, codes.codes_of(store, table), [f for f in factors if f in schema])
+    lf, counts = lf.with_columns(pl.col(coded).cast(pl.String)), [*counts, *coded]
     if counted.least(store) is not None:
         whole = lf = lf.with_row_index(_PLACE)
         carry = [*carry, _PLACE]
@@ -1686,9 +1690,8 @@ def regression(
     known = codes.codes_of(store, table)
     ids = kinds.id_column(store, table) if model == "huber" else None
     df, n, checks, scope = _rows(
-        store, table, names, where, independent=not cluster, carry=[ids] if ids else []
+        store, table, names, where, independent=not cluster, carry=[ids] if ids else [], factors=factors
     )
-    df = codes.as_labels(df, known, factors)
     checks += _code_checks(df, factors)
     if not cluster:
         checks += _repeated_check(store, table, [outcome, *factors], where)

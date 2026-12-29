@@ -286,7 +286,18 @@ def _came(
 
 
 def _load_rows(
-    store, table, time, event, happened, more, where, entry=None, ended_by=None, groups=(), only=None
+    store,
+    table,
+    time,
+    event,
+    happened,
+    more,
+    where,
+    entry=None,
+    ended_by=None,
+    groups=(),
+    only=None,
+    factors=(),
 ):
     """The rows of a question, with the time, whether it happened, and when each came into view. For an assistant they
     also hold the columns that say who each row is about, and `only` chooses the labels of a column to look at, so that
@@ -309,7 +320,9 @@ def _load_rows(
         check_times(lf.select(time, event).collect(), time, event, said, store, table)
     who = counted.people(store, table) if counted.least(store) else []
     cuts = [c for c in groups if not _is_amount(store, table, c)]
-    df, n, checks, scope = _rows(store, table, [time, event, *more], where, groups=cuts, carry=who, only=only)
+    df, n, checks, scope = _rows(
+        store, table, [time, event, *more], where, groups=cuts, carry=who, only=only, factors=factors
+    )
     checks += _repeated_check(store, table, [time, event], where)
     found, notes = event_said(store, table, df, time, event, happened, ended_by, latest_date(store, table))
     checks += [_check("what the event means", False, note) for note in notes]
@@ -1349,13 +1362,12 @@ def survival_factors(
         )
     known = codes.codes_of(store, table)
     df, n, checks, scope, found, length, status, came, entry = _load_rows(
-        store, table, time, event, happened, [*factors, *apart], where, entry, ended_by
+        store, table, time, event, happened, [*factors, *apart], where, entry, ended_by, factors=factors
     )
     if ended := int((core.outcome_numbers(df[event], found) > 1).sum()):
         n["ended_otherwise"] = ended
         checks.append(_check("how fast, not how many", False, HOW_FAST))
     shown = _shown(df, event, found, known)
-    df = codes.as_labels(df, known, factors)
     checks += _code_checks(df, factors)
     terms, x, compared = factor_matrix(df, factors, references, known)
     if np.linalg.matrix_rank(np.column_stack([np.ones(len(x)), x])) <= x.shape[1]:

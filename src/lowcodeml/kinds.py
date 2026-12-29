@@ -159,6 +159,8 @@ def enough_of_each(
     if fewest is None:
         return
     lf = stats.filtered(store, table, where)[0].drop_nulls(columns)
+    coded = codes.as_labels(lf, codes.codes_of(store, table), factors)
+    lf = lf.with_columns(pl.col(coded).cast(pl.String))
     schema = lf.collect_schema()
     both = stats.two_valued(lf, factors)  # 0 and 1 are labels here, too
     for c in factors:

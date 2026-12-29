@@ -158,11 +158,15 @@ def regression(
     """The regression on 20 filled tables. Rows without the outcome are left out: they say nothing about the factors."""
     import statsmodels.api as sm
 
-    df, n, checks, scope = stats._rows(store, table, [outcome], where, carry=factors)
-    schema = df.schema
-    if unknown := [f for f in factors if f not in schema]:
+    df, n, checks, scope = stats._rows(store, table, [outcome], where, carry=factors, factors=factors)
+    if unknown := [f for f in factors if f not in df.schema]:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
-    known_rows = stats.filtered(store, table, where)[0].drop_nulls([outcome])
+    schema, texts = df.schema, [f for f in factors if df.schema[f] == pl.String]
+    known_rows = (
+        stats.filtered(store, table, where)[0]
+        .drop_nulls([outcome])
+        .with_columns(pl.col(texts).cast(pl.String))
+    )
     rare = pl.lit(False)
     for f, few in counted.rare(
         store, table, known_rows, factors
@@ -172,6 +176,7 @@ def regression(
         rare = rare | pl.col(f).is_in(few.implode()).fill_null(False)
     if counted.least(store) is not None:
         whole = stats.filtered(store, table, where)[0].with_row_index(stats._PLACE)
+        whole = whole.with_columns(pl.col(texts).cast(pl.String))
         places = whole.select(stats._PLACE, rare=rare, known=pl.col(outcome).is_not_null()).collect()
         kept = places.filter(~pl.col("rare") & pl.col("known"))[stats._PLACE]
         lost = places.filter("rare", "known")[stats._PLACE]

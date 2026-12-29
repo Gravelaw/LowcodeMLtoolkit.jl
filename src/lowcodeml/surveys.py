@@ -82,7 +82,9 @@ def survey_estimates(
         independent=not units,
         groups=[c for c in (by,) if c],
         counts=[outcome] if share else [],
+        factors=factors or [],
     )
+    coded = [f for f in factors or [] if df.schema[f] == pl.String != schema[f]]
     design, more = _design(store, table, names, weight, layers, units, join_single)
     checks += more
     inside = _inside(
@@ -94,7 +96,7 @@ def survey_estimates(
         raise PipelineError(
             "Fewer than 3 complete rows have a weight above 0, too few to say anything.", "empty"
         )
-    used = rows.filter(pl.Series(mask))
+    used = rows.filter(pl.Series(mask)).with_columns(pl.col(coded).cast(pl.String))
     if share:
         answers = stats.words(used[outcome])
         wanted, others = _label(store, table, outcome, answers, label, where)
@@ -196,7 +198,9 @@ def _inside(store: Store, table: str, names: list[str], where, labels: pl.DataFr
         lf = core.filter_rows(lf, where)
     lf = lf.drop_nulls(names)
     for c in labels.columns:
-        lf = lf.filter(pl.col(c).is_in(labels[c].unique().implode()))
+        lf = lf.with_columns(pl.col(c).cast(labels.schema[c])).filter(
+            pl.col(c).is_in(labels[c].unique().implode())
+        )
     return lf.select("__place").collect().to_series()
 
 
