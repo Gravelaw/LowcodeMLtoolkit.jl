@@ -6,6 +6,14 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b3 (soon)
 
+- **Clean by pointing:** "Choose these rows" beside a picture keeps, removes or fixes the rows you clicked on. "Correct one value…" changes one cell, found by its ID, with your reason in the log.
+- **Replace a part of a text** or a pattern, with or without capitals, also in numbers, dates and yes/no. Before you save, the page names different values that become the same.
+- **Broken letters:** `SÃ£o` becomes `São` again. "Tidy up text…" can take accents off.
+- **Split a column, put columns together, take a part out of a text,** without a formula. New in formulas: `part`, `part_by`, `rest`, `cut`, `inside`, `number_in`, `join`, `join_all` and `entry`.
+- **Repeated rows:** choose which one stays, and what it takes from the others.
+- **The same person twice:** pairs of nearly equal rows side by side. You say which are the same, and a split keeps them together.
+- **Lists in Parquet and JSON files** can be imported, and get a row or a column for each entry.
+- **Swap rows and columns** on "Combine tables", and order or leave out columns on "Clean this table".
 - **Columns from earlier rows** of the same patient, shop or machine: the last value, an average of the last few, the change, and how long ago. Only what came before a row counts, for new rows too. If you take earlier answers, a split that would give answers away is refused.
 - **Model names begin with their library,** such as "LightGBM - Random forest" or "XGBoost - Gradient-boosted trees". "Ithax-ML" in front means that the app calculates the model with code of its own. Earlier runs and registered models show the new names too. Names you gave yourself stay, and so do the short names in commands and Python.
 - **CatBoost models** for numbers, classes and forecasts, with everything other boosted trees have: search, stack, reasons for an answer, export and live models. They often suit tables with labels, such as towns or products. CatBoost is an optional part: `uv tool install "ithax-ml[catboost]"`.

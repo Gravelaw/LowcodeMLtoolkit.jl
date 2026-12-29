@@ -5,7 +5,7 @@ every exported project, which is why the app and the exported script cannot give
 Only the standard library, numpy, polars, scipy, scikit-learn, lightgbm, xgboost and catboost are allowed.
 
 Two kinds of step, never mixed:
-  table steps  (derive, filter, replace, fill, blank, tidy, drop_missing, dedupe, python) run before the split and learn nothing from data
+  table steps  (derive, filter, replace, fill, blank, tidy, letters, drop_missing, dedupe, python) run before the split and learn nothing from data
   preparation  (impute, limit, bend, encode, select, combine, scale) learns from training rows only
 """
 
@@ -28,6 +28,7 @@ import re
 import sys
 import tempfile
 import threading
+import unicodedata
 import warnings
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -317,11 +318,58 @@ def sha256_file(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+DEEP = (
+    3  # so many levels of fields inside a field become columns of their own, what lies deeper stays together
+)
+
+
+def opened(lf: pl.LazyFrame) -> tuple[pl.LazyFrame, dict[str, list[str]]]:
+    """Fields inside a field as columns of their own, such as `address.city`. Lists become text such as ["a", "b"], and an
+    empty list a blank. Also says which columns were made from which."""
+    schema = lf.collect_schema()
+    if not any(kind.is_nested() for kind in schema.values()):
+        return lf, {}
+    taken, out, made = {n.lower() for n, kind in schema.items() if not kind.is_nested()}, [], {}
+
+    def take(value: pl.Expr, kind: pl.DataType, name: str, level: int) -> None:
+        if isinstance(kind, pl.Struct) and kind.fields and level < DEEP:
+            for one in kind.fields:
+                take(value.struct.field(one.name), one.dtype, f"{name}.{one.name}", level + 1)
+            return
+        wanted, number = name, 2
+        while name.lower() in taken:
+            name, number = f"{wanted}_{number}", number + 1
+        taken.add(name.lower())
+        made[column].append(name)
+        if kind.is_nested():
+            value = value.arr.to_list() if isinstance(kind, pl.Array) else value
+            text = pl.struct(value.alias("v")).struct.json_encode().str.slice(5).str.head(-1)
+            value = pl.when(~text.is_in(["null", "[]", "{}"])).then(text)
+        out.append(value.alias(name))
+
+    for column, kind in schema.items():
+        if not kind.is_nested():
+            out.append(pl.col(column))
+            continue
+        if _holds_bytes(kind):
+            raise PipelineError(f"Column '{column}' holds raw bytes, which is not supported.", "unsupported")
+        made[column] = []
+        take(pl.col(column), kind, column, 0)
+    return lf.select(out), made
+
+
+def _holds_bytes(kind: pl.DataType) -> bool:
+    if isinstance(kind, pl.Struct):
+        return any(_holds_bytes(one.dtype) for one in kind.fields)
+    return _holds_bytes(kind.inner) if kind.is_nested() else kind == pl.Binary
+
+
 def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
     """Lazily read a CSV (every column as text) or Parquet file and number its rows from 0."""
     path = Path(path)
     if path.suffix.lower() == ".parquet":
-        return pl.scan_parquet(path, glob=False).with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64))
+        lf, _ = opened(pl.scan_parquet(path, glob=False))
+        return lf.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64))
     dialect = dialect or {}
     return pl.scan_csv(
         path,
@@ -750,6 +798,17 @@ def cast_table(lf: pl.LazyFrame, types: dict[str, str], *, exact: bool = False) 
     return lf.select([pl.col(ROW), *(cast_expr(c, k, schema[c], exact=exact) for c, k in types.items())])
 
 
+def names_of_rows(steps: Iterable[dict]) -> dict[str, str]:
+    """The columns that say which row a corrected value belongs to, by their names in the file, with their types."""
+    return {s["in_file"]: s["kind"] for s in steps if s["op"] == "cell" and s.get("in_file")}
+
+
+def may_come(spec: dict, schema: pl.Schema) -> dict[str, pl.Expr]:
+    """Of those, the ones that new rows have. They can have them but need not."""
+    said = names_of_rows(spec["steps"])
+    return {c: cast_expr(c, k, schema[c]) for c, k in said.items() if c in schema and c not in spec["inputs"]}
+
+
 def cast_failures(lf: pl.LazyFrame, types: dict[str, str], limit: int = 20) -> dict[str, dict]:
     """Values that were present but do not fit the chosen type, with row numbers (1 = first data row)."""
     schema = lf.collect_schema()
@@ -1118,6 +1177,81 @@ def _wave(value: pl.Expr, period: float) -> pl.Expr:
     return (value * (2 * math.pi / period)).sin()
 
 
+def _text_or_blank(text: pl.Expr) -> pl.Expr:
+    return pl.when(text != "").then(text)
+
+
+def _between_parts(mark: Any) -> str:
+    if not isinstance(mark, str) or not mark:
+        raise PipelineError('A mark is text in quotes, such as ", " or "-".')
+    return mark
+
+
+def _from_one(n: Any) -> int:
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise PipelineError("Count parts and letters from 1.")
+    return n
+
+
+def _readable_pattern(pattern: Any) -> str:
+    check_replace({"values": {_between_parts(pattern): ""}, "match": "pattern"})
+    return pattern
+
+
+def _nth_part(parts: pl.Expr, n: Any) -> pl.Expr:
+    return _text_or_blank(parts.list.get(_from_one(n) - 1, null_on_oob=True))
+
+
+def _cut_out(a: pl.Expr, first: Any, last: Any = None) -> pl.Expr:
+    """The letters from one place to another, both counted from 1 and both included."""
+    first = _from_one(first)
+    if last is not None and _from_one(last) < first:
+        raise PipelineError("The last letter comes before the first one.")
+    return _text_or_blank(_text(a).str.slice(first - 1, None if last is None else last - first + 1))
+
+
+def _from_inside(a: pl.Expr, before: str = "", after: str = "") -> pl.Expr:
+    """What stands between two marks: after the first `before`, up to the next `after`. Without one of them, from the
+    beginning or to the end."""
+    if not isinstance(before, str) or not isinstance(after, str) or not before + after:
+        raise PipelineError('inside needs the marks as text, such as inside(name, "(", ")").')
+    start = _literal(before) if before else "^"
+    return _text_or_blank(
+        _text(a).str.extract(f"(?s){start}(.*{'?' if after else ''}){_literal(after) or '$'}", 1)
+    )
+
+
+def _number_in(a: pl.Expr, n: Any = 1, decimal: str = ".") -> pl.Expr:
+    """The n-th number in a text. A minus counts where it does not stand between two values, as in 5-10."""
+    if decimal not in (".", ","):
+        raise PipelineError('The sign before decimals is "." or ",".')
+    sign, between = _literal(decimal), "," if decimal == "." else r"\."
+    text = _text(a).str.replace_all("\u2212", "-", literal=True).str.replace_all(r"([\w)])-", "${1} ")
+    found = text.str.extract_all(
+        rf"-?(?:\d{{1,3}}(?:{between}\d{{3}})+(?:{sign}\d+)?\b|\d+(?:{sign}\d+)?|{sign}\d+)"
+    )
+    one = found.list.get(_from_one(n) - 1, null_on_oob=True)
+    bare = one.str.replace_all("," if decimal == "." else ".", "", literal=True)
+    return bare.str.replace(decimal, ".", literal=True).cast(pl.Float64, strict=False)
+
+
+def _join(mark: str, one: pl.Expr, *more: pl.Expr) -> pl.Expr:
+    texts = [_text(c) for c in (one, *more)]
+    joined = pl.concat_str(texts, separator=str(mark), ignore_nulls=True)
+    return pl.when(_filled(tuple(texts)) > 0).then(joined)
+
+
+def _join_all(mark: str, one: pl.Expr, *more: pl.Expr) -> pl.Expr:
+    """Like join, but a blank between two values keeps its place: "a,,c"."""
+    texts = [_text(c) for c in (one, *more)]
+    later = [_filled(tuple(texts[i:])) > 0 for i in range(len(texts))]  # whether anything is still to come
+    parts = [
+        pl.when(more).then(pl.lit(str(mark) if i else "") + t.fill_null("")).otherwise(pl.lit(""))
+        for i, (t, more) in enumerate(zip(texts, later, strict=True))
+    ]
+    return pl.when(later[0]).then(pl.concat_str(parts))
+
+
 def _filled(columns: tuple[pl.Expr, ...]) -> pl.Expr:
     return pl.sum_horizontal(c.is_not_null().cast(pl.Int64) for c in columns)
 
@@ -1190,8 +1324,23 @@ FUNCTIONS = {
     "number": lambda a: a.cast(pl.Float64, strict=False),
     "text": _text,
     "whole": lambda a: a.round(0).cast(pl.Int64, strict=False),
+    "part": lambda a, mark, n: _nth_part(_text(a).str.split(_between_parts(mark)), n),
+    "part_by": lambda a, pattern, n: _nth_part(
+        _text(a).str.split(_readable_pattern(pattern), literal=False), n
+    ),
+    "entry": lambda a, n: _text(a).str.json_path_match(f"$[{_from_one(n) - 1}]"),
+    "rest": lambda a, mark, n: _text_or_blank(
+        _text(a).str.split(_between_parts(mark)).list.slice(_from_one(n) - 1).list.join(_between_parts(mark))
+    ),
+    "cut": _cut_out,
+    "inside": _from_inside,
+    "number_in": _number_in,
+    "join": _join,
+    "join_all": _join_all,
 }
 _PLAIN_ARGUMENTS = {"date": {0}, "round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
+_PLAIN_ARGUMENTS |= {name: {1, 2} for name in ("part", "part_by", "rest", "cut", "inside", "number_in")}
+_PLAIN_ARGUMENTS |= {"join": {0}, "join_all": {0}, "entry": {1}}
 _PLAIN_ARGUMENTS["read_date"] = {1}
 _PLAIN_ARGUMENTS["in_unit"] = {1, 2}
 # These give a blank for text they cannot read. While scoring, that is an error and not a missing value.
@@ -1452,6 +1601,7 @@ def check_written(formula: str, rows: pl.DataFrame) -> None:
             continue
         name = node.func.id
         given = {"text": node.args[:1], "read_date": node.args[:1], "concat": node.args}.get(name, [])
+        given = node.args[1:] if name in ("join", "join_all") else given
         for part in given:
             try:
                 values = rows.select(v=compile_formula(ast.unparse(part), rows.schema))["v"].drop_nulls()
@@ -1512,6 +1662,8 @@ def check_kinds(formula: str, schema: pl.Schema) -> None:
     def call(name: str, given: list[ast.expr]) -> None:
         if name in ("min", "max", "total", "average", "filled", "concat") and not given:
             raise PipelineError(f"{name}() needs at least one column, such as {name}(a, b).")
+        if name in ("join", "join_all") and len(given) < 2:
+            raise PipelineError(f'{name} needs a mark and at least one column, such as {name}(" ", a, b).')
         if name == "distance_km" and len(given) != 4:
             raise PipelineError("distance_km needs two places: distance_km(lat1, lon1, lat2, lon2).")
         if name == "if_else" and given:
@@ -1633,8 +1785,21 @@ def filter_rows(lf: pl.LazyFrame, formula: str) -> pl.LazyFrame:
     return lf.filter(_is_true(formula, lf.collect_schema(), "filter"))
 
 
-STEPS = {"derive", "filter", "replace", "fill", "blank", "tidy", "drop_missing", "dedupe", "rename", "python"}
-VALUE_STEPS = {"fill", "blank", "tidy"}  # change values in `columns`
+STEPS = {
+    *("derive", "filter", "replace", "fill", "blank", "tidy", "letters", "drop_missing", "dedupe", "rename"),
+    *("python", "columns", "cell"),
+}
+VALUE_STEPS = {"fill", "blank", "tidy", "letters"}  # change values in `columns`
+FOR_SOME_ROWS = {*VALUE_STEPS, "replace"}  # these can have `only_where`, a formula that says for which rows
+KEEPS = ("first", "last", "highest", "lowest", "none")  # which of several repeated rows `dedupe` keeps
+TAKES = (
+    "filled",
+    "highest",
+    "lowest",
+    "average",
+    "total",
+)  # what the row that stays can take from the others
+ADDED = ("average", "total")
 # Ways for `fill` to take values from other rows, in place of a fixed `value`. Those of NEIGHBOURS need rows that belong
 # together, in some order; the others are worked out from all rows, so where models learn they belong to the
 # preparation.
@@ -1667,13 +1832,20 @@ def step_columns(step: dict) -> set[str] | None:
     op = step["op"]
     if op in ("derive", "filter"):
         return formula_columns(step["formula"])
+    where = formula_columns(step["only_where"]) if step.get("only_where") else set()
     if op == "replace":
-        return set(step.get("columns") or [step["column"]])
+        return {*(step.get("columns") or [step["column"]]), *where}
     if op == "rename":
         return set(step["names"])
     if op == "fill" and step.get("how"):
-        return {*step["columns"], *step.get("within", []), *as_names(step.get("order"))}
-    return set(step.get("columns", [])) if op != "python" else None
+        return {*step["columns"], *step.get("within", []), *as_names(step.get("order")), *where}
+    if op == "columns":  # it reads no value, and a later file may lack one of them
+        return set()
+    if op == "cell":
+        return {step["id"], step["column"]}
+    if op == "python":
+        return None
+    return {*step.get("columns", []), *as_names(step.get("by")), *step.get("take", {}), *where}
 
 
 def reads_neighbours(step: dict) -> bool:
@@ -1683,7 +1855,7 @@ def reads_neighbours(step: dict) -> bool:
 
 def changes(step: dict) -> set[str]:
     """Columns that already exist and get other values from a step."""
-    if step["op"] not in VALUE_STEPS and step["op"] != "replace":
+    if step["op"] not in VALUE_STEPS and step["op"] not in ("replace", "cell"):
         return set()
     return set(step.get("columns") or [step["column"]])
 
@@ -1728,7 +1900,14 @@ def rename_step(step: dict, names: dict[str, str]) -> dict:
     if op == "derive" or step.get("column"):
         key = "name" if op == "derive" else "column"
         out[key] = names.get(step[key], step[key])
-    for key in ("columns", "within"):
+    for key in ("id", "by"):
+        if step.get(key):
+            out[key] = names.get(step[key], step[key])
+    if step.get("take"):
+        out["take"] = {names.get(c, c): how for c, how in step["take"].items()}
+    if step.get("only_where"):
+        out["only_where"] = rename_in_formula(step["only_where"], names)
+    for key in ("columns", "within", "leave_out"):
         if step.get(key):
             out[key] = [names.get(c, c) for c in step[key]]
     if given := step.get("order"):  # one column, or several
@@ -1740,6 +1919,136 @@ def rename_step(step: dict, names: dict[str, str]) -> dict:
         dates = ("start", "end", "until", "entry")
         out["watched"] = {k: names.get(v, v) if k in dates else v for k, v in given.items()}
     return out
+
+
+def columns_after(steps: list[dict], columns: Iterable[str]) -> list[str]:
+    """The names of the columns that are there after the steps, in their order. Own code can do anything, so what it
+    adds or takes away is not known here."""
+    there = list(columns)
+    for step in steps:
+        if step["op"] == "rename":
+            there = [step["names"].get(c, c) for c in there]
+        elif step["op"] == "derive" and step["name"] not in there:
+            there.append(step["name"])
+        elif step["op"] == "columns":
+            there = in_order(there, step)
+    return there
+
+
+def in_order(columns: Iterable[str], step: dict) -> list[str]:
+    """The columns after a `columns` step. It names them, so a later file can have others: a new one goes to the end,
+    and one that is missing is passed over."""
+    there, out = list(columns), set(step.get("leave_out", []))
+    first = [c for c in step.get("order", []) if c in there]
+    return [c for c in dict.fromkeys([*first, *there]) if c not in out]
+
+
+def ranked(df: pl.DataFrame, by: str) -> pl.Expr:
+    """The values of a column that can say which row comes first. What is not a number counts as a blank."""
+    if by not in df.columns:
+        raise PipelineError(f"No column named {by}.", "column_missing")
+    if not (_is_numeric(df.schema[by]) or df.schema[by].is_temporal()):
+        raise PipelineError(f"'{by}' holds text. The highest or lowest value needs numbers or dates.")
+    return pl.col(by).fill_nan(None) if df.schema[by].is_float() else pl.col(by)
+
+
+def _without_repeats(df: pl.DataFrame, step: dict) -> pl.DataFrame:
+    """One row of those that are the same in some columns, or in all. Where several are as high, the first stays."""
+    subset, keep = step.get("columns") or [c for c in df.columns if c != ROW], step.get("keep", "first")
+    if step.get("take"):
+        return _merged(df, step, subset)
+    if keep not in ("highest", "lowest"):
+        return df.unique(subset=subset, keep=keep, maintain_order=True)
+    high = ranked(df, step["by"]).alias("__high")
+    rows = df.lazy().select(*subset, high).with_row_index(_PLACE)
+    rows = rows.sort("__high", _PLACE, descending=[keep == "highest", False], nulls_last=True)
+    places = rows.unique(subset=subset, keep="first", maintain_order=True).select(_PLACE).collect()
+    return df[places[_PLACE].sort()]
+
+
+def _merged(df: pl.DataFrame, step: dict, subset: list[str]) -> pl.DataFrame:
+    """The row that stays, with values of the others: `take` says for a column how."""
+    if gone := [c for c in step["take"] if c not in df.columns]:
+        raise PipelineError(f"No column named {', '.join(gone)}.", "column_missing")
+    left = _without_repeats(df, {k: v for k, v in step.items() if k != "take"})
+    first = (~pl.col(ROW).is_in(left[ROW].implode())).alias("__after")
+    rows, made = df.with_row_index(_PLACE).with_columns(first).sort("__after", _PLACE), []
+    for column, how in step["take"].items():
+        value, dtype = pl.col(column), df.schema[column]
+        if dtype.is_float():
+            value = value.fill_nan(None)
+        if how != "filled" and not (dtype.is_numeric() or (dtype.is_temporal() and how not in ADDED)):
+            raise PipelineError(f"'{column}' cannot give the {how} value: it holds no numbers.")
+        if how == "average" and dtype.is_integer():
+            raise PipelineError(
+                f"'{column}' holds whole numbers, and an average has decimals. Change its type to number first."
+            )
+        ways = {"filled": value.drop_nulls().first(), "highest": value.max(), "lowest": value.min()}
+        ways |= {"average": value.mean()} if how == "average" else {}
+        if how == "average" and isinstance(dtype, pl.Decimal):  # it has more places than the column
+            dtype = pl.Float64()
+        # A total of blanks alone is a blank, and no 0.
+        ways |= {"total": pl.when(value.count() > 0).then(value.sum())} if how == "total" else {}
+        made.append(ways[how].cast(dtype).alias(column))
+    found = rows.lazy().group_by(subset, maintain_order=True).agg(pl.col(ROW).first(), *made).collect()
+    return left.with_columns(pl.col(ROW).replace_strict(found[ROW], found[c]).alias(c) for c in step["take"])
+
+
+def _exactly(value: Any, dtype: pl.DataType, column: str) -> pl.Expr:
+    """Like `_typed`, also for whole numbers of so many digits that a browser gets them as text, and for times of day,
+    which steps see in hours."""
+    if dtype.is_integer() and isinstance(value, str) and re.fullmatch(r"-?\d+", value):
+        value = int(value)
+    if dtype.is_float() and is_clock(value):
+        value = pl.select(pl.lit(value).alias("at")).select(clock("at", pl.String()).cast(pl.Int64) / 3.6e12)
+        value = value.item()
+    return _typed(value, dtype, column)
+
+
+def is_clock(value: Any) -> bool:
+    """Whether somebody wrote a time of day, such as 16:55."""
+    return isinstance(value, str) and re.match(r"\s*\d{1,2}:\d{2}", value) is not None
+
+
+def cell_at(df: pl.DataFrame, step: dict) -> tuple[pl.Expr, str | None]:
+    """The one row that a `cell` step means, and why nothing changes otherwise: "absent" or "twice" for the row,
+    "changed" when it holds another value than the one that was corrected."""
+    name, column = step["id"], step["column"]
+    here = (pl.col(name) == _exactly(step["is"], df.schema[name], name)).fill_null(False)
+    old = step.get("old")
+    value = pl.col(column)
+    if df.schema[column].is_float():
+        value = value.fill_nan(None)
+    fits = value.is_null() if old is None else value == _exactly(old, df.schema[column], column)
+    rows, same = df.select(here.sum().alias("rows"), (here & fits.fill_null(False)).sum().alias("same")).row(
+        0
+    )
+    return here, "absent" if not rows else "twice" if rows > 1 else None if same else "changed"
+
+
+def _corrected(df: pl.DataFrame, step: dict) -> tuple[pl.DataFrame, str | None]:
+    """One value of one row, found by its name and by the value it had. Anything in doubt changes nothing."""
+    here, why = cell_at(df, step)
+    if why:
+        return df, why
+    dtype, new = df.schema[step["column"]], step.get("new")
+    new = pl.lit(None, dtype) if new is None else _exactly(new, dtype, step["column"]).cast(dtype)
+    return df.with_columns(
+        pl.when(here).then(new).otherwise(pl.col(step["column"])).alias(step["column"])
+    ), None
+
+
+def _for_some_rows(before: pl.DataFrame, after: pl.DataFrame, step: dict) -> pl.DataFrame:
+    """The new values only where the condition holds. Where nobody can say, because a value is blank, all stays."""
+    where = before.select(_is_true(step["only_where"], before.schema, "condition").alias("where"))["where"]
+    for name in changes(step):
+        old, new = before[name], after[name]
+        if old.dtype != new.dtype and not (old.dtype.is_numeric() and new.dtype.is_numeric()):
+            raise PipelineError(
+                f"This makes another type of '{name}', which only the whole column can have. Leave out the condition."
+            )
+        after = after.with_columns(pl.when(where.fill_null(False)).then(new).otherwise(old).alias(name))
+    return after
 
 
 def _rename(df: pl.DataFrame, names: dict[str, str]) -> pl.DataFrame:
@@ -1771,21 +2080,206 @@ def _typed(value: Any, dtype: pl.DataType, column: str) -> pl.Expr:
     raise PipelineError(f"'{value}' does not fit in '{column}', which holds {kind}.")
 
 
+MATCHES = ("whole", "part", "pattern")  # what `replace` looks for: a whole value, letters in it, or a pattern
+BECOMES = ("keep", "number", "text")  # what a column that holds no text is after `replace`
+
+
+def check_replace(step: dict) -> None:
+    """Refuse a `replace` step that says something it cannot do."""
+    values, match = step["values"], step.get("match", "whole")
+    if not isinstance(values, dict):
+        raise PipelineError('values must say what becomes what, such as {"N.Y.": "New York"}.')
+    if match not in MATCHES:
+        raise PipelineError(f"match must be one of: {', '.join(MATCHES)}. Got: {match!r}.")
+    if step.get("type") not in (None, *BECOMES):
+        raise PipelineError(f"type must be one of: {', '.join(BECOMES)}. Got: {step['type']!r}.")
+    if step.get("alone") and (
+        match != "whole" or step.get("any_case") or step.get("type") != "text" or not step.get("column")
+    ):
+        raise PipelineError('alone goes with whole values of one column that become text: "type": "text".')
+    if match != "whole" and "" in values:
+        raise PipelineError(
+            "Say which letters to replace. Nothing at all is found between every two letters."
+        )
+    if match == "pattern":
+        for pattern, new in values.items():
+            try:
+                pl.select(pl.lit("a").str.contains(pattern))  # a single sign is no pattern to `replace_all`
+                pl.select(pl.lit("a").str.replace_all(pattern, _numbered(new)))
+            except pl.exceptions.PolarsError as error:
+                said = (re.findall(r"error: (.+)", str(error)) or ["It breaks the rules of patterns"])[
+                    -1
+                ].rstrip(".")
+                raise PipelineError(
+                    f"This pattern cannot be read: {pattern}. {said[:1].upper()}{said[1:]}. To find these very signs, "
+                    "replace a part of the text instead of a pattern.",
+                    "pattern",
+                ) from error
+    if step.get("any_case") and match == "whole":
+        meant: dict[str, Any] = {}
+        for old, new in values.items():
+            if meant.setdefault(old.lower(), new) != new:
+                raise PipelineError(
+                    f"'{old}' is there twice with different new values, when capitals make no difference."
+                )
+
+
+def _literal(text: str) -> str:
+    """A pattern that finds these very signs."""
+    return re.sub(r"([\\.+*?()|\[\]{}^$#&~-])", r"\\\1", text)
+
+
+def _numbered(new: Any) -> str:
+    """`$1` for the first group of a pattern, also right before a letter: `$1st`."""
+    return re.sub(r"\$(\d+)", r"${\1}", "" if new is None else str(new))
+
+
+def _by_name(text: pl.Expr, values: dict[str, str]) -> pl.Expr:
+    """New values for names of rows. A blank name, or one that several rows have, says of none which row it is, so each
+    of these gets a value that no other row has."""
+    place = pl.format("row {}", pl.col(ROW))
+    several = pl.when(text.is_null()).then(place).otherwise(pl.format("{} ({})", text, place))
+    return pl.when(names_one(text)).then(text.replace(list(values), list(values.values()))).otherwise(several)
+
+
+def names_one(name: pl.Expr) -> pl.Expr:
+    """Whether a value names its row and no other."""
+    return name.is_not_null() & (pl.len().over(name) == 1)
+
+
+def _replaced(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
+    """What `replace` makes of one column. Without `type` every column becomes text, as in steps saved before there was
+    a choice."""
+    check_replace(step)
+    column, values, match = pl.col(name), step["values"], step.get("match", "whole")
+    loose, becomes = bool(step.get("any_case")), step.get("type")
+    if step.get("alone"):
+        return _by_name(column.cast(pl.String), values).alias(name)
+    if match != "whole":  # one line after the other
+        if dtype != pl.String:
+            raise PipelineError(f"'{name}' does not hold text, so only whole values can be replaced in it.")
+        text = column
+        for old, new in values.items():
+            if match == "part" and not loose:
+                text = text.str.replace_all(old, "" if new is None else str(new), literal=True)
+            else:
+                new = (
+                    str("" if new is None else new).replace("$", "$$") if match == "part" else _numbered(new)
+                )
+                old = _literal(old) if match == "part" else old
+                text = text.str.replace_all(f"(?i){old}" if loose else old, new)
+        return pl.when((text != "") | (column == "")).then(text).alias(name)  # nothing left: a blank
+    if becomes in (None, "text") or dtype == pl.String:
+        text = column.cast(pl.String)
+        if not loose:
+            return text.replace(list(values), list(values.values()))
+        small = {old.lower(): new for old, new in values.items()}
+        new = pl.Series([None if v is None else str(v) for v in small.values()], dtype=pl.String)
+        return text.str.to_lowercase().replace_strict(list(small), new, default=text).alias(name)
+    if becomes == "number":
+        if not dtype.is_numeric():
+            raise PipelineError(f"'{name}' does not hold numbers, so it cannot stay a number.")
+        dtype = pl.Float64()
+    old = pl.select(_exactly(v, dtype, name).alias(f"{i}") for i, v in enumerate(values)).row(0)
+    try:
+        new = pl.select(
+            (pl.lit(None, dtype) if v in (None, "") else _exactly(v, dtype, name)).alias(f"{i}")
+            for i, v in enumerate(values.values())
+        ).row(0)
+    except PipelineError as error:
+        decimals = 'numbers with decimals ("type": "number") or ' if dtype.is_integer() else ""
+        raise PipelineError(
+            f'{error} Say what the column should become: {decimals}text ("type": "text").', "type_changes"
+        ) from error
+    return column.cast(dtype).replace(pl.Series(old, dtype=dtype), pl.Series(new, dtype=dtype)).alias(name)
+
+
+# Letters that are no letter with an accent to Unicode.
+_NO_ACCENT = {"ø": "o", "ł": "l", "ß": "ss", "æ": "ae", "œ": "oe", "đ": "d", "ð": "d", "þ": "th", "ı": "i"}
+_NO_ACCENT |= {"Ø": "O", "Ł": "L", "ẞ": "SS", "Æ": "Ae", "Œ": "Oe", "Đ": "D", "Ð": "D", "Þ": "Th"}
+
+
+def _without_accents(column: pl.Expr) -> pl.Expr:
+    """São as Sao. Only Latin and Greek letters: elsewhere such a mark makes another letter."""
+    bare = column.str.normalize("NFD").str.replace_all(r"([\p{Latin}\p{Greek}])\p{Mn}+", "${1}")
+    return bare.str.normalize("NFC").str.replace_many(list(_NO_ACCENT), list(_NO_ACCENT.values()))
+
+
+# Text that was saved as UTF-8 and read as if every byte were a letter of Windows-1252 or Latin-1: "SÃ£o" for "São".
+# Windows-1252 has no letter for five bytes; programs then leave the bare sign that Latin-1 has there.
+_AS_BYTES = {chr(b): b for b in range(256)}
+_AS_BYTES |= {bytes([b]).decode("cp1252"): b for b in range(128, 160) if b not in (129, 141, 143, 144, 157)}
+BROKEN = (
+    "[\u00c2-\u00f4][" + "".join(sorted(re.escape(c) for c, b in _AS_BYTES.items() if 128 <= b < 192)) + "]"
+)
+
+
+def mended(text: str) -> str:
+    """Text with its letters put right if it was read in the wrong encoding, once or twice. Everything else, and what
+    cannot be put right without a loss, comes back as it is."""
+    once = _undone(text)
+    best = text if once is None else _undone(once) or once
+    # Where a bare sign is left, something was lost before.
+    return text if any(_unlikely(c) or "\x80" <= c <= "\x9f" for c in best) else best
+
+
+def _undone(text: str) -> str | None:
+    if text.isascii() or _RIGHT.search(text):
+        return None
+    try:
+        better = bytes(_AS_BYTES[c] for c in text).decode("utf-8")
+    except (KeyError, UnicodeDecodeError):
+        return None
+    if any(_unlikely(c) for c in better if c not in _AS_BYTES) or _TWO_SCRIPTS.search(better):
+        return None
+    return better
+
+
+# What can just as well be right stays. A word in capitals can end in such a letter before a sign: NESCAFÉ™, IRMÃ… or
+# “BLÄ“. And a small letter does not come after two capitals: IRMÃ and a fixed space, not IRMà.
+_RIGHT = re.compile(
+    r"[A-ZÀ-ÖØ-Þ][À-ÖØ-Þ][^\w\x80-\x9f](?!\w)|(?<![a-zß-ÿ])[ÄÅ][“”„](?!\w)|[A-ZÀ-ÖØ-Þ]{2}Ã[\xa0-\xbf]"
+)
+_TWO_SCRIPTS = re.compile(r"[A-Za-zÀ-ɏ][Ͱ-λν-᳿]|[Ͱ-λν-᳿][A-Za-zÀ-ɏ]")
+_USUAL = set("ƏƠơƯưǍǎǏǐǑǒǓǔǦǧȘșȚțə") | {
+    chr(c) for c in (*range(0x300, 0x305), *range(0x306, 0x30D), 0x323, 0x327, 0x328)
+}
+
+
+def _unlikely(c: str) -> bool:
+    """A sign that names and words hardly ever hold. Where one comes out, the text was right before."""
+    code = ord(c)
+    rare = 0x180 <= code < 0x370 or 0x700 <= code < 0x900
+    return (rare and c not in _USUAL) or unicodedata.category(c) in ("Cn", "Co", "Cs")
+
+
+def all_mended(values: pl.Series) -> pl.Series:
+    """Each different text once, and only those that hold such a pair of letters."""
+    odd = values.filter(values.str.contains(BROKEN).fill_null(False)).unique()
+    right = {old: new for old in odd if (new := mended(old)) != old}
+    return values.replace(list(right), list(right.values())) if right else values
+
+
 def _new_values(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
-    """What `fill`, `blank` or `tidy` makes of one column."""
+    """What `fill`, `blank`, `tidy` or `letters` makes of one column."""
     column, op = pl.col(name), step["op"]
     if op == "fill":
         return pl.coalesce(column, _typed(step["value"], dtype, name)).alias(name)
     if op == "tidy":
         if dtype != pl.String:
             raise PipelineError(f"'{name}' does not hold text, so there is nothing to tidy.")
-        text = column.str.replace_all(r"\s+", " ").str.strip_chars()
+        text = _without_accents(column) if step.get("accents") else column
+        text = text.str.replace_all(r"\s+", " ").str.strip_chars()
         cases = {"lower": "to_lowercase", "upper": "to_uppercase", "title": "to_titlecase"}
         if case := step.get("case"):
             if case not in cases:
                 raise PipelineError(f"case must be one of: {', '.join(cases)}. Got: {case!r}.")
             text = getattr(text.str, cases[case])()
         return pl.when(text != "").then(text).alias(name)
+    if op == "letters":
+        if dtype != pl.String:
+            raise PipelineError(f"'{name}' does not hold text, so no letter in it can be broken.")
+        return column.map_batches(all_mended, return_dtype=pl.String).alias(name)
     tests = [column == _typed(v, dtype, name) for v in step.get("values", [])]
     if (step.get("below") is not None or step.get("above") is not None) and dtype in (pl.String, pl.Boolean):
         raise PipelineError(f"'{name}' does not hold numbers or dates, so it has no lowest or highest value.")
@@ -1858,7 +2352,7 @@ def apply_steps(
     on which rows were sent together. With `refuse_unread`, a value that a formula cannot read is an error."""
     log = []
     for number, step in enumerate(steps, first):
-        before, op = df.height, step.get("op")
+        before, op, whole = df.height, step.get("op"), df
         try:
             if op not in STEPS:
                 raise PipelineError(f"Unknown step '{op}'. Use one of: {', '.join(sorted(STEPS))}.")
@@ -1876,9 +2370,16 @@ def apply_steps(
             elif op == "filter":
                 df = filter_rows(df.lazy(), step["formula"]).collect()
             elif op == "replace":
-                old, new = list(step["values"]), list(step["values"].values())
                 changed = step.get("columns") or [step["column"]]
-                df = df.with_columns(pl.col(c).cast(pl.String).replace(old, new) for c in changed)
+                if absent := [c for c in changed if c not in df.columns]:
+                    raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
+                apart = 0
+                if step.get("alone"):
+                    apart = df.select((~names_one(pl.col(changed[0]))).sum()).item()
+                df = df.with_columns([_replaced(step, c, df.schema[c]) for c in changed])
+                if apart:
+                    log.append({"step": number, "op": op, "before": before, "after": before, "apart": apart})
+                    continue
             elif op == "fill" and step.get("how"):
                 if step["how"] not in FILL_WAYS:
                     raise PipelineError(f"how must be one of: {', '.join(sorted(FILL_WAYS))}.")
@@ -1901,10 +2402,31 @@ def apply_steps(
                     )
                     continue
             elif op == "dedupe":
-                subset = step.get("columns") or [c for c in df.columns if c != ROW]
-                df = df.unique(subset=subset, keep="first", maintain_order=True)
+                df = _without_repeats(df, step)
+            elif op == "columns":
+                there = df.columns
+                df = df.select(ROW, *in_order([c for c in there if c != ROW], step))
+                if absent := [
+                    c for c in [*step.get("order", []), *step.get("leave_out", [])] if c not in there
+                ]:
+                    log.append(
+                        {"step": number, "op": op, "before": before, "after": before, "absent": absent}
+                    )
+                    continue
+            elif op == "cell":
+                if not scoring and (
+                    absent := [c for c in (step["id"], step["column"]) if c not in df.columns]
+                ):
+                    raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
+                # New rows need not say who they are. Then none of them can be the one that was corrected.
+                df, why = _corrected(df, step) if step["id"] in df.columns else (df, "absent")
+                if why:
+                    log.append({"step": number, "op": op, "before": before, "after": before, "not_done": why})
+                    continue
             else:
                 df = _python_step(df, step, code)
+            if step.get("only_where") and op in FOR_SOME_ROWS:
+                df = _for_some_rows(whole, df, step)
         except PipelineError as error:
             raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         except (pl.exceptions.PolarsError, KeyError) as error:
@@ -9623,6 +10145,14 @@ def rule_notes(spec: dict, df: pl.DataFrame) -> list[str]:
     ]
 
 
+def _with_names(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
+    """The inputs in their types, and beside them what may say which row this is."""
+    if not (more := may_come(spec, lf.collect_schema())):
+        return cast_table(lf, spec["inputs"])
+    typed = cast_table(lf.select(ROW, *spec["inputs"]), spec["inputs"])
+    return pl.concat([typed, lf.select(e.alias(c) for c, e in more.items())], how="horizontal")
+
+
 def prepare_for_scoring(
     lf: pl.LazyFrame,
     spec: dict,
@@ -9637,9 +10167,7 @@ def prepare_for_scoring(
     # One pass gives the typed rows and how many values there were. A second look is only needed for the message.
     checked = [c for c, k in inputs.items() if k not in WORD_TYPES]
     present = lf.select(_had_value(c, schema[c]).sum().alias(c) for c in checked)
-    df, *counts = pl.collect_all(
-        [cast_table(lf, inputs), *([present] if checked else [])], engine="streaming"
-    )
+    df, *counts = pl.collect_all([_with_names(lf, spec), *([present] if checked else [])], engine="streaming")
     if any(df[c].count() != n for table in counts for c, n in table.row(0, named=True).items()):
         failures = cast_failures(lf, inputs)
         details = [

@@ -102,11 +102,33 @@ LOOK = [
     ("suggest_fills", T),
     ("suggest_cleaning", T),
     ("similar_spellings", {**T, "column": "ward"}),
+    ("split_column", {**T, "column": "ward", "at": [1]}),
+    ("find_near_records", {**T, "compare": {"ward": "name", "age": "number"}, "together": ["ward"]}),
     ("check_rules", {**T, "rules": RULES}),
     ("set_table_rules", {**T, "rules": RULES}),
     ("check_formula", {**T, "formula": "rare_lab > 0"}),
     ("month_filters", {**T, "date_column": "day"}),
     ("preview_table_step", {**T, "step": {"op": "derive", "name": "twice", "formula": "rare_lab * 2"}}),
+    (
+        "preview_table_step",
+        {**T, "step": {"op": "dedupe", "columns": ["ward"], "keep": "highest", "by": "income"}},
+    ),
+    (
+        "preview_table_step",
+        {
+            **T,
+            "step": {
+                "op": "dedupe",
+                "columns": ["ward"],
+                "take": {"income": "highest", "rare_lab": "filled"},
+            },
+        },
+    ),
+    ("preview_table_step", {**T, "step": {"op": "columns", "leave_out": ["diagnosis"]}}),
+    (
+        "preview_table_step",
+        {**T, "step": {"op": "blank", "columns": ["income"], "above": 5, "only_where": "rare_flag == 1"}},
+    ),
     ("time_from_dates", {**T, "start": "day", "end": "back", "until": "2025-08-01", "save": False}),
     ("write_table", {**T, "file": "all.csv"}),
     ("compare_tables", {**T, "other": "old"}),

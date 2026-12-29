@@ -349,8 +349,10 @@ OTHER_FILES = {
     "cli.py": 1,  # --out
     "combine.py": 1,  # a preview
     "corrections.py": 4,  # a forecast that is kept, and what happened, as small files that never join a table
-    "data.py": 8,  # many files of the user as one, their first rows, and typed rows on their way into the project
+    # many files of the user as one, their first rows, fields inside fields opened, typed rows on their way into the project
+    "data.py": 11,
     "look.py": 1,  # how many rows a file of the user has, before it is added
+    "near.py": 4,  # texts and pairs for one comparison, in a folder that goes at once
     "originals.py": 9,  # rows for one trial of the query behind a table, which goes along with models
     "parts.py": 1,  # several files of the user as one
     "portable.py": 1,  # goes along with saved models, so it knows no project

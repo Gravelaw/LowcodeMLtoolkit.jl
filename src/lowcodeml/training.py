@@ -396,6 +396,8 @@ def make_split(
             f"answer away. Give {'it' if one else 'them'} the use Not used, unless you know {'it' if one else 'them'} before "
             f"{target}."
         )
+    if said := _kept_by(entry["steps"], target):
+        warnings.append(said)
     if chosen := {c: said for c, said in chosen.items() if c not in known}:
         warnings.append(origin.chosen_by_target(chosen))
     split_id = digest(
@@ -600,6 +602,31 @@ def _made_from(steps: list[dict], target: str, inputs: list[str]) -> list[str]:
         elif step["op"] == "derive" and step["name"] in read and not step.get("watched"):
             read |= core.formula_columns(step["formula"])
     return [c for c in inputs if then[c] in read]
+
+
+def _kept_by(steps: list[dict], target: str) -> str | None:
+    """A word about fixes that choose rows by the target. Leaving out the rows without a target is none of them."""
+    name, found = target, []
+    for number, step in reversed([*enumerate(steps, 1)]):
+        if step["op"] == "rename":
+            name = next(iter(core.back_through(step, {name})))
+        elif step["op"] == "filter":
+            known = {f"not is_missing({n})": "True" for n in (name, core.written(name))}
+            rule = step["formula"]
+            for old, new in known.items():
+                rule = rule.replace(old, new)
+            found += [number] if name in core.formula_columns(rule) else []
+        elif step["op"] == "dedupe" and step.get("by") == name:
+            found.append(number)
+    if not found:
+        return None
+    fixes = (
+        f"Fix {found[0]} chooses" if len(found) == 1 else f"Fixes {listed([*map(str, found[::-1])])} choose"
+    )
+    return (
+        f"{fixes} rows by '{target}', the target. New rows cannot be chosen that way, because nobody knows their "
+        f"{target} yet. So the scores hold for rows like those that stayed, and can look too good."
+    )
 
 
 def _few(columns: list[str]) -> str:
@@ -818,7 +845,8 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
         said = (entry or {}).get("independent", [])
         split["related"]["questions"] = [q for q in split["related"]["questions"] if q["column"] not in said]
     split["stale"] = entry is None or not (
-        all(entry[k] == split[k] for k in ("snapshot", "steps"))
+        entry["snapshot"] == split["snapshot"]
+        and tables.same_values(entry["steps"], split["steps"])
         and entry["roles"].get(split["target"]) == "target"
         and (split.get("outcomes", {}) == outcomes.names_of(store, split["table"]))
         and _counts_rows_as_before(store, split, entry)
@@ -1189,7 +1217,9 @@ def learned(store: Store, run: dict, scorer: Any) -> dict | None:
     try:
         if run["task"] in core.PATTERN_TASKS:
             rows = store_files.read(store.path / "runs" / run["id"] / "rows", [ROW])
-            frame = scorer.frame(raw_inputs(store, run, scorer.spec["inputs"], rows[ROW]).lazy())
+            frame = scorer.frame(
+                raw_inputs(store, run, scorer.spec["inputs"], rows[ROW], scorer.spec["steps"]).lazy()
+            )
         else:
             frame = store_files.read(tables.split_file(store, run["split"], "dev"))
     except (PipelineError, OSError):
@@ -1197,9 +1227,14 @@ def learned(store: Store, run: dict, scorer: Any) -> dict | None:
     return each_row.learned_from(frame, scorer.spec)
 
 
-def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
-    """Typed input columns of the chosen rows as they were imported, before table steps."""
-    lf = core.cast_table(tables.source_rows(store, split["snapshot"]), inputs)
+def raw_inputs(
+    store: Store, split: dict, inputs: dict[str, str], rows: pl.Series, steps: Iterable[dict] = ()
+) -> pl.DataFrame:
+    """Typed input columns of the chosen rows as they were imported, before table steps. With the `steps` of the model
+    also the columns by which these find a row that got one value corrected."""
+    lf = core.cast_table(
+        tables.source_rows(store, split["snapshot"]), {**core.names_of_rows(steps), **inputs}
+    )
     return lf.join(rows.to_frame().lazy(), on=ROW, how="semi").sort(ROW).collect(engine="streaming")
 
 
@@ -1212,7 +1247,7 @@ def _check_scoring(store: Store, split: dict, df: pl.DataFrame, fitted: dict, co
         steps = Path(folder) / "steps.py"
         steps.write_bytes(code or b"")
         try:
-            raw = raw_inputs(store, split, spec["inputs"], sample[ROW])
+            raw = raw_inputs(store, split, spec["inputs"], sample[ROW], spec["steps"])
             frame = core.apply_steps(raw, spec["steps"], scoring=True, code=steps)[0]
             alone = pl.Series(np.ones(raw.height, dtype=bool))
             for number, step in enumerate(
@@ -1243,9 +1278,16 @@ def scoring_plan(
     kept: list[dict] = []
     in_file, known = core.names_before(steps, types), {*answers, *filter(None, [weight])}
     needed, everything, answers = set(needed), False, {in_file.get(c, c) for c in answers}
-    for step in reversed(steps):
+    for at in range(len(steps) - 1, -1, -1):
+        step = steps[at]
         reads = core.step_columns(step)
-        if step["op"] in core.ROW_REMOVING:
+        if step["op"] in core.ROW_REMOVING or (step["op"] == "columns" and not everything):
+            continue
+        if step["op"] == "cell" and not everything:
+            if step["column"] in needed:
+                kept.append(step := _cell_for_new_rows(steps[:at], step, types))
+                # New rows can say who they are. Only what works out an ID makes it a column that they must have.
+                (known if step.get("in_file") else needed).add(step["id"])
             continue
         if reads is None:  # a python step may read anything that exists before it
             needed |= {c for c in types if c not in answers}
@@ -1265,6 +1307,16 @@ def scoring_plan(
             needed |= core.step_columns(kept[-1])  # filling from other rows also reads who and when
     inputs = {c: core.read_as(types[c]) for c in types if c in needed}
     return inputs, kept[::-1]
+
+
+def _cell_for_new_rows(before: list[dict], step: dict, types: dict[str, str]) -> dict:
+    """A corrected value with what the file calls the column that names the row, unless other steps make that name."""
+    name = step["id"]
+    for other in reversed(before):
+        if other["op"] == "python" or name in core.changes(other) or name == other.get("name"):
+            return step
+        name = next(iter(core.back_through(other, {name})))
+    return {**step, "in_file": name, "kind": types[name]} if name in types else step
 
 
 # ---- training
@@ -1925,7 +1977,7 @@ def train(
         notes = [further.chosen_words(settings_from), *notes]
     if isinstance(link, further.Picked):
         notes = link.note(metric, best["scores"]) + notes
-    notes += fitted["model"]["notes"] + scores.advice(metric, spec)
+    notes += _about_corrected(split, spec) + fitted["model"]["notes"] + scores.advice(metric, spec)
     each = int(df.height * (1 - 1 / len(best["scores"])))  # the rows that a model of one fold learns from
     if model != "baseline" and (said := never_answered(spec, best["actual"][used], best["oof"][used], each)):
         notes.append(said)
@@ -2230,6 +2282,20 @@ def _about_pieces(fitted: dict) -> list[str]:
         f"The model holds pieces of the texts in {', '.join(names)}, a few letters long. They can be parts of real "
         "names, so give the model only to people who may see these texts."
     ]
+
+
+def _about_corrected(split: dict, spec: dict) -> list[str]:
+    """Answers that somebody corrected by hand. Whoever reads the scores should know that they are not as they came."""
+    steps, out = split["steps"], []
+    for name in dict.fromkeys(n for n in (spec["target"], (spec.get("event") or {}).get("column")) if n):
+        times = 0
+        for at, step in enumerate(steps):
+            if step["op"] == "cell":
+                times += core.names_after(steps[at:], [step["column"]])[step["column"]] == name
+        if times:
+            what = f"1 value of {name} was" if times == 1 else f"{times:,} values of {name} were"
+            out.append(f"{what} corrected by hand in the table. The changes of the table say which, and why.")
+    return out
 
 
 def _about_many_labels(fitted: dict) -> list[str]:

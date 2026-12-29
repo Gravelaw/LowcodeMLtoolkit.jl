@@ -56,6 +56,12 @@ Results such as `<12` are below the limit of measurement. On **Clean this table*
 | `wave(month(day), 12)` | the time of year, with December next to January |
 | `distance_km(lat1, lon1, lat2, lon2)` | the kilometres between two places, in a straight line |
 | `[Total due] / 100` | a column whose name has spaces |
+| `part(name, ", ", 1)`, `rest(name, ", ", 2)` | the first part of a text; the second and all after it |
+| `part_by(name, "[,;] *", 1)`, `cut(code, 1, 3)` | the first part by a pattern; the first three letters |
+| `inside(name, "(", ")")`, `number_in(dose, 1)` | what stands between two marks; the first number |
+| `join(" ", first, last)` | one text, without the blank parts |
+| `join_all(",", a, b)` | the same; a blank between two values keeps its place |
+| `entry(tags, 1)` | the first entry of a list such as `["a", "b"]` |
 
 ```
 ithax-ml formula people "years_between(born, admitted)"
