@@ -12,6 +12,11 @@ What Ithax-ML can't do, or shouldn't be used for.
 - One person uses a project at a time.
 - There are no user accounts. The workbench answers only on your own computer. Don't put it on a network for others.
 
+## Dates with a time zone
+
+- In the night when the clocks go back, one hour comes twice. When test rows are set aside by time, that whole hour stays in one part.
+- The note on how many rows of a combined table get values dated later than the row compares what the clocks showed. In that night the number can be a few rows off.
+
 ## Personal data and AI assistants
 
 - What an AI assistant receives goes to the company that runs it. Rows are included only if you allow them.

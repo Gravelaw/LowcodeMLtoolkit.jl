@@ -2498,6 +2498,22 @@ STRATEGIES = {
 }
 
 
+def shown_twice(when: pl.Series, zone: str) -> pl.Series:
+    """Which of these times the clocks of a zone showed twice, because they were put back."""
+    first, last = (
+        when.dt.replace_time_zone(zone, ambiguous=a, non_existent="null") for a in ("earliest", "latest")
+    )
+    return (first != last).fill_null(False)
+
+
+def _one_hour(when: pl.Series, zone: str) -> pl.Series:
+    """Rows hold what the clocks showed, which does not say what came first in the hour that they showed twice. So all
+    of that hour counts as one moment, and no cut can fall into it."""
+    rows = pl.DataFrame({"at": when, "twice": shown_twice(when, zone)})
+    begins = pl.col("at").min().over("twice", pl.col("at").dt.date())
+    return rows.select(pl.when("twice").then(begins).otherwise("at").alias("at"))["at"]
+
+
 def assign_folds(
     df: pl.DataFrame, split: dict, target: str, test: pl.Series | list[int] | None = None
 ) -> np.ndarray:
@@ -2578,6 +2594,8 @@ def assign_folds(
         when = df[split["time"]]
         if when.null_count():
             raise PipelineError(f"Time column '{split['time']}' has missing values.")
+        if split.get("zone"):
+            when = _one_hour(when, split["zone"])
         _, codes = np.unique(when.to_physical().to_numpy(), return_inverse=True)
         end = np.cumsum(np.bincount(codes)) / n  # share of rows up to and including each moment
         block = np.minimum((end - 1e-12) / (1 - share) * (k + 1), k + 1).astype(int)

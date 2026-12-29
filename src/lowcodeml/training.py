@@ -340,6 +340,9 @@ def make_split(
                 f"{tested:,} of them are test periods."
             )
     else:
+        zone = core.zone_of(tables.table_types(store, table)[by_role["time"]]) if strategy == "time" else None
+        if zone and core.shown_twice(df[by_role["time"]].drop_nulls(), zone).any():
+            settings["zone"] = zone  # the clocks do not say what came first in that hour
         those = _kept_here(df, numbers, settings, keep, rows is None) if keep else None
         folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target, those)
         if keep and len(those) < locked.FEW * df.height:
@@ -1119,7 +1122,7 @@ def split_options(split: dict) -> dict[str, Any]:
 # Settings of a split that follow from the table: the uses of its columns, its dates and what is remembered about it.
 _FROM_THE_TABLE = {
     *("group", "time", "once", "known"),
-    *("anchor", "period_end", "moment", "last", "rare"),
+    *("anchor", "period_end", "moment", "last", "rare", "zone"),
 }
 
 
