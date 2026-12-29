@@ -132,6 +132,7 @@ export function kindField(app, onpick) {
   });
   menu.addEventListener("toggle", (e) => {
     if (e.newState !== "open") return point(null);
+    if (menu.contains(document.activeElement)) return; // somebody is in the search already
     const here = tiles.find((one) => one.dataset.kind === now.kind) ?? tiles[0];
     here?.focus();
     here?.scrollIntoView({ block: "nearest" });
