@@ -1,6 +1,6 @@
 // The first view of Explore: what stands out in a table, every column at a glance, and all questions in sight.
 // The server finds and words everything (overview.py). Here it is only shown, and each finding leads on.
-import { button, empty, fold, h, input, more, notice, num, plural, room, problem, progress, s, section, select, table, tell, toast } from "./core.js";
+import { button, byProject, empty, fold, h, input, more, notice, num, plural, room, problem, progress, s, section, select, table, tell, toast } from "./core.js";
 import { blankBar, valuesOf } from "./column-list.js";
 import { short } from "./chart-plot.js";
 import { mayName, namesOf, openNames, saidOf, titleOf } from "./pages-codes.js";
@@ -14,7 +14,7 @@ const AT_FIRST = 5, COLUMNS = 40, FIRST = 20000, PICKED = 200000;
 /** The overview that is being made for a table, so that coming back to the page does not start another one. */
 const going = new Map();
 /** The search boxes of each table. The page may be drawn again while somebody types, so the box itself is kept. */
-const boxes = new Map();
+const boxes = byProject(new Map());
 const findBox = (key, words = "Find column", placeholder = words) => {
   const own = `${words} ${key}`;
   if (!boxes.has(own)) boxes.set(own, input("", { type: "search", placeholder, "aria-label": words, autocomplete: "off" }));

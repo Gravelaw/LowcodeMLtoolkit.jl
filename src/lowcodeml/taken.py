@@ -372,6 +372,8 @@ def uses(store: Store, meta: dict, split: dict, targets: set[str], there: Callab
 
     `there` says for another file what its target is called, when it holds test rows of the split too."""
     source = meta["source"]
+    search = _Search(store, split, targets, there)
     if not any(k in source for k in ("inputs", "copied", "of_run", "origins")):
-        return Held()
-    return _Search(store, split, targets, there).taken(meta)
+        shared = tables.origins(meta).keys() & split.get("origins", {}).keys()
+        return search.raw("", meta) if shared else Held()
+    return search.taken(meta)

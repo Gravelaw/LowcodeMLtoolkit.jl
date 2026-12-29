@@ -334,11 +334,13 @@ class _Helper:
 
     def __init__(self, threads: int, given: tuple):
         names = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS")
+        from .passwords import clean_environment  # not needed in a worker
+
         self.process = subprocess.Popen(
             [sys.executable, "-P", "-m", "lowcodeml.folds"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            env={**os.environ, **dict.fromkeys(names, str(threads))},
+            env={**clean_environment(), **dict.fromkeys(names, str(threads))},
         )
         self.given: tuple | None = given
         self.began: float | None = None  # when it began with its present fold
@@ -511,6 +513,13 @@ def tree(pid: int) -> list[psutil.Process]:
     return []
 
 
+def _ends_by_itself(process: psutil.Process) -> bool:
+    """A helper that reads from a database ends when its app is gone, and first ends its query on the server."""
+    with contextlib.suppress(psutil.Error):
+        return "lowcodeml.source_helper" in process.cmdline()
+    return False
+
+
 def kill_tree(pid: int) -> None:
     """End a process and all that it started. They are paused first, so that none can start another meanwhile."""
     _kill(pid, set())
@@ -523,7 +532,11 @@ def kill_workers() -> None:
 
 def _kill(pid: int, spare: set[int]) -> None:
     killed: dict[int, psutil.Process] = {}
-    while fresh := [p for p in tree(pid) if p.pid not in killed and p.pid not in spare]:
+    while fresh := [
+        p
+        for p in tree(pid)
+        if p.pid not in killed and p.pid not in spare and (p.pid == pid or not _ends_by_itself(p))
+    ]:
         for process in fresh:
             killed[process.pid] = process
             with contextlib.suppress(psutil.Error):

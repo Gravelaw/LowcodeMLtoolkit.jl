@@ -1,5 +1,5 @@
 // Automatic tuning: what to search on the left, and what the search found on the right.
-import { button, checkbox, checks, closer, dialog, field, fold, form, get, h, input, num, pct, plural, select, table, tick } from "./core.js";
+import { button, checkbox, checks, closer, dialog, field, fold, form, get, h, input, num, pct, plural, select, table, tell, tick } from "./core.js";
 import { bars, chart, legendOf, lines, scatterPlot, swarm } from "./charts.js";
 import { GOAL, costOf, higher, metricName, scoreText } from "./scores.js";
 import { savedDialog, stampOf, stampWords } from "./saved.js";
@@ -19,11 +19,12 @@ export function fill(boxes, params) {
 
 /**
  * The limits and the ranges of a search. `kinds`: [[key, label]] for the model "auto". `boxes`: the fields of the
- * settings of one model by name, hidden while a search looks after them. `space`: its ranges, when they are not the usual ones. `more`: the search goes on
+ * settings of one model by name, hidden while a search looks after them. `space`: its ranges, when they are not the usual ones. `others`: more settings
+ * that can be added to them. `more`: the search goes on
  * from an earlier one, so the limits are about what comes on top. `read()` gives what the engine wants.
  * `saved` offers values that are kept for all projects: `params()` are the settings that stay, `apply(params)` sets them.
  */
-export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, more = false, rest = false, changed = () => {}, saved = null }) {
+export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, others = {}, more = false, rest = false, changed = () => {}, saved = null }) {
   const info = app.info.search, auto = model === "auto", spaces = info.spaces[task];
   const trials = input(rest ? "" : more ? info.trials.more : auto ? info.trials.auto : info.trials.one, { type: "number", min: more ? 1 : 2, max: info.trials.most, ...(rest ? { placeholder: "what was left" } : {}) }), minutes = input(more ? "" : 10, { type: "number", min: 0.1, step: "any" });
   const forecast = task === "forecasting", each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" });
@@ -72,7 +73,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
   }), "", { title: "Values to try that you keep for all projects" })), came);
   if (auto && more) return { node: h("div", { class: "form" }, limits), read: limit };
   if (auto) {
-    const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network", "average", "pretrained"].includes(key)), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity) && (key !== "xgboost" || info.xgboost));
+    const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network", "average", "pretrained"].includes(key)), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity));
     const mix = checks("Kinds of models to try", known, usual, "All start with their usual settings. The weaker half drops out after each stage, so most of the time goes to the ones that suit your data."), stack = checkbox(false);
     const all = task === "forecasting" ? app.info.forecasters : app.info.models, each = Object.fromEntries(known.filter(([key]) => Object.keys(spaces[key] ?? {}).length).map(([key, label]) => [key, kindForm(label.split(" (")[0], spaces[key], { ...all[key].params, ...all[key].also?.[task] }, names, number)]));
     const aim = aims(all, task, () => mix.chosen), card = checkbox(false), onCard = h("div", { hidden: true }, tick("Use the graphics card for XGBoost", card), rows < info.card_rows && h("small", null, `With fewer than ${num(info.card_rows)} rows the processor is faster, so it is used anyway.`));
@@ -107,7 +108,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     };
     const kindsFold = fold("Kinds of models", mix, offer(read, take), h("small", null, "Open a kind to change the values to try, or to give a setting one value."), Object.values(each).map((one) => one.node), aim.node, onCard);
     kindsFold.addEventListener("toggle", async () => {
-      if (found != null || !info.xgboost) return;
+      if (found != null) return;
       found = false;
       found = await get("gpu").then((said) => said.usable, () => false);
       show();
@@ -122,7 +123,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
       read: () => marked(read),
     };
   }
-  const lines_ = Object.entries(space ?? spaces[model] ?? {}).map(([name, place]) => {
+  const line = ([name, place]) => {
     const on = checkbox(true), list = Array.isArray(place), words = names[name] ?? name;
     const low = input(list ? place.join(", ") : place.from, { "aria-label": list ? `${words}: values to try` : `${words}: from` }), high = list ? null : input(place.to, { "aria-label": `${words}: to` });
     const show = () => {
@@ -138,6 +139,23 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
       show();
     };
     return { name, words, on, low, high, list, take, node: h("div", { class: "search-range" }, tick(words, on), h("span", { class: "row" }, low, high && "to", high)) };
+  };
+  const lines_ = Object.entries(space ?? spaces[model] ?? {}).map(line), spot = h("div", { class: "form" }, lines_.map((l) => l.node));
+  // Every other setting can be searched too. Each one more needs more trials, so none of them is there from the start.
+  const add = (name) => {
+    const made = line([name, others[name]]);
+    lines_.push(made);
+    spot.append(made.node);
+    which.querySelector(`option[value="${CSS.escape(name)}"]`).remove();
+    return made;
+  };
+  const further = Object.keys(others), which = select([["", "Choose a setting"], ...further.map((name) => [name, names[name] ?? name])], "", () => {
+    if (!which.value) return;
+    const made = add(which.value);
+    which.value = "";
+    made.low.focus();
+    tell(`${made.words} is searched too.`);
+    changed();
   });
   const value = (text) => (text.trim() !== "" && !Number.isNaN(Number(text)) ? Number(text) : text.trim());
   const read = () => {
@@ -147,6 +165,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
   };
   const take = (search) => {
     const left = { ...search.space };
+    for (const name of Object.keys(left)) if (name in others && !lines_.some((l) => l.name === name)) add(name);
     for (const l of lines_) {
       const fits = left[l.name] && l.list === Array.isArray(left[l.name]); // a range where the form has values, or the other way round
       l.take(fits ? left[l.name] : undefined);
@@ -155,7 +174,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     return left;
   };
   return {
-    node: h("div", { class: "form" }, limits, fold("Where to look", h("small", null, "The usual ranges are filled in. A setting without a tick keeps its value from below."), lines_.map((l) => l.node), offer(read, take))),
+    node: h("div", { class: "form" }, limits, fold("Where to look", h("small", null, "The usual ranges are filled in. A setting without a tick keeps its value from below."), spot, further.length > 0 && field("Search another setting", which, "Each further setting needs more trials. With many trials the best one is partly luck, so check it on the test rows."), offer(read, take))),
     names: () => lines_.filter((l) => l.on.checked).map((l) => l.name),
     show: () => lines_.forEach((l) => l.on.dispatchEvent(new Event("change"))),
     read: () => marked(read),

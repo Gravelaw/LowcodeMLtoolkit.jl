@@ -23,6 +23,24 @@ On **Data**, choose it under **Used as**, then press **Save**. On the command li
 | Time | `time` | when the row happened |
 | Weight | `weight` | how many cases the row stands for |
 
+## Count over a time or a size
+
+6 visits in 3 days are more than 10 in 30. If every row covers another time, area or number of people, choose that column under **Is it a count or an amount over a time or a size?**, or:
+
+```
+ithax-ml roles visits --counted-over days
+```
+
+```python
+p.count_over("visits", "days")  # None goes back
+```
+
+The model then predicts the count for one day, and a row that covers more days counts more. With the goal `poisson`, this is what statistics calls an offset or exposure. It works with every kind of model.
+
+- **Multiply the answer** with the days of your row.
+- Rows without days, or with 0 or less, are left out.
+- There is no range around these answers yet, because short periods vary much more than long ones.
+
 ## Choose the split that matches real use
 
 | Your rows | Use a column as | Then |
@@ -39,9 +57,11 @@ A very large group, such as a school with 15% of all rows when 10% are set aside
 
 If test rows are the same as rows to learn from, the split says how many. Remove repeated rows on **Data** and split again. But two people can have the same answers too: where the table can't tell, you get the number and decide.
 
+With a **Group** or an **Identifier**, the split also looks for rows that were added again under new numbers, such as a second patient number. Compare repeated rows without the number columns to remove them.
+
 ## Is a column known before the outcome?
 
-Only you can say. A fee charged when a customer leaves gives the answer away. The app points at such columns and asks whether you know them before.
+Only you can say. A fee charged when a customer leaves gives the answer away. The app points at such columns and asks whether you know them before. It also names columns that give the target only together, such as the last day and today for the days left, even if the target stops at 130.
 
 ```
 ithax-ml roles trial CLOSED_REASON=ignore
@@ -72,13 +92,15 @@ ithax-ml split orders_june --keep orders_may
 p.split("orders_june", keep="orders_may")
 ```
 
-- Use the column that names each row as **Identifier**. Then a test row stays one even if its answer changed.
+- Use the column that names each row as **Identifier**. Then a test row stays one even if its answer or another value changed.
 - If the latest rows are the test, and in forecasts, new ones are always drawn.
 - If you draw new ones, each run says how many test rows of the other table it learned from.
 
 ## How long they stay locked
 
 The same rows stay locked in copies, combined tables and newer files, even after you remove their table. That ends when you set test rows aside again in newer rows of the same table, or delete the old files under [Free up disk space](../data/storage.md#free-up-disk-space).
+
+If a formula, two dates or a query made what you predict, a file with any of the columns behind it counts too.
 
 Rows that "remove repeated rows" left out stay locked too if you undo it and they repeat a test row. They count in no score. To use them, set test rows aside again.
 

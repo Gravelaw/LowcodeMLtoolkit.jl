@@ -63,10 +63,21 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `alone.py` | rows that find no match when tables are combined, and partners under nearly the same name |
 | `parts.py` | sheets, tables of a database, packed files and folders: each part a table, or all of them one |
 | `refresh.py`, `places.py` | reading the file or folder of a table again, and where it lay |
+| `extras.py` | the optional parts, and the command that adds one the way the app was installed |
 | `storage.py` | the choice between Parquet and DuckDB files, moving a project from one to the other, saving all tables as files |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
+| `removal.py` | deleting a whole project: the files and folders that the app makes, what stays, and going on after a crash. Name every new place in a project there |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
 | `sql.py` | SQL over the project's tables, and what a query may do |
+| `connections.py` | connections to databases, kept per computer: their fields, what an account may do, the yes per project |
+| `passwords.py` | where passwords are looked for, and how they stay out of everything else |
+| `sources.py` | the SQL for each kind of database, and how each of its types arrives here |
+| `source_helper.py` | the process of its own that talks to a database. It gets the password over standard input and ends its query there when it ends |
+| `remote.py` | looking round in a database, and copying a table into the project |
+| `draft.py` | several new tables made ready out of sight, and put in place in one step or not at all |
+| `pipelines.py` | all that leads to a finished table, made again and replaced at once; its runs and earlier versions |
+| `new_rows.py` | copying only what changed: how far to look back, the list of ids, and how old and new rows come together |
+| `schedule.py` | the text that runs a pipeline every day, for Windows, systemd and cron |
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
@@ -96,7 +107,6 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `side_by_side.py` | two runs: what was set otherwise, scores per fold, errors in common |
 | `weak.py` | groups for which the answers of a run could be put right |
 | `card.py` | what people say about a registered model: its use, its limits, whom to ask |
-| `draft.py` | tables made ready beside the present ones, and put in place in one change |
 | `again.py` | next month's file in the place of the old one, and everything made from the table made again |
 | `collected.py` | a live model trained again with the outcomes collected in use |
 | `against.py` | whether a version is better than another one, on rows that neither learned from |
@@ -128,6 +138,9 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/pages-add.js`, `ui/pages-look.js` | adding data: choosing files and folders, and the preview of a file with its questions, types and settings |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
+| `ui/pages-connect.js` | "Add data" from a database: connections, tables, columns and rows |
+| `ui/pages-pipelines.js` | pipelines on the Data page: how the table is made, runs, rules that stopped a run, settings |
+| `ui/test-rows.js` | the question about test rows that a pipeline did not find again |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/chart-parts.js` | what several kinds of chart share: lanes, stacks, coloured fields, and the signs that tell groups apart without colour |
 | `ui/pages-about.js`, `ui/pages-standout.js`, `ui/pages-versus.js`, `ui/test-log.js` | the pages of `about.py`, `standout.py`, `versus.py` and `testlog.py` |

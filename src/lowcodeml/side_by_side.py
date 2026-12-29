@@ -317,7 +317,9 @@ def _around(asked: dict | None) -> str:
     if not asked:
         return "none"
     return f"{asked['share']:.0%} of the real values, " + (
-        "wider for hard rows" if asked["width"] == "row" else "the same width for every row"
+        {"row": "wider for hard rows", "same": "the same width for every row"}.get(
+            asked["width"], "both ends learned by the network"
+        )
     )
 
 

@@ -52,6 +52,9 @@ OTHERWISE = {
         *(
             "promote_model",
             "rollback_model",
+            "add_model",
+            "withdraw_model",
+            "put_back_model",
             "model_in_use",
             "add_outcomes",
             "train_again",
@@ -397,10 +400,22 @@ def calls(part: str, columns: tuple[str, ...] = COLUMNS) -> list[tuple[str, dict
 
 
 PARTS = ("look", "tables", "tests", "models")
+SHOP = {"connection": "shop", "source": "shop.staff", "columns": list(COLUMNS)}
+RUN = ("refresh_pipeline", {**P, "name": "nightly"})
+FROM_A_DATABASE = [
+    ("list_databases", {}),
+    ("list_database_tables", {"connection": "shop"}),
+    ("describe_database_table", {"connection": "shop", "table": "shop.staff"}),
+    ("make_pipeline", {**T, "name": "nightly", "expected": "1 day"}),
+    RUN,
+    ("list_pipelines", P),
+    ("copy_database_table", {**P, **SHOP, "table": "again", "like": "staff"}),
+    ("profile_table", {**P, "table": "again"}),
+]
 
 
 def test_every_tool_is_called_or_has_a_reason():
-    called = {tool for part in PARTS for tool, _ in calls(part)}
+    called = {tool for part in PARTS for tool, _ in calls(part)} | {tool for tool, _ in FROM_A_DATABASE}
     others = set().union(*OTHERWISE.values())
     assert sorted(doors.TOOLS.keys() - called - others) == [], "a new tool: give it calls here"
     assert sorted((called | others) - doors.TOOLS.keys()) == [] and not called & others
@@ -465,6 +480,86 @@ async def test_the_ends_and_the_name_never_leave(tmp_path, part, people):
         {t for t, _ in asked} - answered - ({"compare_visits"} if people == 19 else set())
     )  # it needs 20 people
     assert sorted(silent) == [], "a tool that never answers shows nothing here"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("people", [19, 300])
+async def test_nor_from_a_database(tmp_path, monkeypatch, people):
+    """The same table on a server: copied, kept up to date, and with a run that a rule stops."""
+    from standin import TABLES, StandIn
+
+    from lowcodeml import connections, remote
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(tmp_path / "own"))
+    (tmp_path / "shared").mkdir()
+    made = staff(people)
+    kinds = {pl.Int64: "Int64", pl.Float64: "Float64", pl.String: "String", pl.Date: "Date"}
+    types = {name: kinds[kind] for name, kind in made.schema.items()}
+    monkeypatch.setitem(TABLES, ("shop", "staff"), ("Who works here", types, made))
+    shop = StandIn()
+    connections.save(shop.connection(), "pw")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    blanks = made["bonus"].null_count()
+    few = re.compile(
+        rf"(?<![\w.,-])(?:{blanks}|{made.height - blanks:,}|{made.height - blanks})(?![\w]|[.,]\d)"
+    )
+    try:
+        p.add("shop:shop.staff", "staff", columns=list(COLUMNS))
+        p.roles("staff", left="target")
+        p.rules("staff", [{"column": "pay", "max": 987_654, "level": "stop"}])
+        p.assistants(people=["staff.badge", "staff.nurse"])
+        found = await ask(server(tmp_path), FROM_A_DATABASE)
+        assert [text for _, error, text in found if error] == []
+        shop.changed = lambda df: df.with_columns(pl.col("pay") + 5)
+        stopped = await ask(server(tmp_path), [RUN, ("list_pipelines", P)])
+        assert stopped[0][1] and "nothing was replaced" in stopped[1][2]
+        for tool, _, text in [*found, *stopped]:
+            assert not PLANTED.search(text) and "987,659" not in text and not few.search(text), (tool, text)
+    finally:
+        remote.close_all()
+        connections.remove("shop")
+        shop.close()
+
+
+@pytest.mark.anyio
+async def test_a_name_in_a_database_that_is_a_value_is_told_by_its_place(tmp_path, monkeypatch):
+    """A file without names was loaded into the database, or a table was turned, so that values are its columns."""
+    from standin import TABLES, StandIn
+
+    from lowcodeml import connections, remote
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(tmp_path / "own"))
+    (tmp_path / "shared").mkdir()
+    values = ("p7@example.org", "987654", "1931-03-07", "1931_03", "7 March 1931", "-17.31")
+    names = ("ward", *values, "2nd visit", "Q1 2024")
+    made = pl.DataFrame({n: [i * k % 7 for i in range(60)] for k, n in enumerate(names, 2)})
+    monkeypatch.setitem(TABLES, ("shop", "wide"), ("Turned", dict.fromkeys(names, "Int64"), made))
+    shop = StandIn()
+    connections.save(shop.connection(), "pw")
+    p = lc.create(tmp_path / "work" / "demo")
+    where = [{"column": "column 3", "op": ">", "value": 1}]
+    copy = {**P, "connection": "shop", "source": "shop.wide", "table": "wide", "where": where}
+    calls = [
+        ("describe_database_table", {"connection": "shop", "table": "shop.wide"}),
+        ("copy_database_table", {**copy, "columns": ["ward", "column 3", "column 4", "2nd visit"]}),
+        ("copy_database_table", {**copy, "columns": ["ward", "column 40"], "table": "other"}),
+        ("describe_project", P),
+    ]
+    try:
+        # Nobody has said who the rows are about, so the copy has nothing but places.
+        found = await ask(server(tmp_path), calls, answered=False)
+        told = [c["name"] for c in json.loads(found[0][2])["columns"]]
+        assert told == ["ward", *(f"column {i}" for i in range(2, 8)), "2nd visit", "Q1 2024"]
+        assert not found[1][1], found[1][2]
+        assert p.frame("wide").columns[1:] == ["ward", "987654", "1931-03-07", "2nd visit"]
+        assert p.frame("wide")["987654"].min() > 1
+        assert found[2][1] and "column 40" in found[2][2]
+        for _, _, text in found:
+            assert not any(v in text for v in values), text
+    finally:
+        remote.close_all()
+        connections.remove("shop")
+        shop.close()
 
 
 WRONG = [
@@ -670,6 +765,41 @@ async def test_a_yes_to_a_newer_file_confirms_the_names_that_it_shows(tmp_path):
         said = await client.call_tool("describe_project", P)
     assert "New columns in this file: discount." in seen[0]
     assert "discount" in said.content[0].text
+
+
+def test_a_message_about_the_progress_has_no_unseen_name(tmp_path):
+    pl.DataFrame({"item": ["a", "b"] * 30, "Zabrinski": range(60)}).write_csv(tmp_path / "mine.csv")
+    p = lc.create(tmp_path / "demo", task="classification")
+    p.add(tmp_path / "mine.csv", "mine")
+    said = gate.Gate(p.store, set()).told_of_progress("Result 1 of 2: 'Zabrinski' by 'item'")
+    assert "Zabrinski" not in said and "column 2" in said, said
+
+
+def test_a_message_follows_what_changes_while_the_work_goes_on(tmp_path):
+    """A newer file brings a column, and a person closes another one or takes the rows back."""
+    made = pl.DataFrame({"item": ["a", "b"] * 30, "sales": [i * 1.5 for i in range(60)]})
+    made.write_csv(tmp_path / "mine.csv")
+    p = lc.create(tmp_path / "demo", task="classification")
+    p.add(tmp_path / "mine.csv", "mine")
+    counted.as_it_looks(p.store)
+    at_work = gate.Gate(p.store, set())
+    assert "sales" in at_work.words("Table 1 of 2: 'sales'")
+
+    made.with_columns(Zabrinski=pl.col("sales") / 7).write_csv(tmp_path / "mine.csv")
+    p.add(tmp_path / "mine.csv", "mine")
+    assert at_work.by_place("There is no 'Zabrinski' here.") == "There is no 'column 3' here."
+    p.assistants(never=["sales"])
+    assert "sales" not in at_work.words("Table 1 of 2: 'sales'")
+
+    p.assistants(send="rows")
+    at_work = gate.Gate(p.store, set())
+    assert not at_work.on
+    p.assistants(send="results")
+    at_work.words("Table 2 of 2")
+    assert at_work.on
+    p.assistants(send="rows")
+    at_work.words("Table 2 of 2")
+    assert at_work.on, "rows are allowed from the next call on"
 
 
 def test_a_type_is_no_name_of_a_column():

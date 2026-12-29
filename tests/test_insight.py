@@ -28,8 +28,6 @@ def logit(p):
 
 @pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost"])
 def test_the_parts_add_up_to_the_prediction(split, model):
-    if model == "xgboost":
-        pytest.importorskip("xgboost")
     run = split.train(model, params=TREES if model != "logistic" else {})
     dev = split.frame("people")
     predicted = core.predict_pipeline(model_of(split, run), dev)[0]
@@ -221,8 +219,6 @@ def games(tmp_path):
 
 @pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost"])
 def test_each_of_three_classes_adds_up(games, model):
-    if model == "xgboost":
-        pytest.importorskip("xgboost")
     run, dev = games.train(model, params=SMALL[model]), games.frame("medals")
     chances = core.predict_pipeline(model_of(games, run), dev)[0]
     oof = games.out_of_fold(run)
@@ -270,8 +266,6 @@ def test_a_class_without_training_rows_is_named(games):
 
 @pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost"])
 def test_many_rows_agree_with_one_row(split, model):
-    if model == "xgboost":
-        pytest.importorskip("xgboost")
     run = split.train(model, params=TREES if model != "logistic" else {})
     many = split.explain_rows(run, rows=50)
     assert many["total"] == 320 and len(many["rows"]) == 50 and many["outcome"] == "yes"

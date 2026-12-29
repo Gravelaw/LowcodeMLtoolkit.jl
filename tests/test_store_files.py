@@ -18,7 +18,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import sql
+from lowcodeml import project, sql
 from lowcodeml import store_files as files
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import Store, file_lock
@@ -277,6 +277,37 @@ def test_a_killed_program_does_not_keep_the_project_busy(tmp_path):
     assert not lock.exists()
 
 
+def test_a_program_killed_while_it_made_the_lock_does_not_keep_the_project_busy(tmp_path, monkeypatch):
+    lock = tmp_path / ".lock"
+    lock.touch()  # made, and not a word written yet
+    with pytest.raises(PipelineError, match="busy"), file_lock(lock, timeout=0.2):
+        pass
+    with file_lock(lock, timeout=5):
+        assert lock.exists()
+    assert not lock.exists()
+
+    # A slow program finds that another one took over what it had just made, and waits for its turn.
+    real, taken = project._lock_byte, []
+
+    def let_go():
+        os.close(taken[0])
+        with contextlib.suppress(OSError):
+            lock.unlink()
+
+    def slow(handle):
+        if not taken:
+            os.utime(lock, (time.time() - 5,) * 2)
+            taken.append(None)
+            taken[0] = project._take_over(lock)
+            threading.Timer(0.5, let_go).start()
+        return real(handle)
+
+    monkeypatch.setattr(project, "_lock_byte", slow)
+    began = time.monotonic()
+    with file_lock(lock, timeout=5):
+        assert taken[0] is not None and time.monotonic() - began > 0.4
+
+
 def test_a_lock_from_another_computer_is_taken_after_a_minute(tmp_path):
     lock = tmp_path / ".lock"
     lock.write_text("posix somewhere else")
@@ -322,9 +353,11 @@ OTHER_FILES = {
     "portable.py": 1,  # goes along with saved models, so it knows no project
     "portable_sources.py": 14,  # goes along too
     "prepared.py": 1,  # a file that somebody takes away
+    "remote.py": 1,  # the piece that a database has just sent, before the project stores it
     "reshape.py": 1,  # a preview
     "samples.py": 3,  # rows for a quick first look, which can be made again at any time
     "scoring.py": 1,  # predictions
+    "source_helper.py": 3,  # writes that piece, in a process that knows no project
     "sql.py": 3,  # results of a query
     "statfiles.py": 3,  # rows of a file of the user, in pieces
 }

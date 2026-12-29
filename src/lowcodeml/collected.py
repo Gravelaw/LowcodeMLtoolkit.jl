@@ -12,7 +12,17 @@ from pathlib import Path
 
 import polars as pl
 
-from . import counted, data, portable_network, registry, store_files, training, watch
+from . import (
+    counted,
+    data,
+    portable_network,
+    record_keys,
+    registry,
+    store_files,
+    training,
+    versions,
+    watch,
+)
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name
@@ -49,7 +59,7 @@ def known_outcomes(store: Store, model: str) -> pl.DataFrame:
 def _versions(store: Store, model: str) -> list[Path]:
     model = model.partition("@")[0]
     home = store.path / "models" / model
-    return sorted(p.parent for p in home.glob("*/manifest.json"))
+    return sorted(p.parent for p in home.glob("*/manifest.json") if not versions.deleted(p.parent))
 
 
 def _in_words(numbers: pl.Series, spec: dict) -> pl.Series:
@@ -185,6 +195,10 @@ def _origin(store: Store, scorer: Scorer, name: str) -> tuple[dict, dict]:
             "no_id",
         )
     try:
+        if not registry.trained_here(
+            store, scorer.folder, scorer.manifest
+        ):  # another run can have its number
+            raise PipelineError("It came from a file.", "not_found")
         run = training.get_model_run(store, scorer.run)
         split = training.get_split(store, scorer.manifest["lineage"]["split"])
     except PipelineError as error:
@@ -214,6 +228,11 @@ def _in_file(split: dict, column: str | None) -> str | None:
     return core.names_before(split["steps"], split["types"]).get(column, column) if column else None
 
 
+def _answer_in_file(split: dict) -> str | None:
+    """The column of the file with the outcome: the count itself, where it is learned for one of a time or size."""
+    return _in_file(split, (split.get("counted") or {}).get("count", split["target"]))
+
+
 def _new_rows(
     store: Store,
     scorer: Scorer,
@@ -229,9 +248,12 @@ def _new_rows(
     spec, types = scorer.spec, split["types"]
     schema = lf.collect_schema()
     lf = lf if ROW in schema else lf.with_row_index(ROW)
-    ids, target = _in_file(split, spec["id"]), _in_file(split, split["target"])
+    per = split.get("counted")
+    ids, target = _in_file(split, spec["id"]), _answer_in_file(split)
+    over = _in_file(split, per["over"]) if per else None
     if target not in types or (
         spec["task"] == "regression"
+        and not per
         and any(
             s["op"] != "rename" and split["target"] in (s.get("name"), s.get("column"))
             for s in split["steps"]
@@ -245,7 +267,7 @@ def _new_rows(
     key = next((k for k in (key, ids, spec["id"]) if k and k in schema), key or ids)
     needed = [split["settings"].get(k) for k in ("group", "time")]
     needed = [_in_file(split, c) for n in needed for c in core.as_names(n)] + [
-        _in_file(split, spec.get("weight")) if not spec.get("once") else None
+        _in_file(split, c) for c in (() if spec.get("once") else core.counts_by(spec))
     ]
     wanted = {*core.read_inputs(spec), *filter(None, needed)} - {target}
     if missing := sorted(c for c in {key, *wanted} if c not in schema):
@@ -256,8 +278,7 @@ def _new_rows(
     named = lf.select(ROW, core.cast_expr(key, types[ids], schema[key]).cast(pl.String).alias("id")).collect()
     counts = {"without an id": named["id"].null_count()}
     named = named.filter(pl.col("id").is_not_null())
-    named = named.with_columns(k=pl.Series(watch._digests(named["id"]), dtype=pl.String))
-    told = named.join(known.select("k", "what"), on="k", how="left", maintain_order="left")
+    told = named.join(_told(store, scorer, named, known), on=ROW, how="left", maintain_order="left")
     of_file = next((c for c in (actual, target, split["target"]) if c and c in schema), None)
     if actual and of_file != actual:
         raise PipelineError(f"The rows have no column {actual}.", "column_missing")
@@ -295,6 +316,13 @@ def _new_rows(
         )
         counts["with a value that does not fit its column"] = int((~keep).sum())
         rows = rows.filter(keep)
+    if per:  # the outcome is for one day, and the file holds the count
+        size = pl.col(over).cast(pl.Float64)
+        left = rows.filter(size > 0)
+        counts[f"where {over} is blank, 0 or less"] = rows.height - left.height
+        rows = left.with_columns(what=pl.col("what").cast(pl.Float64) * size)
+        if types[target] == "integer":
+            rows = rows.with_columns(pl.col("what").round())
     kind = "text" if types[target] == "boolean" else types[target]
     answer = (
         pl.col("what").cast(pl.Float64)
@@ -307,11 +335,21 @@ def _new_rows(
     return rows.drop(ROW, "what"), {k: n for k, n in counts.items() if n}
 
 
+def _told(store: Store, scorer: Scorer, named: pl.DataFrame, known: pl.DataFrame) -> pl.DataFrame:
+    """What is known about the rows, by their place. Each id is tried under every secret of the record, because a row can
+    have been answered on another computer. The outcome that was told last counts."""
+    lines = named.select(ROW, record_keys.plain(named["id"]))
+    secrets = record_keys.of(watch.live_folder(scorer.folder)) if known.height else []
+    under = [lines.with_columns(record_keys.sealed(lines["k"], secret)) for secret in secrets]
+    found = pl.concat([lines, *under]).join(known, on="k", how="inner").sort("told", maintain_order=True)
+    return found.unique(ROW, keep="last", maintain_order=True).select(ROW, "what")
+
+
 def _keep_table(
     store: Store, table: str, split: dict, base: pl.LazyFrame, fresh: pl.DataFrame, model: str, source: str
 ) -> None:
     """The rows of the table behind the version, with the new ones under them, under a name of their own."""
-    ids, target = _in_file(split, _role(store, split, "id")), _in_file(split, split["target"])
+    ids, target = _in_file(split, _role(store, split, "id")), _answer_in_file(split)
 
     def fetch(work: Path) -> tuple[Path, dict]:
         schema = base.collect_schema()

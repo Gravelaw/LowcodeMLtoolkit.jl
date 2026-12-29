@@ -1,8 +1,8 @@
 // The headings and texts between the results of a report: showing, writing and moving them, and taking in numbers.
-import { ApiError, button, closer, dialog, field, form, get, h, input, menuOf, put, select, tell, toast, url } from "./core.js";
+import { ApiError, button, byProject, closer, dialog, field, form, get, h, input, menuOf, put, select, tell, toast, url } from "./core.js";
 
 /** Words that were typed and are not saved yet, by box. They outlast a page that is drawn again. */
-const typed = new Map();
+const typed = byProject(new Map());
 export const unsavedWords = () => typed.size > 0;
 let saving = Promise.resolve();
 /** Resolves when every box that was left is saved. */

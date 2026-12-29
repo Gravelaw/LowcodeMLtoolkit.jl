@@ -24,24 +24,24 @@ _OF_ACTION = {
     **{
         "survival_factors": "Estimates with their range",
         "explain_change": "Bar chart",
-        "time_pattern": "Line over time",
+        "time_pattern": "Line chart",
     },
     **{
-        "forecast_view": "Line over time",
-        "backtest_view": "Line over time",
+        "forecast_view": "Line chart",
+        "backtest_view": "Line chart",
         "blank_map": "Map of the blanks",
     },
 }
 # What a picture is, told by the columns of its numbers.
 _OF_KEYS = (
     ({"from", "to"}, "Histogram"),
-    ({"false_alarms", "found"}, "Curve"),
-    ({"predicted", "observed"}, "Line with points"),
+    ({"false_alarms", "found"}, "Line chart"),
+    ({"predicted", "observed"}, "Line chart"),
     ({"predicted", "residual"}, "Scatter plot"),
     ({"expected", "observed"}, "Scatter plot"),
-    ({"certainty", "right"}, "Line with points"),
-    ({"round"}, "Curve over the rounds"),
-    ({"time"}, "Line over time"),
+    ({"certainty", "right"}, "Line chart"),
+    ({"round"}, "Line chart"),
+    ({"time"}, "Line chart"),
     ({"estimate", "low", "high"}, "Estimates with their range"),
     ({"mean", "low", "high"}, "Error bar chart"),
     ({"group", "n", "mean"}, "Error bar chart"),

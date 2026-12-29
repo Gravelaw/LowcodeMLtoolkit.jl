@@ -369,7 +369,7 @@ def test_from_training_to_serving(project, csv, tmp_path, model):
     version = project.register(run, "churn")
     assert version["version"] == 1
     bundle = tmp_path / "churn.lcml"
-    registry.package(registry.resolve(project.store, "churn@1"), bundle)
+    registry.package(project.store, "churn@1", bundle)
     new = pl.read_csv(csv).drop("left").head(20)
     new.write_csv(tmp_path / "new.csv")
     direct = project.predict(run, tmp_path / "new.csv", tmp_path / "out.csv", output="both")
