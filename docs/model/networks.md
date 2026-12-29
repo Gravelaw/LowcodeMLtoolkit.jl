@@ -66,7 +66,7 @@ Under **Compare with**, a boosted tree learns from the same rows. The run then s
 | Learning the rows first | few rows | **Rounds of learning the rows first**, 50 |
 | Small steps at the start | the first rounds jump about | **Rounds of small steps first** (`warm_up`) |
 | The average of the last weights | the last rounds jump about | **Answer with the average of the last weights** (`average_weights`) |
-| Another way of learning | many wide layers | `optimizer=muon`, needs PyTorch 2.9 |
+| Another way of learning | many wide layers | `optimizer=muon` |
 | Less sure answers | classes with wrong labels | **Share of doubt in each class** in the block Answer |
 | Search for good settings | at the end | **Search for good ones**; **Search another setting** adds any other one |
 

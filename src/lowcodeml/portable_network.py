@@ -1993,6 +1993,41 @@ def _usual_answer(torch: Any, truth: Any, counts: Any, places: Any, classes: int
 _BETWEEN = ("dense", "attention", "recurrent", "window", "per_step")
 
 
+class _Muon:
+    """Muon (Keller Jordan, 2024), with numbers of 32 bits. `torch.optim.Muon` uses 16 bits, and PyTorch gives those to
+    the matrix unit (AMX) of newer Intel server processors: on Windows that ended the process of the training."""
+
+    def __init__(self, torch: Any, groups: list[dict], rate: float) -> None:
+        self.torch, self.param_groups = torch, [{"lr": rate, **g} for g in groups]
+        self.memory = {p: torch.zeros_like(p) for g in groups for p in g["params"]}
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        for p in self.memory:
+            p.grad = None
+
+    def step(self) -> None:
+        with self.torch.no_grad():
+            for group in self.param_groups:
+                for p in group["params"]:
+                    if p.grad is None:
+                        continue
+                    moves = self.memory[p].lerp_(p.grad, 0.05)
+                    way = self._evened(p.grad.lerp(moves, 0.95))
+                    p.mul_(1 - group["lr"] * group["weight_decay"])
+                    # So its steps are as long as those of AdamW, and the usual step size fits both.
+                    p.add_(way, alpha=-group["lr"] * 0.2 * math.sqrt(max(p.shape)))
+
+    def _evened(self, m: Any) -> Any:
+        """The same directions with nearly the same length each, by five rounds of Newton and Schulz."""
+        tall = m.shape[0] > m.shape[1]
+        m = m.T if tall else m
+        m = m / m.norm().clamp(min=1e-7)
+        for _ in range(5):
+            square = m @ m.T
+            m = 3.4445 * m + (-4.7750 * square + 2.0315 * square @ square) @ m
+        return m.T if tall else m
+
+
 def _movers(torch: Any, params: dict, groups: list[dict], inside: set[int]) -> list[Any]:
     """What moves the weights. Muon is made for the weights between layers alone, so AdamW moves the others."""
     rate, memory = float(params["learning_rate"]), (0.9, float(params.get("second_memory", 0.999)))
@@ -2001,16 +2036,11 @@ def _movers(torch: Any, params: dict, groups: list[dict], inside: set[int]) -> l
         return [torch.optim.SGD(groups, lr=rate, momentum=momentum, nesterov=momentum > 0)]
     if params["optimizer"] != "muon":
         return [torch.optim.AdamW(groups, lr=rate, betas=memory)]
-    if not hasattr(torch.optim, "Muon"):
-        raise PipelineError(
-            f"Muon needs PyTorch 2.9 or newer, and this is {torch.__version__}. Use adamw.", "missing_package"
-        )
     between = [{**g, "params": [v for v in g["params"] if id(v) in inside]} for g in groups]
     others = [{**g, "params": [v for v in g["params"] if id(v) not in inside]} for g in groups]
     between, others = ([g for g in some if g["params"]] for some in (between, others))
     out = [torch.optim.AdamW(others, lr=rate, betas=memory)] if others else []
-    # With this rule its steps are as long as those of AdamW, so the usual step size fits both.
-    return out + ([torch.optim.Muon(between, lr=rate, adjust_lr_fn="match_rms_adamw")] if between else [])
+    return out + ([_Muon(torch, between, rate)] if between else [])
 
 
 def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round, own=None, odds=None):
