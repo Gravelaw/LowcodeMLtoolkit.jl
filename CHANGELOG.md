@@ -7,6 +7,7 @@ A project made with one version opens in every later one. It may not open in an 
 ## 0.2.0b3 (soon)
 
 - **Columns from earlier rows** of the same patient, shop or machine: the last value, an average of the last few, the change, and how long ago. Only what came before a row counts, for new rows too. If you take earlier answers, a split that would give answers away is refused.
+- **Model names begin with their library,** such as "LightGBM - Random forest" or "XGBoost - Gradient-boosted trees". "Ithax-ML" in front means that the app calculates the model with code of its own. Earlier runs and registered models show the new names too. Names you gave yourself stay, and so do the short names in commands and Python.
 - **Compare a number within its group,** such as a value with the average of its hospital, in every kind of model.
 - **Change against a base column** for tables with one column per visit, as a difference or in percent.
 - **Distances** between two places in formulas, with `distance_km`.

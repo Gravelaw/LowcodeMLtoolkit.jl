@@ -9,6 +9,7 @@ from typing import Any
 import polars as pl
 
 from . import data as tables
+from . import model_names
 from . import portable as core
 from . import portable_forecast as pf
 from .forecasting import real_time
@@ -306,7 +307,7 @@ def with_columns(general: dict, scorer: Scorer, manifest: dict) -> dict:
 
 def _words(scorer: Scorer, manifest: dict) -> str:
     version = f", version {scorer.version}" if scorer.version else ""
-    text = f"{manifest['name']}{version}: {manifest['label']}."
+    text = f"{manifest['name']}{version}: {model_names.today(manifest['label'])}."
     if scorer.forecasts:
         ahead = manifest["forecast"]
         text += (
