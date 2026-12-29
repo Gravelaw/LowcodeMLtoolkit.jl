@@ -5195,7 +5195,7 @@ def test_a_chart_is_made_found_saved_and_opened_again(page, workbench, tmp_path)
     page.goto(workbench)
     page.goto(f"{page.url.split('#')[0]}#/maker/explore?table=t&q=chart")
     says, panel = page.locator(".says").first, page.locator(".panel").first
-    lead = says.locator(".lead")
+    lead = says.locator(".lead").first  # the chart; a sentence on how the two go together may follow
 
     def choice(name):
         named = page.locator("span", has_text=re.compile(f"^{name}$"))
