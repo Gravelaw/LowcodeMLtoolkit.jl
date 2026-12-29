@@ -237,7 +237,7 @@ def test_every_difficult_value_arrives_as_it_is(odd, project):
         "tab\there",
     ]
     notes = " ".join(done["notes"])
-    types = project.store.manifest()["tables"]["odd"]["types"]
+    types = data.table_types(project.store, "odd")
     if odd.kind == "postgresql":
         assert "'moment' has times with an offset" in notes
         assert df.schema["stamp"] == pl.Datetime("us"), "a time without a zone stays without one"
