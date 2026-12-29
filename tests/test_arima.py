@@ -274,7 +274,7 @@ def test_a_member_worse_than_the_simple_guess_is_left_out(tmp_path):
     assert any(
         n.startswith("Left out of the average: Repeat the last value is worse than") for n in run["notes"]
     )
-    with pytest.raises(PipelineError, match=r"nothing to average.*Train ARIMA alone"):
+    with pytest.raises(PipelineError, match=r"nothing to average.*Train Ithax-ML - ARIMA alone"):
         p.train("average", params={"models": "arima+last_value"})
     with pytest.raises(PipelineError, match="two or three"):
         p.train("average", params={"models": ["arima"]})
