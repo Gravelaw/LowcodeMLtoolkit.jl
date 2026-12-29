@@ -18,6 +18,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import time
 import uuid
 import zipfile
 from collections import Counter
@@ -192,7 +193,7 @@ def add_rows(
         target = work / "source.parquet"
         frame.lazy().sink_parquet(target) if isinstance(frame, pl.LazyFrame) else frame.write_parquet(target)
         sha, size = core.sha256_file(target), target.stat().st_size
-        return target, new_meta(words, sha, size, {}, [])
+        return _with_columns_only(target, new_meta(words, sha, size, {}, []))
 
     return add_table(
         store,
@@ -432,6 +433,8 @@ def add_table(
         if keep_test_rows and missing_test:
             raise _all_locked(name, missing_test[0], meta.get("compared", {}))
         meta["notes"] += locked.words(name, held)
+        if like in (None, name) and name in store.manifest()["tables"]:
+            meta["notes"] += _without_name(store.table_entry(name), lf)
         if not meta["source"].keys() & {
             "inputs",
             "copied",
@@ -737,6 +740,7 @@ _SEEN_AGAIN = (
     "replace",
     "blank",
     "tidy",
+    "letters",
     "filter",
 )  # a fix of these kinds that finds nothing may be out of date
 
@@ -998,6 +1002,8 @@ def _name_table(
         # Whether a column names people or things is an answer about these very values, so no other table takes it over.
         # Newer rows of the same table keep it, unless a column that named people is gone: then it is asked again.
         if like in (None, name):
+            if old.get("near"):  # which rows are the same, by their IDs
+                entry["near"] = old["near"]
             if old.get("stands_for"):
                 entry["stands_for"] = {c: a for c, a in old["stands_for"].items() if c in there}
             gone = [c for c, a in old.get("stands_for", {}).items() if a == "person" and c not in there]
@@ -1039,6 +1045,24 @@ def _name_table(
         locked.lock(manifest, others or {})
         if of and "of_run" not in meta["source"]:
             entry["changed_prepared"] = of
+
+
+STAND_ALONE = (
+    "so your answers about records that are the same don't count for them. Each of them stands alone."
+)
+
+
+def _without_name(entry: dict, lf: pl.LazyFrame) -> list[str]:
+    """What to know when rows of a newer file have no name of their own, though answers of a person go by it."""
+    if not (kept := entry.get("near")) or not kept["same"]:
+        return []
+    column = core.names_before(entry["steps"], lf.collect_schema()).get(kept["id"])
+    if column is None:
+        return []
+    name = pl.col(column).cast(pl.String).str.strip_chars().replace("", None)
+    if lf.select(core.names_one(name).all()).collect(engine="streaming").item():
+        return []
+    return [f"Some rows have no '{column}', or one that other rows have too, {STAND_ALONE}"]
 
 
 def _title_rows(message: str, meta: dict) -> PipelineError | None:
@@ -1236,6 +1260,37 @@ def _likely_header(widths: list[int], header_row: int) -> int | None:
 
 
 def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent) -> tuple[Path, dict]:
+    return _with_columns_only(*_copied(path, work, options, progress))
+
+
+def _with_columns_only(file: Path, meta: dict) -> tuple[Path, dict]:
+    """Rows with fields inside a field, or lists, are written again with a column for each. See `core.opened`."""
+    if file.suffix != ".parquet":
+        return file, meta
+    try:
+        kinds = pl.scan_parquet(file, glob=False).collect_schema()
+    except (pl.exceptions.PolarsError, OSError):
+        return file, meta  # a damaged file is refused with its own words, where it is read
+    if any(kind.is_nested() for kind in kinds.values()):
+        original = file.rename(file.with_name("given.parquet"))
+        lf, made = core.opened(pl.scan_parquet(original, glob=False))
+        lf.sink_parquet(file)
+        del lf
+        with contextlib.suppress(OSError):  # Windows can hold on to a file that was just read
+            original.unlink()
+        meta["source"]["opened"] = made
+        for column, columns in made.items():
+            if columns != [column]:
+                shown = ", ".join(columns[:5]) + (f" and {len(columns) - 5:,} more" if columns[5:] else "")
+                meta["notes"].append(f"The fields inside '{column}' are columns now: {shown}.")
+        if lists := [c for c, columns in made.items() if columns == [c]]:
+            meta["notes"].append(
+                f'{", ".join(lists)}: lists, kept as text. "Combine tables" can give each entry a row of its own.'
+            )
+    return file, meta
+
+
+def _copied(path: Path, work: Path, options: dict, progress: Progress = silent) -> tuple[Path, dict]:
     suffix = path.suffix.lower()
     pattern = str(path)
     if not path.is_file() and ("*" in pattern or path.is_dir()):
@@ -1349,7 +1404,7 @@ def given(meta: dict) -> bool:
     """Whether the stored rows of a snapshot are a Parquet file just as somebody imported it. Such a file is never
     written again, also not in another form. What the app made, or put together from several files, says so."""
     source = meta["source"]
-    made = {"files", "inputs", "origins", "copied", "collected", "rows_sha256"}
+    made = {"files", "inputs", "origins", "copied", "collected", "rows_sha256", "opened"}
     if (
         "prepared" in source
     ):  # a file of ours that came back, which knows its origins, see `locked.known_file`
@@ -2930,8 +2985,23 @@ def table_types(store: Store, table: str) -> dict[str, str]:
 
 
 def types_after(steps: list[dict], types: dict[str, str]) -> dict[str, str]:
+    """The types by the names after these steps, in that order and without the columns that they leave out."""
     now = core.names_after(steps, types)
-    return {now[c]: t for c, t in types.items()}
+    found = {now[c]: t for c, t in types.items()}
+    return {c: found[c] for c in core.columns_after(steps, types) if c in found}
+
+
+def same_values(one: list[dict], other: list[dict]) -> bool:
+    """Whether these steps give the same rows and values. Only the order of the columns may differ."""
+
+    def told(steps: list[dict]) -> list[dict]:
+        return [s for s in steps if s["op"] != "columns" or s.get("leave_out")]
+
+    def out(steps: list[dict]) -> list[dict]:
+        return [{**s, "order": []} if s["op"] == "columns" else s for s in told(steps)]
+
+    # Which of the same columns comes first can matter to own code, and to repeated rows of no named columns it cannot.
+    return one == other or (not any(s["op"] == "python" for s in one) and out(one) == out(other))
 
 
 def names_now(store: Store, table: str) -> dict[str, str]:
@@ -3839,14 +3909,25 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     steps = [{k: v for k, v in step.items() if v is not None} for step in steps]  # TOML has no empty value
     steps = renames.settled(entry["steps"], steps, columns)
     follows = renames.follow(entry, steps, columns)
-    check_steps(steps, {**entry, **follows}["roles"], store.manifest()["task"], kept=entry["steps"])
+    now = {**entry, **follows}
+    check_steps(steps, now["roles"], store.manifest()["task"], kept=entry["steps"])
+    _check_left_out(steps, now["roles"], columns, now.get("rules", []))
+    steps = _new_replaces(store, table, steps, entry["steps"])
     _check_new_formulas(store, table, steps, entry["steps"])
+    check_cells(store, table, steps, entry["steps"])
+    check_merges(store, table, steps, entry["steps"])
     path, before = _view(store, table, steps), step_log(store, table)
     log = read_json(path.with_suffix(".json"))
     for number, (step, done) in enumerate(zip(steps, log, strict=True), 1):
         if done.get("absent") and step not in entry["steps"]:
             raise PipelineError(
                 f"Step {number}: No column named {', '.join(done['absent'])}.", "column_missing"
+            )
+        if done.get("not_done") and step not in entry["steps"]:  # a row that nobody may see has the same name
+            raise PipelineError(
+                f"Step {number}: {step['id']} = {step['is']} does not name one row alone. Choose a column that names "
+                "each row.",
+                "twice",
             )
 
     # Read again under the lock: a use that was given meanwhile follows too.
@@ -3866,15 +3947,16 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
 
 def _check_new_formulas(store: Store, table: str, steps: list[dict], kept: list[dict]) -> None:
     """Refuse a new formula that adds what does not go together. Those that are saved stay as they are."""
-    new = [i for i, s in enumerate(steps) if s not in kept and s.get("op") in ("derive", "filter")]
+    rules = [s.get("formula") if s.get("op") in ("derive", "filter") else s.get("only_where") for s in steps]
+    new = [i for i, s in enumerate(steps) if s not in kept and rules[i]]
     if not new:
         return
     rows = _typed_rows(store, table, table_meta(store, table)["types"]).head(200).collect()
     for number, step in enumerate(steps[: new[-1] + 1], 1):
         try:
             if number - 1 in new:
-                core.check_kinds(step["formula"], rows.schema)
-                core.check_written(step["formula"], rows)
+                core.check_kinds(rules[number - 1], rows.schema)
+                core.check_written(rules[number - 1], rows)
         except PipelineError as error:
             raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         if step.get("op") == "python":
@@ -3884,6 +3966,161 @@ def _check_new_formulas(store: Store, table: str, steps: list[dict], kept: list[
                 rows = core.apply_steps(rows, [step])[0]
         except PipelineError:
             return  # the whole table says it with the right number
+
+
+SLOWEST = 5.0  # seconds that a pattern may need for the first rows
+
+
+def keeps_type(step: dict, schema: pl.Schema) -> dict:
+    """A `replace` step that says what becomes of a column of numbers, dates or yes and no: it stays what it is, unless
+    the step says otherwise. Steps from before there was a choice made text of it."""
+    if step.get("op") != "replace" or step.get("type") or step.get("saved"):
+        return step
+    named = step.get("columns") or [step.get("column")]
+    return {**step, "type": "keep"} if any(schema.get(c, pl.String) != pl.String for c in named) else step
+
+
+NOT_DONE = {  # why a step that corrects one value changes nothing
+    "absent": "no row has {id} = {is}",
+    "twice": "{id} = {is} stands in more than one row",
+    "changed": "{column} holds another value there than the one that was corrected",
+}
+
+
+def not_done(step: dict, why: str) -> str:
+    """The reason in words, for whoever may see the values of the step."""
+    return NOT_DONE[why].format(**step)
+
+
+def check_merges(store: Store, table: str, steps: list[dict], saved: list[dict]) -> None:
+    """Refuse a new fix in which a value of a locked test row could be seen: taken over by another row, or higher than
+    those of a row that then goes."""
+    new = [s for s in steps if s not in saved and (s.get("take") or s.get("keep") in ("highest", "lowest"))]
+    if not new or not lock_of(store, table):
+        return
+    raise PipelineError(
+        "Test rows are set aside, and a row could take values from one of them. Merge the rows first, then set test "
+        "rows aside again."
+        if any(s.get("take") for s in new)
+        else f"Test rows are set aside, and which row has the {new[0]['keep']} {new[0].get('by')} depends on them too. "
+        "Remove the repeated rows first, then set test rows aside again.",
+        "locked",
+    )
+
+
+def check_cells(store: Store, table: str, steps: list[dict], kept: list[dict]) -> None:
+    """Refuse a new correction that finds no row, several, or another value there. Locked test rows cannot be corrected,
+    and nothing says that a row is one of them."""
+    for at, step in enumerate(steps):
+        if step.get("op") != "cell" or step in kept:
+            continue
+        rows = rows_at(store, table, at, steps)[0]
+        if absent := [c for c in (step["id"], step["column"]) if c not in rows.collect_schema()]:
+            raise PipelineError(f"Step {at + 1}: No column named {', '.join(absent)}.", "column_missing")
+        types = _types_before(store, table, steps[:at])
+        try:
+            here = rows.select({step["id"], step["column"]}).collect()
+            _check_clocks({step["id"]: [step["is"]], step["column"]: [step.get("old")]}, types)
+            why = core.cell_at(here, step)[1]
+            check_fits([step.get("new")], step["column"], here.schema[step["column"]], types)
+        except PipelineError as error:
+            raise PipelineError(f"Step {at + 1}: {error}", error.code, error.details) from error
+        if why:
+            said = {
+                "absent": f"no row that you can see has {step['id']} = {step['is']}.",
+                "twice": f"{step['id']} = {step['is']} stands in more than one row. Choose a column that names each row.",
+                "changed": f"{step['column']} holds another value there now. Look at the row again.",
+            }[why]
+            raise PipelineError(f"Step {at + 1}: {said}", why)
+
+
+def _types_before(store: Store, table: str, steps: list[dict]) -> dict[str, str]:
+    """The types of the imported columns, under their names after these steps."""
+    types = file_types(store, table)
+    return {now: types[c] for c, now in core.names_after(steps, types).items()}
+
+
+def _check_clocks(values: dict[str, list], types: dict[str, str]) -> None:
+    """Steps see a time of day in hours, so 9:30 would become 9.5 in a column of usual numbers."""
+    for column, some in values.items():
+        kind = types.get(column)
+        wrong = next((v for v in some if core.is_clock(v)), None)
+        if wrong is not None and kind in core.NUMERIC_TYPES - core.CLOCK_TYPES:
+            raise PipelineError(f"'{wrong}' does not fit in '{column}', which holds numbers.", "type_changes")
+
+
+def check_fits(values: list, column: str, dtype: pl.DataType, types: dict[str, str]) -> None:
+    """Refuse a new value that would cost a whole column its exact type, such as 0.255 among amounts with two places."""
+    _check_clocks({column: values}, types)
+    kind = types.get(column)
+    values = [v for v in values if v not in (None, "")]
+    if not values or kind not in core.REGISTER:
+        return
+    if dtype.is_temporal() and core.zone_of(kind):
+        what = "a time that the clocks in its zone never showed"
+    elif dtype.is_float() and kind in core.CLOCK_TYPES:
+        what = "no time of day, such as 16:55"
+    elif dtype.is_float() and kind in core.EXACT_TYPES:
+        what = f"not an exact decimal with {core.REGISTER[kind].polars.scale} places and at most 15 digits"
+    else:
+        return
+    for value in values:
+        one = pl.select(core._exactly(value, dtype, column).cast(dtype).alias(column))
+        if core.as_kept(one, {column: kind}).schema[column] != core.REGISTER[kind].polars:
+            raise PipelineError(
+                f"'{value}' does not fit in '{column}': it is {what}. Choose another type for the column first.",
+                "type_changes",
+            )
+
+
+def check_replaced(step: dict, schema: pl.Schema, types: dict[str, str]) -> None:
+    """`check_fits` for a `replace` step whose columns stay what they are. `schema` is that of rows to calculate with."""
+    becomes = step.get("type")
+    if step["op"] != "replace" or step.get("match", "whole") != "whole" or step.get("alone") or not becomes:
+        return
+    core.check_replace(step)
+    for column in step.get("columns") or [step.get("column")]:
+        if schema.get(column, pl.String) == pl.String:
+            continue
+        if becomes == "text":
+            if types.get(column) in core.CLOCK_TYPES:
+                raise PipelineError(
+                    f"A step sees '{column}' in hours, so 08:30 would become the text 8.5. Choose the type text for the "
+                    "column first.",
+                    "type_changes",
+                )
+            continue
+        _check_clocks({column: [*step["values"], *step["values"].values()]}, types)
+        if becomes == "keep":
+            check_fits([*step["values"].values()], column, schema[column], types)
+
+
+def _new_replaces(store: Store, table: str, steps: list[dict], kept: list[dict]) -> list[dict]:
+    """New `replace` steps with what their columns become, and without a pattern that takes too long."""
+    new = [i for i, s in enumerate(steps) if s not in kept and s.get("op") == "replace"]
+    if not new:
+        return steps
+    rows, out = _typed_rows(store, table, file_types(store, table)).head(10_000).collect(), [*steps]
+    for i, step in enumerate(steps[: new[-1] + 1]):
+        if step.get("op") == "python":
+            break  # it may not run before the person agreed to it
+        if i in new:
+            out[i] = step = keeps_type(step, rows.schema)
+            check_replaced(step, rows.schema, _types_before(store, table, steps[:i]))
+        if step.get("op") in core.ROW_REMOVING:
+            continue  # only the types count here, not the rows
+        began = time.monotonic()
+        try:
+            rows = core.apply_steps(rows, [step])[0]
+        except PipelineError:
+            break  # the whole table says it with the right number
+        if i in new and step.get("match") == "pattern" and time.monotonic() - began > SLOWEST:
+            raise PipelineError(
+                f"Step {i + 1}: this pattern takes too long, more than {SLOWEST:g} seconds for {rows.height:,} rows. "
+                "Write a simpler one.",
+                "pattern",
+            )
+    return out
 
 
 def _audit_steps(store: Store, table: str, old: list, new: list, before: list | None, after: list) -> None:
@@ -3915,9 +4152,22 @@ def step_kind(step: dict) -> str:
         ),
         "blank": lambda: f"make values blank in {columns}",
         "tidy": lambda: f"tidy the text in {columns}",
+        "letters": lambda: f"repair broken letters in {columns}",
         "drop_missing": lambda: f"remove rows with a blank in {columns}",
         "rename": lambda: "rename " + ", ".join(f"{a} to {b}" for a, b in step["names"].items()),
-        "dedupe": lambda: "remove repeated rows" + (f" (same {columns})" if columns else ""),
+        "dedupe": lambda: (
+            "remove repeated rows"
+            + (f" (same {', '.join(sorted(step['columns']))})" if step.get("columns") else "")
+            + (f", keep {step['keep']}" if step.get("keep", "first") != "first" else "")
+            + (f" {step['by']}" if step.get("by") else "")
+            + (", take values of the others" if step.get("take") else "")
+        ),
+        "columns": lambda: (
+            f"leave out {', '.join(sorted(step['leave_out']))}"
+            if step.get("leave_out")
+            else "order the columns"
+        ),
+        "cell": lambda: f"correct one value in {step['column']}, found by {step['id']}",
         "python": lambda: f"run {step['function']}() from steps.py",
     }[op]()
 
@@ -4402,8 +4652,9 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
     for number, (step, targets) in enumerate(zip(steps, reversed(called[:-1]), strict=True), 1):
         required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("values",)}
         required |= {"python": ("function",), "drop_missing": ("columns",)}
+        required |= {"cell": ("id", "is", "column", "reason")}
         required |= {"rename": ("names",), **{op: ("columns",) for op in core.VALUE_STEPS}}
-        absent = [k for k in required.get(step.get("op"), ()) if not step.get(k)]
+        absent = [k for k in required.get(step.get("op"), ()) if step.get(k) in (None, "", [], {})]
         if step.get("op") == "replace" and not (step.get("column") or step.get("columns")):
             absent.insert(0, "column")
         if absent:
@@ -4414,6 +4665,14 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
             renames.check(number, step)
         if step.get("op") == "blank" and not (step.get("values") or {"below", "above"} & set(step)):
             raise PipelineError(f"Step {number} needs values, below or above: what to turn into blanks.")
+        if step.get("only_where") and step.get("op") not in core.FOR_SOME_ROWS:
+            raise PipelineError(f"Step {number}: '{step.get('op')}' cannot be done for some rows only.")
+        _check_choices(number, step)
+        if step.get("op") == "replace":
+            try:
+                core.check_replace(step)
+            except PipelineError as error:
+                raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         listed = step.get("columns", [])
         if not isinstance(listed, list) or not all(isinstance(c, str) for c in listed):
             raise PipelineError(f"Step {number}: columns must be a list of column names.")
@@ -4433,6 +4692,103 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",
             )
+
+
+def _check_choices(number: int, step: dict) -> None:
+    """The settings of the steps that remove repeated rows, order columns and correct one value."""
+    op = step.get("op")
+    if op == "dedupe":
+        keep, by = step.get("keep", "first"), step.get("by")
+        if keep not in core.KEEPS:
+            raise PipelineError(
+                f"Step {number}: keep must be one of: {', '.join(core.KEEPS)}. Got: {keep!r}."
+            )
+        if (keep in ("highest", "lowest")) != isinstance(by, str):
+            raise PipelineError(
+                f"Step {number}: say in `by` which column holds the {keep} value."
+                if by is None
+                else f"Step {number}: `by` names one column, and goes with keep = highest or lowest."
+            )
+        if (take := step.get("take")) is not None:
+            if not isinstance(take, dict) or not {*take.values()} <= {*core.TAKES}:
+                raise PipelineError(
+                    f"Step {number}: take says for each column how: {', '.join(core.TAKES)}, such as "
+                    '{"phone": "filled"}.'
+                )
+            if keep == "none" or not step.get("columns"):
+                raise PipelineError(
+                    f"Step {number}: take needs the columns that say which rows are the same, and a row that stays."
+                )
+            if both := sorted({*take} & {*step["columns"]}):
+                raise PipelineError(f"Step {number}: {both[0]} is the same in these rows already.")
+    if op == "columns":
+        for key in ("order", "leave_out"):
+            given = step.get(key, [])
+            if not isinstance(given, list) or not all(isinstance(c, str) for c in given):
+                raise PipelineError(f"Step {number}: {key} must be a list of column names.")
+        if not (step.get("order") or step.get("leave_out")):
+            raise PipelineError(f"Step {number} needs order or leave_out: names of columns.")
+    if op == "cell":
+        if not all(isinstance(step[k], str) for k in ("id", "column", "reason")):
+            raise PipelineError(f"Step {number}: id and column are names of columns, and reason is text.")
+        if step["id"] == step["column"]:
+            raise PipelineError(
+                f"Step {number}: {step['id']} is what names the row, so it cannot be corrected by itself. Choose another "
+                "column that names the row."
+            )
+        if step.get("old") == step.get("new"):
+            raise PipelineError(f"Step {number}: the old and the new value are the same.")
+
+
+def check_left_out(store: Store, table: str, steps: list[dict]) -> None:
+    """Refuse steps that leave out a column which something still needs."""
+    entry = store.table_entry(table)
+    _check_left_out(steps, entry["roles"], table_meta(store, table)["columns"], entry.get("rules", []))
+
+
+def _check_left_out(
+    steps: list[dict], roles: dict[str, str], columns: Iterable[str], rules: Iterable[dict]
+) -> None:
+    """Refuse to leave out a column that something still needs, and say what."""
+    out: dict[str, int] = {}
+    for number, step in enumerate(steps, 1):
+        if needed := sorted((core.step_columns(step) or set()) & set(out)):
+            raise PipelineError(
+                f"Step {number} ({step_kind(step)}) needs {needed[0]}, which step {out[needed[0]]} leaves out. Put the "
+                "column back, or leave it out after that step.",
+                "needed",
+            )
+        made = {step["name"]} if step["op"] == "derive" else set(step.get("names", {}).values())
+        if taken := sorted(made & set(out)):
+            raise PipelineError(
+                f"Step {number}: {taken[0]} is the name of a column that step {out[taken[0]]} leaves out. Choose another "
+                "name.",
+                "exists",
+            )
+        for column in step.get("leave_out", []) if step["op"] == "columns" else ():
+            out.setdefault(column, number)
+    if not out:
+        return
+    uses = {
+        "target": "it is the target",
+        "group": "it says which rows belong together",
+        "time": "it is the time",
+    }
+    uses |= {
+        "event": "it says whether it happened",
+        "weight": "it says how much a row counts",
+        "id": "it is the Id",
+    }
+    for column in out:
+        if why := uses.get(roles.get(column, "")):
+            raise PipelineError(f"{column} cannot be left out: {why}. Change its use first.", "needed")
+        if any(column in core.rule_columns(rule) for rule in rules):
+            raise PipelineError(
+                f"{column} cannot be left out: a rule for new files checks it. Remove the rule first.",
+                "needed",
+            )
+    if not set(core.columns_after(steps, columns)):
+        raise PipelineError("At least one column has to stay.", "needed")
 
 
 def _check_fill(number: int, step: dict, task: str) -> None:
@@ -5020,9 +5376,12 @@ def scoped_scan(
     return store_files.scan(path, exact=exact).drop(set(hidden) - {ROW}), found
 
 
-def rows_at(store: Store, table: str, at: int, *, exact: bool = False) -> tuple[pl.LazyFrame, str]:
-    """The rows as they are before the table step number `at`, counted from 0, without locked test rows."""
-    steps = store.table_entry(table)["steps"][:at]
+def rows_at(
+    store: Store, table: str, at: int, steps: list[dict] | None = None, *, exact: bool = False
+) -> tuple[pl.LazyFrame, str]:
+    """The rows as they are before the table step number `at`, counted from 0, without locked test rows. `steps` are
+    those that are about to be saved."""
+    steps = (store.table_entry(table)["steps"] if steps is None else steps)[:at]
     lf, held = store_files.scan(_view(store, table, steps), exact=exact), held_rows(store, table)
     if lock := lock_of(store, table):
         lf = _without_test_rows(store, table, lf, lock)

@@ -52,6 +52,10 @@ MAY_ASK = {
     "reuse.py what a saved fix needs": {"_fits"},
     "units.py amount() of a formula": {"_made"},
     "cli.py an entry of an answer": {"show"},
+    "near.py what a column is compared as": {"written", "_levels", "_weigh", "_asked"},
+    "portable.py what becomes of a column after `replace`": {"check_replace", "_replaced"},
+    "data.py what becomes of a column after `replace`": {"check_replaced"},
+    "reshape.py what the entries of a list are": {"_to_entries"},
     "over_time.py periods that are numbers": {"time_trend"},
     "plans.py the time until something happens, a kind of plan": {"plan_rows", "_sentence", "_notes"},
     "across.py what a value of a database becomes": {"_type"},
@@ -235,7 +239,7 @@ def test_the_page_asks_for_families_too():
     every = "|".join(sorted(set(core.REGISTER) - {"time"}))  # also a role
     several = rf'\[("({every})"(, )?){{2,}}\]'
     # These ask what a value is for a question or for a fix. The server says it, and "date" and "number" are families.
-    families = {"builder.js", "pages-clean.js"}
+    families = {"builder.js", "pages-clean.js", "pages-near.js"}
     found = [
         f"{file.name}:{number}"
         for file in sorted((SOURCE / "ui").glob("*.js"))

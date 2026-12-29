@@ -68,6 +68,8 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `removal.py` | deleting a whole project: the files and folders that the app makes, what stays, and going on after a crash. Name every new place in a project there |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
+| `near.py` | rows that are nearly the same: which pairs are compared, how alike they are, the answers of a person |
+| `texts.py` | one column of text as several: the usual mark, how many parts rows have, the formulas |
 | `sql.py` | SQL over the project's tables, and what a query may do |
 | `connections.py` | connections to databases, kept per computer: their fields, what an account may do, the yes per project |
 | `passwords.py` | where passwords are looked for, and how they stay out of everything else |
@@ -157,6 +159,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/pages-add.js`, `ui/pages-look.js` | adding data: choosing files and folders, and the preview of a file with its questions, types and settings |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
+| `ui/pages-rows.js` | rows chosen by a click on their values, one corrected value, the order of the columns |
 | `ui/pages-connect.js` | "Add data" from a database: connections, tables, columns and rows |
 | `ui/pages-pipelines.js` | pipelines on the Data page: how the table is made, runs, rules that stopped a run, settings |
 | `ui/test-rows.js` | the question about test rows that a pipeline did not find again |

@@ -204,7 +204,7 @@ def _explain_pattern(
         found = _find_other(store, scorer, table, id, row)
         return _placed(run, table, found, patterns.explain_unusual(scorer.fitted, found, usual)[0])
     rows = patterns.learned_rows(store, run)[ROW]
-    lf = raw_inputs(store, run, scorer.spec["inputs"], rows).lazy()
+    lf = raw_inputs(store, run, scorer.spec["inputs"], rows, scorer.spec["steps"]).lazy()
     found = (
         scorer.frame(lf, refuse_unread=False)
         if id is not None

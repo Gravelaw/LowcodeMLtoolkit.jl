@@ -17,6 +17,7 @@ import { unsavedFix } from "./pages-quality.js";
 import { reportPage, unsavedWords } from "./pages-report.js";
 import { queryDone, unsavedQuery } from "./pages-sql.js";
 import { unsavedCombination } from "./pages-combine.js";
+import { unsavedPairs } from "./pages-near.js";
 import { unsavedEarlier } from "./pages-earlier.js";
 import { unsavedShape } from "./pages-reshape.js";
 import { unsavedNetwork } from "./pages-network.js";
@@ -483,7 +484,7 @@ function recentJobs() {
 }
 const JOBS = {
   import: "Import a file", copy_table: "Copy a table of a database", update_copy: "Copy a table once more", refresh_pipeline: "Run a pipeline", save_pipeline: "Keep a pipeline", pipeline_proposal: "Look at what leads to a table", import_together: "Import several files as one table", refresh: "Update a table from its file", look: "Look into a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", alone: "Show rows without a match", save_alone: "Save rows without a match", suggest_names: "Look for nearly the same names", profile: "Measure columns",
-  suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", blank_patterns: "Look at the blanks", compare_tables: "Compare two tables", about: "Look at a column", stands_out: "See what stands out", keep_differences: "Save rows as a table", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
+  suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", near: "Find nearly the same records", blank_map: "Draw the blanks", blank_patterns: "Look at the blanks", compare_tables: "Compare two tables", about: "Look at a column", stands_out: "See what stands out", keep_differences: "Save rows as a table", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
   find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", prepared: "Show the table a model gets", save_prepared: "Write the table a model gets", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", add_model: "Add a model file", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
   add_outcomes: "Add outcomes", free_space: "Free up disk space", convert_storage: "Convert the stored tables", save_tables: "Save all tables as files",
 };
@@ -609,7 +610,7 @@ async function projectPage() {
   };
 }
 
-addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedShape() || unsavedEarlier() || unsavedFix() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
+addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedShape() || unsavedEarlier() || unsavedPairs() || unsavedFix() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
 addEventListener("hashchange", () => {
   if (location.hash.startsWith("#token=")) return location.reload(); // the address of a new start, pasted into this tab
   if (returning && location.hash === here.hash) return void (returning = false);

@@ -266,7 +266,7 @@ class Judge:
         found = {c for c in found if c in before or json.dumps(c, ensure_ascii=False)[1:-1] in written}
         whose = {t: counted.people(self.store, t, unknown=True) for t in inputs}
         shape = (meta.get("options") or {}).get("reshape") or {}
-        if shape.get("way") == "columns" and (
+        if shape.get("way") in ("columns", "swap") and (
             self.unsure.intersection(inputs)
             or any(
                 shape.get("names") in {*columns, *counted.who(self.store, t)} for t, columns in whose.items()
@@ -382,10 +382,12 @@ _OF_ONE = ("value", "column", "outcome", "first", "second", "time", "event")  # 
 # Settings of a fix that name columns or a way of working, and answers under which a formula stands.
 _OF_STEP = {
     *("op", "column", "columns", "name", "names", "how", "within", "order", "case", "saved", "keep"),
+    *("match", "any_case", "type", "accents", "by", "take", "leave_out", "id", "in_file", "kind"),
 }
 # Tools whose answers hold nothing that somebody else typed: a proposal, or the code of what was just asked.
 _OWN_ANSWER = {
     *("month_filters", "time_from_dates", "suggest_cleaning", "suggest_fills", "similar_spellings"),
+    "split_column",
     *(
         "describe_groups",
         "compare_groups",
@@ -401,7 +403,7 @@ _OWN_ANSWER = {
     ),
     *("survival_curves", "survival_table", "survival_factors"),
 }
-_WRITTEN = {"formula", "where", "filter", "code", "sql"}
+_WRITTEN = {"formula", "where", "filter", "code", "sql", "only_where"}
 _TYPED = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
 _FILTERED = re.compile(r"(?<= rows, where ).*?(?=; groups of fewer than |$)", re.S)
 _GONE_NOTE = re.compile(r"The note “.*?” stands at .*?, which is not in this chart\.", re.S)
@@ -1166,7 +1168,7 @@ class Gate:
         """The kind of a fix and its columns."""
         out: dict[str, Any] = {}
         for k, v in step.items():
-            if k in ("formula", "code"):
+            if k in ("formula", "code", "only_where"):
                 out[k] = self._masked(str(v))
             elif k in _OF_STEP or isinstance(v, bool) or _in_words(v) <= self.said:
                 out[k] = v
@@ -1810,12 +1812,19 @@ def _described(gate: Gate, asked: dict, result: dict) -> dict:
 
 
 def _steps_log(gate: Gate, asked: dict, result: Any) -> Any:
-    return _count(gate, asked, {**result, "steps": _step_counts(gate, result["steps"])[0]})
+    lines = [
+        {**s, "apart": "some rows"} if "apart" in s else s for s in _step_counts(gate, result["steps"])[0]
+    ]
+    return _count(gate, asked, {**result, "steps": lines})
 
 
 def _tried(gate: Gate, asked: dict, result: dict) -> dict:
     """What one more step would do."""
-    result = {k: v for k, v in result.items() if k not in ("examples", "examples_are")}
+    result = {
+        k: v
+        for k, v in result.items()
+        if k not in ("examples", "examples_are", "become_one", "become_one_in_all")
+    }
     gate.held += 1
     if "rows_after" in result:
         line = {"op": (asked.get("step") or {}).get("op")}

@@ -10,6 +10,7 @@ import { updateCopy } from "./pages-connect.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
 import { mayName, meaningOf, namesOf, openNames, openNamesFile, reasonsOf, saidOf, titleOf } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
+import { nearPage } from "./pages-near.js";
 import { earlierPage, fromEarlier } from "./pages-earlier.js";
 import { address as pipelineAt, ago, keepUpdated, pipelinesPage } from "./pages-pipelines.js";
 import { reshapePage } from "./pages-reshape.js";
@@ -37,6 +38,7 @@ export async function dataPage(app) {
   if (app.query.view === "combine") return { title: "Combine tables", about: "Put columns or rows of several tables together. Nothing is saved until you say so.", actions: sql, body: combinePage(app) };
   if (app.query.view === "sql") return { title: "Query with SQL", about: "Ask your tables anything. A query only reads, so it cannot change them.", actions: combine, body: sqlPage(app) };
   if (app.query.view === "clean") return cleanPage(app, name);
+  if (app.query.view === "near") return { title: `Nearly the same records in ${name}`, about: "Say which rows are the same person or thing. Nothing is merged until you say so.", actions: h("a", { href: app.address("data", { table: name, view: "clean" }) }, "Back to cleaning"), body: nearPage(app, name) };
   const count = plural(Object.keys(info.types).length + info.derived.length, "column"), things = h("div", { class: "found-line" }), inShort = h("span");
   const tabs = h("nav", { class: "tabs", "aria-label": "Show" }, to({ table: name }, count, view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows"));
   const known = profiles.get(stateOf(app, name)), steps = made(app, name, info, things, inShort);
@@ -544,7 +546,8 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
 }
 
 /** The values of one column: a chart, and its facts beside it. `p`: the profile it comes from. */
-export function columnPicture(app, p, f) {
+/** `pick`: {top(value), bin(from, to, words)} and `choose`, for a page on which a click on a mark leads to its rows. */
+export function columnPicture(app, p, f, { pick, choose } = {}) {
   const title = `${f.name} in ${p.table}`;
   const keep = (extra) => app.keep({ from: p, title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
   const ends = f.histogram && binEnds(f.histogram.edges);
@@ -556,11 +559,11 @@ export function columnPicture(app, p, f) {
     f = { ...f, ...(f.histogram && { kind: "codes", min: null }), histogram: undefined, top: [...values].sort((a, b) => place(a) - place(b)).map((t) => ({ ...t, value: entry.names[t.value] ?? t.value })) };
   }
   const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: ends[i][0], to: ends[i][1], rows: n }))
-    : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
+    : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count, pick: pick?.top(t.value) })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
   return h("div", { class: "pair" },
       !rows.length ? h("p", null, "Every value is blank.") : f.histogram
-        ? chart({ title, keep, svg: histogram(title, f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })
-        : chart({ title, keep, svg: bars(title, rows), data: { columns: [{ key: "label", label: f.name }, { key: "value", label: "rows", num: true }], rows } }),
+        ? chart({ title, keep, choose, svg: histogram(title, pick ? { ...f.histogram, pick: pick.bin } : f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })
+        : chart({ title, keep, choose, svg: bars(title, rows), data: { columns: [{ key: "label", label: f.name }, { key: "value", label: "rows", num: true }], rows } }),
       facts([meaningOf(app, p.table, f.name) && ["Means", meaningOf(app, p.table, f.name)], ["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], reasonsOf(app, p.table, f.name) && ["Counted as blank", reasonsOf(app, p.table, f.name)], ["Different values", num(f.unique)],
         ...(f.kind === "number" ? [["Average", num(f.mean)], ["Median", num(f.quantiles["50%"])], ["Middle half", `${num(f.quantiles["25%"])} to ${num(f.quantiles["75%"])}`], ["Spread (SD)", num(f.sd)], ["Zeros", num(f.zeros)]] : []),
         f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]]));

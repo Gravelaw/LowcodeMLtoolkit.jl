@@ -106,6 +106,7 @@ ELSEWHERE = {
             "measures.describe",
             "measures._twice",
         ),
+        *("near._many", "near._pairs", "near._weigh"),
         *("outcomes.look", "similar.similar", "patterns._describe_unusual", "tryrow._about"),
     },
     "it reads which columns a query groups by, and no row": {"sql.rows_behind"},

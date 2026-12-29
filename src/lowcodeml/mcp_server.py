@@ -62,6 +62,7 @@ from . import (
     locked,
     look,
     made_up,
+    near,
     notes,
     origin,
     pipelines,
@@ -738,13 +739,14 @@ class Recipe(InTime):
 
 
 class Shape(BaseModel):
-    """How to turn columns into rows, or rows into columns."""
+    """How to turn columns into rows, or rows into columns, and take lists apart."""
 
     table: str
     way: Annotated[
-        Literal["rows", "columns"],
+        Literal["rows", "columns", "swap", "entries"],
         Field(
-            description="rows: one row for each of visit_1 to visit_40. columns: one new column per value of `names`"
+            description="rows: one row for each of visit_1 to visit_40. columns: one new column per value of `names`. "
+            "swap: each row becomes a column. entries: one row per entry of a list"
         ),
     ] = "rows"
     families: Annotated[
@@ -753,17 +755,28 @@ class Shape(BaseModel):
             description="With rows: numbered columns to fold, as listed in `found`, or {new name: [columns]}"
         ),
     ] = None
-    counter: Annotated[str | None, Field(description="With rows: name of the column with the number")] = None
+    counter: Annotated[
+        str | None, Field(description="With rows or entries: name of the column with the number")
+    ] = None
     drop_blank: Annotated[
-        bool, Field(description="With rows: leave out rows where all folded values are blank")
+        bool, Field(description="With rows or entries: leave out rows where all new values are blank")
     ] = False
     row: Annotated[
         list[str] | None, Field(description="With columns: what names one row of the new table")
     ] = None
     names: Annotated[
-        str | None, Field(description="With columns: the column whose values become column names")
+        str | None,
+        Field(
+            description="With columns or swap: the column whose values become column names. With entries: the column "
+            "with the lists"
+        ),
     ] = None
-    values: Annotated[list[str] | None, Field(description="With columns: what fills the new columns")] = None
+    values: Annotated[
+        list[str] | None,
+        Field(
+            description="With columns: what fills the new columns. With swap: which to turn, all if left out"
+        ),
+    ] = None
     summary: Annotated[
         Literal["first", "average", "total", "lowest", "highest"] | None,
         Field(description="With columns, when several values fall into one place. Ask the user which"),
@@ -771,6 +784,9 @@ class Shape(BaseModel):
     most: Annotated[
         int, Field(ge=1, le=reshape.HIGHEST, description="With columns: how many new ones are allowed")
     ] = reshape.MOST_COLUMNS
+    as_text: Annotated[
+        bool, Field(description="With swap: numbers and text in one column become text. Ask the user")
+    ] = False
 
 
 class Sample(BaseModel):
@@ -2333,6 +2349,56 @@ def _projects_and_data(app: Server) -> None:
         options = {"alike": alike, "times": times, "accept_time": accept_time}
         return await app.job(ctx, project, "similar", table=table, column=column, **options)
 
+    @app.tool("Find nearly the same records", reads=True)
+    async def find_near_records(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        compare: Annotated[
+            dict[str, Literal["name", "date", "code", "number"]] | None,
+            Field(
+                description="Columns to compare, and as what. Left out: all that say who or what a row is about"
+            ),
+        ] = None,
+        together: Annotated[
+            list[str] | None,
+            Field(description="Only compare rows that are the same in one of these columns. Left out: found"),
+        ] = None,
+    ) -> dict:
+        """How many pairs of rows may be the same person or thing written down twice, with a typing error or a new
+        address. Pairs are never sent: only a person can say which are the same, on the page "Clean this table" under
+        "Find nearly the same records". Nothing is changed."""
+        return await app.job(ctx, project, "near", table=table, compare=compare, together=together)
+
+    @app.tool("Split a column", reads=True)
+    def split_column(
+        project: Project,
+        table: Table,
+        column: Annotated[str, Field(description="A column with text")],
+        mark: Annotated[
+            str | None,
+            Field(description='What stands between the parts, such as ", ". Left out: found in the rows'),
+        ] = None,
+        pattern: Annotated[
+            str | None, Field(description="In place of a mark: a regular expression that finds it")
+        ] = None,
+        at: Annotated[
+            list[int] | None,
+            Field(description="In place of a mark: after how many letters to cut, such as [3, 5]"),
+        ] = None,
+        entries: Annotated[
+            bool, Field(description='In place of a mark: the column holds lists such as ["a", "b"]')
+        ] = False,
+        into: Annotated[
+            int | list[str] | None, Field(description="How many columns, 2 to 20, or their names")
+        ] = None,
+    ) -> dict:
+        """The steps that split a column of text into several, for set_table_steps. Nothing is changed. With a mark the last
+        column keeps what is left over. To put columns together, or to take a number or a part out of a text, write a
+        derive step with join, number_in, inside or cut."""
+        options = {"mark": mark, "pattern": pattern, "at": at, "entries": entries, "into": into}
+        return app.act(project, "split_column", table=table, column=column, **options)
+
     @app.tool("Overview of a table", reads=True)
     async def overview(
         project: Project,
@@ -2436,7 +2502,8 @@ def _projects_and_data(app: Server) -> None:
     def may_set_steps(
         project: str, table: str, steps: list[dict], ctx: Context
     ) -> Approval | Elicit[Approval]:
-        """Steps can give new names, or take away one that a person gave."""
+        """Steps can give new names, or take away one that a person gave. They can also change which rows a person called
+        the same."""
         try:
             store = app.store(project)
             steps = data.steps_meant(store, table, steps)
@@ -2444,6 +2511,13 @@ def _projects_and_data(app: Server) -> None:
             question = _new_names(
                 store, table, renames.changed(store.table_entry(table)["steps"], steps, columns)
             )
+            entry = store.table_entry(table)
+            if near.judged_in(entry, entry["steps"]) != near.judged_in(entry, steps):
+                question = (
+                    f"Change which rows of {table} are the same person or thing? A person answered that before. "
+                    + (question[0] if question else ""),
+                    f"ithax-ml steps {table} --file steps.json",
+                )
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         except (KeyError, TypeError, AttributeError):  # the tool says what is wrong with the steps
@@ -2474,11 +2548,21 @@ def _projects_and_data(app: Server) -> None:
                 '{"op":"derive","name":"family","formula":"SibSp + Parch + 1"}, '
                 '{"op":"replace","column":"port","values":{"S":"Southampton"}} (or "columns":[...]), {"op":"dedupe","columns":["id"]}, '
                 '{"op":"fill","columns":["age"],"value":0}, {"op":"blank","columns":["age"],"values":[999],"below":0}, '
-                '{"op":"tidy","columns":["city"],"case":"title"}, {"op":"drop_missing","columns":["price"]}, '
-                '{"op":"rename","names":{"Income":"income"}}. '
+                '{"op":"tidy","columns":["city"],"case":"title","accents":true} (true takes accents off), '
+                '{"op":"letters","columns":["city"]} (SÃ£o back into São), {"op":"drop_missing","columns":["price"]}, '
+                '{"op":"rename","names":{"Income":"income"}}, '
+                '{"op":"columns","order":["id","date"],"leave_out":["note"]} (columns that are not named come after). '
+                'dedupe keeps the first row, or "keep":"last", "none", or "highest" or "lowest" with "by":"date"; '
+                '"take":{"phone":"filled"} fills the row that stays from the others (also highest, lowest, average, total). '
+                'replace, blank, tidy, letters and fill can have "only_where":"age > 90", a rule for the rows that '
+                'they change. {"op":"cell","id":"patient","is":17,"column":"age","old":240,"new":24,"reason":"typing error"} '
+                "corrects one value, only while that row is there once and holds the old value; ask the user for the reason. "
                 'fill takes a fixed value, or "how" in place of it: forward, backward or between (a straight line), with '
                 '"within":["patient"] and "order":"day", or several in "order":["year","visit"]; or same, the one known value of the same patient, for facts that never change. Only in a project without models also mean, median and common; '
-                "elsewhere averages belong to the preparation"
+                "elsewhere averages belong to the preparation. "
+                'replace swaps whole values; "match":"part" finds letters inside a text, "match":"pattern" a regular '
+                'expression ($1 is its first group), "any_case":true ignores capitals. A column of numbers stays one, or says '
+                'what it should become: "type":"number" (with decimals) or "text"'
             ),
         ],
     ) -> dict:
