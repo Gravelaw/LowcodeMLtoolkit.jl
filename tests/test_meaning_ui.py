@@ -94,6 +94,6 @@ def test_a_model_follows_the_meaning_until_one_run_says_otherwise(page, workbenc
     page.get_by_role("button", name="Train", exact=True).click()
     page.wait_for_url(re.compile("run="))
     assert p.runs()[-1]["spec"]["prep"]["columns"] == {
-        "severity": {"meaning": "steps", "order": ["1", "3", "2"], "steps": "place"}
+        "severity": {"meaning": "steps", "order": ["1", "3", "2"], "steps": "place", "expected": {}}
     }
     expect(page.get_by_role("combobox", name="severity")).to_have_value("place")  # the form keeps it

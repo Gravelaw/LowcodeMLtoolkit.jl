@@ -67,7 +67,7 @@ export function categoriesAhead(app, name, columns) {
     const rule = (one) => (one.without.length && !one.target ? ` They follow a rule: ${quoted(one.without.map((c) => c.name))}.` : one.without.length ? ` ${quoted(one.without.map((c) => c.name))}.` : "");
     const join = (one) => one.few.filter((c) => c.near).slice(0, 3).map((c) => button(`Join ${c.name} (${plural(c.rows, "row")}) with ${c.near_name}…`, () => openClean(app, name, [one.column], "replace", { op: "replace", column: one.column, values: { [c.code]: c.near } }), "text"));
     holder.hidden = false;
-    holder.replaceChildren(...mine.map((one) => notice(one.target ? "warn" : "info", `${one.words}${rule(one)}`, h("div", { class: "row" }, button(`What ${one.column} means`, () => openNames(app, name, one.column), "text"), join(one)))));
+    holder.replaceChildren(...mine.map((one) => notice(one.target ? "warn" : "beside", `${one.words}${rule(one)}`, h("div", { class: "row" }, button(`What ${one.column} means`, () => openNames(app, name, one.column), "text"), join(one)))));
   }).catch(() => {}); // only a hint: the run says the same
   return holder;
 }
@@ -310,7 +310,7 @@ export async function openNames(app, name, column, done = () => app.reload()) {
         none.length > 0 && { key: "rule", label: "When a model meets it", render: (c) => (c.reason ? "A blank" : row(c) ? "A new label" : meets(c)) },
         { key: "reason", label: "Counts as", render: (c) => (row(c) ? button("Add to the list", () => { enlist(c.code); back(); boxes.get(c.code).focus(); }, "small", { "aria-label": `Add ${c.code} to the list` }) : countsAs(c)) },
       ], [...lines, ...blank, ...beside], { label: `Values of ${column}` }),
-      !free && beside.length > 0 && notice(complete.checked ? "warn" : "info", `${plural(beside.length, "value")} ${beside.length === 1 ? "is" : "are"} not in the list, in ${plural(beside.reduce((n, c) => n + c.rows, 0), "row")}. ${complete.checked ? "The list is complete, so they count as mistakes. The Clean page offers to repair them." : "That may be right or a mistake. If the list is complete, tick it above."}`),
+      !free && beside.length > 0 && notice(complete.checked ? "warn" : "beside", `${plural(beside.length, "value")} ${beside.length === 1 ? "is" : "are"} not in the list, in ${plural(beside.reduce((n, c) => n + c.rows, 0), "row")}. ${complete.checked ? "The list is complete, so they count as mistakes. The Clean page offers to repair them." : "That may be right or a mistake. If the list is complete, tick it above."}`),
       steps && h("div", { class: "row" }, h("small", null, "From the lowest at the top to the highest."), button("Turn round", () => { lines.reverse(); moved = true; draw(); }, "text")),
       two && field("The yes", select(lines.map((c) => [c.code, called(c.code)]), lines[1].code, (code) => { if (lines[0].code === code) lines.reverse(); moved = true; draw(); })),
       !free && lines.length > 1 && choices(steps),

@@ -22,13 +22,13 @@ from .portable import PipelineError
 from .project import Store
 from .stats import (
     LEVEL,
+    _absent_check,
     _check,
     _code_checks,
     _doubt,
     _finite,
     _load,
     _p_text,
-    _absent_check,
     _repeated_check,
     _rows,
     factor_matrix,
