@@ -133,8 +133,9 @@ def usual_space(model: str, task: str, params: dict | None = None, table: Table 
             space.pop("min_child_weight", None)
         return _fitting(model, space, params, table)
     names = params.get("models") or []
+    kind = core.kind_of
     own = {n: {k.partition(".")[2]: v for k, v in params.items() if k.startswith(f"{n}.")} for n in names}
-    return {f"{n}.{k}": v for n in names for k, v in usual_space(n, task, own[n], table).items()}
+    return {f"{n}.{k}": v for n in names for k, v in usual_space(kind(n), task, own[n], table).items()}
 
 
 # With these goals each row weighs the same. With others, such as yes or no, rows with a clear answer weigh next to
@@ -221,6 +222,10 @@ class Plan:
     unfit: list[dict] = field(
         default_factory=list
     )  # kinds that cannot aim for what was asked, with the reason
+    together: int = (
+        0  # so many of the best trials of the one kind are also tried as an average with learned shares
+    )
+    prefer: str = "score"  # "fast": the fastest trial that is about as good as the best one
     no_better: int | None = None  # end after this many trials without a better one
     table: Table = ANY
     saved: dict | None = None  # the saved values to try that this came from: name, version, checksum
@@ -300,6 +305,7 @@ def check_limits(search: dict, task: str, auto: bool) -> tuple[int, float | None
     """How long a search may go on: trials, minutes, seconds for one trial, and trials without a better one. Refuses
     settings it does not know."""
     known = {"trials", "minutes", "trial_seconds", "no_better", "space", "models", "stack", "start_from"}
+    known |= {"together", "prefer"}
     if unknown := set(search) - known:
         raise PipelineError(
             f"A search has no setting {', '.join(sorted(unknown))}. Use: {', '.join(sorted(known))}.", "usage"
@@ -333,6 +339,38 @@ def check_limits(search: dict, task: str, auto: bool) -> tuple[int, float | None
     return int(trials), minutes, each, None if idle is None else int(idle)
 
 
+def check_wishes(search: dict, model: str, task: str, params: dict) -> tuple[int, str]:
+    """How many trials of one kind are put together at the end, and what counts besides the score."""
+    prefer = search.get("prefer") or "score"
+    if prefer not in PREFER:
+        raise PipelineError(f"prefer must be one of: {', '.join(PREFER)}.", "usage")
+    if prefer == "fast" and task == "forecasting":
+        raise PipelineError(
+            "The fastest good trial is not chosen by itself for forecasts yet. The list of trials shows the seconds.",
+            "usage",
+        )
+    many = search.get("together") or 0
+    if not many:
+        return 0, prefer
+    if not _number(many) or many != int(many) or not 2 <= many <= MOST_TOGETHER:
+        raise PipelineError(f"together must be a whole number from 2 to {MOST_TOGETHER}.", "usage")
+    if model == "auto" or task == "forecasting" or model in core.ALONE:
+        raise PipelineError(
+            "Putting the best trials together (together) is for a search over one kind of model. "
+            + ("With several kinds use stack." if model == "auto" else "Leave it out here."),
+            "usage",
+        )
+    if aims := {
+        k: v for k, v in params.items() if k in AIMS and v not in ("squared", "none") and k != "quantile"
+    }:
+        raise PipelineError(
+            f"Trials that aim for {' and '.join(f'{k} {v}' for k, v in aims.items())} cannot be put together, because "
+            "the shares only add up right for the plain average or the real chances. Leave together out.",
+            "usage",
+        )
+    return int(many), prefer
+
+
 def plan(
     model: str,
     task: str,
@@ -352,6 +390,7 @@ def plan(
         )
     auto, params = model == "auto", dict(params or {})
     trials, minutes, each, idle = check_limits(search, task, auto)
+    together, prefer = check_wishes(search, model, task, params)
     wanted = dict(search.get("space") or {})
     # The scale of the target is tried like a setting of the preparation: every model learns from it.
     wanted = {f"prep.{k}" if k == "target.scale" else k: v for k, v in wanted.items()}
@@ -384,6 +423,10 @@ def plan(
         for name, place in space.items():  # every choice and both ends of every range must be allowed
             for value in place if isinstance(place, list) else place[:2]:
                 _checked(model, task, params | {name: value})
+        if together and (aim := next((k for k in AIMS if k in space), None)):
+            raise PipelineError(
+                f"Trials with another {aim} cannot be put together. Leave together out.", "usage"
+            )
         return Plan(
             [model],
             trials,
@@ -391,8 +434,10 @@ def plan(
             each,
             {model: space | ways},
             params,
+            bool(together),
             False,
-            False,
+            together=together,
+            prefer=prefer,
             no_better=idle,
             table=table,
         )
@@ -439,7 +484,7 @@ def plan(
             for value in place if isinstance(place, list) else place[:2]:
                 _checked(name, task, set_[name] | {key: value})
     fixed = {m: v for m, v in set_.items() if v}
-    more = {"own": fixed, "unfit": unfit, "no_better": idle, "table": table}
+    more = {"own": fixed, "unfit": unfit, "no_better": idle, "table": table, "prefer": prefer}
     return Plan(names, trials, minutes, each, space, {}, bool(search.get("stack")), True, **more)
 
 
@@ -802,7 +847,12 @@ class Search:
         return out
 
     def leading(self) -> list[Trial]:
-        """The best trial of each of the best kinds, which can be put together."""
+        """The best trial of each of the best kinds, which can be put together. With one kind its best trials that
+        prepare the columns alike, because a stack has one preparation for all."""
+        if self.plan.together:
+            [kind] = self.kinds
+            done = sorted((t for t in kind.trials if t.loss is not None), key=lambda t: (t.loss, t.number))
+            return [t for t in done if t.prep == done[0].prep][: self.plan.together]
         return [k.best for k in self.ranked() if k.best][:STACK_OF]
 
     def stack(
@@ -812,10 +862,16 @@ class Search:
         leading = self.leading()
         if not self.plan.stack or self.ended == "stopped" or len(leading) < 2:
             return None
-        both: dict[str, Any] = {"models": [t.model for t in leading]}
-        for t in leading:  # what a model aims for is not a setting of a member
+        names = [
+            t.model if i == 1 or not self.plan.together else f"{t.model}:{i}"
+            for i, t in enumerate(leading, 1)
+        ]
+        both: dict[str, Any] = {"models": names}
+        for name_, t in zip(
+            names, leading, strict=True
+        ):  # what a model aims for is not a setting of a member
             own = settings[t.model] if settings else core.MODELS[t.model]["params"]
-            both |= {f"{t.model}.{k}": v for k, v in params(t).items() if k in own}
+            both |= {f"{name_}.{k}": v for k, v in params(t).items() if k in own}
         return Trial(self.count, name, both, leading[0].prep)
 
     # ---- going on from an earlier search
@@ -976,6 +1032,7 @@ class Search:
 
     def record(self, winner: str) -> dict:
         """What is kept with the run."""
+        own = self.plan.models[0] if self.plan.together else winner  # its trials put together are a stack
         kinds = [
             {
                 "model": k.model,
@@ -993,7 +1050,9 @@ class Search:
                 "trials": self.plan.trials,
                 "minutes": self.plan.minutes,
                 "trial_seconds": self.plan.trial_seconds,
-                "stack": self.plan.stack,
+                "stack": self.plan.stack and not self.plan.together,
+                **({"together": self.plan.together} if self.plan.together else {}),
+                **({"prefer": self.plan.prefer} if self.plan.prefer != "score" else {}),
                 **({"no_better": self.plan.no_better} if self.plan.no_better else {}),
                 **({"start_from": self.plan.starts["run"]} if self.plan.starts else {}),
             },
@@ -1005,7 +1064,7 @@ class Search:
             **({"fixed": self.plan.own} if self.plan.own else {}),
             **({"unfit": self.plan.unfit} if self.plan.unfit else {}),
             "kinds": kinds,
-            "weights": self.weights(winner) if winner in self.plan.models else [],
+            "weights": self.weights(own) if own in self.plan.models else [],
         }
 
     def words(self) -> str | None:
@@ -1080,6 +1139,10 @@ def edge_words(edges: list[dict]) -> str | None:
     return f"The best value lies at the edge of what was tried: {', '.join(each)}. A wider range may find a better one."
 
 
+MOST_TOGETHER = 10
+PREFER = ("score", "fast")
+
+
 def quicker(run: dict) -> dict | None:
     """The fastest trial that is about as good as the best one: within one standard error of it over the folds, and in
     less than half the time. None when there is none, or with too few folds to tell."""
@@ -1088,6 +1151,10 @@ def quicker(run: dict) -> dict | None:
         (t for t in trials if t.get("trial") == run.get("best_trial")), None
     )  # numbers of groups have none
     if folds < 3 or best is None or best.get("sd") is None or run.get("averaged"):
+        return None
+    if ((run.get("tuning") or {}).get("asked") or {}).get(
+        "prefer"
+    ) == "fast":  # that one is already the model
         return None
 
     def loss(t: dict) -> float:

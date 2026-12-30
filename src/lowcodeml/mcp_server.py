@@ -4646,7 +4646,8 @@ def _models(app: Server) -> None:
                 'trial that takes longer than trial_seconds is stopped. "no_better": 30 ends it after 30 trials '
                 'without a better one. "start_from": "3" tries the best settings of run 3 first. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
-                '"models" (a list) and "stack" (true: try the best ones together). {"saved": "wide@2"} uses values '
+                '"models" (a list) and "stack" (true: try the best ones together). With one kind "together": 5 also tries its 5 best trials '
+                'together. "prefer": "fast" takes the fastest trial that is about as good as the best one. {"saved": "wide@2"} uses values '
                 "that are saved for all projects"
             ),
         ] = None,
@@ -5097,7 +5098,9 @@ def _operations(app: Server) -> None:
         ] = None,
         output: Annotated[
             Literal["label", "probability", "both", "range"],
-            Field(description="range adds the two ends of the range around a predicted number"),
+            Field(
+                description="range adds the two ends of the range around a predicted number, or the likely classes"
+            ),
         ] = "label",
         reasons: Annotated[
             int, Field(ge=0, le=10, description="Add this many columns with the largest pushes")

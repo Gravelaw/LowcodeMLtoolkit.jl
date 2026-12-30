@@ -135,7 +135,7 @@ class Scorer:
         `refuse` is that of `core.predictions_table`."""
         if output not in core.OUTPUTS:
             raise PipelineError(f"output must be one of: {', '.join(core.OUTPUTS)}.")
-        if output == "range" and self.spec["task"] not in ("regression", "forecasting"):
+        if output == "range" and self.spec["task"] not in ("regression", "forecasting", "classification"):
             raise PipelineError(
                 "Only a predicted number has a range. Ask for the probability instead.", "usage"
             )
@@ -431,6 +431,11 @@ def _check_target(target: dict) -> None:
 
 def _check_range(found: dict, spec: dict) -> None:
     """The range around a predicted number, see `portable.learn_range`."""
+    if spec["task"] == "classification":
+        least = _finite(found["least"], (len(spec["classes"]),))
+        if not 0.5 <= found["share"] <= 0.99 or (least < -1e-9).any() or (least > 1).any():
+            raise ValueError("the limits of the likely classes cannot be")
+        return
     learned = found["width"] == core.LEARNED
     if spec["task"] != "regression" or not (learned or found["width"] in core.WIDTHS):
         raise ValueError("the range does not fit the model")

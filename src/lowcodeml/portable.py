@@ -5159,17 +5159,36 @@ def check_limits(name: str, label: str, params: dict) -> None:
         raise PipelineError(f"{label}: max_leaves must be at least 2, or 0 for no limit.")
 
 
+def kind_of(member: str) -> str:
+    """The kind of model of a member of a stack. Several of one kind are told apart by a number: xgboost, xgboost:2."""
+    return member.partition(":")[0]
+
+
+def member_label(member: str) -> str:
+    number = member.partition(":")[2]
+    return MODELS[kind_of(member)]["label"] + (f", {number}" if number else "")
+
+
+def _can_join(member: str) -> bool:
+    kind, numbered, number = member.partition(":")
+    return (
+        kind in MODELS and kind not in ALONE and (not numbered or (number.isdecimal() and int(number) >= 2))
+    )
+
+
 def _check_stack(task: str, params: dict) -> dict:
     """The members, how they are combined, and every setting of every member."""
     standard = MODELS["stack"]["params"]
     names = params.get("models") or [m for m in standard["models"] if task in MODELS[m]["tasks"]]
     names = re.split(r"[+,\s]+", names.strip()) if isinstance(names, str) else list(names)
-    wrong = [str(n) for n in names if n not in MODELS or n in ALONE]
+    wrong = [str(n) for n in names if not _can_join(str(n))]
     if wrong:
         fitting = [m for m in MODELS if m not in ALONE and task in MODELS[m]["tasks"]]
         raise PipelineError(f"A stack cannot use {', '.join(wrong)}. Choose from: {', '.join(fitting)}.")
     if len(set(names)) < 2 or len(set(names)) < len(names):
-        raise PipelineError("Choose at least two different models for a stack.")
+        raise PipelineError(
+            f"Choose at least two different models for a stack. Two of one kind need a number: {names[0]}, {names[0]}:2."
+        )
     out = {"models": names, "combine": params.get("combine", standard["combine"])}
     if out["combine"] not in MODELS["stack"]["choices"]["combine"]:
         raise PipelineError("combine must be one of: weighted, average.")
@@ -5184,8 +5203,8 @@ def _check_stack(task: str, params: dict) -> dict:
                 f"use only models in the stack: {', '.join(names)}."
             )
         if (
-            setting in MODELS[member].get("also", {}).get(task, {})
-            and setting not in MODELS[member]["params"]
+            setting in MODELS[kind_of(member)].get("also", {}).get(task, {})
+            and setting not in MODELS[kind_of(member)]["params"]
         ):
             raise PipelineError(
                 f"'{key}' does not work in a stack: the shares only add up right when every model aims for the "
@@ -5193,7 +5212,10 @@ def _check_stack(task: str, params: dict) -> dict:
             )
         own[member][setting] = value
     for n in names:
-        out |= {f"{n}.{k}": v for k, v in check_model(n, task, own[n]).items() if k in MODELS[n]["params"]}
+        kind = kind_of(n)
+        out |= {
+            f"{n}.{k}": v for k, v in check_model(kind, task, own[n]).items() if k in MODELS[kind]["params"]
+        }
     return out
 
 
@@ -5683,7 +5705,7 @@ def says_the_same(fitted: dict) -> bool:
 
 def packages(spec: dict) -> list[str]:
     """Extra packages that a run needs, besides those that every run needs."""
-    names = spec["params"]["models"] if spec["model"] == "stack" else [spec["model"]]
+    names = [kind_of(n) for n in spec["params"]["models"]] if spec["model"] == "stack" else [spec["model"]]
     needed = {
         {"random_forest": "lightgbm", STEP_TREES: "lightgbm"}.get(n, n) for n in names
     }  # a drawn network answers without PyTorch
@@ -8505,7 +8527,7 @@ def check_scaled_goal(spec: dict, chosen: bool = True) -> None:
         return
     params = spec["params"]
     parts = (
-        [{**spec, "model": m, "params": member_params(params, m)} for m in params["models"]]
+        [{**spec, "model": kind_of(m), "params": member_params(params, m)} for m in params["models"]]
         if spec["model"] == "stack"
         else [spec]
     )
@@ -8525,7 +8547,7 @@ def near_the_middle(spec: dict) -> bool:
     if spec["model"] == "stack":
         params = spec["params"]
         return any(
-            near_the_middle({**spec, "model": m, "params": member_params(params, m)})
+            near_the_middle({**spec, "model": kind_of(m), "params": member_params(params, m)})
             for m in params["models"]
         )
     return spec["model"] == "svm" or goal_of(spec)[0] in ("absolute", "huber")
@@ -9338,9 +9360,9 @@ def _fit_stack(
     again on all training rows. `held` collects what the stack says about training rows its members had not seen.
     """
     params = check_model("stack", spec["task"], spec["params"])
-    subs = [{**spec, "model": n, "params": member_params(params, n)} for n in params["models"]]
+    subs = [{**spec, "model": kind_of(n), "params": member_params(params, n)} for n in params["models"]]
     notes, shares = [], np.full(len(subs), 1 / len(subs))
-    if STEP_TREES in params["models"]:
+    if any(sub["model"] == STEP_TREES for sub in subs):
         notes.append(
             "A stack gives each model its share by who comes first over the whole time. Effects that change over time get "
             "little of it, so compare the trees that let them change alone as well."
@@ -9391,9 +9413,10 @@ def _fit_stack(
             notes.append("There were too few rows to learn the shares, so every model counts the same.")
     members, made = [], {}
     for i, (sub, share) in enumerate(zip(subs, shares, strict=True)):
+        name = params["models"][i]
         part = _fit_part(df, sub, mask, None, made, None if risks is None else risks[:, i])
-        members.append({"name": sub["model"], "share": float(share), **part})
-        label = MODELS[sub["model"]]["label"]
+        members.append({"name": name, "share": float(share), **part})
+        label = member_label(name)
         notes += [f"{label}: {n}" for n in part["model"]["notes"]]
     model = {"kind": "stack", "members": members, "notes": notes}
     for member in members:
@@ -9536,11 +9559,60 @@ def _level_for(ratio: np.ndarray, share: float, weight: np.ndarray | None) -> fl
     return weighted_level(ratio, weight, min(share * (known + 1) / known, 1.0))
 
 
+FEW_OF_A_CLASS = 30  # validation rows below which a class shares the limit of all rows
+
+
+def _learn_likely(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | None, str | None]:
+    """For each class the smallest chance with which it still counts as likely, so that the likely classes hold the real
+    one as often as was asked: 9 of 10 rows of each class, and not only on average. `gaps`: how much of the chance did
+    not go to the real class, for rows that the model had not seen."""
+    known = np.flatnonzero(np.isfinite(gaps))
+    if len(known) < LEAST_RANGE_ROWS:
+        return (
+            None,
+            f"No likely classes are given: that needs {LEAST_RANGE_ROWS} validation rows, and there are {len(known)}.",
+        )
+    share, gaps, some = spec["range"]["share"], gaps[known], df[known]
+    real, weight = real_values(some, spec).astype(int), row_weights(some, spec)
+
+    def limits(use: np.ndarray) -> np.ndarray:
+        much = lambda rows: None if weight is None else weight[rows]  # noqa: E731
+        whole, out = _level_for(gaps[use], share, much(use)), []
+        for number in range(len(spec["classes"])):
+            own = use[real[use] == number]
+            out.append(_level_for(gaps[own], share, much(own)) if len(own) >= FEW_OF_A_CLASS else whole)
+        return np.array(out)
+
+    level, held = limits(np.arange(len(known))), np.zeros(len(known), dtype=bool)
+    parts = np.random.default_rng([spec["seed"], 26]).permutation(len(known)) % 5
+    for part in range(5):  # judged by limits from other rows
+        here = np.flatnonzero(parts == part)
+        held[here] = gaps[here] <= limits(np.flatnonzero(parts != part))[real[here]]
+    out = {**spec["range"], "rows": len(known), "least": (1 - level).tolist()}
+    out["inside"] = _mean(held.astype(np.float64), weight)
+    few = [str(c) for i, c in enumerate(spec["classes"]) if (real == i).sum() < FEW_OF_A_CLASS]
+    return out | ({"few": few} if few else {}), None
+
+
+def likely_classes(values: np.ndarray, found: dict, threshold: Any = None) -> np.ndarray:
+    """Which classes are likely for each row, a column per class. The answer itself always is."""
+    chances = values if values.ndim == 2 else np.column_stack([1 - values, values])
+    out = chances >= np.asarray(found["least"]) - 1e-12
+    out[np.arange(len(out)), chosen_class(values, threshold)] = True
+    return out
+
+
+def likely_column(spec: dict) -> str:
+    return f"{spec['target']}_likely"
+
+
 def learn_range(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | None, str | None]:
     """What a fitted model needs to give ranges, or why it cannot. `gaps`: how far each validation row was off, on the
     scale that the model learned on. Rows that a model learned from would make every range too narrow."""
     if not (wanted := spec.get("range")):
         return None, None
+    if spec["task"] == "classification":
+        return _learn_likely(df, spec, gaps)
     if goal_of(spec)[0] == "quantile":
         return (
             None,
@@ -10489,7 +10561,10 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
     if answers is None:
         answers = _answer(fitted, spec, df, valid)[0]
     gaps = None
-    if spec.get("range"):  # on the scale that this fold learned on
+    if spec.get("range") and spec["task"] == "classification":
+        real, said = real_values(df, spec, valid), decode(answers, spec, fitted["model"])
+        gaps = 1 - said[np.arange(len(real)), real.astype(int)] if said.ndim == 2 else np.abs(real - said)
+    elif spec.get("range"):  # on the scale that this fold learned on
         scaled = {"scaled": target} if (target := fitted["model"].get("target")) else {}
         gaps = real_values(df, {**spec, **scaled}, valid) - answers
     return {
@@ -10571,11 +10646,14 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label", ref
     if output == "range" or (output == "both" and "around" in fitted):
         if "around" not in fitted:
             raise PipelineError(
-                "This model gives no range around its answers. Train it again with a range.", "usage"
+                "This model gives no likely classes. Train it again with a range, such as 90%."
+                if spec["task"] == "classification"
+                else "This model gives no range around its answers. Train it again with a range.",
+                "usage",
             )
         said, unseen = _answer(fitted, spec, df)
         values = decode(said, spec, fitted["model"])
-        ends = range_ends(fitted, df, said, values)
+        ends = range_ends(fitted, df, said, values) if spec["task"] == "regression" else ()
     else:
         values, unseen = predict_pipeline(fitted, df)
     target, columns = spec["target"], []
@@ -10589,13 +10667,19 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label", ref
         label = predicted_labels(values, spec)
         if spec["target_type"] in WHOLE_TYPES:
             label = label.cast(pl.Int64)
-        if output in ("label", "both"):
+        if output in ("label", "both", "range"):
             columns.append(label)
         if output in ("probability", "both") and is_multiclass(spec):
             names = probability_columns(spec)
             columns += [pl.Series(name, values[:, i]) for i, name in enumerate(names)]
         elif output in ("probability", "both"):
             columns.append(pl.Series(target if output == "probability" else f"{target}_probability", values))
+        if output in ("both", "range") and "around" in fitted:
+            names = np.array(spec.get("labels") or spec["classes"], dtype=object)
+            likely = likely_classes(values, fitted["around"], spec["threshold"])
+            columns.append(
+                pl.Series(likely_column(spec), [", ".join(names[row]) for row in likely], dtype=pl.String)
+            )
     else:
         # A number without end is no answer. It stays blank, and whoever writes the table says so.
         for name, some in zip([target, *range_columns(spec)], (values, *ends), strict=False):

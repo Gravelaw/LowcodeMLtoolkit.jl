@@ -302,7 +302,7 @@ class Recorder:
             lists = core.alike(rows, core.as_names(spec["within"]))
             lists = record_keys.sealed(record_keys.plain(lists), record_keys.of(self.folder)[0])
             found, more = found.with_columns(g=lists), [*more, "g"]
-        if "around" in self.scorer.fitted:
+        if "around" in self.scorer.fitted and spec["task"] == "regression":
             low, high = (result[c] for c in core.range_columns(spec))
             found, more = found.with_columns(l=low, u=high), [*more, "l", "u"]
         found = found.filter(pl.col("k").is_not_null())
@@ -1231,7 +1231,7 @@ def _accuracy(
         return out
     some = known[core.some_rows(known.height, SCORED_ROWS, 0)]
     said, real, weight = _said(some, spec), some["real"].cast(pl.Float64).to_numpy(), _counts(some)
-    if around := scorer.fitted.get("around"):
+    if (around := scorer.fitted.get("around")) and spec["task"] == "regression":
         whole = some.filter(pl.col("l").is_not_null() & pl.col("u").is_not_null())
         if whole.height >= MIN_KNOWN:
             happened, much = whole["real"].cast(pl.Float64), whole["w"].fill_null(1.0)

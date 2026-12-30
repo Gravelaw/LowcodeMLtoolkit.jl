@@ -183,6 +183,13 @@ def range_words(run: dict) -> str:
     """How well the ranges around predicted numbers held on rows that had no say in them."""
     if not (found := run.get("range")):
         return ""
+    if run["task"] == "classification":
+        said = f"The likely classes should hold the real one for {pct(found['share'], 0)} of the rows of each class."
+        return said + (
+            f" On {found['rows']:,} validation rows they held it for {pct(found['inside'], 0)}."
+            if "inside" in found
+            else ""
+        )
     said = f"Each answer comes with a range that should hold {pct(found['share'], 0)} of the real values."
     if "inside" in found:
         said += f" On {found['rows']:,} validation rows it held {pct(found['inside'], 0)}."

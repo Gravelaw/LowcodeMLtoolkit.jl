@@ -1428,7 +1428,8 @@ def train(
 
     `range` says how many of the real values should lie in the range around a predicted number: 0.8 when left out,
     0.5 to 0.99, or "off". `{"share": 0.9, "width": "same"}` gives every row the same width; otherwise rows that are hard
-    to predict get a wider one. It comes from the errors on validation rows.
+    to predict get a wider one. It comes from the errors on validation rows. For outcomes it is off when left out;
+    0.9 gives each row its likely classes, which hold the real one for 9 in 10 rows of each class.
 
     `target_scale` learns a target of numbers on another scale: "log", "both_sides" of 0 or "share", or
     `{"scale": "log", "answer": "average"}`. The answer is the average (usual for RMSE and R²) or the middle. All scores
@@ -1500,14 +1501,16 @@ def train(
             "stale_split",
         )
     task = store.manifest()["task"]
-    if range is not None and core.check_range(range) and task != "regression":
+    if range is not None and core.check_range(range) and task not in ("regression", "classification"):
         raise PipelineError(
             "A forecast has its own range already."
             if task == "forecasting"
-            else "Only a predicted number has a range. Leave it out.",
+            else "Only a predicted number has a range, and a predicted class its likely classes. Leave it out.",
             "usage",
         )
     around = core.check_range(0.8 if range is None else range) if task == "regression" else None
+    if task == "classification" and (likely := core.check_range(None if range is None else range)):
+        around = {"share": likely["share"]}
     if around and (per := split.get("counted")):
         if range is not None:
             raise PipelineError(
@@ -1596,7 +1599,7 @@ def train(
     trials_params = _combinations({**(params or {})}, grid)
     if model == "stack" and "models" in (grid or {}):
         trials_params = _own_settings(trials_params)
-    parts = {m for one in trials_params for m in core.as_names(one.get("models"))}
+    parts = {core.kind_of(m) for one in trials_params for m in core.as_names(one.get("models"))}
     if why := next(filter(None, map(core.missing_part, sorted({*kinds, *parts}))), None):
         raise PipelineError(why, "missing_package")
     cores, asked_threads = threads or folds.usable_cores(), threads
@@ -2003,7 +2006,7 @@ def train(
                 )
                 + ". Choose another limit with the threshold."
             )
-        elif rule:
+        elif rule and rule != "cheapest":
             notes.append(
                 "The threshold was chosen on the validation rows, so scores of yes and no are slightly optimistic: "
                 "accuracy, F1, precision, recall and costs."
@@ -2077,7 +2080,9 @@ def train(
         notes.append(_no_better(metric, spec, summary, fitted["model"].get("trees")))
 
     tuned = (
-        against(hunt.search, best["number"], hunt.tests, spec, split["settings"]["strategy"], luck)
+        against(
+            hunt.search, best["number"], hunt.tests, spec, split["settings"]["strategy"], luck, hunt.instead
+        )
         if plan
         else None
     )
@@ -2159,7 +2164,7 @@ def train(
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
                 "trees": fitted["model"].get("trees") if model in core.BOOSTED else None,
-                **({"range": _about_range(fitted["around"])} if "around" in fitted else {}),
+                **({"range": _about_range(fitted["around"], held[1], spec)} if "around" in fitted else {}),
                 **({"averaged": _averaged(fitted["model"])} if "seeds" in fitted["model"] else {}),
                 "training_advice": networks.training_advice(best["spec"], fitted["model"])
                 if graphs
@@ -2263,8 +2268,15 @@ def _trial_spec(spec: dict, scale: dict | None, said_answer: bool = False) -> di
     return core.with_own_range(on_scale(spec, scale, said_answer))
 
 
-def _about_range(found: dict) -> dict:
-    """What a run says about the ranges of its answers, without the small model that finds their width."""
+def _about_range(found: dict, said: np.ndarray, spec: dict) -> dict:
+    """What a run says about the ranges of its answers, without the small model that finds their width. For classes: how
+    many rows have one, two and more likely ones."""
+    if spec["task"] == "classification":
+        many = core.likely_classes(said, found, spec["threshold"]).sum(axis=1)
+        sizes = np.bincount(many, minlength=len(spec["classes"]) + 1)[1:] / len(many)
+        return {k: found[k] for k in ("share", "rows", "inside", "least", "few") if k in found} | {
+            "sizes": sizes.tolist()
+        }
     return {k: found[k] for k in ("share", "width", "rows", "inside") if k in found}
 
 
@@ -3007,6 +3019,7 @@ class _Hunt:
             results.close()
         self.took = round(search.seconds, 3)
         self._stack(work, queue, specs, progress)
+        self._prefer(work, queue, specs, progress)
         if judge.best is None:
             raise next(e["error"] for e in self.entries.values() if "error" in e)
         stopped = sum("first_fold" in e for e in self.entries.values())
@@ -3062,6 +3075,44 @@ class _Hunt:
                     "The time was up before the best models could be tried together. Allow more minutes for a stack."
                 )
 
+    def _prefer(self, work: Callable, queue: list, specs: list[dict], progress: Progress) -> None:
+        """Take the fastest trial that is about as good as the best one, if that was asked for. Its folds are trained
+        once more, because only the best trial's answers were kept."""
+        self.instead, judge, k = None, self.judge, self.count
+        if self.plan.prefer != "fast" or judge.best is None:
+            return
+        trials = [self.entries[n] for n in sorted(self.entries)]
+        found = tuning.quicker(
+            {
+                **{"folds": judge.best["scores"], "trials": trials, "best_trial": judge.best["number"]},
+                **{"metric": judge.metric, "spec": self.spec},
+            }
+        )
+        if not found:
+            self.notes.append(
+                "Score and speed: the best trial was kept. No other one was about as good in less than half the time."
+                if k >= 3
+                else "Score and speed: the best trial was kept, because it takes 3 folds to tell what is about as good."
+            )
+            return
+        old, number, keep = judge.best, found["trial"] - 1, judge.keep
+        judge.best = judge.keep = None
+        queue += [(number, n) for n in range(k)]
+        with contextlib.closing(work()) as results:
+            self._again(number, specs[number], _Folds(results, k), progress)
+        judge.keep = keep
+        self.instead = {**found, "best": old["number"], "mean": self.entries[old["number"] - 1]["mean"]}
+
+    def _again(self, number: int, spec: dict, results: _Folds, progress: Progress) -> None:
+        self.judge.score(
+            number,
+            spec,
+            results,
+            lambda done, of: progress(
+                f"Training the fast trial again, fold {min(done + 1, of)} of {of}", None
+            ),
+        )
+
     def _refit(self, stack: bool) -> float:
         """About how many seconds it takes to train the best model on all rows, at most half of the time limit."""
         if not self.plan.minutes:
@@ -3096,6 +3147,8 @@ class _Hunt:
             ):  # the average is scored on the folds too
                 aside += self.seeds * self.entries[best["number"] - 1]["seconds"]
             aside += EXPLAIN_SHARE * self.plan.minutes * 60
+            if self.plan.prefer == "fast":
+                aside += self.entries[best["number"] - 1]["seconds"] / 2
             self.search.aside = min(aside, self.plan.minutes * 30)
 
     def _say(self, progress: Progress, trial: tuning.Trial, share: float) -> None:
@@ -3177,6 +3230,7 @@ def against(
     spec: dict,
     strategy: str,
     luck: dict | None = None,
+    instead: dict | None = None,
 ) -> dict:
     """How a search went, and what it was worth: the best trial against the usual settings of its kind, or a stack
     against the best single model. `tests` holds the scores of each trial per fold, by its number from 1.
@@ -3185,6 +3239,17 @@ def against(
     metric, words = spec["metric"], score_words(spec["metric"], spec)
     winner, other, name = _rival(search, best, strategy)
     out = search.record(winner)
+    if instead:
+        out["instead"] = instead
+        times = f"{instead['times']:.0f}" if instead["times"] >= 3 else f"{instead['times']:.1f}"
+        start = (
+            f"Trial {best} is the model: it is {times} times as fast as trial {instead['best']}, the best one with "
+            f"{instead['mean']:.4g}, and about as good. Seconds differ from computer to computer, so another one may "
+            "choose another trial. "
+        )
+        rest = against(search, best, tests, spec, strategy, luck)
+        said = "It has the usual settings." if other == best else rest["said"]
+        return {**out, **rest, "instead": instead, "said": start + said}
     if other == best:
         return out | {"against": None, "said": "No trial was better than the usual settings."}
     if other not in tests:
@@ -3313,7 +3378,7 @@ class _Members:
                     ),
                 }
             found = _rescore(self.df, spec, actual, self.oof[i], own)
-            entry = {"model": name, "label": core.MODELS[name]["label"], "shares": self.shares[i]}
+            entry = {"model": name, "label": core.member_label(name), "shares": self.shares[i]}
             entry["share"] = float(np.mean(self.shares[i]))
             entry["preparation"] = features_used(self.df, parts[i])
             entry["learning"] = parts[i]["model"].get("learning")
@@ -4340,6 +4405,13 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         actual = core.real_values(test, {**spec, "log_target": False})
         rows, asked = test.height, {"own": own, "times": spec.get("times")}
         much = core.row_weights(test, spec)
+        if spec["task"] == "classification" and (around := fitted.get("around")):
+            likely = core.likely_classes(predicted, around, spec["threshold"])
+            held = likely[np.arange(len(actual)), np.asarray(actual).astype(int)].astype(np.float64)
+            entry["held_range"] = {
+                **{"share": around["share"], "rows": len(held)},
+                "held": float(np.average(held, weights=much)),
+            }
         if (ends := core.range_of(fitted, test)) is not None:
             entry["held_range"] = {
                 "share": fitted["model"]["loss"]["share"],
