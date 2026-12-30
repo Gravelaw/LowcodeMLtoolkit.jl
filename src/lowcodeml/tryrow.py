@@ -16,7 +16,7 @@ from typing import Any
 
 import polars as pl
 
-from . import check, each_row, insight, patterns
+from . import check, each_row, insight, not_in_data, patterns
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -204,7 +204,7 @@ def _answer(scorer: Scorer, frame: pl.DataFrame) -> tuple[dict, list[str]]:
     learned = scorer.learned or {}
     notes += each_row.far_words(frame, learned, each_row.far_rows(frame, learned))
     notes += blank_notes(blanks, 1) + reach_notes(spec["target"], endless, far, scorer.fitted.get("largest"))
-    return row, notes
+    return row, not_in_data.notes(scorer.fitted, frame, scorer.codes)[0] + notes
 
 
 def _number(scorer: Scorer, answer: dict, outcome: str | None) -> float | None:

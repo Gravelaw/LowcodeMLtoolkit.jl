@@ -84,6 +84,14 @@ function keepForm(app, model, r, redraw) {
 
 const titled = (title, drawing) => h("div", { class: "form" }, h("h3", null, title), chart(drawing));
 
+/** Rows with a category that no training row had: how many came, and whether training again would learn it. */
+function notLearned(found) {
+  if (!found?.length) return null;
+  const again = found.filter((one) => one.again);
+  return h("div", { class: "form", "data-does": "expected" }, h("h3", null, "Categories the model never learned"), again.length > 0 && notice("info", `${again.map((one) => one.name).join(", ")} ${again.length === 1 ? "has" : "have"} enough rows with a known outcome now. Train again, and the model learns ${again.length === 1 ? "it" : "them"} from these.`),
+    table([{ key: "column", label: "Column", head: true }, { key: "name", label: "Category" }, { key: "rows", label: "Rows", num: true, render: (one) => num(one.rows) }, { key: "known", label: "With a known outcome", num: true, render: (one) => num(one.known) }, { key: "words", label: "What the model did", wrap: true }], found, { label: "Categories the model never learned" }));
+}
+
 function verdicts(r) {
   const drift = r.drift && { ok: "The newest rows look like the training rows.", warning: "Some columns of the newest rows changed.", alert: "The newest rows clearly differ from the training rows. Check before you trust the answers." }[r.drift.status];
   const most = r.drift && r.drift.status !== "ok" && r.columns.filter((c) => c.psi != null).sort((a, b) => b.psi - a.psi)[0];
@@ -92,7 +100,7 @@ function verdicts(r) {
   const held = r.periods.findLast((p) => p.inside != null), narrow = held && !held.why && held.inside < held.promised - 2 * Math.sqrt(held.promised * (1 - held.promised) / held.known);
   const ranges = held && h("p", { class: narrow ? "warn" : "" }, `${pct(held.inside, 0)} of the newest known outcomes lay inside the range of their answer. ${pct(held.promised, 0)} were promised${narrow ? ", so the ranges are too narrow now. Train again on newer rows" : ""}.`);
   const off = r.chances?.words && [h("p", { class: `lead ${TONE[r.chances.verdict] ?? ""}` }, { ok: "The chances were right, as far as this many outcomes can tell. ", warning: "The chances were off. ", alert: "The chances were clearly off. Train again on newer rows. " }[r.chances.verdict], r.chances.words)];
-  return [r.unit && notice("warn", r.unit), off, right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), ranges, r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
+  return [r.unit && notice("warn", r.unit), off, right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), ranges, r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" ")), notLearned(r.expected_categories)];
 }
 
 /** For the time until something happens: what was said beside what happened, in three groups by risk. */

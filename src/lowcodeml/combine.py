@@ -18,6 +18,7 @@ from typing import Any
 import duckdb
 import polars as pl
 
+from . import codes as named
 from . import data, in_time, matches, origin, past_rows, renames, sql
 from . import portable as core
 from .explore import doubts
@@ -674,22 +675,22 @@ def _names_under(
             held.setdefault(column.lower(), []).append((table, entry))
     out, warnings = {}, []
     for column, entries in held.items():
-        joined: dict[str, str] = {}
-        first = entries[0]
-        for table, entry in entries:
-            for code, said in entry["names"].items():
-                if joined.setdefault(code, said) != said:
-                    warnings.append(
-                        f"{code} of {column} is '{joined[code]}' in {first[0]} and '{said}' in {table}, so the new "
-                        "table gets no names for these codes. Check that they mean the same."
-                    )
-                    break
-            else:
-                continue
-            break
-        else:
-            if len(set(joined.values())) == len(joined):
-                out[column] = {**first[1], "names": joined}
+        one, twice = named.joined([entry for _, entry in entries])
+        if one:
+            out[column] = one
+        if one and named.orders_differ([entry for _, entry in entries]):
+            told = " and ".join(dict.fromkeys(t for t, e in entries if e.get("order")))
+            warnings.append(
+                f"{told} have the steps of {column} in orders that do not make one. The new table gets the names without "
+                "an order. Say in its Data page what the column means, or give the tables the same order first."
+            )
+        for code, said in twice.items():
+            tables = [next(t for t, e in entries if e["names"].get(code) == name) for name in said]
+            told = " and ".join(f"'{n}' in {t}" for n, t in zip(said, tables, strict=True))
+            warnings.append(
+                f"{code} of {column} is {told}, so the new table gets no names for these codes. Give it one name in "
+                "each table, if they mean the same."
+            )
     return out, warnings
 
 

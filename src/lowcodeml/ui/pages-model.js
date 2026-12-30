@@ -9,7 +9,7 @@ import { handleField, limitPart, rareWords, shareOf } from "./limit.js";
 import { fillsNote, inputsOf, leakQuestions, reliesQuestion, vouched } from "./pages-target.js";
 import { endings, eventWords, hazardPart, riskOnly, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
-import { meaningChoices, withoutMeanings } from "./pages-codes.js";
+import { categoriesAhead, meaningChoices, triedSteps, withoutMeanings } from "./pages-codes.js";
 import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { bendName } from "./network-canvas.js";
@@ -447,6 +447,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const ranged = task === "regression" && !app.view.counted_over[now.table] && rangeFields(spec);
   const scaled = task === "regression" ? targetScale(app, now, spec, triedPreps(old)["target.scale"]) : null;
   const before = withoutMeanings(spec?.prep ?? info.prep), meant = meaningChoices(app, now.table, usable, before.ways);
+  const missing = categoriesAhead(app, now.table, usable);
   const prep = prepForm(app.info.prep, before.prep, usable, async () => {
     const title = "Preparation preview", shown = h("p", { role: "status" }, "Looking at the training rows…"), { box } = dialog(title, h("div", { class: "form" }, shown));
     try {
@@ -476,7 +477,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
-  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, meant.node, tries.node, ways, average,
+  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, meant.node, missing, tries.node, ways, average,
   fold("More", field("Name of this run", name), several || survival || task !== "classification" ? null : !near && [say, handle.node], task === "classification" && correct, weighs, ranged && ranged.nodes, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;
@@ -701,7 +702,7 @@ function detail(app, run) {
     run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),
     jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
-    found, net, figures, fair,
+    found, net, figures, fair, triedSteps(app, run),
     run.model !== "baseline" && h("div", { class: "pair" }, many, measures(app, run)),
     run.model !== "baseline" && h("div", { class: "pair" }, one, column),
     run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from", run.id), { app, run, member: m.model }))),
@@ -797,7 +798,7 @@ export function addResult(app, run) {
 /** The cautions of a run: at most three in sight, the most serious first. What the verdict or a question says is left out. */
 export function notesOf(run, app) {
   const asked = run.suspects?.some((s) => !s.out);
-  const found = run.cautions.filter((c) => !(c.about === "leak" && asked) && !(app && c.about === "relies")).map((c) => (c.about === "worse" ? { ...c, text: c.text.replace(/^By .+?, this model is not better than .+?\.(\s+|$)/, "") } : c)).filter((c) => c.text);
+  const found = run.cautions.filter((c) => !(c.about === "leak" && asked) && !(app && ["relies", "expected"].includes(c.about))).map((c) => (c.about === "worse" ? { ...c, text: c.text.replace(/^By .+?, this model is not better than .+?\.(\s+|$)/, "") } : c)).filter((c) => c.text);
   const say = (c) => [h("b", null, `${LEVELS[c.level]}: `), c.text], first = found.slice(0, 3), rest = found.slice(3), far = app && found.some((c) => c.text.endsWith("Set limits for extreme numbers."));
   return found.length > 0 && notice("warn", first.length === 1 ? say(first[0]) : list(first.map(say)), rest.length > 0 && fold(plural(rest.length, "more note"), list(rest.map(say))), far && button("Limit far outliers…", () => app.go("model", { run: run.id, reuse: 1, limits: 1 }), "text"));
 }

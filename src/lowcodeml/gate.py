@@ -1848,11 +1848,14 @@ def _card(gate: Gate, asked: dict, result: dict) -> dict:
     """The card of a model line by line, so that one line with a name in it does not take the others along. The largest
     error is that of one row, so it stays here."""
     lines = [line for line in result["text"].splitlines() if line.strip()]
+    # Which categories no row has is a count of 0, and their names were typed by somebody.
+    lines = [_AWAY.sub(r"\1", line) for line in lines if "Can never predict" not in line]
     text = [_LARGEST.sub("", line) for line in lines]
     gate.held += sum(a != b for a, b in zip(lines, text, strict=True))
     return {**result, "text": [line for line in text if re.search(r"\w", line)]}
 
 
+_AWAY = re.compile(r"(\d+ categor(?:y|ies) without training rows\.) .*")
 _FIGURE = r"[-+±\d.,e%]*\d[\d.,e+%]*"
 _LARGEST = re.compile(
     rf"(?i)\b(?:max_error|largest error)\b[^\w\n]*(?:{_FIGURE}|\s|±|\(|\)|to\b|and\b|between\b|[|:,;])*"
@@ -2769,7 +2772,9 @@ def _in_use(gate: Gate, asked: dict, result: dict) -> dict:
     in the table that the model learned from."""
     tables = gate._named_tables(asked)
     if not tables:
-        return _without("periods", "columns", "drift", "accuracy", "chances", "handled")(gate, asked, result)
+        return _without(
+            "expected_categories", "periods", "columns", "drift", "accuracy", "chances", "handled"
+        )(gate, asked, result)
     most = 1
     for table in tables:
         lf, _ = data.scoped_scan(gate.judge.store, table)
@@ -2777,6 +2782,11 @@ def _in_use(gate: Gate, asked: dict, result: dict) -> dict:
             each = lf.filter(pl.col(person).is_not_null()).group_by(person).len("__rows")
             most = max(most, each.select(pl.col("__rows").max()).collect(engine="streaming").item() or 1)
     least, out, few = gate.judge.smallest * most, {**result}, False
+    if away := out.pop("expected_categories", None):  # how many, and never which
+        gate.held += len(away)
+        rows = sum(one["rows"] for one in away)
+        if rows >= least:
+            out["rows_of_categories_without_training_rows"] = rows
 
     def enough(one: Any) -> bool:
         counts = [one[k] for k in ("rows", "known") if one.get(k) is not None]
@@ -2803,6 +2813,14 @@ def _in_use(gate: Gate, asked: dict, result: dict) -> dict:
         gate.held += sum(1 for k in gone if out.get(k))
         out = {k: v for k, v in out.items() if k not in gone}
     return out
+
+
+def _known_steps(gate: Gate, asked: dict, result: dict) -> dict:
+    """A trial with steps that are known: how the rule did, without which steps there are."""
+    kept = [one for one in result["steps"] if one["rows"] >= gate.judge.smallest]
+    gate.held += len(result["steps"])
+    figures = ("rows", "do", "rule", "average", "known", "better")
+    return {**result, "steps": [{k: one[k] for k in figures} for one in kept]}
 
 
 def _run(gate: Gate, asked: dict, result: dict) -> dict:
@@ -3057,6 +3075,7 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "stands_out": _moved,
     "compare_tables": _two_tables,
     **dict.fromkeys(("find_unusual", "find_groups", "get_run", "train_model", "name_groups"), _run),
+    "try_known_step": _known_steps,
     "clustermap": _heat,
     "time_pattern": _over_time,
     "model_in_use": _in_use,

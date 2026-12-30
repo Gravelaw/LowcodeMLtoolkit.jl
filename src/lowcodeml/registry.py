@@ -24,6 +24,7 @@ from . import (
     forecasting,
     insight,
     model_names,
+    not_in_data,
     originals,
     own_code,
     patterns,
@@ -120,6 +121,12 @@ def register(
         raw = raw_inputs(store, split or run, core.read_inputs(scorer.spec), rows)
         write_json(work / "golden.json", _golden(scorer, raw, dev))
         baseline = make_baseline(as_read(raw.drop(ROW), scorer.spec), answers, weight, told)
+        read_from = core.names_before(scorer.spec["steps"], scorer.spec["inputs"])
+        for column, rules in core.expected_of(
+            scorer.fitted
+        ).items():  # they are counted apart, not as a shift
+            if shape := baseline["columns"].get(read_from.get(column, column)):
+                shape["expected"] = [*rules]
         if dev is not None and not scorer.forecasts:
             some = core.some_rows(dev.height, BASELINE_ROWS, 0)
             much = None if weight is None else weight[some]
@@ -150,6 +157,7 @@ def register(
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
             **({"codes": run["codes"]} if run.get("codes") else {}),
+            **({"expected": run["expected"]} if run.get("expected") else {}),
             "threshold": scorer.spec["threshold"],
             "forecast": _forecast_facts(scorer.spec) if scorer.forecasts else None,
             **({"weights": _weights(run, evaluation)} if "weights" in run else {}),
@@ -327,6 +335,7 @@ def _card(
         what, checked = core.PATTERN_TASKS[run["task"]], len(run["folds"])
         scores = [line(f"Learned again from {checked} random halves", manifest["validation"])]
         facts, warnings = _pattern_facts(run), []
+        facts += [f"- {said}" for said in not_in_data.sentences(run.get("expected"))]
         intro = f"{run['label']}: finds {what}. There is no target, so there is no accuracy to report."
     else:
         scores = [
@@ -364,6 +373,7 @@ def _card(
             facts.append(f"- Numbers are scaled by {named}")
         if top:
             facts.append(f"- Relies most on: {top}")
+        facts += [f"- {said}" for said in not_in_data.sentences(run.get("expected"))]
         if linked:
             facts.append(f"- Columns that say much the same, so they share importance: {linked}")
         if event := manifest["event"]:
@@ -1272,9 +1282,15 @@ def _psi(expected: np.ndarray, actual: np.ndarray) -> float:
 
 
 def count_shape(base: dict, column: pl.Series, weight: np.ndarray | None = None) -> dict:
-    """How many values fall into each part of a baseline shape. Counts of several batches can be added up."""
+    """How many values fall into each part of a baseline shape. Counts of several batches can be added up. Categories that
+    the dictionary lists and no training row had are counted apart: nobody can say how many of them are usual."""
+    total, apart = column.len(), 0
+    if base.get("expected"):
+        away = column.cast(pl.String).is_in(base["expected"]).fill_null(False)
+        apart = int(away.sum())
+        column, weight = column.filter(~away), None if weight is None else weight[~away.to_numpy()]
     blank, much = _counted(column, weight)
-    out: dict = {"rows": column.len(), "missing": blank}
+    out: dict = {"rows": total, "missing": blank, **({"expected": apart} if apart else {})}
     if base["kind"] == "number":
         values, edges = _numbers(column), np.array(base["edges"])
         out["counts"] = np.bincount(
@@ -1298,6 +1314,8 @@ def judge_shape(name: str, base: dict, now: dict, warn: float, alert: float) -> 
         "psi": None,
         "status": "ok",
     }
+    if now.get("expected"):
+        row["expected_rows"] = now["expected"]
     if base["kind"] == "identifier":
         return {
             **row,

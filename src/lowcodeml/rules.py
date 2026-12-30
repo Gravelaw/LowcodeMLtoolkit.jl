@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from . import codes
 from . import data as tables
 from . import portable as core
 from .portable import PipelineError
@@ -183,4 +184,13 @@ def labels(store: Store, table: str) -> dict[str, list[str]]:
     raw = tables.table_meta(store, table)["types"]
     types = {c: t for c, t in types.items() if raw.get(c) in core.WORD_TYPES}
     known = core.describe_columns(lf, types)
-    return {c: sorted(k["labels"]) for c, k in known.items() if 0 < len(k["labels"]) <= core.NAMED_LABELS}
+    listed = {
+        c: codes.listed(e) for c, e in codes.codes_of(store, table).items() if e["kind"] not in codes.NUMBERS
+    }
+    return {
+        c: sorted(
+            {*k["labels"], *listed.get(c, [])}
+        )  # a category that no row has yet is no surprise in the next file
+        for c, k in known.items()
+        if 0 < len(k["labels"]) <= core.NAMED_LABELS
+    }

@@ -31,7 +31,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import late, record_keys, registry, versions
+from . import late, not_in_data, record_keys, registry, versions
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
@@ -67,6 +67,7 @@ LINE = {
     "e": pl.Float64,  # what ended it: 1 is the event of the model, 0 nothing yet
     "h": pl.Float64,  # how far ahead the chance of a row already under way looks
     "s": pl.Float64,  # how long that row had been there when it was asked about
+    "x": pl.String,  # which expected categories without training rows it has: their places in `not_in_data.places`
 }
 
 
@@ -214,7 +215,11 @@ class Recorder:
         lines = []
         for stamp, rows, result, keys in items:
             total["rows"] += rows.height
-            lines.append(self._answers(day, stamp, result, keys, rows))
+            with_away = not_in_data.found_in(self.scorer, rows)
+            for place, away in with_away.items():
+                total.setdefault("expected", {}).setdefault(place, 0)
+                total["expected"][place] += int(away.sum())
+            lines.append(self._answers(day, stamp, result, keys, rows, with_away))
         if items and not self.scorer.forecasts:  # dates and values of a history always move on
             raw = pl.concat([core.typed_inputs(i[1].lazy(), self.scorer.spec).collect() for i in items])
             if set(self.baseline["columns"]) - set(raw.columns):  # not in models from before this was kept
@@ -266,7 +271,13 @@ class Recorder:
         return result[target].cast(pl.Float64).alias("a")
 
     def _answers(
-        self, day: str, stamp: float, result: pl.DataFrame, keys: list[str] | None, rows: pl.DataFrame
+        self,
+        day: str,
+        stamp: float,
+        result: pl.DataFrame,
+        keys: list[str] | None,
+        rows: pl.DataFrame,
+        away: dict[str, np.ndarray],
     ):
         spec = self.scorer.spec
         if no_outcomes(spec):  # there is no outcome to wait for
@@ -289,11 +300,16 @@ class Recorder:
             {"a": self._answer(result).cast(pl.String), "at": at, "k": names.cast(pl.String)}
         )
         more = []
+        if away and not self.scorer.forecasts:
+            which = [pl.when(pl.Series(a)).then(pl.lit(place)) for place, a in away.items()]
+            found, more = found.with_columns(x=pl.concat_str(which, separator=",", ignore_nulls=True)), ["x"]
+            found = found.with_columns(x=pl.when(pl.col("x") != "").then("x"))
         if core.is_survival(spec):  # the chance is what can be compared, not the risk
             found = found.with_columns(a=result[core.survival_columns(spec)["chance"]].cast(pl.String))
             if asked := self.scorer.under_way:
                 since = rows[asked["since"]].cast(pl.Float64, strict=False)
-                found, more = found.with_columns(h=pl.lit(float(asked["ahead"])), s=since), ["h", "s"]
+                found = found.with_columns(h=pl.lit(float(asked["ahead"])), s=since)
+                more = [*more, "h", "s"]
             found = found.filter(pl.col("a").is_not_null())
         if core.WEIGHT in rows.columns:
             found, more = found.with_columns(w=rows[core.WEIGHT]), [*more, "w"]
@@ -318,6 +334,8 @@ def _add_up(total: dict, name: str, new: dict) -> None:
         return
     old["rows"] += new["rows"]
     old["missing"] += new["missing"]
+    if "expected" in new:
+        old["expected"] = old.get("expected", 0) + new["expected"]
     if "counts" in new:
         old["counts"] = [a + b for a, b in zip(old["counts"], new["counts"], strict=True)]
 
@@ -958,6 +976,8 @@ def live_use(
         "keep": arrival(store, model)["keep"],  # days, or None for always
         "checked": now(),
     }
+    if away := not_in_data.in_use(scorer, days, answers):
+        out["expected_categories"] = away
     out["quiet_days"] = quiet_for(out["last_day"], scorer.manifest["created"])
     if not sizes:
         return out
@@ -1088,6 +1108,9 @@ def _days(folder: Path) -> dict[str, dict]:
         total["missed"] += new["missed"]
         if "yes" in new:
             total["yes"] = total.get("yes", 0) + new["yes"]
+        for place, rows in new.get("expected", {}).items():
+            counted = total.setdefault("expected", {})
+            counted[place] = counted.get(place, 0) + rows
         for part in ("columns", "answer"):
             for name, counts in new[part].items():
                 _add_up(total[part], name, counts)

@@ -3,6 +3,8 @@ use the code, so no number changes when a name is given."""
 
 from __future__ import annotations
 
+import difflib
+import itertools
 import re
 import shutil
 from collections.abc import Iterable
@@ -13,7 +15,7 @@ import polars as pl
 
 from . import by_place
 from . import data as tables
-from .portable import ROW, PipelineError
+from .portable import ROW, PipelineError, _check_expected
 from .project import ACTOR, Store
 
 KINDS = {
@@ -25,6 +27,14 @@ KINDS = {
 }
 # Why a value stands for a blank. The table then holds a blank, and the reasons are counted apart.
 REASONS = {"not_known": "Not known", "refused": "Refused", "not_applicable": "Does not apply"}
+KEPT = (
+    "said",
+    "reasons",
+    "compared",
+    "middle",
+    "expected",
+    "complete",
+)  # one of these is worth keeping without names
 NUMBERS = ("amounts", "counts")  # their values are calculated with, so they never become words
 # What one training can do with a column that has a meaning, besides following it.
 WAYS = ("labels", "steps", "place", "number")
@@ -84,6 +94,96 @@ def only_labels(store: Store, table: str, columns: Iterable[str]) -> list[str]:
     """Those of the columns of which somebody said that they are labels without an order: nothing rises with them."""
     known = codes_of(store, table)
     return [c for c in columns if known.get(c, {}).get("said") and known[c]["kind"] == "labels"]
+
+
+def listed(entry: dict | None) -> list[str]:
+    """Every category that somebody named, placed or added, whether rows have it or not. Values that stand for a blank
+    are none."""
+    entry = entry or {}
+    found = dict.fromkeys([*entry.get("order", ()), *entry.get("names", ()), *entry.get("expected", ())])
+    return [c for c in found if c not in entry.get("reasons", {})]
+
+
+def without_rows(entry: dict | None, values: Iterable) -> list[str]:
+    """The listed categories that none of these values is."""
+    there = {_text(v).strip() for v in values}
+    return [c for c in listed(entry) if c not in there]
+
+
+def outside(entry: dict | None, counts: dict[str, int]) -> list[dict]:
+    """The values that the list of a column does not have, the most frequent first, each with its rows and the closest
+    listed one. Whether they are mistakes only a person can say, with `complete`. Columns that nobody made a list for
+    have none."""
+    names, known = (entry or {}).get("names", {}), listed(entry)
+    if not known or entry["kind"] in NUMBERS or not (names or entry.get("expected") or entry.get("complete")):
+        return []
+    away = {*known, *entry.get("reasons", {})}
+    found = sorted(((v, n) for v, n in counts.items() if v not in away), key=lambda one: (-one[1], one[0]))
+    said = {word.casefold(): code for code in reversed(known) for word in (names.get(code), code) if word}
+    out = []
+    for value, rows in found:
+        close = []
+        if not value.lstrip("+-").isdigit():  # 7 is not nearly 1
+            close = difflib.get_close_matches(value.strip().casefold(), said, 1, 0.7)
+        out.append({"value": value, "rows": rows, "closest": said[close[0]] if close else None})
+    return out
+
+
+def joined(entries: list[dict]) -> tuple[dict | None, dict[str, list[str]]]:
+    """One list of categories from those of several tables, and the codes to which they give different names. With such
+    a code there is no common list."""
+    names: dict[str, list[str]] = {}
+    for entry in entries:
+        for code, said in entry["names"].items():
+            if said not in names.setdefault(code, []):
+                names[code].append(said)
+    if twice := {code: said for code, said in names.items() if len(said) > 1}:
+        return None, twice
+    first, one = entries[0], {code: said for code, [said] in names.items()}
+    if len(set(one.values())) < len(one):  # one name for two codes
+        return None, {}
+    out = {**first, "names": one}
+    orders = _orders(entries)
+    if orders and (order := _one_order(orders)):
+        out["order"] = order
+    elif orders:  # which one holds only a person can say, so models follow none of them until somebody does
+        out = {k: v for k, v in out.items() if k not in ("order", "middle", "said", "expected")} | {
+            "kind": "labels"
+        }
+    rules = {c: r for e in reversed(entries) for c, r in e.get("expected", {}).items()}
+    if rules and (not orders or "order" in out):
+        out["expected"] = rules
+    if first.get("complete") and not all(e.get("complete") for e in entries):
+        del out["complete"]
+    return out, {}
+
+
+def _orders(entries: list[dict]) -> list[list[str]]:
+    return [e["order"] for e in entries if e.get("order") and e["kind"] == entries[0]["kind"]]
+
+
+def _one_order(orders: list[list[str]]) -> list[str] | None:
+    """The one order in which all of these fit. None: they contradict each other, or leave open which of two comes first."""
+    after: dict[str, set[str]] = {}
+    for order in orders:
+        for low, high in itertools.pairwise(order):
+            after.setdefault(low, set()).add(high)
+        after.setdefault(order[-1], set())
+    out: list[str] = []
+    left = {code: sum(code in more for more in after.values()) for code in after}
+    while left:
+        if len(ready := [code for code, before in left.items() if not before]) != 1:
+            return None
+        out += ready
+        del left[ready[0]]
+        for high in after[ready[0]]:
+            left[high] -= 1
+    return out
+
+
+def orders_differ(entries: list[dict]) -> bool:
+    """Whether these tables list the steps of a column in orders that do not make one."""
+    return bool(orders := _orders(entries)) and _one_order(orders) is None
 
 
 def name_of(entry: dict, code: Any) -> str:
@@ -191,7 +291,7 @@ def for_models(
             if column in asked:
                 raise PipelineError(f"{column} holds neither words nor whole numbers, so it has no {way}.")
             continue
-        order = []
+        order, more = [], listed(entry)
         if way != "labels":
             values = frame.select(pl.col(column).drop_nulls().unique()).collect(engine="streaming")[column]
             if len(values) > MOST_NAMES:
@@ -202,6 +302,9 @@ def for_models(
                 raise PipelineError(
                     f"Nobody gave the steps of {column} an order yet. Do that on its page first."
                 )
+            kinds = {_text(v) for v in values}
+            new = [c for c in more if c not in kinds]
+            values = pl.concat([values, pl.Series(column, new, dtype=pl.String).cast(dtype)])
             placed = {*((entry or {}).get("order") or (entry or {"names": ()})["names"])}
             order = [_text(v) for v in arranged(entry or {"names": {}}, values)]
             if (entry or {}).get("order") or dtype == pl.String:
@@ -212,6 +315,13 @@ def for_models(
             )
         else:
             out[column] = {"meaning": "labels"}
+        rules = (entry or {}).get("expected", {})
+        if "order" in out[column]:  # the order is the list, so only what somebody chose stands beside it
+            out[column]["expected"] = {c: rules.get(c, {}) for c in more if rules.get(c) or c not in order}
+        elif more:
+            there = frame.select(pl.col(column).drop_nulls().unique()).collect(engine="streaming")[column]
+            if new := {c: rules.get(c, {}) for c in without_rows(entry, there)}:
+                out[column]["expected"] = new
     notes = []
     if out:
         ways = [
@@ -221,6 +331,7 @@ def for_models(
             for c, s in out.items()
         ]
         notes.append(f"Read by what they mean: {', '.join(ways)}.")
+    notes += few_rows(known, frame, out)
     if open_:
         many = len(open_) > 1
         notes.append(
@@ -228,6 +339,45 @@ def for_models(
             f"the column{'s' if many else ''} what they mean, and new models follow it."
         )
     return out, notes
+
+
+FEW_ROWS = 10  # a category with fewer training rows than this is hardly learned
+
+
+def few_rows(known: dict[str, dict], frame: pl.LazyFrame, columns: Iterable[str]) -> list[str]:
+    """Which columns have listed categories with no training rows, or with very few. Only their number is said, because
+    a name was typed by a person and a rare value can be that of one."""
+    notes = []
+    for column in columns:
+        there = rows_of(frame, column)
+        away = without_rows(known.get(column), there)
+        rare = [c for c in listed(known.get(column)) if 0 < there.get(c, 0) < FEW_ROWS]
+        whole = len({*there, *away})
+        rules = (known.get(column) or {}).get("expected", {})
+        if learned := [c for c, r in rules.items() if r.get("do") == "same" and there.get(c)]:
+            notes.append(
+                f"{column}: {len(learned)} of the categories that somebody said to answer like another has training "
+                "rows, so the model learned it from those."
+                if len(learned) == 1
+                else f"{column}: {len(learned)} of the categories that somebody said to answer like another have "
+                "training rows, so the model learned them from those."
+            )
+        if away:
+            have = "has" if len(away) == 1 else "have"
+            notes.append(
+                f"{column}: {len(away)} of {whole} categories {have} no training rows. They follow a rule."
+            )
+        if rare:
+            notes.append(
+                f"{column}: {len(rare)} of {whole} categories have fewer than {FEW_ROWS} training rows."
+            )
+    return notes
+
+
+def rows_of(frame: pl.LazyFrame, column: str) -> dict[str, int]:
+    """Every value of a column with its rows."""
+    counts = frame.group_by(column).agg(rows=pl.len()).drop_nulls(column).collect(engine="streaming")
+    return {_text(v): n for v, n in counts.iter_rows()}
 
 
 def add_to(prep: dict, meanings: dict[str, dict]) -> dict:
@@ -284,7 +434,8 @@ def suggest(values: list) -> dict:
 
 
 def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
-    """What the dialog shows: every code with its rows and its name, and the other columns with the same codes."""
+    """What the dialog shows: every code with its rows and its name, and the other columns with the same codes. `locked`
+    says that test rows were set aside, so a category without rows is only known to be absent from the others."""
     lf, _ = tables.scoped_scan(store, table)
     schema, known = lf.collect_schema(), codes_of(store, table)
     _check_column(store, table, lf, column)
@@ -292,13 +443,14 @@ def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
     entry = known.get(column) or {"title": "", "names": {}, **suggest(sizes[column].to_list())}
     away = blanks(store, table, column)
     mine = {_text(v) for v in sizes[column]}
-    extra = [c for c in entry["names"] if c not in mine and c not in away]  # named, and in no row now
+    extra = [c for c in listed(entry) if c not in mine and c not in away]  # in the list, and in no row now
     codes = [
         {"code": _text(v), "rows": n, "name": entry["names"].get(_text(v), "")} for v, n in sizes.iter_rows()
     ]
-    codes += [{"code": c, "rows": 0, "name": entry["names"][c]} for c in extra]
+    codes += [{"code": c, "rows": 0, "name": entry["names"].get(c, "")} for c in extra]
     if column in known or entry.get("order"):
-        places = {_text(v): i for i, v in enumerate(arranged(entry, sizes[column]))}
+        every = pl.concat([sizes[column], pl.Series(column, extra, dtype=pl.String).cast(schema[column])])
+        places = {_text(v): i for i, v in enumerate(arranged(entry, every))}
         ordered = {c: i for i, c in enumerate(entry.get("order", ()))}
         codes.sort(key=lambda c: (ordered.get(c["code"], len(ordered)), places.get(c["code"], len(places))))
     codes += [{"code": c, "name": entry["names"].get(c, ""), **about} for c, about in away.items()]
@@ -333,6 +485,10 @@ def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
         "ordered": bool(entry.get("order")),
         "middle": entry.get("middle", ""),
         "compared": entry.get("compared", ""),
+        "expected": entry.get("expected", {}),
+        "complete": bool(entry.get("complete")),
+        "outside": outside(known.get(column), {c["code"]: c["rows"] for c in codes if c["code"] in mine}),
+        "locked": tables.lock_of(store, table) is not None,
     }
 
 
@@ -389,7 +545,8 @@ def set_names(
     """Names for the codes of columns. For each column either `{code: name}`, or `{"names": {code: name}, "title": …,
     "kind": one of `KINDS`, "order": [code, …]}` (for yes or no: the no, then the yes), "reasons": {code: one of `REASONS`}}` for values
     that stand for a blank, "middle": the step that a chart of answers puts in the middle, "compared": the label that a
-    test compares the others with, or None to take its names and its meaning away."""
+    test compares the others with, "expected": {code: {}} for categories that no row has yet, each with what a model does
+    with it (`portable.EXPECTED`), "complete": True when every other value is a mistake, or None to take its names and its meaning away."""
     lf, _ = tables.scoped_scan(store, table)
     ready, whole, notes, before = {}, {}, [], codes_of(store, table)
     for column, given in names.items():
@@ -443,9 +600,7 @@ def _keep(
 ) -> dict:
     before = codes_of(store, table)
     after = {
-        c: e
-        for c, e in {**before, **ready}.items()
-        if e and (e["names"] or e.get("said") or e.get("reasons") or e.get("compared") or e.get("middle"))
+        c: e for c, e in {**before, **ready}.items() if e and (e["names"] or any(e.get(k) for k in KEPT))
     }
 
     def change(manifest: dict) -> None:
@@ -462,10 +617,13 @@ def _keep(
 
 
 def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> dict:
-    settings = {"names", "title", "kind", "order", "reasons", "middle", "compared"}
+    settings = {"names", "title", "kind", "order", "reasons", "middle", "compared", "expected", "complete"}
     full = isinstance(given.get("names"), dict) or (
         given.keys() <= settings
-        and (given.get("kind") in KINDS or given.keys() & {"reasons", "middle", "compared"})
+        and (
+            given.get("kind") in KINDS
+            or given.keys() & {"reasons", "middle", "compared", "expected", "complete"}
+        )
     )
     if full and (unknown := given.keys() - settings):
         raise PipelineError(f"Unknown setting of names: {', '.join(sorted(unknown))}.")
@@ -486,11 +644,7 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
         said = " ".join(str(name if name is not None else "").split())
         if not said:
             continue
-        key = _text(code).strip()
-        if dtype.is_integer():
-            if not re.fullmatch(r"[+-]?\d+(\.0*)?", key):
-                raise PipelineError(f"'{key}' is not a code of {column}, which holds whole numbers.")
-            key = str(int(key.partition(".")[0]))
+        key = _code(column, code, dtype)
         if len(said) > LONGEST:
             raise PipelineError(f"The name of {key} has more than {LONGEST} letters. Shorten it.")
         names[key] = said
@@ -556,12 +710,52 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
         if key == "middle" and order and value in (order[0], order[-1]):
             raise PipelineError("The middle needs a step on each side of it.")
         out[key] = value
+    if expected := _rules(
+        column, given["expected"] if full and "expected" in given else old.get("expected"), out, dtype
+    ):
+        out["expected"] = expected
+    if kind not in NUMBERS and (given["complete"] if full and "complete" in given else old.get("complete")):
+        if not listed(out):
+            raise PipelineError(f"{column} has no list of categories yet, so it cannot be complete.")
+        out["complete"] = True
     # Models follow a meaning only once somebody chose it. Names alone do not say one.
     if chosen or (old.get("said") and kind == old.get("kind")):
         if kind == "steps" and dtype == pl.String and not (order or len(names) > 1):
             raise PipelineError(f"The steps of {column} need an order, from the lowest to the highest.")
         out["said"] = True
     return out
+
+
+def _code(column: str, code: Any, dtype: pl.DataType) -> str:
+    """A code as the column writes it."""
+    key = _text(code).strip()
+    if dtype.is_integer():
+        if not re.fullmatch(r"[+-]?\d+(\.0*)?", key):
+            raise PipelineError(f"'{key}' is not a code of {column}, which holds whole numbers.")
+        key = str(int(key.partition(".")[0]))
+    return key
+
+
+def _rules(column: str, given: dict | None, entry: dict, dtype: pl.DataType) -> dict:
+    """The categories that somebody added, each with what a model does while no training row has it."""
+    if not given or entry["kind"] in NUMBERS:
+        return {}
+    if not isinstance(given, dict) or not all(isinstance(r, dict | None) for r in given.values()):
+        raise PipelineError(f"The expected categories of {column} must be given as {{code: settings}}.")
+    rules = {_code(column, c, dtype): dict(r or {}) for c, r in given.items()}
+    for code, rule in rules.items():
+        if any(len(str(v)) > LONGEST for v in rule.values()):
+            raise PipelineError(f"What is said about {code} of {column} is longer than {LONGEST} letters.")
+        if rule.get("like") not in (None, ""):
+            rule["like"] = _code(column, codes_for(entry, [_text(rule["like"]).strip()])[0], dtype)
+        if rule.get("do") == "between" and entry["kind"] != "steps":
+            raise PipelineError(f"{column} has no order, so {code} lies between no others.")
+    rules = _check_expected(rules, f" for '{column}'")
+    if len(rules) > MOST_NAMES:
+        raise PipelineError(f"{column} can have at most {MOST_NAMES} categories.")
+    # A category with a name or a place is in the list already, so an empty rule says nothing about it.
+    known = {*entry["names"], *entry.get("order", ())}
+    return {c: r for c, r in rules.items() if (r or c not in known) and c not in entry.get("reasons", {})}
 
 
 def _known(lf: pl.LazyFrame, column: str) -> None:
@@ -605,13 +799,24 @@ def from_file(
     path: str | Path,
     *,
     save: bool = True,
+    column: str | None = None,
+    keep: dict[str, list[str] | bool] | bool | None = None,
     revision: int | None = None,
     by: str | None = None,
 ) -> dict:
     """Names from a table with a column, a code and a name in each row, or from a data dictionary of REDCap.
 
-    What does not fit comes first in the answer, under `left_out`. Without `save` nothing is kept."""
-    return take(store, table, read_names(path), save=save, revision=revision, by=by)
+    What does not fit comes first in the answer, under `left_out`. Without `save` nothing is kept. `column` takes only the
+    names of that one, and `keep` says which names that somebody gave before stay, see `take`."""
+    found = read_names(path)
+    if column is not None:
+        mine = {c: n for c, n in found.items() if c.lower() == column.lower()}
+        if not mine and len(found) > 0:
+            raise PipelineError(
+                f"{Path(path).name} has no names for {column}. It has: {', '.join([*found][:8])}."
+            )
+        found = {column: mine.get(column) or next(iter(mine.values()))} if mine else {}
+    return take(store, table, found, save=save, keep=keep, revision=revision, by=by)
 
 
 def take(
@@ -621,15 +826,19 @@ def take(
     *,
     save: bool = True,
     only_new: bool = False,
+    keep: dict[str, list[str] | bool] | bool | None = None,
     revision: int | None = None,
     by: str | None = None,
 ) -> dict:
     """Keep the names that fit, `{column: {"names": …, "title": …}}`, and say of the others why they do not. With
-    `only_new`, columns that have names already keep them."""
+    `only_new`, columns that have names already keep them.
+
+    `differs` has each name that somebody gave before and that is another one here. `keep` says which of them stay:
+    `{column: [code, …]}`, or True for all. A name for a code that is not in the file stays in any case."""
     lf, _ = tables.scoped_scan(store, table)
     schema, known = lf.collect_schema(), codes_of(store, table)
     ready: dict[str, dict | None] = {}
-    left_out = []
+    left_out, differs, plain = [], {}, {}  # `plain`: what the file itself says, in its order
     lower = {c.lower(): c for c in schema if c != ROW}
     for column, given in found.items():
         mine = column if column in schema else lower.get(column.lower())
@@ -641,6 +850,8 @@ def take(
             left_out.append({"column": column, "why": why})
         else:
             try:
+                plain[mine] = _plain(mine, given, schema[mine])
+                given = _with_kept(mine, given, known.get(mine), schema[mine], keep or {}, differs)
                 ready[mine] = _entry(mine, given, known.get(mine), schema[mine])
             except PipelineError as error:
                 left_out.append({"column": column, "why": str(error)})
@@ -651,17 +862,63 @@ def take(
         "named": {c: len(e["names"]) for c, e in ready.items() if e},
         "codes": ready,
         "saved": save,
+        "given": {c: {"title": t, "names": [*n.items()]} for c, (t, n) in plain.items()},
+        "differs": differs,
+        "without_rows": _none_have(lf, ready),
     }
 
 
-def from_upload(store: Store, table: str, upload: str, save: bool = False) -> dict:
+def _plain(column: str, given: dict, dtype: pl.DataType) -> tuple[str, dict[str, str]]:
+    names = given["names"] if isinstance(given.get("names"), dict) else given
+    title = given.get("title", "") if names is not given else ""
+    return title, {_code(column, c, dtype): " ".join(str(n).split()) for c, n in names.items() if n}
+
+
+def _none_have(lf: pl.LazyFrame, ready: dict[str, dict | None]) -> dict[str, list[str]]:
+    """By column, the categories of a list that no row has."""
+    columns = [c for c, e in ready.items() if e]
+    if not columns:
+        return {}
+    values = lf.select(pl.col(columns).drop_nulls().unique().implode()).collect(engine="streaming")
+    return {c: away for c in columns if (away := without_rows(ready[c], values[c][0]))}
+
+
+def _with_kept(
+    column: str, given: dict, old: dict | None, dtype: pl.DataType, keep: dict | bool, differs: dict
+) -> dict:
+    """New names over the old ones. `differs` gets the codes whose name changes."""
+    names = (old or {}).get("names", {})
+    if not names:
+        return given
+    full = isinstance(given.get("names"), dict)
+    new = {
+        _code(column, c, dtype): " ".join(str(n).split())
+        for c, n in (given["names"] if full else given).items()
+    }
+    other = [c for c, n in new.items() if n and names.get(c, n) != n]
+    if other:
+        differs[column] = [{"code": c, "before": names[c], "now": new[c]} for c in other]
+    stay = keep if isinstance(keep, bool) else keep.get(column, [])
+    stay = {*other} if stay is True else {_text(c) for c in stay or ()}
+    merged = {**names, **{c: n for c, n in new.items() if n and c not in stay}}
+    return {**given, "names": merged} if full else merged
+
+
+def from_upload(
+    store: Store,
+    table: str,
+    upload: str,
+    save: bool = False,
+    column: str | None = None,
+    keep: dict[str, list[str] | bool] | bool | None = None,
+) -> dict:
     """`from_file` for a file that the browser sent. Without `save` it only shows what fits."""
     if not re.fullmatch(r"[0-9a-f]{32}", upload):
         raise PipelineError("The uploaded file is gone. Add it again.", "not_found")
     files = list((store.path / ".tmp" / f"upload-{upload}").glob("*"))
     if not files:
         raise PipelineError("The uploaded file is gone. Add it again.", "not_found")
-    done = from_file(store, table, files[0], save=save)
+    done = from_file(store, table, files[0], save=save, column=column, keep=keep)
     if save:
         shutil.rmtree(files[0].parent, ignore_errors=True)
     return done

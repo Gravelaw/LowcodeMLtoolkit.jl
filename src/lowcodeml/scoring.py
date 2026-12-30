@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import each_row, live_rows, own_code, portable_network, pretrained, store_files, versions
+from . import each_row, live_rows, not_in_data, own_code, portable_network, pretrained, store_files, versions
 from . import portable as core
 from . import portable_forecast as pf
 from .each_row import Each, in_one
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 FIRST_ROWS = 20  # of the predictions, for the page
 NO_ANSWER, FAR = "no answer", "far above what was learned"  # counted beside the values the model never met
 OUTSIDE = "far outside"  # and this for numbers in the rows themselves
+EXPECTED = "expected"  # and this for listed categories that no training row had
 NOT_KNOWN = (
     "Whether values lie far outside the training rows is not known, because this version was registered before the app "
     "kept that. Register its run again to have it checked."
@@ -45,7 +46,7 @@ class Scorer:
         if not (self.folder / "model.json").is_file():
             raise PipelineError(f"No model found in {self.folder}.", "not_found")
         self.fitted = read_json(self.folder / "model.json")
-        if self.fitted.get("format") not in (core.FORMAT, core.CORRECTED, core.MEANT):
+        if self.fitted.get("format") not in (core.FORMAT, core.CORRECTED, core.MEANT, core.LISTED):
             raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
@@ -87,6 +88,14 @@ class Scorer:
         version keeps them; for a run, whoever has the project works them out (`training.learned`)."""
         path = self.folder / "baseline.json"
         return read_json(path).get("learned") if self.manifest and path.is_file() else None
+
+    @cached_property
+    def codes(self) -> dict[str, dict]:
+        """The names of the codes, as they were when the model learned. A version keeps them, and so does a run."""
+        if self.manifest:
+            return self.manifest.get("codes") or {}
+        path = self.folder / "run.json"
+        return (read_json(path).get("codes") or {}) if path.is_file() else {}
 
     @property
     def code(self) -> Path | None:
@@ -156,6 +165,10 @@ class Scorer:
             )
             for c, n in unseen.items()
         ]
+        about, counts = not_in_data.notes(self.fitted, frame, self.codes)
+        if unseen_total is not None:
+            unseen_total.update({f"{c}, {EXPECTED}": n for c, n in counts.items()})
+        notes = about + notes
         left = {} if from_rows else self.left_blank(frame)
         blanks = {c: n for c, n in core.new_blanks(self.fitted, frame).items() if c not in left}
         target = self.spec["target"]
@@ -382,6 +395,14 @@ def check_fitted(fitted: dict) -> None:
         for part in parts:
             width = None if spec["task"] == "forecasting" else len(core.prep_names(part["prep"]))
             for entry in part.get("prep") or []:
+                for rule in entry.get("expected", {}).values():
+                    if (
+                        rule["do"] not in (*core.EXPECTED, "nearest")
+                        or not 1 <= len(rule.get("like", "x")) <= 2
+                    ):
+                        raise ValueError("what to do with an expected category is unknown")
+                    if "like" in rule and abs(_finite([*rule["like"].values()], (None,)).sum() - 1) > 1e-9:
+                        raise ValueError("the shares of an expected category do not add up")
                 if entry["kind"] in ("group", "unusual"):  # they hold a small model of their own
                     _check_model(entry["model"], len(core.prep_names(entry["inner"])))
                 if entry["kind"] == "squeezed":
@@ -761,7 +782,9 @@ def score_file(
             lf, refused = _set_apart(lf, core.read_inputs(scorer.spec))
         frame = scorer.frame(lf)
         if rejects and (new := core.rows_with_new_labels(scorer.fitted, frame, refused=True)):
-            lf, frame, refused = _set_apart_new(lf, frame, refused, new)
+            lf, frame, refused = _set_apart_new(lf, frame, refused, new, core.NEW_LABEL)
+        if rejects and (away := core.refused_expected(scorer.fitted, frame)):
+            lf, frame, refused = _set_apart_new(lf, frame, refused, away, core.EXPECTED_LABEL)
         result, notes = scorer.table(frame, output, plan=plan)
         highest = None
         if scorer.under_way:
@@ -871,17 +894,14 @@ def _set_apart(lf: pl.LazyFrame, inputs: dict[str, str]) -> tuple[pl.LazyFrame, 
 
 
 def _set_apart_new(
-    lf: pl.LazyFrame, frame: pl.DataFrame, refused: pl.DataFrame, new: dict[str, np.ndarray]
+    lf: pl.LazyFrame, frame: pl.DataFrame, refused: pl.DataFrame, new: dict[str, np.ndarray], why: str
 ) -> tuple[pl.LazyFrame, pl.DataFrame, pl.DataFrame]:
-    """The same for rows with a new label that the model refuses, which only its preparation can tell."""
+    """The same for rows with a label that the model refuses, which only its preparation can tell."""
     place, reason = refused.columns[:2]
     rows = frame.select(
         ROW,
         pl.concat_str(
-            [
-                pl.when(pl.Series(marks)).then(pl.lit(f"{name}: {core.NEW_LABEL}"))
-                for name, marks in new.items()
-            ],
+            [pl.when(pl.Series(marks)).then(pl.lit(f"{name}: {why}")) for name, marks in new.items()],
             separator="; ",
             ignore_nulls=True,
         ).alias(reason),
