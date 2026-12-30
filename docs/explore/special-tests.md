@@ -29,7 +29,7 @@ You need one column for each rater and one row for each thing that was rated.
 
 ## Trends over time
 
-Periods often resemble the ones before them, which makes chance look like a trend. The test allows for that, and takes out the season from two full rounds on. With fewer than 30 such periods, about one series in ten without a trend still seems to have one. The app says so.
+The test allows for periods that resemble the ones before them, and takes out the season from two full rounds on. With fewer than 30 such periods, about one series in ten without a trend still seems to have one.
 
 ## Inside each site
 

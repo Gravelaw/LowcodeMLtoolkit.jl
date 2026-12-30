@@ -1,6 +1,8 @@
 # Reports
 
-Press **Add to report** under any result. The page **Report** collects them, and **Save as HTML**, then **Save the file**, makes one file that opens in any browser without the internet and prints to PDF.
+1. Press **Add to report** under any result.
+2. Open **Report** to order the results and add your own words.
+3. Press **Save as HTML**, then **Save the file**. The file lands in your browser's downloads. It opens in any browser without the internet and prints to PDF.
 
 ```
 ithax-ml report                                   # what is in it
@@ -20,8 +22,6 @@ r.text("People who leave earn {1: estimate} less.")
 ```
 
 For a paper, choose **As in a paper** under **Numbers in the file**: "12 of 48 (25%)", "mean (SD)", "P < 0.001". On the command line: `--style paper`.
-
-Headings say what the numbers are in where that is known: "mean of income (€)". That is so for amounts that had one sign in their file and for a column made with `in_unit(weight, "kg")`. SQL, combined tables and other formulas lose the unit, so put it into the name there.
 
 ## When the data changes
 
@@ -76,6 +76,4 @@ q.report().from_saved("monthly", {"people": "customers"})
 
 - Titles and texts can name people or places. You see all of them before you save. Those with a number or a label of a table stay here unless you tick them, or add `--with-texts` in the terminal.
 - Values that you typed into a filter always go along with their question.
-- A number that you typed into a text becomes "…".
-- A result of a run can't be asked again, so it is left out, and the page says which.
-- SQL goes along only if it reads one table, and works only where that table has the same name.
+- Results of runs are left out, and so is SQL over more than one table.

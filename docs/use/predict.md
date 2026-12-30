@@ -1,12 +1,21 @@
 # Predict new rows
 
-Add the file on **Data**. On **Deploy**, choose the model and that table, then press **Predict**. Or:
+1. Add the file with the new rows on **Data**. It needs the columns that the model learned from.
+2. On **Deploy**, choose the model, and the table under **Rows**.
+3. Under **Write**, choose the answer, the chance or both.
+4. Press **Predict**.
+
+For a single row, choose **Type a row by hand** in step 2. Change a value, and the chance changes with it.
+
+![Deploy with a row typed by hand: with 5 support calls the chance of yes was 13.8% and is now 48.6%, with the columns that pushed it.](../images/predict-light.png)
+
+On the command line:
 
 ```
 ithax-ml score --model titanic@production --in new.csv --out scored.csv
 ```
 
-`--run 3` in place of `--model` uses a run that isn't registered. The new file needs the columns that the model learned from.
+`--run 3` in place of `--model` uses a run that isn't [registered](versions.md).
 
 | Option | What it does |
 | --- | --- |
@@ -53,8 +62,4 @@ ithax-ml lineage scored.csv
 
 goes back to the model, who approved it, its test rows and the training file.
 
-## Exit codes
-
-For scripts: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data doesn't fit, 4 a check failed, 5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy or test rows in the way, 9 a file couldn't be reached or written, or the disk is full.
-
-Work on the command line stops at three quarters of the computer's memory, before it takes everything else down. `ui`, `mcp`, `serve` and `stream` have no such limit.
+For scripts, see the [exit codes](../start/command-line.md#in-a-script).

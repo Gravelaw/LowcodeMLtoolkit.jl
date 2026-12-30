@@ -1,6 +1,8 @@
 # Find good settings
 
-On **Model**, choose **Find the best model**, or one model and **Search for good ones**. The usual settings are tried first, and each round learns from the ones before.
+1. On **Model**, choose **Find the best model**. Or choose one model and, under **Settings**, **Search for good ones**.
+2. Press **Train**. The usual settings are tried first, and each round learns from the ones before.
+3. Read how much of the best score is [luck](#how-much-of-the-best-score-is-luck).
 
 ```
 ithax-ml train auto --minutes 10                                      # which kind of model?

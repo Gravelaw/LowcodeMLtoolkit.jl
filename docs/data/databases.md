@@ -1,8 +1,8 @@
 # Copy a table from a database
 
-Copy a table from PostgreSQL, TimescaleDB, ClickHouse, Oracle, InfluxDB 3 or a folder with Delta Lake tables into a project. The app only reads. Where the database knows a session that can't write, it asks for one.
+Copy a table from a database into a project. The app only reads, and asks for a session that can't write where the database knows one.
 
-Some need one more part. Name several at once, such as `"ithax-ml[postgres,oracle]"`:
+Some databases need one more part. Name [all your parts](../start/install.md#optional-parts) at once, such as `"ithax-ml[postgres,oracle]"`:
 
 | Database | Install |
 | --- | --- |
@@ -17,13 +17,15 @@ Some need one more part. Name several at once, such as `"ithax-ml[postgres,oracl
 2. Fill in the form. **Paste a connection address** does it from an address such as `postgresql://reader@db.example.org:5432/shop`.
 3. Press **Test**. It says how many tables the account can read, and whether it could change any.
 
-If somebody else owns the database, **Copy a message that asks for them** asks for an account that may only read.
+If somebody else owns the database, **Copy a message that asks for this** asks for an account that may only read.
 
 A connection belongs to this computer and works in all projects.
 
 ## Choose the rows and columns
 
-Tick columns, then take all rows, a period, or those that fit conditions. The database picks them, so only these travel.
+1. Choose the connection and the table.
+2. Tick columns.
+3. Take all rows, a period, or those that fit conditions. The database picks them, so only these travel.
 
 - Columns that look personal, such as `email`, aren't ticked at first. Anyone at this computer can read a copy.
 - More than 10 million rows or 2 GB is a question first.
@@ -55,8 +57,8 @@ ithax-ml connect add meters --kind influxdb --address influx.example.org --datab
 ithax-ml add meters:iox.power --since "time=30 days"
 ```
 
-- It asks for a token in place of user and password. InfluxDB 3 Core has only tokens that may do everything, and the app warns about it.
-- A copy needs a period or a condition on the time, because the server doesn't say how much there is.
+- It asks for a token in place of user and password. Tokens of InfluxDB 3 Core may do everything, not only read.
+- A copy needs a period or a condition on the time.
 - Versions 1 and 2 are not supported.
 
 ## Delta Lake
@@ -106,7 +108,7 @@ ithax-ml connect password "my shop"
 
 - **Types.** Numbers, dates and yes/no keep their type. A text stays a text, also `1.10`: change its type if you want to calculate with it.
 - **Blanks.** Texts such as `N/A` or `NULL` count as blanks, as in files. A note says how many.
-- **Times** with an offset are exact moments. Days are counted in UTC until you choose the [time zone](types.md#time-zones), unless the database names it, as ClickHouse can. A PostgreSQL interval with months or years stays text, because months differ in length.
-- **Encryption** is on, and the server must prove who it is. If its certificate comes from its owner, choose that file under **Encryption**. It can be off only for a server on this computer.
+- **Times** with an offset are exact moments. Days are counted in UTC until you choose the [time zone](types.md#time-zones), unless the database names it, as ClickHouse can. A PostgreSQL interval with months or years stays text.
+- **Encryption** is on, and the server must prove who it is. If its certificate comes from its owner, choose that file under **Encryption**.
 - **AI assistants** can read the names and explanations of tables and columns, but no rows. [What it sees in a database](../assistants.md#what-it-sees-in-a-database).
 - **A project from somebody else** may name a connection that you have too. The app asks once before it reads anything for it.

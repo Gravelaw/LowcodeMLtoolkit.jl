@@ -4,7 +4,9 @@ Do both before you [set test rows aside](../model/test-rows.md). A row could oth
 
 ## Remove repeated rows
 
-On **Clean this table**, choose **Remove repeated rows…** and tick the columns that say when two rows are the same, such as the patient number. Then choose which row stays:
+1. On **Clean this table**, choose **Remove repeated rows…**.
+2. Tick the columns that say when two rows are the same, such as the patient number.
+3. Choose which row stays:
 
 | `keep` | Stays |
 | --- | --- |
@@ -40,8 +42,6 @@ p.steps(
 - Only rows with the same value in a column under **Which rows are compared** become pairs, at most 5 million.
 
 Your answers are kept as pairs of IDs, so they also hold for next month's file. They make the column `same_record`, which becomes the group: no person is then both in the rows to learn from and in the test rows. **Merge the same rows…** opens **Remove repeated rows…** with this column. **See or take back answers…** undoes an answer.
-
-A row without an ID, or with one that other rows have too, never joins a group.
 
 ```
 ithax-ml near people --compare name=name born=date --together born
