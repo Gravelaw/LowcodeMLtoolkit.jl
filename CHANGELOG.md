@@ -12,6 +12,8 @@ A project made with one version opens in every later one. It may not open in an 
 - **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
 - **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
 - **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
+- **Categories that no row has:** keep the full list of a data dictionary, also the categories that are missing in your table. You choose what a model does when it meets one: answer between its neighbours, like the average, the same as another category, or refuse. Runs, reports, live models, exports, charts and assistants follow the list. See [the guide](https://gravelaw.github.io/ithax-ml/data/columns/#categories-that-no-row-has).
+- **Names from a file or a pasted list** show every difference from the names you have before anything changes.
 - **The best value at the edge of its range** is now also named on the command line and to assistants.
 
 ## 0.2.0b4

@@ -35,7 +35,7 @@ COMMANDS = {
     "unusual-side-by-side make-list lists read-list name-groups pattern watched survival",
     "Train and compare": "outcomes split prepare prepared target train metric network models compare weak slices "
     "errors note evaluate limit gpu",
-    "Explain and report": "explain importance effect try summary report repeat backtest corrections",
+    "Explain and report": "explain importance effect try try-step summary report repeat backtest corrections",
     "Use a model": "score stream model serve export drift live lineage",
     "AI assistants": "mcp assistants",
 }
@@ -59,7 +59,7 @@ METHODS = {
     "Train and tune": "train tune find_values network networks save_network check_network network_code metrics "
     "add_metric remove_metric allow_code",
     "Compare and check": "runs log note compare weak_spots slices largest_errors out_of_fold limit final_evaluation",
-    "Explain": "explain_row explain_rows shap_values importance partial_dependence try_row",
+    "Explain": "explain_row explain_rows shap_values importance partial_dependence try_row try_known_step",
     "Forecasts": "forecast backtest last_periods keep_forecast kept_forecast kept_forecasts correct_forecast "
     "write_forecast compare_forecast delete_forecast",
     "Time until something happens": "watched survival_curves survival_factors survival_table",

@@ -35,6 +35,32 @@ p.train("lightgbm", meanings={"level": "labels"})
 
 Older versions of the app refuse a model that follows a meaning, because they would answer wrongly.
 
+## Categories that no row has
+
+A data dictionary may list seven severities while your table has only four of them. Keep all seven, so that names never slip to the wrong code and a model knows what to do when the others turn up.
+
+Under **What … means**, choose **Add a category**, **Names from a file** or **Paste a list**. Where the file and the table have different names for a code, both stand side by side and you choose. Then say what a model does **when it meets** such a category:
+
+| Rule | What the model answers | Standard for |
+| --- | --- | --- |
+| `between` | a mix of its two neighbours with rows, by its place in the list; beyond the ends, like the nearest one | steps in an order |
+| `average` | like an average row | labels |
+| `same:3` | the same as for 3, with your reason and name | |
+| `refuse` | nothing: the row is refused | |
+
+```
+ithax-ml names visits severity 0=None 2=Mild 5=Severe --without-rows 2 5 0=same:1 --why "Treated alike" --by "Dr Lee"
+ithax-ml names visits severity --complete
+ithax-ml try-step 3 severity
+```
+
+- A model never learned anything about these categories. The run, the model card and the report name them and the rule.
+- The rule holds for new trainings of every kind, for live models and exports. Forecasts don't use it.
+- **Try it on a known step**, on a run, leaves out a step that has rows and compares the rule with the average.
+- **This list is complete** turns every other value into a mistake that **Clean this table** shows. Without it, such a value is only pointed out.
+- Charts and tables leave empty categories out, unless you tick **Show categories without rows**. Tests always leave them out and say so.
+- **Watch** counts how often a live model met them, and says when there are enough known outcomes to train again.
+
 ## Several measures in one column
 
 Laboratories often send one row per test: `value` is glucose in one row and sodium in the next. Say so, and each test gets its own numbers instead of one meaningless average.

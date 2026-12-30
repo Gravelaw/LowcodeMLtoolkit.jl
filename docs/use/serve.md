@@ -32,6 +32,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 | `unreadable` | a cleaning step can't read the value |
 | `rule_broken` | the row breaks a [rule](../data/columns.md#rules) that stops |
 | `new_label` | training never had this label: with `strict`, or where the preparation says `new_labels: refuse` |
+| `expected_label` | the list of the column has this category, training had no row of it, and somebody chose to [refuse](../data/columns.md#categories-that-no-row-has) such rows |
 | `far_outside`, `unused_column` | only with `strict` |
 
 ## On another computer

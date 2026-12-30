@@ -169,6 +169,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/pages-about.js`, `ui/pages-standout.js`, `ui/pages-versus.js`, `ui/test-log.js` | the pages of `about.py`, `standout.py`, `versus.py` and `testlog.py` |
 | `ui/pages-charts.js` | one function per kind of chart, from its numbers to the page |
 | `ui/pages-codes.js` | the dialogs that give codes a name; `codes.py` has the one function that puts names into rows, and all calculations keep the code |
+| `not_in_data.py` | categories that somebody listed and no training row has: what a run, a live model and the page before a training say about them, and the trial on known steps; how they are answered is in `portable.py` (`expected_of`, `mix_answers`) |
 | `measures.py` | several measures in one column: when to ask, the facts of each measure and results entered twice; the page is in `ui/pages-overview.js` |
 | `locked.py` | finds test rows of a split in other tables by their values; `data.scoped_file` is the one place that leaves them out, or hides the target when they cannot be found |
 | `ui/kind-tiles.js`, `ui/kind-pictures.js` | the field "Kind of chart": small pictures with names and a tooltip each; the drawings |

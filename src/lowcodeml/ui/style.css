@@ -2992,8 +2992,18 @@ dialog:has(.meaning) {
 .meaning td input {
   min-width: 120px;
 }
+.meaning td select {
+  width: 100%;
+  min-width: 136px;
+}
+/* The table of differences scrolls inside its notice. */
+.meaning .notice > div {
+  min-width: 0;
+  max-width: 100%;
+}
 .meaning td select[data-rule] {
-  max-width: 232px;
+  min-width: 248px;
+  max-width: none;
 }
 /* "Same as" asks why and who says so, below the choice. */
 .meaning .asked {
