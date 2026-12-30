@@ -1303,11 +1303,14 @@ class Project:
 
         return show(self.store, _run_id(run), metric)
 
-    def compare(self, *runs: dict | str | int, metric: str | None = None) -> dict:
-        """Compare runs fold by fold: the difference, its range, and whether it could be chance."""
+    def compare(
+        self, *runs: dict | str | int, metric: str | None = None, matters: float | None = None
+    ) -> dict:
+        """Compare runs fold by fold: the difference, its range, and whether it could be chance. With several runs,
+        "clear" counts how many there are. `matters`: the smallest difference that is worth something."""
         from .training import compare
 
-        return compare(self.store, [_run_id(r) for r in runs], metric)
+        return compare(self.store, [_run_id(r) for r in runs], metric, matters)
 
     def side_by_side(
         self, first: dict | str | int, second: dict | str | int | None = None, metric: str | None = None

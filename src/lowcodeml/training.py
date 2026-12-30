@@ -3897,11 +3897,31 @@ def _apart(mine: list[dict], other: list[dict], metric: str, spec: dict, strateg
         margin = float(stats.t.ppf(0.975, k - 1)) * error
         out["interval"] = [out["difference"] - margin, out["difference"] + margin]
         out["clear"] = abs(out["difference"]) > margin
+        out["p"] = float(2 * stats.t.sf(abs(out["difference"]) / error, k - 1))
     return out
 
 
-def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -> dict:
+def _among_many(rows: list[dict]) -> None:
+    """With several runs beside one, some differ by chance alone. So a difference is only called clear when it still is
+    after Holm's correction for all of them. `many` marks those that would be clear for two runs alone."""
+    known = [r for r in rows if "p" in r]
+    if len(known) < 2:
+        return
+    highest = 0.0
+    for place, row in enumerate(sorted(known, key=lambda r: r["p"])):
+        highest = max(highest, min(1.0, row["p"] * (len(known) - place)))
+        row["p_among"] = highest
+        if row["clear"] and highest > 0.05:
+            row |= {"clear": False, "many": len(known)}
+
+
+def compare(
+    store: Store, run_ids: list[str | int], metric: str | None = None, matters: float | None = None
+) -> dict:
     """Compare runs fold by fold. Runs on different splits are refused a ranking.
+
+    With more than two runs, "clear" holds for all of them together (Holm). `matters` is the smallest difference that
+    is worth something, in the unit of the score: a difference whose whole range is smaller is marked `small`.
 
     The interval uses the Nadeau-Bengio correction, because folds share training rows and are not independent.
     A run that won a search was chosen for its scores on these very folds, so its lead is never called clear.
@@ -3909,6 +3929,8 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
     runs = [get_model_run(store, r) for r in run_ids]
     if len(runs) < 2:
         raise PipelineError("Choose at least two runs to compare.")
+    if matters is not None and not (np.isfinite(matters) and matters > 0):
+        raise PipelineError("The smallest difference that matters has to be above 0.", "usage")
     metric = metric or runs[0]["metric"]
     first, rows = runs[0], []
     if not any(metric in r["summary"] for r in runs):
@@ -3947,15 +3969,19 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
         }
         if run is not first and same and metric in run["summary"] and metric in first["summary"]:
             row |= _apart(run["folds"], first["folds"], metric, first["spec"], split["settings"]["strategy"])
+            if matters and "interval" in row and max(map(abs, row["interval"])) < matters:
+                row["small"] = True
             ahead = (row["difference"] > 0) == core.higher_is_better(metric, first["spec"])
             if row.get("clear") and len((run if ahead else first)["trials"]) > 1:
                 row |= {"clear": False, "chosen_here": True}
         rows.append(row)
+    _among_many(rows)
     message = None if comparable else "Not comparable: these runs were validated on different rows."
     return {
         "metric": metric,
         "higher_is_better": core.higher_is_better(metric, first["spec"]),
         "reference": first["id"],
+        **({"matters": matters} if matters else {}),
         "comparable": comparable,
         "message": message,
         "runs": rows,

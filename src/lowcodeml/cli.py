@@ -1997,6 +1997,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--detail", action="store_true", help="two runs: what was set otherwise, and errors in common"
     )
+    p.add_argument(
+        "--matters",
+        type=float,
+        help="the smallest difference that is worth something, in the unit of the score",
+    )
     p = command("weak", "Look for groups of rows for which a run could be put right")
     p.add_argument("run")
     p.add_argument("--smallest", type=int, default=50, help="rows a group needs in each half (default: 50)")
@@ -3035,7 +3040,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             raise PipelineError("--detail is for two runs, or for one beside the best other one.", "usage")
         return project.side_by_side(*args.runs, metric=args.metric), 0
     if name == "compare":
-        return project.compare(*args.runs, metric=args.metric), 0
+        return project.compare(*args.runs, metric=args.metric, matters=args.matters), 0
     if name == "weak":
         asked = {k: getattr(args, k) for k in ("smallest", "columns", "seed", "again")}
         return project.weak_spots(args.run, **asked), 0
@@ -5003,6 +5008,8 @@ def show(result: Any) -> str:
             )
             if "clear" in r:
                 extra += ", clear" if r["clear"] else ", within noise" if "chosen_here" not in r else ""
+                extra += f", among {r['many']} comparisons" if "many" in r and "chosen_here" not in r else ""
+                extra += ", too small to matter" if r.get("small") else ""
                 extra += ", but one of them won a search on these rows" if "chosen_here" in r else ""
             lines.append(f"{r['run']}  {r['label']:36} {result['metric']} {score}{extra}")
         return "\n".join(lines)

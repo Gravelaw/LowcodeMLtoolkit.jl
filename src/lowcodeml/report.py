@@ -970,6 +970,7 @@ def _scores(store: Store, result: dict) -> dict:
         )
         if "difference" in row:
             clear = "clear" if row.get("clear") else "within noise"
+            clear += ", and too small to matter" if row.get("small") else ""
             lines.append(f"Run {row['run']} against run {result['reference']}: the difference is {clear}.")
     name = scores.name_of(result["metric"])
     columns = [

@@ -565,20 +565,22 @@ async function ranking(app, all, now, chosen) {
   const holds = here.filter((r) => metric in r.summary), now_ = mine[metric]?.id, own = (holds.find((r) => r.own[metric]?.id === now_) ?? holds.at(-1)).own[metric];
   const score = (r) => (r.baseline === true || r.own[metric]?.id === own?.id ? r.summary[metric]?.mean : undefined), cost = (r) => (score(r) == null ? NaN : costOf(metric, r.summary[metric], own)), sign = higher(metric, own) ? -1 : 1;
   const ranked = here.filter((r) => score(r) != null).sort((a, b) => cost(a) - cost(b)), lacking = here.filter((r) => score(r) == null);
-  const against = ranked.find((r) => r.id === app.query.against) ?? ranked[0];
+  const against = ranked.find((r) => r.id === app.query.against) ?? ranked[0], matters = Number(app.query.matters) > 0 ? Number(app.query.matters) : null;
   const current = chosen ?? (await get(`${app.home()}/runs/${ranked[0].id}`));
   const base = ranked[0].baseline[metric]?.mean, others = ranked.filter((r) => r !== against).slice(0, 30);
-  const compared = others.length ? (await app.act("compare", { run_ids: [against.id, ...others.map((r) => r.id)], metric })).runs : [];
+  const compared = others.length ? (await app.act("compare", { run_ids: [against.id, ...others.map((r) => r.id)], metric, ...(matters ? { matters } : {}) })).runs : [];
   const difference = new Map(compared.map((c) => [c.run, c]));
   const ends = compared.filter((c) => c.interval).reduce(([low, high], c) => [Math.min(low, c.interval[0]), Math.max(high, c.interval[1])], [0, 0]);
   const looks = current.split_info.evaluations, tested = new Map(looks.filter((e) => e.scores).map((e) => [e.run, e.scores[metric]]));
   const onTest = (r) => looks.find((e) => e.run === r.id && e.scores)?.scores[r.metric];
   const differ = (r) => (r === against ? "" : whatDiffers(r, against));
   const cuts = byThreshold(app, metric, own) && new Set(ranked.map((r) => r.settings.threshold)).size > 1;
-  const change = (query) => app.go("model", { run: app.query.run, by: app.query.by, against: app.query.against, hidden: app.query.hidden, ...query });
+  const change = (query) => app.go("model", { run: app.query.run, by: app.query.by, against: app.query.against, hidden: app.query.hidden, matters: app.query.matters, ...query });
   const verdict = (c) => {
     if (!c.interval) return "";
+    if (c.small) return "too close to matter";
     if (c.chosen_here) return "it won a search here, may be luck";
+    if (c.many) return `could be chance among ${c.many}`;
     if (!c.clear) return "could be chance";
     return (c.difference > 0) === (sign > 0) ? "clearly worse" : "clearly better";
   };
@@ -607,8 +609,9 @@ async function ranking(app, all, now, chosen) {
   const listed = () => ({ columns: [{ key: "id", label: "Run" }, { key: "label", label: "Model" }, ...metrics.map((key) => ({ key }))], rows: ranked.map((r) => ({ id: r.id, label: r.label, ...Object.fromEntries(Object.entries(r.summary).map(([k, v]) => [k, v.mean])) })) });
   return [
     section("Runs on the same rows", [
-      h("label", null, "Score ", select(metrics.map((m) => [m, m in mine ? `${m} (your own)` : metricName(m)]), metric, (by) => change({ by }), { style: { width: "auto" } })),
+      h("label", null, "Score ", select(metrics.map((m) => [m, m in mine ? `${m} (your own)` : metricName(m)]), metric, (by) => change({ by, matters: null }), { style: { width: "auto" } })),
       ranked.length > 1 && h("label", null, "Compared with ", select([["", `the best (${ranked[0].id})`], ...ranked.map((r) => [r.id, r.id])], app.query.against ?? "", (id) => change({ against: id || null }), { style: { width: "auto" } })),
+      compared.some((c) => c.interval) && h("label", null, "Smallest difference that matters ", input(matters ?? "", { type: "number", min: 0, step: "any", placeholder: "any", style: { width: "6em" }, onchange: (event) => change({ matters: Number(event.target.value) > 0 ? event.target.value : null }) })),
       app.view.task !== "survival" && app.view.split && !app.view.split.stale && button("Make your own score…", () => makeScore(app, (name) => app.go("model", { ...app.query, by: name, choose: name })), "text"),
       Object.keys(mine).length > 0 && button("Your scores…", () => manageScores(app), "text"),
       button("Copy", () => copyTable(listed().columns, listed().rows), "text"),
@@ -618,7 +621,7 @@ async function ranking(app, all, now, chosen) {
     lacking.length > 0 && h("p", null, `${plural(lacking.length, "run")} without this score: ${lacking.map((r) => r.id).join(", ")}. `, button("Work it out", async () => {
       if (await app.run("score_runs", { run_ids: lacking.map((r) => r.id) }, `Work out ${metricName(metric)}`, { always: true })) app.reload();
     }, "text")),
-    h("p", null, h("small", null, `${metricName(metric)}: ${aboutMetric(metric, own)}; ${direction(metric, own)}. Measured on validation ${ahead ? "windows" : "rows"}. When two runs cannot be told apart, prefer the simpler one.`)),
+    h("p", null, h("small", null, `${metricName(metric)}: ${aboutMetric(metric, own)}; ${direction(metric, own)}. Measured on validation ${ahead ? "windows" : "rows"}. ${others.length > 1 ? "A difference is only called clear when it holds for all these runs together. " : ""}When two runs cannot be told apart, prefer the simpler one.`)),
     ranked.length > 1 && !app.query.beside && h("p", null, button("Compare in detail", () => app.go("model", { ...app.query, run: current.id, beside: (ranked.find((r) => r.id !== current.id) ?? ranked[0]).id }), "text"), " What differs between two runs, and whether they go wrong on the same rows.")),
     app.query.beside && all.some((r) => r.id === app.query.beside && r.id !== current.id) ? await pairPart(app, all, current.id, app.query.beside, metric in current.summary ? metric : null, settingWords) : null,
     current.task === "forecasting" ? forecastDetail(app, current, metric) : detail(app, current, metric),

@@ -4834,8 +4834,13 @@ def _models(app: Server) -> None:
         detail: Annotated[
             bool, Field(description="For two runs: which settings differ, and errors in common")
         ] = False,
+        matters: Annotated[
+            float | None,
+            Field(gt=0, description="Smallest difference worth something, in the unit of the score"),
+        ] = None,
     ) -> dict:
-        """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise."""
+        """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise. With several
+        runs, `clear` holds for all together. `small`: the whole range is below `matters`."""
         if detail:
             if not 1 <= len(runs) <= 2:
                 raise ToolError("The detail is for two runs, or for one beside the best other one.")
@@ -4843,7 +4848,7 @@ def _models(app: Server) -> None:
                 project, "side_by_side", first=runs[0], second=(runs[1:] or [None])[0], metric=metric
             )
             return {**found, "settings": [s for s in found["settings"] if not s["same"]]}
-        return app.act(project, "compare", run_ids=runs, metric=metric)
+        return app.act(project, "compare", run_ids=runs, metric=metric, matters=matters)
 
     @app.tool("Score per group", reads=True)
     def score_by_group(project: Project, run: RunId, column: str) -> dict:
