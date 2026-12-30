@@ -637,8 +637,10 @@ def _link_finding(
 ) -> dict:
     amount = amounts(store, table, lf, link)
     a, b = amount["across"], amount["of"]
+    labels = codes.only_labels(store, table, [a, b])
     numbers = {
-        c: (schema[c].is_numeric() or schema[c].is_temporal()) and schema[c] != pl.Boolean for c in (a, b)
+        c: (schema[c].is_numeric() or schema[c].is_temporal()) and schema[c] != pl.Boolean and c not in labels
+        for c in (a, b)
     }
     if numbers[a] and numbers[b]:
         chart, test = {"across": a, "up": b}, {"question": "relate", "first": a, "second": b}

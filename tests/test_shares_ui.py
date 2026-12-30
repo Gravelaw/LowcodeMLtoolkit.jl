@@ -97,3 +97,17 @@ def test_two_numbers_come_with_their_points(page, home):  # noqa: F811
     page.get_by_role("checkbox", name="Exact test (Fisher)").check()
     go.click()
     expect(page.locator(".says").get_by_text("Fisher's exact test").first).to_be_attached()
+
+
+def test_codes_that_are_labels_are_no_amounts_here(page, home):  # noqa: F811
+    p, at = home
+    p.names("visits", week={"kind": "labels"})
+    page.goto(f"{at}/explore?table=visits&q=relate&a=week&b=weight")
+    expect(page.get_by_role("button", name="Test", exact=True)).to_be_visible()
+    expect(page.get_by_role("checkbox", name="age", exact=True)).to_be_hidden()  # that is for two numbers
+    page.get_by_role("button", name="Test", exact=True).click()
+    expect(page.get_by_text("between the groups of 'week'").first).to_be_visible()
+    choose(page, "First", "age")
+    page.get_by_role("checkbox", name="week").check()
+    page.get_by_role("button", name="Test", exact=True).click()
+    expect(page.locator(".says .lead").first).to_contain_text("with week held equal")

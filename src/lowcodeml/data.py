@@ -3166,7 +3166,11 @@ def _nones(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     found = {c: n for c, n in lf.select(asked).collect(engine="streaming").row(0, named=True).items() if n}
     if not found:
         return []
-    blank = lf.select(core.clean_text(c).is_null().sum().alias(c) for c in found).collect(engine="streaming").row(0)
+    blank = (
+        lf.select(core.clean_text(c).is_null().sum().alias(c) for c in found)
+        .collect(engine="streaming")
+        .row(0)
+    )
     return [
         f"{c}: 'none' in {n:,} rows was read as blank. If it is an answer there, fill the blanks of {c} with a word such "
         f"as 'no {c}' on the Data page."

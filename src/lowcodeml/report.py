@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from . import blocks, captions, data, figures, holds, scores, sql, training, units, weak
+from . import blocks, captions, codes, data, figures, holds, scores, sql, training, units, weak
 from . import portable as core
 from .portable import PipelineError
 from .project import ACTOR, Store, digest, file_lock, now, read_json, write_json
@@ -787,6 +787,7 @@ def relate(store: Store, table: str, first: str, second: str, **options: Any) ->
     options = {k: v for k, v in options.items() if v is not None}
     types = data.table_types(store, table)
     numbers = all(types.get(c) in data.core.NUMERIC_TYPES for c in (first, second))
+    numbers = numbers and not codes.only_labels(store, table, [first, second])
     for option in ("exact", "within") if numbers else ("method", "factors"):
         if options.pop(option, None) and option != "method":
             kind = "two numbers" if option == "factors" else "labels"

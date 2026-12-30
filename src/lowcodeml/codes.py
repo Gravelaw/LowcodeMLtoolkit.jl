@@ -80,6 +80,12 @@ def is_label(store: Store, table: str, column: str) -> bool:
     return codes_of(store, table).get(column, {"kind": "amounts"})["kind"] not in NUMBERS
 
 
+def only_labels(store: Store, table: str, columns: Iterable[str]) -> list[str]:
+    """Those of the columns of which somebody said that they are labels without an order: nothing rises with them."""
+    known = codes_of(store, table)
+    return [c for c in columns if known.get(c, {}).get("said") and known[c]["kind"] == "labels"]
+
+
 def name_of(entry: dict, code: Any) -> str:
     """The name of one code, or the code itself when it has none."""
     return entry["names"].get(_text(code), _text(code))
@@ -92,12 +98,13 @@ def beside(entry: dict, code: Any) -> str:
 
 
 def as_labels(lf: pl.LazyFrame, known: dict[str, dict], columns: Iterable[str], most: int = 30) -> list[str]:
-    """The columns with codes of which somebody said that they are no amounts, for a test that compares labels."""
+    """The columns with codes of which somebody said that they are no amounts, for a test that compares labels. Steps
+    with more than `most` values stay numbers, labels never do."""
     schema = lf.collect_schema()
     said = [c for c in columns if known.get(c, {}).get("said") and known[c]["kind"] not in NUMBERS]
     said = [c for c in said if schema[c].is_integer()]
     many = lf.select(pl.col(said).n_unique()).collect().row(0) if said else ()
-    return [c for c, k in zip(said, many, strict=True) if k <= most]
+    return [c for c, k in zip(said, many, strict=True) if k <= most or known[c]["kind"] == "labels"]
 
 
 def compared_with(entry: dict | None, labels: list[str]) -> str | None:
