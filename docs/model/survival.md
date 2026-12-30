@@ -4,6 +4,8 @@ Use this when the question is "how long until?": until a customer leaves, a mach
 
 You need two columns: the **time** each row was watched, and the **event**, whether it had happened by then.
 
+In the browser, make a project with the purpose **Predict how long until something happens**. To compare groups only, any project will do: on **Explore**, choose **How long until it happens?**
+
 ## From dates
 
 If you have dates instead, name the start, the end (blank if it hasn't happened), and until when you know:
@@ -15,7 +17,7 @@ ithax-ml watched members --start joined --end ended --until last_visit
 
 One day for all is right if you know about everybody until then. If people dropped out, name the column with the day each was last seen. Otherwise they count as watched to the end, and the curve looks too good.
 
-In the browser: **Choose what to predict**, **My table has dates instead**.
+In the browser, press **Choose what to predict**, then **My table has dates instead**.
 
 ## Compare groups, without a model
 
@@ -34,7 +36,7 @@ p.survival_factors("patients", "days", "worse", ["age", "arm"])
 
 ## Three questions to answer first
 
-**Can something else end it?** After a death there is no relapse any more. Say so, or relapse looks more common than it is: `--happened relapse --ended-by died`. A hazard ratio then says how fast it happens, not to how many; for that, read the shares.
+**Can something else end it?** After a death there is no relapse any more. Say so, or relapse looks more common than it is: `--happened relapse --ended-by died`. A hazard ratio then says how fast it happens. For how many it happens to, read the shares.
 
 **Are some rows older than your records?** If records begin in 2020, machines that failed before are missing, and the old ones you see are the strong ones. Name the day with `entry="2020-01-01"` in `p.watched`. This works for curves and factors, not yet for models.
 
@@ -88,4 +90,4 @@ Give the other columns as they were at the start of each row, not as they are to
 
 ## Limits
 
-Columns that change over time can't be used, nor random survival forests.
+Columns that change over time can't be used.

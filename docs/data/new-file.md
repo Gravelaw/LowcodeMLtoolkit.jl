@@ -4,7 +4,10 @@ Compare the new file with the last one, then repeat all your work with one comma
 
 ## Do it again with a new file
 
-On the table's step **File**, choose **Do it again with a new file…**. You first see what differs, and what was made from the table: other tables, charts, dashboards, report results, test rows and models. After your yes, the file replaces the old one and everything is made again in the right order.
+1. On **Data**, open the table and press its step **File**.
+2. Choose **Do it again with a new file…** and the new file.
+3. Read what differs, and what was made from the table: other tables, charts, dashboards, report results, test rows and models.
+4. Say yes. The file replaces the old one, and everything is made again in the right order.
 
 ```
 ithax-ml again sales march.xlsx --look                    # only shows what would happen
@@ -20,7 +23,6 @@ p.again("sales", "march.xlsx", runs=True)
 - **Questions.** The app stops before changing anything if a combination would start to repeat rows, or if a new numbered column such as `visit_4` appears.
 - **Units.** If a usual value is suddenly ten times as large or small, it asks you to check the unit.
 - **Scores.** New rows need new test rows, so scores from before and after aren't ranked together.
-- **Failures.** If something can't be made again, no table is changed, and the message names the reason.
 
 If you replaced a table with **Add data…**, **Update everything…** does the same for what still holds the old rows.
 
@@ -61,5 +63,4 @@ The app reads the file again from the same place. If nothing is new, nothing cha
 - If a locked test row can't be found in the new file, the update stops. Add the file by hand and set test rows aside again.
 
 To update a finished table and all behind it, also every night, make a [pipeline](pipelines.md).
-
-In a nightly job, exit code 3 means that the file doesn't fit, 8 that test rows are in the way, and 9 that the file can't be reached yet.
+ For the exit codes, see [the command line](../start/command-line.md#in-a-script).

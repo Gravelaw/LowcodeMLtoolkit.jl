@@ -1,8 +1,11 @@
 # Ask questions about a table
 
-Open **Explore**. It starts with an overview, and lists the other questions on the left. The search above them also knows the names of tests and charts, such as t-test, chi-squared or Kaplan-Meier.
+1. Open **Explore** and choose the table at the top right.
+2. Read the overview, or choose a question on the left. The search above them also knows names such as t-test or Kaplan-Meier.
+3. Choose the columns. The answer comes in words, with a chart.
+4. Press **Add to report** to keep it.
 
-If you only want to understand data, make a project with `ix.create("study")`, and you never meet a model.
+If you never want to predict anything, choose **Answer questions about data** as the purpose of the project (`ithax-ml create study`), and you never meet a model.
 
 ## What is in it?
 

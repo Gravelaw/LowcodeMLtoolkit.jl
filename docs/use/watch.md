@@ -19,11 +19,11 @@ ithax-ml live --model titanic@production --outcomes what_happened.csv
 
 One clearly worse period is a warning, two in a row are an alert. The record holds counts, answers and outcomes, not the values of new rows.
 
-Ids are kept as checksums that need a secret, so the record alone doesn't tell whose rows they are. The secret is `live-secrets.json` in the project folder: don't send it along with a record. Without it, later outcomes no longer find the older rows. A packaged model that writes to its own folder (`--watch use/`) has `use.secret.json` beside it. Copy both before you bring the record in with `--collect use/`.
+Ids are kept as checksums that need a secret, `live-secrets.json` in the project folder. Don't send it along with a record, and don't lose it: later outcomes find their rows with it. A packaged model that writes to its own folder (`--watch use/`) has `use.secret.json` beside it. Copy both before you bring the record in with `--collect use/`.
 
 ## How long it is kept
 
-Always, unless you set a number of days under "How long is it kept?" on **Deploy**, **Watch**. It holds for all versions of the model, and older days are deleted once a day while a watched model or the workbench runs. To delete once:
+Always, unless you set a number of days under "How long is it kept?" on **Deploy**, **Watch**. To delete once:
 
 ```
 ithax-ml live --model titanic --forget 90
@@ -50,7 +50,7 @@ For a model of the [time until something happens](../model/survival.md), also sa
 ithax-ml live --model titanic@production --on-alert "python tell.py"
 ```
 
-starts your command with the verdict as JSON, once per alert. Run it every night. The app itself sends nothing.
+This starts your command once per alert, with the verdict as JSON on its standard input. Run it every night. The app itself sends nothing.
 
 ## Check one file for drift
 
@@ -58,7 +58,7 @@ starts your command with the verdict as JSON, once per alert. Run it every night
 ithax-ml drift --model titanic --in new.csv
 ```
 
-It needs 1,000 rows, because smaller samples give false alarms. With fewer there is no verdict, and the exit code is still 0. `--min-rows` changes that.
+It needs 1,000 rows. With fewer there is no verdict, and the exit code is still 0. `--min-rows` changes that.
 
 ## Train again with what happened
 
@@ -66,7 +66,7 @@ It needs 1,000 rows, because smaller samples give false alarms. With fewer there
 ithax-ml model renew titanic --rows march.csv
 ```
 
-adds the rows whose outcome is known, sets new test rows aside, trains with the same settings and registers the next version. It doesn't go live until you [promote](versions.md) it.
+This adds the rows whose outcome is known, sets new test rows aside, trains with the same settings and registers the next version. It doesn't go live until you [promote](versions.md) it.
 
 If you mostly know the outcome where the model said yes, a warning appears: the model picked that sample itself.
 
@@ -79,4 +79,4 @@ ithax-ml drift -p shop --model titanic --in new.csv
 ithax-ml model renew -p shop titanic --rows new.csv --compare
 ```
 
-`--compare` opens the new test rows to see which version is better. Put these lines into a file and let cron or the Windows Task Scheduler start it. Write full paths, also for `ithax-ml`, because a schedule starts in another folder.
+`--compare` opens the new test rows to see which version is better. Put these lines into a file and let cron or the Windows Task Scheduler start it. Write full paths, also for `ithax-ml`.

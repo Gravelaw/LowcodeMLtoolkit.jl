@@ -18,7 +18,7 @@ To remove a table, press the bin beside its name in the menu. You see what uses 
 
 ## Delete a project
 
-Open **Project settings and log**, then **Delete this project**. Or:
+Press the project's name at the top left, then **Project settings and log**, then **Delete this project**. Or:
 
 ```
 ithax-ml delete -p titanic
@@ -27,9 +27,9 @@ ithax-ml delete -p titanic
 You first see its size, what goes and what still uses it, such as a live model or a daily update. The command asks you to type the project's name. **This can't be undone.** To keep a copy, copy the folder first.
 
 - **Goes**: tables, charts, runs, models, the report, the test rows set aside and the log. The exports folder goes too, unless you tick **Keep the exports folder** (`--keep-exports`).
-- **Stays**: your original files, what you saved for all projects, connections to databases, and every file you put into the project's folder yourself, such as `steps.py`. Only a file inside the folder of a single table or run, such as `data/3f…/`, goes with it.
+- **Stays**: your original files, what you saved for all projects, connections to databases, and every file you put into the project's folder yourself, such as `steps.py`.
 
-Cancel running work first. A service or stream that uses one of its models has to be stopped, too. If the computer starts it by itself, the app shows the commands that take that away, because it needs an administrator. An AI assistant has no tool to delete a project.
+Cancel running work first. A service or stream that uses one of its models has to be stopped, too. If the computer starts it by itself, the app shows the commands that take that away, because it needs an administrator.
 
 ## DuckDB or Parquet
 

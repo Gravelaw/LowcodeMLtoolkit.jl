@@ -1,15 +1,15 @@
 # Query with SQL
 
-Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). There is no database to set up. It can also ask [databases that you connected](#ask-databases-and-your-tables-together). Put names with spaces in double quotes.
+Ask every table of the project by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes. One query can also ask [databases that you connected](#ask-databases-and-your-tables-together).
 
 ## In the browser
 
-On **Data**, press **Query with SQL**.
+1. On **Data**, press **Query with SQL**.
+2. Choose tables, columns, rows and order on the left; the page writes the query. Or type it on the right: Ctrl+Space suggests names.
+3. Press **Run**, or Ctrl+Enter.
+4. Under **Keep all rows as a table**, press **Save as table** to chart, test or train on the result.
 
-- **Choose** on the left: tables, columns, rows and order. The page writes the query and shows the result as you go.
-- **Type** on the right. Ctrl+Enter runs the query, Ctrl+Space suggests names.
-- **Examples…** has questions about your own table. **Saved and recent…** has the last 20 queries.
-- **Keep all rows as a table** makes a table to chart, test or train on.
+**Examples…** has questions about your own table. **Saved and recent…** has the last 20 queries.
 
 ## In code
 

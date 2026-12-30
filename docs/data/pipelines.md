@@ -4,9 +4,9 @@ A pipeline makes a finished table again from its sources: it copies from the [da
 
 ## Make one
 
-1. Prepare the finished table as usual: copy, clean, set rules, combine.
-2. Open it and choose **Keep this table up to date…** in its first step. The dialog lists what each run does.
-3. Press **Update** on the page of the pipeline when you want the rows of now.
+1. Prepare the finished table as usual: copy, clean, set [rules](columns.md#rules), combine.
+2. On **Data**, open it, press its first step and choose **Keep this table up to date…**. The dialog lists what each run does.
+3. Press **Update** on the page of the pipeline when you want the rows of now, or let it run [every night](#every-night).
 
 ```
 ithax-ml pipeline make orders_ready --name "daily orders"
@@ -30,7 +30,7 @@ It stops if a rule with the level **stop** is broken, or if fewer than half of t
 
 When you set test rows aside, the app does it in a copy of the table that stays as it is. So a run never changes a model or its test rows.
 
-In the new rows, the app finds your test rows by the column that names each row: the one used as **Identifier**, one with the rule that ids aren't repeated, or the key of the database. Without such a column, a changed test row looks like a new one.
+In the new rows, the app finds your test rows by the column used as **Identifier**. Without one, a changed test row looks like a new one.
 
 If some aren't found, the run goes on, but no model learns from the table until you decide:
 
@@ -63,7 +63,7 @@ For a large table, open **Settings…** and choose the column that says when a r
 ithax-ml pipeline change "daily orders" --changed-only orders=updated_at --id orders=id
 ```
 
-Late and deleted rows are found too. Everything is copied again once a week, because a value can change while its time stays the same. **Copy everything now** does it at once.
+Late and deleted rows are found too. Everything is copied again once a week, or at once with **Copy everything now**.
 
 ## Every night
 
@@ -85,13 +85,7 @@ Give `refresh` or `pipeline schedule` a command of your own. It starts at the fi
 ithax-ml refresh "daily orders" --on-alert "python tell.py"
 ```
 
-A computer that is off sends nothing. A second one can ask:
-
-```
-ithax-ml pipeline status "daily orders" --on-alert "python tell.py"
-```
-
-`refresh` ends with 0 when all is up to date, 3 when something has to be repaired, 7 when memory ran out, 8 when another run is at work, and 9 when a server, file or password is missing. `pipeline status` ends with 5 when the last good run is too old or the last one failed.
+A computer that is off sends nothing. A second one can ask with `ithax-ml pipeline status "daily orders" --on-alert "python tell.py"`. It ends with [code](../start/command-line.md#in-a-script) 5 when the last good run is too old or the last one failed.
 
 ## Answers of a model
 

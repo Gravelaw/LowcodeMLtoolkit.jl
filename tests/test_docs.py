@@ -96,7 +96,10 @@ def test_python_names_methods_and_arguments_that_exist(page):
 
 def test_the_front_page_leads_to_the_site():
     site = tomllib.loads((DOCS / "site" / "zensical.toml").read_text(encoding="utf-8"))["project"]["site_url"]
-    assert re.findall(r"https://\w+\.github\.io/[^\s)]*", PAGES[0].read_text(encoding="utf-8")) == [site]
+    links = re.findall(r"https://\w+\.github\.io/[^\s)]*", PAGES[0].read_text(encoding="utf-8"))
+    assert links[0] == site
+    for link in links[1:]:
+        assert link.startswith(site) and (DOCS / f"{link.removeprefix(site).rstrip('/')}.md").is_file(), link
 
 
 def test_every_command_and_method_has_its_place_in_the_reference():

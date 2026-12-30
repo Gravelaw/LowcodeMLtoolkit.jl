@@ -2,9 +2,13 @@
 
 See why a model says what it says. This describes the model, not what causes the outcome.
 
-In the browser, open a run on **Model** and scroll to **What it relies on**.
-
 ## The whole model
+
+1. On **Model**, press the number of a run.
+2. Read **What it relies on**: the columns, the most important first.
+3. Press **What drives the predictions**. Every dot is a row. Right of the line, the column raised the prediction.
+
+![What drives the predictions: contract and support_calls push the chance of leaving most.](../images/reasons-light.png)
 
 ```
 ithax-ml importance 1
@@ -33,13 +37,13 @@ With three or more classes, choose one: `--class gold`. For a registered model, 
 
 ## Try a row by hand
 
-Change a value and see what the model says then: 'Chance of "yes": was 63%, now 41%.'
+In the browser, choose **Or type a row** under **Why did one row get its prediction?**. Change a value and see what the model says then: 'Chance of "yes": was 63%, now 41%.'
 
 ```
 ithax-ml try 1 --id 12 --set Age=70
 ```
 
-In the browser, choose **Or type a row**. This shows what the model says, not what would happen if you changed it. The app warns you about values it has never learned from. Nothing you type is kept.
+This shows what the model says, not what would happen if you changed it. The app warns you about values it has never learned from. Nothing you type is kept.
 
 ## In Python
 

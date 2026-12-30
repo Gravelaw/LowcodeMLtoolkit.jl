@@ -2,6 +2,8 @@
 
 Use this when the question is "what comes next?" and one column holds dates.
 
+In the browser, make a project with the purpose **Forecast the next days, weeks or months**. **Data** and **Model** then lead you through the same steps as here: say what to forecast, set the last periods aside, train, compare.
+
 ```python
 import ithax_ml as ix
 
@@ -24,13 +26,11 @@ ithax-ml train ets
 ithax-ml backtest 1 --series Rome                 # what it said, beside what happened
 ```
 
-In the browser, **Data** and **Model** lead through the same steps.
-
 ## Set the last periods aside
 
 The last `horizon` periods are the locked test. Before them, the forecast is tried from several starts, each knowing only what came before.
 
-A period is as long as the usual gap between your dates, unless you set another length. With one reading per second, `horizon=5` looks 5 seconds ahead, and `horizon=5, every="minute", combine="mean"` looks 5 minutes ahead. The app says this beside each number: "5 periods = 5 seconds". In Python, `p.split(...)["ahead"]` says it.
+A period is as long as the usual gap between your dates, unless you set another length. With one reading per second, `horizon=5` looks 5 seconds ahead, and with `every="minute", combine="mean"` 5 minutes.
 
 | Setting | Says |
 | --- | --- |
@@ -53,7 +53,7 @@ A period is as long as the usual gap between your dates, unless you set another 
 | `pretrained` | has learned from made-up series and needs no training; good for short histories |
 | `average` | the average of two or three others, often steadier |
 
-`pretrained` is Chronos-3 Synth by Amazon. The app asks before it downloads about 50 MB from huggingface.co, once. Your data stays on your computer. Without internet, get the file elsewhere and use `ithax-ml models add model.safetensors`.
+`pretrained` is Chronos-3 Synth by Amazon. The app asks before it downloads about 50 MB from huggingface.co, once. Without internet, get the file elsewhere and use `ithax-ml models add model.safetensors`.
 
 ## Columns you know in advance
 
@@ -71,7 +71,7 @@ ithax-ml roles sales promo=ahead visitors=until_now size=fixed
 
 To forecast, add rows for the coming periods with these columns filled in and the target blank. To see what another plan would bring, use **Try another plan** or `--plan promo=1`.
 
-If you give measured weather the role `ahead`, scores look better than they will be, because a real forecast of the weather has errors too.
+Don't give measured weather the role `ahead`. A real weather forecast has errors, so the scores would look too good.
 
 **Holidays** need no column. List a date and a name per line, with the same name every year: `--events days.txt`.
 
@@ -90,7 +90,7 @@ Name the columns above the series, such as the region of each shop: `ithax-ml sp
 
 ## Correct it by hand
 
-You may know what the model can't: a trade fair, a strike, a large order. On **Deploy**, choose **Correct by hand** below a forecast. Your numbers stand beside the model's, each with a reason. Later, **Compare with what happened** says whether they helped.
+You may know of a trade fair, a strike or a large order. On **Deploy**, choose **Correct by hand** below a forecast. Your numbers stand beside the model's, each with a reason. Later, **Compare with what happened** says whether they helped.
 
 ```
 ithax-ml corrections keep sales --run 3

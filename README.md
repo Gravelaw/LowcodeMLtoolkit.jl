@@ -9,7 +9,7 @@
 
 This is a beta. It is tested on Windows and Linux, and new on Macs. Screens and commands may still change. Please [report what goes wrong](https://github.com/Gravelaw/ithax-ml/issues).
 
-**[Read the docs](https://gravelaw.github.io/ithax-ml/)** for your first project, a way in for each role, and a short page for every task.
+**[Read the docs](https://gravelaw.github.io/ithax-ml/)** for your first project, the [command line](https://gravelaw.github.io/ithax-ml/start/command-line/), [AI assistants (MCP)](https://gravelaw.github.io/ithax-ml/assistants/) and a short page for every task.
 
 ## Install
 
@@ -52,7 +52,7 @@ ithax-ml train lightgbm
 ithax-ml compare 1 2
 ```
 
-`split` sets 20% of the rows aside, and training never opens them. `ithax-ml evaluate 1` scores them once, at the end.
+`split` sets 20% of the rows aside, and training never opens them. `ithax-ml evaluate 1` scores them once, at the end. [More on the command line](https://gravelaw.github.io/ithax-ml/start/command-line/)
 
 ## In Python
 
@@ -79,7 +79,7 @@ print(run["summary"]["roc_auc"])
 
 Name several at once, such as `"ithax-ml[mcp,networks]"`. Installing again replaces the choice from before.
 
-**What an AI assistant asks for goes to the company that runs it, rows included.** Connect it only to data that may leave your computer. With "Results only", the setting at the start, it gets totals, averages and middle values, but no names and no rows, once you ticked the columns that name people. Two answers together can still show the number of one person. A table with a column for each person is not protected. An assistant that may also run commands or open files on your computer can go around that setting. [More about assistants](https://github.com/Gravelaw/ithax-ml/blob/main/docs/assistants.md)
+**What an AI assistant asks for goes to the company that runs it.** With "Results only", the setting at the start, it gets totals and averages, but no names and no rows, once you ticked the columns that name people. [Read what stays possible](https://gravelaw.github.io/ithax-ml/assistants/) before you connect one.
 
 ## Limits
 
