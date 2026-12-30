@@ -1509,7 +1509,7 @@ def train(
             "usage",
         )
     around = core.check_range(0.8 if range is None else range) if task == "regression" else None
-    if task == "classification" and (likely := core.check_range(None if range is None else range)):
+    if task == "classification" and (likely := core.check_range(range)):
         around = {"share": likely["share"]}
     if around and (per := split.get("counted")):
         if range is not None:
@@ -3101,7 +3101,14 @@ class _Hunt:
         judge.best = judge.keep = None
         queue += [(number, n) for n in range(k)]
         with contextlib.closing(work()) as results:
-            self._again(number, specs[number], _Folds(results, k), progress)
+            try:
+                self._again(number, specs[number], _Folds(results, k), progress)
+            except PipelineError as error:  # such as a limit for one trial that it just met before
+                judge.best, judge.keep = old, keep
+                self.notes.append(
+                    f"Score and speed: the best trial was kept. Trial {number + 1} failed: {error}"
+                )
+                return
         judge.keep = keep
         self.instead = {**found, "best": old["number"], "mean": self.entries[old["number"] - 1]["mean"]}
 

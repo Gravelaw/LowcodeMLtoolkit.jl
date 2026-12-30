@@ -222,9 +222,7 @@ class Plan:
     unfit: list[dict] = field(
         default_factory=list
     )  # kinds that cannot aim for what was asked, with the reason
-    together: int = (
-        0  # so many of the best trials of the one kind are also tried as an average with learned shares
-    )
+    together: int = 0  # so many of the best trials of the one kind are also tried as a stack
     prefer: str = "score"  # "fast": the fastest trial that is about as good as the best one
     no_better: int | None = None  # end after this many trials without a better one
     table: Table = ANY
@@ -867,9 +865,8 @@ class Search:
             for i, t in enumerate(leading, 1)
         ]
         both: dict[str, Any] = {"models": names}
-        for name_, t in zip(
-            names, leading, strict=True
-        ):  # what a model aims for is not a setting of a member
+        # What a model aims for is not a setting of a member.
+        for name_, t in zip(names, leading, strict=True):
             own = settings[t.model] if settings else core.MODELS[t.model]["params"]
             both |= {f"{name_}.{k}": v for k, v in params(t).items() if k in own}
         return Trial(self.count, name, both, leading[0].prep)
@@ -1152,9 +1149,8 @@ def quicker(run: dict) -> dict | None:
     )  # numbers of groups have none
     if folds < 3 or best is None or best.get("sd") is None or run.get("averaged"):
         return None
-    if ((run.get("tuning") or {}).get("asked") or {}).get(
-        "prefer"
-    ) == "fast":  # that one is already the model
+    asked = (run.get("tuning") or {}).get("asked") or {}
+    if asked.get("prefer") == "fast":  # that one is already the model
         return None
 
     def loss(t: dict) -> float:
