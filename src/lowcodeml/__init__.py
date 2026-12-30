@@ -1147,6 +1147,7 @@ class Project:
         trials: int | None = None,
         minutes: float | None = None,
         trial_seconds: float | None = None,
+        no_better: int | None = None,
         space: dict[str, Any] | None = None,
         models: list[str] | None = None,
         stack: bool = False,
@@ -1156,7 +1157,8 @@ class Project:
 
         Without a grid, a search picks the values and learns from each trial. `trials` and `minutes` limit it, and
         a trial whose folds together take longer than `trial_seconds` is stopped. After `minutes` the model is ready;
-        only the first trial and the last training are never cut short.
+        only the first trial and the last training are never cut short. `no_better=30` ends the search after 30 trials
+        without a better one.
         `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
         The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
         `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
@@ -1170,6 +1172,7 @@ class Project:
             "trials": trials,
             "minutes": minutes,
             "trial_seconds": trial_seconds,
+            "no_better": no_better,
             "space": space,
             "models": models,
             "stack": stack or None,
@@ -1225,10 +1228,13 @@ class Project:
         return network_code(self.store, **which)
 
     def usual_space(self, model: str) -> dict:
-        """The settings that a search tries for a model, and between which values."""
-        from .tuning import spaces_shown
+        """The settings that a search tries for a model, and between which values. They follow the size of the table."""
+        from .training import get_split, table_of
+        from .tuning import ANY, spaces_shown
 
-        return spaces_shown(self.store.manifest()["task"]).get(model, {})
+        manifest = self.store.manifest()
+        table = table_of(self.store, get_split(self.store)) if manifest.get("active_split") else ANY
+        return spaces_shown(manifest["task"], table).get(model, {})
 
     def metrics(self) -> dict:
         """Your own scores, by name."""

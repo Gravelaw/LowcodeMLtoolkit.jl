@@ -39,6 +39,20 @@ Not sure? [Let the app find the best one](tune.md).
 
 Trees stop growing by themselves when left-out rows no longer improve. You can still set `n_estimators=200`.
 
+## Settings of a model
+
+The usual values are a good start. Under **Settings of this model** you can change them, and **Finer settings** holds the ones that few tables need.
+
+**Drop columns that don't help.** `ridge` and `logistic` normally keep every column. With `l1_share` above 0 they leave weak ones out, and the run says which:
+
+```
+ithax-ml train logistic --param l1_share=1 --param C=0.1
+```
+
+A smaller `C`, or a larger `alpha` for `ridge`, drops more. Of two columns that say nearly the same, 1 keeps one by chance; 0.5 tends to keep both.
+
+**Hold trees back.** If the training score is far better than the validation score, raise `min_split_gain` (LightGBM), `min_split_loss` or `min_child_weight` (XGBoost), or `reg_alpha` (both). `extra_trees=yes` splits a random forest at random places, which is steadier on noisy tables.
+
 ## A range around a number
 
 A model for numbers also says how far off it usually is: "240, between 205 and 280 (8 in 10)".

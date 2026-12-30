@@ -353,7 +353,10 @@ def _left(store: Store, source: str) -> tuple[Earlier, dict, dict, str]:
             answers=folder if folder.is_dir() else None,
         )
         _with_losses(earlier.trials, run["metric"], run["spec"])
-        return earlier, asked_of(run), run["tuning"]["asked"], run.get("trained_as") or run["label"]
+        asked = asked_of(run)
+        if "table" not in run["tuning"] and not (asked.get("search") or {}).get("space"):
+            asked["search"] = {**(asked.get("search") or {}), "space": _places(run["tuning"])}
+        return earlier, asked, run["tuning"]["asked"], run.get("trained_as") or run["label"]
     path, words, file = _file_of(store, source)
     lines = kept.lines_of(path)
     head = lines[0] if lines else {}
@@ -382,6 +385,16 @@ def _left(store: Store, source: str) -> tuple[Earlier, dict, dict, str]:
         ],
     )
     return earlier, dict(head["asked"]), head["limits"], head["label"]
+
+
+def _places(tuned: dict) -> dict:
+    """Where an earlier version of the app looked, written as somebody asks for it. The usual places changed since."""
+    if not tuned["auto"]:
+        [space] = tuned["space"].values()
+        return space
+    ways = {k: v for space in tuned["space"].values() for k, v in space.items() if k.startswith("prep.")}
+    own = {f"{m}.{k}": v for m, space in tuned["space"].items() for k, v in space.items() if k not in ways}
+    return {**ways, **own}
 
 
 def _file_of(store: Store, source: str) -> tuple[Path, str, Path | None]:
@@ -417,11 +430,16 @@ def take_up(
 ) -> tuple[tuning.Search, list[tuning.Trial]]:
     """A search that knows the earlier trials, and those that have to be trained because they were cut off. `new`
     begins a search, `made` gives the `params` and the `prep` with which a trial is trained."""
+    from .training import settled
+
     entries = {t["trial"] - 1: t for t in earlier.trials}
 
     def alike(trial: tuning.Trial, entry: dict) -> bool:
         mine = made(trial)
-        was = {"params": entry["params"], "prep": {k: (entry.get("prep") or {}).get(k) for k in mine["prep"]}}
+        was = {
+            "params": settled(entry["model"], spec["task"], entry["params"]),
+            "prep": {k: (entry.get("prep") or {}).get(k) for k in mine["prep"]},
+        }
         return trial.model == entry["model"] and _text(mine) == _text(was)
 
     def ended(entry: dict) -> tuple[float | None, dict]:
