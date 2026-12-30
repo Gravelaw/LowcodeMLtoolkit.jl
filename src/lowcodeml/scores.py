@@ -31,6 +31,7 @@ METRICS = {
     "classification": [
         *("log_loss", "roc_auc", "pr_auc", "brier", "accuracy", "balanced_accuracy", "f1", "f2", "f05"),
         *("precision", "recall", "specificity", "mcc", "kappa"),
+        *core.LIST_SCORES,
     ],
     "multiclass": [
         *("log_loss", "accuracy", "balanced_accuracy", "f1_macro", "f1_weighted", "f1_micro"),
@@ -40,6 +41,7 @@ METRICS = {
     "regression": [
         *("rmse", "mae", "r2", "median_ae", "max_error", "mape", "rmsle"),
         *("quantile_10", "quantile_90", "poisson", "tweedie"),
+        *core.LIST_SCORES,
     ],
     "survival": [
         *("concordance", "concordance_uno", "concordance_within"),
@@ -116,6 +118,15 @@ NAMES: dict[str, tuple[str, str]] = {
     ),
     "brier_by_time": ("Brier score at that time", "average squared error of the chances by the chosen time"),
     "brier_integrated": ("Brier score over time", "average squared error of the chances over the whole time"),
+    "ndcg": (
+        "NDCG",
+        "how well the top of each list is in order: 1 is perfect, and the first places count most",
+    ),
+    "first_right": (
+        "First right place",
+        "1 divided by the place of the first right row in its list: 1 if it leads, 0.5 if it is second",
+    ),
+    "hit_rate": ("Hit rate", "share of the lists with a right row among the first places"),
     "silhouette": ("Silhouette", "how much closer rows are to their own group than to the next"),
     "stability": ("Stability", "how alike the answers are when learned from other rows"),
     "davies_bouldin": ("Davies-Bouldin", "how wide groups are against the distance between them"),
@@ -630,8 +641,25 @@ def same_meaning(metric: str, *runs: dict) -> bool:
 BY_TIME = ("auc_by_time", "brier_by_time")
 
 
+def _other_lists(metric: str, runs: list[dict]) -> str | None:
+    """The same for scores within lists: other lists, or another number of first places."""
+    seen = {r["id"]: (core.as_names(r["spec"].get("within")), r["spec"].get("top")) for r in runs}
+    if len({digest(v) for v in seen.values()}) < 2:
+        return None
+    each = ", ".join(
+        f"run {k} has the first {top} within {' and '.join(names)}" if names else f"run {k} has no lists"
+        for k, (names, top) in seen.items()
+    )
+    return (
+        f"{name_of(metric)} looks at the first places of each list, and these runs differ there: {each}. Train one of "
+        "them again with the same lists, or compare them by another score."
+    )
+
+
 def other_times(metric: str, runs: list[dict]) -> str | None:
     """Why these runs cannot be compared by a score that is about one time, when each has another."""
+    if metric in core.LIST_SCORES:
+        return _other_lists(metric, runs)
     if metric not in BY_TIME:
         return None
     times = {r["id"]: r["spec"]["times"][0] for r in runs}
@@ -654,7 +682,10 @@ def from_oof(oof: pl.DataFrame, spec: dict) -> tuple[np.ndarray, np.ndarray]:
     if core.is_multiclass(spec):
         chances = oof.select(core.probability_columns(spec)).to_numpy()
         return core.encode_target(oof["actual"], spec), chances
-    return oof["actual"].to_numpy(), oof["predicted"].to_numpy()
+    actual = oof["actual"].to_numpy()
+    if spec.get("within") and "within" in oof.columns:
+        actual = core.in_lists(actual, oof["within"].to_numpy(), spec.get("top"))
+    return actual, oof["predicted"].to_numpy()
 
 
 def held_out(store: Store, run: dict) -> tuple[np.ndarray, np.ndarray, list[np.ndarray], np.ndarray | None]:

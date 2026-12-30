@@ -2,12 +2,13 @@
 import { button, field, fold, h, num, select, tick, checkbox } from "./core.js";
 import { histogram } from "./charts.js";
 
-export const SCALES = { none: "As it is", log: "Logarithm (values above 0)", both_sides: "Both sides of 0", share: "Share between 0 and 1" };
+export const SCALES = { none: "As it is", log: "Logarithm (values above 0)", both_sides: "Both sides of 0", share: "Share between 0 and 1", lists: "Differences within each list" };
 const OLDER = "older"; // runs from before there was a choice took the logarithm of 1 + the value
 const HELP = {
   none: "", log: "Errors count as a share of the value, not as an amount. Helps with prices, sales and views.",
   both_sides: "Like the logarithm for large values, and also for zeros and values below 0, such as profits and losses.",
   share: "Answers always stay between 0 and 1.",
+  lists: "For when whole lists are high or low for reasons that no column tells. Read the order of the answers, not their size.",
 };
 
 /** The fields. `tried`: the scales that a run before tried. `read()` and `grid()` give the settings as the engine wants them. */
@@ -24,7 +25,7 @@ export function targetScale(app, now, spec, tried = []) {
   const draw = () => {
     help.textContent = HELP[scale.value] ?? "It answers with the middle.";
     also.hidden = !chosen();
-    answers.hidden = scale.value === OLDER;
+    answers.hidden = scale.value === OLDER || scale.value === "lists";
     const on = seen?.scales[scale.value];
     wrong.textContent = on?.why ?? "";
     wrong.hidden = !on?.why;
@@ -49,12 +50,19 @@ export function targetScale(app, now, spec, tried = []) {
     })] : []));
     draw();
   }).catch(() => {}); // only a hint: training says what is wrong with the table
+  /** Learning the differences within lists needs lists. */
+  const lists = (on) => {
+    scale.querySelector('[value="lists"]').disabled = !on;
+    if (on || scale.value !== "lists") return;
+    scale.value = "none";
+    draw();
+  };
   return {
-    node, hint,
-    read: () => (scale.value === OLDER ? { log_target: true } : chosen() || answer.value ? { target_scale: { scale: scale.value, ...(answer.value ? { answer: answer.value } : {}) } } : {}),
+    node, hint, lists,
+    read: () => (scale.value === OLDER ? { log_target: true } : chosen() || (answer.value && !answers.hidden) ? { target_scale: { scale: scale.value, ...(answer.value && !answers.hidden ? { answer: answer.value } : {}) } } : {}),
     grid: () => (chosen() && both.checked ? { "target.scale": ["none", scale.value] } : {}),
   };
 }
 
 /** What a run did with its target, in a few words, to tell runs apart. */
-export const scaleWords = ({ log_target, target_scale: t }) => (log_target ? "the logarithm of 1 + the target" : !t || t.scale === "none" ? (t?.answer === "average" ? "the target as it is, corrected to its average" : "the target as it is") : `the target as ${{ log: "logarithm", both_sides: "both sides of 0", share: "share" }[t.scale]}, answering with the ${t.answer}`);
+export const scaleWords = ({ log_target, target_scale: t }) => (log_target ? "the logarithm of 1 + the target" : t?.scale === "lists" ? "the differences within each list" : !t || t.scale === "none" ? (t?.answer === "average" ? "the target as it is, corrected to its average" : "the target as it is") : `the target as ${{ log: "logarithm", both_sides: "both sides of 0", share: "share" }[t.scale]}, answering with the ${t.answer}`);
