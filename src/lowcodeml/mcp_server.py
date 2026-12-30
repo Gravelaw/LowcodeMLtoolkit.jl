@@ -4684,10 +4684,11 @@ def _models(app: Server) -> None:
             Field(description="Forecasts: learn the logarithm. For other numbers prefer target_scale"),
         ] = None,
         threshold: Annotated[
-            float | Literal["best", "best_f1"] | None,
+            float | Literal["best", "best_f1", "cheapest"] | None,
             Field(
                 description="Two classes: chance from which the answer is yes. best: the one with the best score "
-                "on validation rows, for scores of yes and no such as f1, mcc or costs"
+                "on validation rows, for scores of yes and no such as f1, mcc or costs. Three or more classes: cheapest "
+                "answers with the class whose mistakes should cost least, with a costs score as metric"
             ),
         ] = None,
         handle: Annotated[

@@ -75,7 +75,12 @@ from .tuning import MAX_TRIALS
 from .watched import FEW_WATCHED, input_checks, older_note
 from .words import listed
 
-RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
+RULES = (
+    "best",
+    "best_f1",
+    "handle",
+    "cheapest",
+)  # ways to choose the answer, the first three from validation rows
 SMALL_TABLE = 10_000  # rows
 
 
@@ -1400,7 +1405,7 @@ def train(
 
     `metric` is one of `scores.METRICS` or a score of the user's own, see `scores.add_metric`. `threshold` is a
     number, or "best" for the one with the best score on out-of-fold predictions ("best_f1": always the best
-    F1). `prep` holds preparation
+    F1). With three or more classes it can be "cheapest": the class whose mistakes should cost least, by a score with costs. `prep` holds preparation
     settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide. The grid can try them
     too, as in `{"C": [0.1, 1], "prep.groups": [0, 4]}`.
 
@@ -1664,7 +1669,9 @@ def train(
         around = None
     said_answer = isinstance(target_scale, dict) and bool(target_scale.get("answer"))
     if threshold not in RULES and not (isinstance(threshold, int | float) and 0 < threshold < 1):
-        raise PipelineError('threshold must be between 0 and 1, "best", "best_f1" or "handle".')
+        raise PipelineError('threshold must be between 0 and 1, "best", "best_f1", "handle" or "cheapest".')
+    if threshold == "cheapest" and calibrate == "auto" and model != "stack" and not (plan and plan.stack):
+        calibrate = "yes"  # what a mistake is expected to cost needs chances that are right
     if calibrate not in core.CALIBRATE:
         raise PipelineError(f"calibrate must be one of: {', '.join(core.CALIBRATE)}.")
     if calibrate == "yes" and (task != "classification" or model == "stack" or (plan and plan.stack)):
@@ -1677,9 +1684,14 @@ def train(
         raise PipelineError(
             "The answer is a risk and a curve over time, not yes or no. Leave the threshold out."
         )
-    if multiclass and threshold != 0.5:
+    if multiclass and threshold not in (0.5, "cheapest"):
         raise PipelineError(
-            "A threshold only works with two classes. With more, the most likely class is the answer."
+            "A threshold only works with two classes. With more, the most likely class is the answer, or the cheapest one "
+            "(threshold cheapest)."
+        )
+    if threshold == "cheapest" and not multiclass:
+        raise PipelineError(
+            "The cheapest answer is for three or more classes. With two, use the threshold best and a score with costs."
         )
     if core.no_chances(split) and kinds == [core.STEP_TREES] and not (plan and plan.stack):
         # This model learns every outcome, so its chances are right although something else ends many rows.
@@ -1842,6 +1854,17 @@ def train(
         thin += filter(None, [split.get("watched", {}).get("older")])
         notes = [*notes, *thin]
     rule = threshold if threshold in RULES else None
+    if rule == "cheapest":
+        if (mine.get(metric) or {}).get("kind") != "costs":
+            raise PipelineError(
+                "The cheapest answer needs to know what mistakes cost. Make a score with costs and choose the model by it.",
+                "usage",
+            )
+        spec["threshold"] = {"prices": core.cost_matrix(mine[metric]["costs"], spec["classes"]).tolist()}
+        notes = [
+            *notes,
+            f"The answer is the class whose mistakes should cost least by {metric}, not always the most likely.",
+        ]
     if rule == "best" and not core.uses_threshold(metric, spec):
         raise PipelineError(
             f"{metric} looks at the chances themselves, so no threshold is best for it. Use a number, best_f1, or a "
@@ -3661,12 +3684,16 @@ def _calibration(predicted: np.ndarray, happened: np.ndarray, weight: np.ndarray
 
 
 def _class_curves(
-    actual: np.ndarray, predicted: np.ndarray, classes: list[str], weight: np.ndarray | None = None
+    actual: np.ndarray,
+    predicted: np.ndarray,
+    classes: list[str],
+    weight: np.ndarray | None = None,
+    threshold: Any = None,
 ) -> dict:
     """How each of three or more classes does, which ones are mixed up, and if the certainty is right."""
     from sklearn.metrics import roc_auc_score
 
-    chosen = predicted.argmax(axis=1)
+    chosen = core.chosen_class(predicted, threshold)
     matrix = core.confusion_matrix(actual, chosen, len(classes))
     much = matrix if weight is None else core.confusion_matrix(actual, chosen, len(classes), weight)
     per_class = []
@@ -3830,7 +3857,7 @@ def _curves(
     if core.is_survival(spec):
         return _survival_curves(actual, predicted, spec)
     if core.is_multiclass(spec):
-        return _class_curves(actual, predicted, spec["classes"], weight)
+        return _class_curves(actual, predicted, spec["classes"], weight, spec["threshold"])
     if spec["task"] == "regression":
         rng = np.random.default_rng(0)
         rows = np.sort(rng.choice(len(actual), min(1500, len(actual)), replace=False))

@@ -85,12 +85,12 @@ def _means(metric: str, spec: dict, real: np.ndarray, said: np.ndarray, at: floa
         if spec["task"] == "regression":
             gap = real - said
             return np.where(gap > 0, costs["too_low"] * gap, -costs["too_high"] * gap)[None], lambda m: m[0]
-        answer = said.argmax(axis=1) if said.ndim == 2 else (said >= at).astype(int)
+        answer = core.chosen_class(said, spec["threshold"] if said.ndim == 2 else at)
         return core.cost_matrix(costs, spec["classes"])[real.astype(int), answer][None], lambda m: m[0]
     if spec["task"] == "regression":
         return _number_means(metric, real, said)
     if said.ndim == 2:
-        return _class_means(metric, real.astype(int), said)
+        return _class_means(metric, real.astype(int), said, spec["threshold"])
     if metric in core.LABEL_SCORES:
         yes, answer = real == 1, said >= at
         parts = np.array([answer & yes, answer & ~yes, ~answer & yes, ~answer & ~yes], dtype=np.float64)
@@ -122,9 +122,9 @@ def _number_means(metric: str, real: np.ndarray, said: np.ndarray) -> Any:
     return None
 
 
-def _class_means(metric: str, real: np.ndarray, said: np.ndarray) -> Any:
+def _class_means(metric: str, real: np.ndarray, said: np.ndarray, threshold: Any) -> Any:
     rows, count = np.arange(len(real)), said.shape[1]
-    mine, answer = said[rows, real], said.argmax(axis=1)
+    mine, answer = said[rows, real], core.chosen_class(said, threshold)
     if metric in ("log_loss", "brier"):
         each = -np.log(np.clip(mine, 1e-7, 1)) if metric == "log_loss" else (said**2).sum(1) - 2 * mine + 1
         return each[None], lambda m: m[0]

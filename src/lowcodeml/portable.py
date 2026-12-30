@@ -9803,14 +9803,18 @@ def label_scores(tp: Any, fp: Any, fn: Any, tn: Any) -> dict[str, Any]:
 
 
 def _score_classes(
-    actual: np.ndarray, predicted: np.ndarray, only: str | None = None, weight: np.ndarray | None = None
+    actual: np.ndarray,
+    predicted: np.ndarray,
+    only: str | None = None,
+    weight: np.ndarray | None = None,
+    threshold: Any = None,
 ) -> dict[str, float]:
     """Scores for three or more classes. Macro: every class counts the same, however rare it is. Weighted: every
     class counts by its real rows. Micro: every row counts the same."""
     from sklearn.metrics import roc_auc_score
 
     rows, k = predicted.shape
-    matrix = confusion_matrix(actual, predicted.argmax(axis=1), k, weight)
+    matrix = confusion_matrix(actual, chosen_class(predicted, threshold), k, weight)
     right, real, said = (
         v.astype(np.float64) for v in (np.diag(matrix), matrix.sum(axis=1), matrix.sum(axis=0))
     )
@@ -9963,7 +9967,7 @@ def score_metrics(
     if task == "survival":
         out = _score_times(actual, predicted, times, only)
     elif predicted.ndim == 2:
-        out = _score_classes(actual, predicted, only, weight)
+        out = _score_classes(actual, predicted, only, weight, threshold)
     elif task == "regression":
         out = _score_numbers(actual, predicted, only, weight)
     else:
@@ -10047,7 +10051,7 @@ def _share_behind(
     every = np.ones(len(actual), dtype=bool)
     if said.ndim == 2:
         if metric in ("accuracy", "f1_micro"):
-            return every, said.argmax(axis=1) == actual
+            return every, chosen_class(said, spec["threshold"]) == actual
         if found := re.fullmatch(r"top_(\d)_accuracy", metric):
             own = said[np.arange(len(said)), actual.astype(int)][:, None]
             before = np.arange(said.shape[1]) < actual.astype(int)[:, None]
@@ -10217,7 +10221,7 @@ def score_frame(
         return pl.DataFrame(
             {
                 "actual": pl.Series(names[real], dtype=pl.String),
-                "predicted": pl.Series(names[predicted.argmax(axis=1)], dtype=pl.String),
+                "predicted": pl.Series(names[chosen_class(predicted, threshold)], dtype=pl.String),
                 "chance": predicted[np.arange(len(real)), real],
                 "certainty": predicted.max(axis=1),
             }
@@ -10268,6 +10272,16 @@ def formula_score(formula: str, frame: pl.DataFrame, weight: np.ndarray | None =
     return float(value) if value is not None and math.isfinite(value) else None
 
 
+def chosen_class(values: np.ndarray, threshold: Any = None) -> np.ndarray:
+    """The number of the class that is the answer. For three or more it is the most likely one or, where the limit holds
+    `prices` (see `cost_matrix`), the one whose mistakes are expected to cost least."""
+    if values.ndim == 1:
+        return (values >= threshold).astype(int)
+    if isinstance(threshold, dict):
+        return (values @ np.asarray(threshold["prices"])).argmin(axis=1)
+    return values.argmax(axis=1)
+
+
 def cost_matrix(costs: dict, classes: list[str]) -> np.ndarray:
     """What each answer costs: a line per real class, a column per answer."""
     if len(classes) == 2:
@@ -10296,7 +10310,7 @@ def _cost_score(
         gap = actual - predicted
         too_low, too_high = float(costs["too_low"]), float(costs["too_high"])
         return _mean(np.where(gap > 0, too_low * gap, -too_high * gap), weight)
-    said = predicted.argmax(axis=1) if predicted.ndim == 2 else (predicted >= threshold).astype(int)
+    said = chosen_class(predicted, threshold)
     prices = cost_matrix(costs, spec["classes"])
     total = len(actual) if weight is None else weight.sum()
     return float((confusion_matrix(actual, said, len(prices), weight) * prices).sum() / total)
@@ -10328,7 +10342,7 @@ def _python_score(own: dict, spec: dict, code: Any, name: str) -> Callable:
             if own["uses"] == "answers" and spec["task"] == "classification":
                 if predicted.ndim == 2:
                     names = np.array(spec["classes"])
-                    actual, predicted = names[actual.astype(int)], names[predicted.argmax(axis=1)]
+                    actual, predicted = names[actual.astype(int)], names[chosen_class(predicted, threshold)]
                 else:
                     actual, predicted = actual.astype(int), (predicted >= threshold).astype(int)
             more = {}
@@ -10535,9 +10549,9 @@ def cross_validate(
 
 
 def predicted_labels(values: np.ndarray, spec: dict) -> pl.Series:
-    """The answer for each row: the most likely class, or for two classes the one the threshold gives."""
+    """The answer for each row: the most likely or cheapest class, or for two classes the one the threshold gives."""
     names = np.array(spec.get("labels") or spec["classes"])
-    chosen = values.argmax(axis=1) if values.ndim == 2 else (values >= spec["threshold"]).astype(int)
+    chosen = chosen_class(values, spec["threshold"])
     return pl.Series(spec["target"], names[chosen], dtype=pl.String)
 
 

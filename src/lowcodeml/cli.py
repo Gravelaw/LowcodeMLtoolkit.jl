@@ -1645,7 +1645,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--threshold",
         type=_value,
         help="from which chance the answer is yes: a number, or best: the best one for the chosen score "
-        "(default: 0.5, or where the weights of the outcomes balance)",
+        "(default: 0.5, or where the weights of the outcomes balance). With three or more classes, cheapest: the class "
+        "whose mistakes should cost least",
     )
     p.add_argument(
         "--handle",

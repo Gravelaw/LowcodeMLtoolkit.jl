@@ -116,7 +116,11 @@ def add_reasons(scorer: Scorer, frame: pl.DataFrame, table: pl.DataFrame, count:
     why = _explain(scorer, frame, _stored_center(scorer))
     at = np.zeros(frame.height, dtype=int)
     if core.is_multiclass(scorer.spec):
-        at = why.predicted[:, scorer.fitted["model"]["seen"]].argmax(axis=1)
+        chosen = core.chosen_class(why.predicted, scorer.spec["threshold"])
+        seen = np.asarray(scorer.fitted["model"]["seen"])
+        # A class that the model never saw has no reasons, so those of the most likely one are given.
+        likely = why.predicted[:, seen].argmax(axis=1)
+        at = np.where(np.isin(chosen, seen), np.searchsorted(seen, chosen).clip(max=len(seen) - 1), likely)
     pushes = why.pushes[np.arange(frame.height), at]
     names = scorer.spec["features"]
     words = [frame[c].cast(pl.String).fill_null("missing").to_list() for c in names]
@@ -1134,7 +1138,7 @@ def _story(scorer: Scorer, frame: pl.DataFrame, why: Explained, i: int, outcome:
     """One row: where it starts, each column's push, and where it ends."""
     fitted, spec = scorer.fitted, scorer.spec
     if core.is_multiclass(spec) and outcome is None:
-        outcome = spec["classes"][int(why.predicted[i].argmax())]
+        outcome = spec["classes"][int(core.chosen_class(why.predicted[i : i + 1], spec["threshold"])[0])]
     at = _class_at(fitted, outcome)
     pushes, start = why.pushes[i, at], float(why.start[at])
     values = tables.json_rows(frame[i].select(spec["features"]))[0]

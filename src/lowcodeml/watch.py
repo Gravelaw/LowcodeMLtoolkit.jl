@@ -1314,9 +1314,10 @@ def _with_range(
             gap, size = np.abs(said[use] - real[use]), float(np.abs(real[use]).sum())
             return float(gap.mean()) if metric == "mae" else float(gap.sum()) / size if size else None
         much = None if weight is None else weight[use]
-        return core.score_metrics(
-            real[use], said[use], spec["task"], spec["threshold"], own=own, weight=much
-        ).get(metric)
+        limit = (
+            None if said.ndim == 2 else spec["threshold"]
+        )  # of three or more classes the answer itself is kept
+        return core.score_metrics(real[use], said[use], spec["task"], limit, own=own, weight=much).get(metric)
 
     whole = score(np.arange(len(real)))
     if whole is None or len(real) < MIN_KNOWN:

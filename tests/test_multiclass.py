@@ -283,3 +283,34 @@ def test_xgboost_gives_every_class_a_probability(games, new_rows, tmp_path):
     scorer = Scorer(games.store.path / "runs/0001")
     assert [scorer.records([r])[0][0] for r in records] == expected
     assert json.dumps(expected)
+
+
+def test_the_cheapest_answer_costs_less_than_the_most_likely_one(games, new_rows, tmp_path):
+    games.add_metric("Mix-ups", costs={"classes": {"gold": 8}, "pairs": {"bronze": {"gold": 0.5}}})
+    likely = games.train("logistic", metric="Mix-ups")
+    cheap = games.train("logistic", metric="Mix-ups", threshold="cheapest")
+    assert likely["spec"]["threshold"] is None and cheap["spec"]["calibrate"] == "yes"
+    assert cheap["threshold_rule"] == "cheapest" and any("cost least" in n for n in cheap["notes"])
+    assert cheap["summary"]["Mix-ups"]["mean"] < 0.9 * likely["summary"]["Mix-ups"]["mean"]
+    assert cheap["summary"]["Mix-ups"]["mean"] < cheap["baseline"]["Mix-ups"]["mean"]
+    assert cheap["summary"]["accuracy"]["mean"] < likely["summary"]["accuracy"]["mean"]
+    # The answer follows from the chances and the prices, everywhere alike.
+    path, records = new_rows
+    games.predict(cheap, path, tmp_path / "said.csv", output="both")
+    said = pl.read_csv(tmp_path / "said.csv")
+    prices = np.array([[0, 0.5, 1], [8, 0, 8], [1, 1, 0]])
+    chances = said.select([f"medal_probability_{n}" for n in NAMES]).to_numpy()
+    assert said["medal"].to_list() == [NAMES[i] for i in (chances @ prices).argmin(axis=1)]
+    assert (said["medal"] == "gold").sum() > (chances.argmax(axis=1) == 1).sum()
+    row = games.explain_row(cheap, id=5)
+    assert row["contributions"]
+    games.register(cheap, "medals")
+    found = Scorer(reg.resolve(games.store, "medals@1")).records(records[:5])[0]
+    assert [r["medal"] for r in found] == said["medal"].to_list()[:5]
+    assert games.final_evaluation(cheap)["scores"]["Mix-ups"] > 0
+    assert games.train(from_trial=(cheap["id"], 1))["threshold_rule"] == "cheapest"
+
+
+def test_the_cheapest_answer_needs_costs(games):
+    with pytest.raises(PipelineError, match="what mistakes cost"):
+        games.train("logistic", threshold="cheapest")
