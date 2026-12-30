@@ -1,6 +1,6 @@
 # Compare runs
 
-The page **Model** lists runs that learned from the same rows, with the difference to the best one and its 95% range.
+The page **Model** lists runs that learned from the same rows, with the difference to the best one and its 95% range. **Compare in detail** shows two of them side by side.
 
 ```
 ithax-ml compare 1 2 --detail

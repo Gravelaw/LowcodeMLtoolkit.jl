@@ -26,7 +26,7 @@ The column that you want to predict is not taken by itself. If you tick it, the 
 
 A model may then learn from it only if the last rows by that date are the test rows, or if all rows of one patient stay together. Otherwise answers of test rows would reach the rows it learns from, and the [split](../model/test-rows.md#choose-the-split-that-matches-real-use) is refused.
 
-The app follows such columns into copies, queries and other combined tables, and looks again when a model is trained. In a query, take the date or the patient along: where the app can't find them, or can't follow the query (`WITH`, subqueries in `FROM`), it refuses the split.
+The app follows such columns into copies, queries and combined tables. In a query, take the date or the patient along, or the split is refused.
 
 It can't see earlier answers that you work out yourself, with a window in SQL or in your own Python function. There, choose the right test rows yourself.
 

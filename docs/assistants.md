@@ -1,27 +1,55 @@
-# AI assistants
+# AI assistants (MCP)
 
-Claude, or another app that speaks MCP, can do the steps for you: clean, chart, test, train, forecast and write the report. The app starts `ithax-ml mcp` on your own computer, and no port is opened.
+Claude, or another app that speaks [MCP](https://modelcontextprotocol.io), can work in your projects: clean, chart, test, train, forecast and write the report. The app starts `ithax-ml mcp` on your own computer, and no port is opened.
 
 **What an assistant receives goes to the company behind it.** With **Results only**, the setting at the start, it gets totals and averages, but no names and no rows, once you [say which columns name people](#say-which-columns-name-people).
 
 ## Connect it
 
+**1. Install the part for assistants.** Close Ithax-ML first, and [name your other parts again](start/install.md#optional-parts).
+
 ```
 uv tool install "ithax-ml[mcp]"
+```
+
+**2. Print the text for your app.**
+
+```
 ithax-ml mcp my-projects --root path/to/data --setup
 ```
 
 `my-projects` is the folder with your projects. The assistant can import files from it and from each `--root`, and from nowhere else.
 
-| App | What to do with the text that is printed |
+**3. Give the text to the app.**
+
+| App | What to do |
 | --- | --- |
-| Claude Code | run the `claude mcp add` line |
-| Claude Desktop | paste it into Settings, Developer, Edit Config, then quit and open the app again |
-| Others | paste it into their own MCP file |
+| Claude Code | Run the line that begins with `claude mcp add`, then start `claude` |
+| Claude Desktop | Open Settings, Developer, Edit Config. Paste the text and save. Quit the app and open it again |
+| Cursor and others | Paste the same text into their own MCP file |
 
-The page **Project settings and log** has the same text to copy.
+If the file already lists other servers, add only the part `ithax-ml`.
 
-Then ask "Which projects do I have in Ithax-ML?". A connected chat answers at once. If it starts to look through folders or wants to run a command, it isn't connected.
+**4. Ask** "Which projects do I have in Ithax-ML?" A connected chat names them at once. If it looks through folders or wants to run a command, it isn't connected. In Claude Code, `/mcp` shows the connection.
+
+In the browser, the same text is under the project's name at the top left, **Project settings and log**, **Work with an assistant**.
+
+## Say which columns name people
+
+Do this once for each table you import. Until then, an assistant gets only the types of its columns and the number of rows.
+
+1. Open **Project settings and log** and go to **What an assistant may receive**.
+2. Look at the ticks. They are only a guess.
+3. Tick every column that names people, such as a patient or a customer.
+4. Press **Save the choice**.
+
+![Results only is chosen under What an assistant may receive. Below stand the columns that name people, and the button Save the choice.](images/assistants-light.png)
+
+- **People** are counted, not rows: a patient with 20 visits is one. Without the tick, an assistant can get numbers of a single person.
+- **Shops or machines** need no tick. Their values are sent like any label.
+- **A table without a column of people**, such as an average for each ward, sends no numbers until you allow it.
+
+Your answer also holds for newer files and for tables made from this one. A new column in a newer file is told only by its place, until you save this page again.
 
 ## Ask for a result, not for a tool
 
@@ -30,30 +58,27 @@ Then ask "Which projects do I have in Ithax-ML?". A connected chat answers at on
 - "Train three models on churn, compare them, and explain the best one."
 - "Forecast the next eight weeks for each shop and add the result to the report."
 
-Everything it makes is in the project, and the workbench shows it after a reload. [All its tools](reference/assistant-tools.md)
+Everything it makes is in the project; reload the browser to see it. Check its answers: an assistant can choose a wrong column or draw a wrong conclusion.
 
 ## What it has to ask you
 
 It needs your yes, in a form it can't fill in, before it
 
 - scores the test rows, splits again, or changes the target
-- makes a version live or rolls back
+- makes a version live, takes one out of use or goes back
 - replaces or removes a table, or changes how tables are stored
+- copies a table from a database
 - replaces words that you wrote in the report, or a report that you saved as a file
 - turns values that don't fit a column into blanks, or takes away all cleaning steps of a table
 - saves fixes for all projects that hold values you typed
 - changes which columns stand for people
-- imports a file whose first row could be data instead of names
+- imports a file whose first row could be data instead of names.
 
-If the assistant's app can't show such a form, the action is refused and you get the command to run yourself.
-
-It can't take a file out of a project with **Results only** into one that sends rows. You can, on the page.
+If the app can't show such a form, nothing happens, and you get the command to run yourself. An assistant can't delete a project, and it can't take a file out of a project with **Results only** into one that sends rows.
 
 **All this holds for the connection only.** An assistant that may also run commands or open files on your computer can go around it. In such a chat, allow commands one by one.
 
 ## What leaves your computer
-
-Every project starts with **Results only**. You change it under **Project settings and log**.
 
 | | Results only | Results and rows |
 | --- | --- | --- |
@@ -65,34 +90,21 @@ Every project starts with **Results only**. You change it under **Project settin
 | Single rows, free text, ids, names of people | no | yes |
 | Smallest and largest value | no; the 5% and 95% points stand in | yes |
 | Why one row got its answer | no | yes |
+| Closed columns, even their names | no | no |
 | Locked test rows | no | no |
 
-If something was left out, the answer says so.
+If something was left out, the answer says so. You change this on the same page, or with commands:
 
-## Say which columns name people
+```
+ithax-ml assistants                      # what is sent, and who was here last
+ithax-ml assistants --people visits.patient shops  # patient names people; no column of shops does
+ithax-ml assistants --things sales.shop  # each shop is a thing, not a person
+ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people
+ithax-ml assistants --never salary name  # close columns
+ithax-ml assistants --send rows          # allow rows; --send results ends it
+```
 
-You do this once for each imported table. Until then, an assistant gets the types of its columns and the number of rows, and nothing else.
-
-Under **Project settings and log**, look at the ticks, change what is wrong, and save. The ticks from the start are only a guess.
-
-- **People** need the tick. Then people are counted, not rows: a patient with 20 visits is one. Without it, an assistant can get numbers of a single person.
-- **Shops or machines** need none. Their values are sent like any label.
-- **Names of columns that are really values** mean that the file has no header. Import it again with `--header-row 0`.
-- **Tables without a column of people**, such as an average for each ward, send no numbers until you allow it.
-- **Closed columns** don't exist for an assistant, not even their names.
-
-Your answer also holds for newer files and for tables made from this one. If a newer file brings a new column, an assistant hears only its place, until you save this page again or say yes to the question that lists the new names.
-
-## What it sees in a database
-
-If you connected a [database](data/databases.md), an assistant can read the names and explanations of its tables and columns, also under **Results only**. A table with a column for each person shows those names.
-
-- **No rows are read there.** It copies a table only after your yes, and then you [say which columns name people](#say-which-columns-name-people), as for a file.
-- **A name that is itself a number, a date or an e-mail address** is told as "column 3".
-
-If the names themselves must not leave, remove the connection before you work with an assistant, or connect with an account that doesn't see those tables.
-
-## What stays possible
+### What stays possible
 
 "Results only" prevents sending rows by accident. An assistant can still learn something about one person from
 
@@ -102,24 +114,42 @@ If the names themselves must not leave, remove the connection before you work wi
 
 For data that must not leave, close the columns or use no assistant.
 
+### What it sees in a database
+
+If you connected a [database](data/databases.md), an assistant can read the names and explanations of its tables and columns, also under **Results only**. A name that is itself a number, a date or an e-mail address is told as "column 3".
+
+It reads no rows there. It copies a table only after your yes, and then you [say which columns name people](#say-which-columns-name-people), as for a file.
+
+If the names themselves must not leave, remove the connection first, or connect with an account that doesn't see those tables.
+
+## Give it fewer tools
+
+It has 159 tools in six groups. Some assistants choose better among fewer. Add one or both of these when you print the text in step 2, then connect again:
+
 ```
-ithax-ml assistants                      # what is sent, and who was here last
-ithax-ml assistants --send rows          # allow rows; --send results ends it
-ithax-ml assistants --never salary name  # close columns
-ithax-ml assistants --people visits.patient shops  # patient names people; no column of shops does
-ithax-ml assistants --things sales.shop  # each shop is a thing, not a person
-ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people
+ithax-ml mcp my-projects --read-only --setup
+ithax-ml mcp my-projects --tools data,explore --setup
 ```
 
-## Give it less
-
-```
-ithax-ml mcp my-projects --read-only
-ithax-ml mcp my-projects --tools data,explore
-```
+`--read-only` leaves the 71 tools that change no table, model or report. The groups are `projects`, `data`, `explore`, `model`, `deploy` and `report`; the tools for projects always stay. [All tools by group](reference/assistant-tools.md)
 
 ## See what it did
 
-`ithax-ml log --assistant` lists each call: when, which app, which tool, tables and columns, and whether it was refused. Values aren't kept. In the report, its texts are marked as its own, and it can't type a number, only insert one from a result.
+**Project settings and log**, **What the assistant did**, or:
 
-An assistant can still choose a wrong column or draw a wrong conclusion. Check its answer.
+```
+ithax-ml log --assistant
+```
+
+Each call is listed: when, which app, which tool, tables and columns, and whether it was refused. Values aren't kept. The list goes back 90 days; `ithax-ml assistants --keep-days 30` changes that. In the report, its texts are marked as its own, and it can't type a number, only insert one from a result.
+
+## If it doesn't work
+
+| What you see | What to do |
+| --- | --- |
+| "The part for AI assistants is not installed" | Run the command that the message shows |
+| The chat doesn't know Ithax-ML | Quit the app fully and open it again. Then print the text once more and compare it with the file |
+| It worked until you moved the folder or installed anew | Print the text again: it holds full paths |
+| A file can't be found | Put it into the folder with your projects, or name its folder with `--root` |
+| An answer has less than you expected | Read what it says was left out, then look at **What an assistant may receive** |
+| "This app cannot ask them" | Run the command from the answer yourself |

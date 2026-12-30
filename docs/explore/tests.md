@@ -1,6 +1,12 @@
 # Statistical tests
 
-On **Explore**, choose a question such as **Is a difference real?**. Each answer has one plain sentence, the estimate with a 95% range, an effect size, the exact p-value, the checks, and code to repeat it with SciPy or statsmodels.
+1. On **Explore**, choose a question such as **Is a difference real?**
+2. Choose the columns and press **Test**.
+3. Read the sentence, then the checks in the coloured box.
+
+![Is a difference real? The answer: left = no averages 1.225 less than left = yes, with a 95% range, an effect size and one check.](../images/test-light.png)
+
+Each answer also has the exact p-value, and code to repeat it with SciPy or statsmodels.
 
 | Question | In Python | Method |
 | --- | --- | --- |
@@ -33,18 +39,18 @@ ithax-ml test steps stays severity dose --order low,middle,high
 
 ## Compare groups
 
-- **One control group.** When only the comparisons with one group matter, name it. There are fewer comparisons, so smaller differences show. The app never guesses which group it is.
-- **A value from before.** The answer compares people who started alike, which is more exact than comparing the change. Use a value from before the groups began to differ. A check warns you when one difference doesn't fit all.
+- **One control group.** When only the comparisons with one group matter, name it. Fewer comparisons let smaller differences show.
+- **A value from before.** The answer compares people who started alike, which is more exact than comparing the change.
 - **Small enough to ignore.** "Not different" doesn't mean "equal". Give the largest difference that doesn't matter to you, in the unit of the column. The answer is yes only when the whole 90% range lies inside it.
-- **How sure is it?** You get a chance and how much larger, but no p-value, so nobody picks the nicer of the two.
-- **From step to step.** The order of the steps finds a steady trend with fewer rows. For words the app asks for the order, unless you gave it on the Data page.
+- **How sure is it?** You get a chance and how much larger, but no p-value.
+- **From step to step.** The order of the steps finds a steady trend with fewer rows. For words, the app asks for the order.
 
 ## Before you believe a result
 
 - **Say what size matters.** With `smallest_effect=5`, a comparison of averages says whether the difference is large enough, too small to matter, or undecided.
-- **One row per person.** If people have several rows, a comparison of averages counts each row and only warns you: its p-value can be far too small. Use a table with one row per person, or `regression` with `cluster`. A comparison by rank gives no p-value until you say which row counts: `one_row="first"`, `"last"` or `"average"`. For both, say which column names the person: `ithax-ml roles trial patient=group`.
+- **One row per person.** If people have several rows, name the column that says who they are: `ithax-ml roles trial patient=group`. A comparison of averages then warns you that its p-value can be far too small: use one row per person, or a [regression](regression.md) with `cluster`. A comparison by rank asks which row counts: `one_row="first"`, `"last"` or `"average"`.
 - **A group in which nobody, or everybody, has the outcome** stops a logistic regression. Join it with another label or leave its rows out.
-- **Read the checks.** The app never changes the method silently. With few rows, for example, chi-squared stays and a check proposes the exact test.
+- **Read the checks.** The app never changes the method silently. A check proposes a better one.
 - **Held equal is not a cause.** A partial correlation, or a regression, can't hold equal what your table doesn't have.
 
 ## Many tests
@@ -60,7 +66,7 @@ ithax-ml test question fares --close --adjust fdr
 
 Closing the list ends it. Only then can you choose the false discovery rate, which finds more; on average, at most one in twenty of its findings is chance.
 
-**Do again** repeats a test with the same settings and says whether the numbers or the table changed.
+**Do again** repeats a test and says whether its numbers changed.
 
 ## The first table of a study
 
@@ -80,7 +86,7 @@ You need one row per patient and visit, two arms with at least 10 patients each,
 
 - Choose the visit that counts before you look. Otherwise the last one is used.
 - Patients who miss a visit stay in. That is fair only if the values you have explain why it is missing.
-- **Method, checks and code** gives the same model for the R package mmrm. Averages per arm can differ from R's emmeans, which weighs labels equally; differences between the arms don't.
+- **Method, checks and code** gives the same model for the R package mmrm.
 
 ```
 ithax-ml test visits trial pressure --patient patient --arm arm --visit week --baseline before

@@ -1,6 +1,10 @@
 # Train a model
 
-After you [set test rows aside](test-rows.md), open **Model**, choose one and press **Train**. Start with a simple model, so you know what a complex one has to beat.
+1. [Set test rows aside](test-rows.md) on **Data**.
+2. Open **Model**, choose a model and the score under **Choose by**, and press **Train**.
+3. Train a second one, and [compare](compare.md) them.
+
+Start with a simple model, so you know what a complex one has to beat.
 
 ```python
 import ithax_ml as ix
@@ -29,7 +33,7 @@ p.compare(a, b)
 | `stack` | the last bit of accuracy | slow, and harder to explain |
 | `custom_network` | [a network that you draw](networks.md) | needs PyTorch |
 
-The app names a model by the library that trains it, then by its type: **LightGBM - Random forest**, **XGBoost - Gradient-boosted trees**, **CatBoost - Gradient-boosted trees**, **scikit-learn - Ridge regression**. **Ithax-ML** in front means that the app calculates the model with code of its own, such as logistic regression and Cox regression. A stack, an average and the simple guesses have no library in front. In commands and Python the short names of the table stay.
+In the app, a model is named by its library, then by its type, such as **XGBoost - Gradient-boosted trees**. **Ithax-ML** in front means that the app calculates it with code of its own, such as logistic regression.
 
 Not sure? [Let the app find the best one](tune.md).
 
@@ -63,11 +67,11 @@ ithax-ml train stack --param models=logistic+random_forest+svm
 
 **An average of several.** One boosted tree model depends a little on luck. `--seeds 10` averages ten, which helps most with a rare outcome and takes ten times as long. Set `subsample` and `colsample_bytree` to 0.8, or they hardly differ.
 
-**One direction per column.** If a higher price never sells more, say so, and the model can't learn the opposite from chance: `--direction price=down`. Works with LightGBM, XGBoost, CatBoost and the random forest. For the middle, for small errors in percent or for a level it needs CatBoost, or XGBoost with Python 3.12 or newer.
+**One direction per column.** If a higher price never sells more, say so, and the model can't learn the opposite from chance: `--direction price=down`. Works with LightGBM, XGBoost, CatBoost and the random forest.
 
 ## Rows that count more or less
 
-**Survey weights.** If a row stands for many people, use its column as [Weight](test-rows.md#say-what-each-column-is-for). The model and its scores then describe the population, not the sample. Weights say how many cases a row stands for, not how important it is.
+**Survey weights.** If a row stands for many people, use its column as [Weight](test-rows.md#say-what-each-column-is-for). The model and its scores then describe the population, not the sample.
 
 ```
 ithax-ml roles people survey_weight=weight
@@ -88,7 +92,7 @@ ithax-ml gpu
 ithax-ml train xgboost --param device=auto
 ```
 
-`auto` uses the card from about 100,000 training rows, because the processor is faster below that.
+`auto` uses the card from about 100,000 training rows on. Below that, the processor is faster.
 
 ## Name runs and add notes
 

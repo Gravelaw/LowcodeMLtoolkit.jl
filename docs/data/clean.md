@@ -2,41 +2,56 @@
 
 Every fix is a step that you can see, change and undo. The rows as imported never change.
 
-## In the browser
-
-On **Data**, press **Clean this table**. Tick columns on the right, choose a fix on the left, press **Show what changes**, then **Save this fix**. The list shows only fixes that suit the ticked columns.
-
 **Clean before you [set test rows aside](../model/test-rows.md).** After a later fix, you have to set them aside again.
 
-- **Found** lists what stands out: repeated rows, a total in the last row, blanks, codes such as 999, spellings of the same value, broken letters, numbers kept as text.
-- **Blanks** shows where values are missing.
+## In the browser
+
+1. On **Data**, open the table and press **Clean this table**.
+2. On the right, tick the columns to fix.
+3. On the left, choose a fix. The list shows only those that suit the ticked columns.
+4. Press **Show what changes**.
+5. Press **Save this fix**.
+
+![Replace values in the column city: the page shows the values before and after, and that 832 values would change.](../images/clean-light.png)
+
+Not sure what is wrong? The tabs above the columns help:
+
+- **Found** lists what stands out: repeated rows, a total in the last row, codes such as 999, spellings of the same value, broken letters, numbers kept as text.
+- **Blanks** shows where values are missing. [More on blanks](blanks.md)
 - **Changes** lists every saved fix, with **Undo**.
+
+## Which fix?
+
+| You want to | Choose |
+| --- | --- |
+| Turn a code for "not known", such as 99, into a blank | **Turn wrong values into blanks…**. The page shows values far from all others. An age of 99 can be real |
+| Join spellings of the same value | **Replace values…**, **Find similar spellings**. Nothing is ticked for you: "hyperthyroidism" and "hypothyroidism" are only two letters apart |
+| Change a part of a text | **Replace values…**, then **Letters in a value** or **A pattern** under **What to find** |
+| Make several columns of one text | **Split a column…**: at a mark, after so many letters, or by a pattern |
+| Make one text of several columns | **Put columns together…** |
+| Take out a number, or the town in `Smith (Oslo)` | **Take a part out of a text…** |
+| Read `São` instead of `SÃ£o` | **Repair broken letters…**. Only what can be put right without a loss changes |
+| Get a total or average of several columns in each row | **Calculate across several columns…**. Blanks don't count |
+| See the change since the first visit | **Change against a base column…** |
+| Remove rows that are there twice | **Remove repeated rows…**. See [repeated rows](repeated-rows.md) |
+| Change one cell | **Correct one value…** |
+| Move columns, or hide some | **Order or leave out columns…** |
+| Do anything else | **Write a formula…**. See [formulas](columns.md#formulas) |
 
 ## Rename columns
 
-On **Clean this table**, open a column and press **Rename…**. **Rename a column…** in the list of fixes also has **Tidy all names at once**, which makes `Total due (%)` into `total_due_pct`. Types, rules, charts and models follow the new name. Saved queries and your own Python code don't; the page lists them before you save.
+Open a column on **Clean this table** and press **Rename…**. **Rename a column…** also has **Tidy all names at once**, which makes `Total due (%)` into `total_due_pct`.
+
+Types, rules, charts and models follow the new name. Saved queries and your own Python code don't.
 
 ```
 ithax-ml clean passengers --rename Fare=fare --dry-run
 ithax-ml clean passengers --tidy-names
 ```
 
-## Codes for "not known"
-
-Choose **Turn wrong values into blanks…** and type the value, such as 99. The page shows where it stands far from all other values, and is probably a code. An age of 99 can be real.
-
-## Similar spellings
-
-Choose **Replace values…**, tick a column and press **Find similar spellings**. You see values that differ only in capitals, spaces or accents, and possible typing errors. Nothing is ticked for you: "hyperthyroidism" and "hypothyroidism" are only two letters apart.
-
 ## Replace a part of a text
 
-In **Replace values…**, choose under **What to find**:
-
-- **Letters in a value**: every sign means itself, so a dot is a dot.
-- **A pattern**: a regular expression. `$1` in the new text is what the first pair of brackets found.
-
-A text of which nothing is left becomes a blank. A column of numbers, dates or yes and no stays what it is. If a new value doesn't fit, such as `Phase I` among numbers, the app asks what the column should become. Before you save, the page names different values that become the same.
+With **Letters in a value**, every sign means itself, so a dot is a dot. **A pattern** is a regular expression, and `$1` in the new text is what the first pair of brackets found.
 
 ```python
 p.steps(
@@ -45,9 +60,9 @@ p.steps(
 )
 ```
 
-## Split a column, put columns together
+## Split a column
 
-**Split a column…** makes several columns of one text: at a mark, after so many letters, or by a pattern. The app finds the usual mark and proposes how many columns the rows need, up to 20. **Put columns together…** is the way back. **Take a part out of a text…** gives a number, or what stands between two marks, such as the town in `Smith (Oslo)`. All three write [formulas](columns.md#formulas), so next month's file gets the same columns.
+The app finds the usual mark and proposes how many columns the rows need, up to 20.
 
 ```
 ithax-ml split-column people name --into last,first --save
@@ -57,27 +72,21 @@ ithax-ml split-column people name --into last,first --save
 steps = p.split_column("people", "name", ", ", into=["last", "first"])
 ```
 
-## Broken letters
-
-`SÃ£o` in place of `São` comes from a file that was saved in one encoding and read in another. **Repair broken letters…** puts such values right, also when it happened twice. Only what can be put right without a loss changes.
-
 ## Fix only some rows
 
-Click on a bar in the picture of a column and press **Choose these rows**. Another column narrows the choice. Then keep or remove these rows, or save a fix for them only. The condition is saved, never a list of rows, so the next file gets it too. In Python: `"only_where": "town == \"Oslo\""`.
+1. Open a column and click a bar in its picture.
+2. Press **Choose these rows**. Another column narrows the choice.
+3. Keep them, remove them, or save a fix for them only.
+
+The condition is saved, not a list of rows, so the next file gets it too. In Python: `"only_where": "town == \"Oslo\""`.
 
 ## Correct one value
 
-**Correct one value…** changes one cell. Say which column names the row, which row, the right value and why.
-
-The value changes only while exactly one row has this name and still holds the old value. Otherwise nothing happens, and **Changes** says so. New rows with the same name are corrected too. If you correct what a model learns to predict, each run says so.
-
-## Order or leave out columns
-
-**Order or leave out columns…** moves columns by dragging, or with Alt and the arrow keys. A column that is left out is gone from charts, SQL and saved files. Nothing is deleted: undo the fix and it is back. Models give the same answers after a new order.
+Choose **Correct one value…**. Say which column names the row, which row, the right value and why. The value changes only while exactly one row has this name and still holds the old value. Otherwise nothing happens, and **Changes** says so.
 
 ## Fill blanks from other rows
 
-`within` keeps patients, shops or players apart. `order` says which row comes first.
+In the browser, choose **Fill from the row before or after…**. In Python, `within` keeps patients, shops or players apart, and `order` says which row comes first.
 
 ```python
 p.steps(
@@ -93,45 +102,38 @@ p.steps(
 | `same` | the one known value of the group, for facts that never change |
 | `mean`, `median`, `common` | a statistic; only in projects that train no model |
 
-- `backward`, `between` and `same` can use later rows. If a model must answer on that day, use `forward`.
+- **If a model must answer on that day, use `forward`.** The others can use later rows.
 - Fill before you combine tables. In a table with one row per patient, the row before is somebody else.
 - For values in another table, see [Match by time](match-by-time.md).
-- A single new row has no neighbours, so when you predict, the [preparation](../model/prepare.md) fills its blanks.
-- Averages of all rows would also know the test rows. That is why models fill them in the preparation instead.
-
-## One number from many columns
-
-**Calculate across several columns…** gives a total, average, smallest, largest or count for each row. In a formula: `total(pain_1, pain_2)`, `average(...)`, `min(...)`, `max(...)`, `filled(...)`. Blanks don't count. `min` and `max` need several values; for the smallest value of a whole person or shop, use [Combine tables](combine.md).
+- To fill with an average for a model, use its [preparation](../model/prepare.md). It never looks at the test rows.
 
 ## Change against a base column
 
-With one column per visit, tick them all and choose **Change against a base column…**. The first ticked column is the base, unless you choose another. Each other column gets a new one, such as `hb_v2_change`, as a difference or in percent. In percent, a base of 0 gives a blank, and the page counts these rows.
-
-A chart shows the average change per column. Every new column is a fix of its own, and one press on **Undo** takes all of them back.
-
-```python
-p.change("study", "hb_v1", ["hb_v2", "hb_v3"], percent=True)
-```
+Tick all visits. The first ticked column is the base, unless you choose another. Each other column gets a new one, such as `hb_v2_change`, as a difference or in percent.
 
 ```
 ithax-ml change study hb_v1 "hb_v*" --percent         # shows what it would give
 ithax-ml change study hb_v1 "hb_v*" --percent --save  # keeps it
 ```
 
+```python
+p.change("study", "hb_v1", ["hb_v2", "hb_v3"], percent=True)
+```
+
 ## Keep a cleaned copy
 
 Fixes are saved in the project at once. For a table or file of its own, press **Save as a new table or file…**:
+
+```
+ithax-ml save passengers --file cleaned.xlsx
+```
 
 ```python
 p.save_copy("passengers", "passengers cleaned")
 p.save_file("passengers", "cleaned.xlsx")  # or .csv, .parquet, .duckdb
 ```
 
-```
-ithax-ml save passengers --file cleaned.xlsx
-```
-
-To predict new files, train on the first table, not on the copy. Its models repeat the fixes on every new file.
+**To predict new files, train on the first table, not on the copy.** Its models repeat the fixes on every new file.
 
 ## In Python
 

@@ -1,6 +1,9 @@
 # Match by ID and time
 
-A machine logs its speed every second, and the laboratory tests a sample now and then. Both name the product, but not at the same moments. Link the tables by that ID in [Combine tables](combine.md), and choose which rows count:
+A machine logs its speed every second, and the laboratory tests a sample now and then. Both name the product, but not at the same moments.
+
+1. Link the tables by that ID in [Combine tables](combine.md).
+2. Under **Which rows count**, choose what fits your data:
 
 | Your data | Choose | Sees the future? |
 | --- | --- | --- |
@@ -31,9 +34,8 @@ An average hides the order. **The last ones** puts the most recent values side b
 - **To predict the laboratory value**, start from the laboratory table, and add a summary of the log before the sample. The other way round, one result stands on thousands of rows and the model finds its answers again among the test rows.
 - **Use the ID as [Group](../model/test-rows.md#say-what-each-column-is-for)**, so all rows of a product are either training or test rows.
 - **Combine new rows the same way**: `--like log_with_lab`.
-- **For statistics**, use the laboratory table. Ten thousand rows with one result are still one result.
 
-If a column could give the target away, the app leaves out values of the same moment or asks you. If one ID has two different rows at the same moment, the lower one in the file counts, and the page says so.
+If a column could give the target away, the app leaves out values of the same moment or asks you.
 
 ## In code
 
