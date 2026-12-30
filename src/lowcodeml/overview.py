@@ -471,9 +471,11 @@ def amounts(store: Store, table: str, lf: pl.LazyFrame, link: dict) -> dict:
             if not dated
             else tuple(pl.Series(edges).cast(pl.Int64).cast(schema[a]).to_list())
         )
+        # At the very end there is nothing lower or higher, such as "0 or less" for a count.
+        last = whole.select(pl.col(a).min().alias("0"), pl.col(a).max().alias("1")).collect().row(0)
         sides = [
-            {"name": name, "end": end, "rows": e["rows"], "value": e["value"]}
-            for name, end, e in zip(("lowest", "highest"), plain, ends, strict=True)
+            {"name": name, "end": end, "rows": e["rows"], "value": e["value"], "only": end == edge}
+            for name, end, e, edge in zip(("lowest", "highest"), plain, ends, last, strict=True)
         ]
         return {"across": a, "of": b, "counted": outcome, "sides": sides}
     try:
@@ -510,8 +512,8 @@ def in_words(amount: dict, link: dict, schema: pl.Schema) -> str:
                 f"in {large} with {_text(last['label'])}."
             )
         return (
-            f"{head} {large} rows with {a} {_text(last['end'])} or more, "
-            f"in {small} with {_text(first['end'])} or less."
+            f"{head} {large} rows with {a} {_text(last['end'])}{'' if last.get('only') else ' or more'}, "
+            f"in {small} with {_text(first['end'])}{'' if first.get('only') else ' or less'}."
         )
 
     def said(v: float) -> str:

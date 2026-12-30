@@ -1178,13 +1178,16 @@ def _answers_of(store: Store, name: str, info: dict) -> dict | None:
     return {"model": info["answers"], "file": file if (store.path / "exports" / file).is_file() else None}
 
 
+TROUBLE = ("stopped", "failed", "cut off")
+
+
 def tell(store: Store, name: str, command: str) -> dict:
     """Start a command of the user's own when a pipeline has trouble: at the first failure, and once more when all is well
     again. It gets what happened as JSON on its standard input, and never values from the data. Only a command that ended
     well has told it, so one that fails is started again after the next run."""
     found, path = status(store, name), _folder(store, find(store, name)) / "told.json"
     last, before = found["last"] or {}, read_json(path) if path.is_file() else {}
-    bad = last.get("result") in ("stopped", "failed", "cut off")
+    bad = last.get("result") in TROUBLE
     trouble = (
         last["result"] if bad else "late" if found["late"] else "question" if found["question"] else None
     )

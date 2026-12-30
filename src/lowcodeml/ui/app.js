@@ -308,7 +308,7 @@ async function show(moveFocus = true) {
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
     const skip = shown.skip && button(shown.skip, () => (main.querySelector('.scroll [data-stop="here"]') ?? main.querySelector(".switch button"))?.focus(), "skip");
     const head = h("div", { class: "head" }, h("div", null, title, skip, shown.about && h("p", null, shown.about), app.id && app.view?.practice && h("small", { class: "tag" }, "Made-up data for practice")), shown.actions && h("div", { class: "acts" }, shown.actions));
-    const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
+    const put_ = () => main.replaceChildren(...[head, gone(shown), shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
     const list = main.contains(was) ? opened() : was;
@@ -364,6 +364,14 @@ connection.changed = async () => {
 
 // ---- the side menu, which is a bar at the top on a small screen
 
+/** An old link can name a table or a run that is no longer there. The page then shows another one, and says so. */
+function gone(shown) {
+  if (!app.view || !["data", "explore", "model"].includes(app.page)) return null;
+  const { tables, runs, patterns } = app.view, { table, run } = app.query;
+  const [what, name] = table && !tables[table] ? ["table", table] : run && ![...runs, ...patterns].some((r) => r.id === run) ? ["run", run] : [];
+  if (!what) return null;
+  return notice("warn", `There is no ${what} ${name} in this project any more.${what === "table" && !Object.keys(tables).length ? "" : ` What you see below is not about ${what === "table" ? "it" : "that run"}.`}`);
+}
 const menu = (id, label, name, kind, ...body) => [
   h("button", { type: "button", popovertarget: id, "aria-label": name, class: kind }, label),
   h("div", { id, popover: "auto", class: "menu" }, body),
@@ -616,7 +624,7 @@ async function projectPage() {
 
 addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedShape() || unsavedEarlier() || unsavedPairs() || unsavedFix() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
 addEventListener("hashchange", () => {
-  if (location.hash.startsWith("#token=")) return location.reload(); // the address of a new start, pasted into this tab
+  if (/^#(token|start)=/.test(location.hash)) return location.reload(); // the address of a new start, pasted into this tab
   if (returning && location.hash === here.hash) return void (returning = false);
   returning = false;
   const open = [...document.querySelectorAll("dialog[open]")].reverse();

@@ -384,6 +384,9 @@ def _p_values(store, table, lf, parts, options: dict, scope: dict, figures: str,
             if len(data) < df[GROUP].n_unique() or min(map(len, data.values())) < 2 or np.ptp(values) == 0:
                 skipped.append(column)
                 continue
+            if not by_rank and len(data) > 2 and any(stats.flat(v) for v in data.values()):
+                skipped.append(column)
+                continue
             if by_rank:
                 found = stats._by_rank(data, False)
             else:
@@ -414,7 +417,7 @@ def _p_values(store, table, lf, parts, options: dict, scope: dict, figures: str,
         text = f"{', '.join(apart)}: the groups do not overlap, which this test cannot put a number on."
         checks = [*checks, stats._check("no p-value", False, text)]
     if skipped:
-        text = f"{', '.join(skipped)}: too few rows, or the same value everywhere."
+        text = f"{', '.join(skipped)}: too few rows, or the same value everywhere, or in a whole group."
         checks = [*checks, stats._check("no p-value", False, text)]
     return checks
 

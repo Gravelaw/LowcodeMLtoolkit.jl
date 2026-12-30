@@ -11,6 +11,8 @@ from test_gate import NO, P, T, ask, server
 
 import lowcodeml as lc
 from lowcodeml import counted
+from lowcodeml.api import Workspace
+from lowcodeml.mcp_server import Server
 
 ROW = r"Hansen|Moreau|Fossum|9310190|8450077"
 FOLDER = {"folder": "shared"}
@@ -253,7 +255,8 @@ async def test_the_person_says_how_a_date_or_a_dot_is_meant(home):
             [(_, error, text)] = await ask(app, [(tool, {**asked, "types": chosen})], reply)
             assert error and words in text, text
     assert (
-        "column 2 with the dot as the decimal mark" in text and "column 1 as dates with the day first" in text
+        "'column 2' with the dot as the decimal mark" in text
+        and "'column 1' as dates with the day first" in text
     )
     [(_, error, text)] = await ask(app, [("import_file", {**file, "types": chosen})])
     assert not error, text
@@ -266,3 +269,24 @@ async def test_the_person_says_how_a_date_or_a_dot_is_meant(home):
     lines(home, "clear.csv", "day;price;w", *(f"1{i}/03/2024;1.5;{i}" for i in range(1, 9)))
     [(_, error, text)] = await ask(app, [("import_file", {**file, "file": "clear.csv", "table": "c"})], NO)
     assert not error, text
+
+
+async def test_files_of_another_project_keep_what_is_closed_there(home):
+    people = home / "shared" / "people.csv"
+    pl.DataFrame({"person": [f"p{i}" for i in range(90)], "pay": range(90), "note": ["a"] * 90}).write_csv(
+        people
+    )
+    shut = lc.create(home / "work" / "shut")
+    shut.add(people, "people")
+    shut.assistants(never=["pay"], people=["people.person"])
+    lc.create(home / "work" / "rows").assistants(send="rows")
+    exports = home / "work" / "shut" / "exports"
+    exports.mkdir(exist_ok=True)
+    pl.read_csv(people).drop("note").write_csv(exports / "y.csv")
+    app = Server(Workspace(home / "work", [home / "work"]))
+    asked = {"folder": "work", "file": "shut/exports/y.csv", "table": "z"}
+    [refused] = await ask(app, [("import_file", {"project": "rows", **asked})])
+    assert refused[1] and "sends no rows to assistants" in refused[2]
+    [taken] = await ask(app, [("import_file", {**P, **asked})])
+    assert not taken[1], taken[2]
+    assert "pay" in counted.closed(lc.open(home / "work" / "demo").store)

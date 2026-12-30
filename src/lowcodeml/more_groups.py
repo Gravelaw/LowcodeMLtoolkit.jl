@@ -23,7 +23,7 @@ def with_control(data: dict[str, np.ndarray], control: str) -> dict:
             "With one other group there is only one comparison, so leave the control empty. A control is for three or "
             "more groups."
         )
-    if any(v.std() == 0 for v in data.values()):
+    if any(stats.flat(v) for v in data.values()):
         raise PipelineError("A group has identical values only, so its spread is not known. Leave it out.")
     found = adjusted.against(list(others.values()), data[control], ALPHA)
     pairs = [
@@ -159,7 +159,7 @@ def held_before(
     """The groups with the value from before held equal (analysis of covariance), and what to check."""
     import statsmodels.api as sm
 
-    if before.std() == 0:
+    if stats.flat(before):
         raise PipelineError(f"{baseline} is the same in all rows, so there is nothing to hold equal.")
     if np.ptp(after) <= 1e-12 * np.abs(after).max():
         raise PipelineError(f"{value} is the same in all rows, so there is nothing to compare.")

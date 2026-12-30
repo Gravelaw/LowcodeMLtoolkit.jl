@@ -25,6 +25,7 @@ function asked({ code, text, details, setting }, label) {
   const columns = (details ?? []).map((d) => d.column), as = (type) => ({ types: Object.fromEntries(details.map((d) => [d.column, type ?? d.now])) });
   if (code === "day_or_month") return { title: `Does the day or the month come first in ${listed(columns)}?`, words: `${first.value} can be both.`, answers: [["Day first", as("date_dmy")], ["Month first", as("date_mdy")], ["Keep it as text", as()]] };
   if (code === "thousands") return { title: `Does the dot in ${listed(columns)} separate thousands?`, words: `${first.value} is read with a decimal point now.`, answers: [["No, it is a decimal point", "number"], ["Yes, thousands", "amount_comma"]].sort((a, b) => first.types.indexOf(a[1]) - first.types.indexOf(b[1])).map(([words, type]) => [words, as(type)]) };
+  if (code === "commas") return { title: `Does the comma in ${listed(columns)} separate thousands?`, words: `${first.value} is read with a decimal comma now.`, answers: [["No, it is a decimal comma", as("amount_comma")], ["Yes, thousands", as("amount")]] };
   // The setting in brackets is for those who type commands; here the answers stand below.
   const said = text.replace(/ Say what to do:.*?\)\. /, " ").replace(/ Leave (it|them) out \(.*?\), or correct the file\./, "").replace(/ \((?:short|long)_lines = \w+\)/g, "");
   if (code === "short_lines") return { title: `Leave out ${these}?`, words: said, answers: [[`Leave ${few} out`, { short_lines: "leave_out" }], [`Keep ${few}, with blanks at the end`, { short_lines: "keep" }]] };

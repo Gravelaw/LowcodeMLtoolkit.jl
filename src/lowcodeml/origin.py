@@ -230,7 +230,9 @@ class Origins:
                 for c in columns
             }
         else:
-            files = [f["name"] for f in source.get("files", [])] or [source["name"]]
+            files = [f["name"] for f in source.get("files", [])] or [
+                tables.named_now(self.store, table, meta["id"])["name"]
+            ]
             files = files if len(files) <= FEW else [f"{source['name']} ({len(files):,} files)"]
             for column in columns:
                 out[column] = _Trail(

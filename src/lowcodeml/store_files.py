@@ -492,7 +492,7 @@ def let_go(store: Store, file: Path) -> bool:
 
 @contextlib.contextmanager
 def _work(store: Store) -> Iterator[Path]:
-    work = store.path / ".tmp" / uuid.uuid4().hex
+    work = store.work_folder() / uuid.uuid4().hex
     work.mkdir(parents=True)
     try:
         yield work

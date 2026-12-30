@@ -135,7 +135,7 @@ function change(r) {
   const top = r.segments.slice(0, 15).map((g) => ({ label: `${g.segment}: ${g.value}`, value: g.contribution, tip: `${num(g.contribution)}\n${aWords}: ${num(g[a])}\n${bWords}: ${num(g[b])}\n${num(g.rows_before)} → ${num(g.rows_after)} rows` }));
   const title = `What moved the ${word} of ${r.value}`;
   const data = { columns: [{ key: "segment", label: "column" }, { key: "value" }, { key: "contribution", label: "change", num: true }, { key: a, label: aWords, num: true }, { key: b, label: bWords, num: true }, { key: "rows_before", num: true, label: "rows before" }, { key: "rows_after", num: true, label: "rows after" }], rows: r.segments };
-  const side = (s) => `${num(total ? s.sum : s.mean)} (${plural(s.rows, "row")} where ${s.filter})`;
+  const side = (s) => `${num(total ? s.sum : s.mean)} (${plural(s.rows, "row")} ${s.label ? `of ${s.label}` : `where ${s.filter}`})`;
   const periods = [["Before", side(r.before)], ["After", side(r.after)], ["Change", num(r.estimate)], r.interval && ["95% range", range(r.interval)], r.parts && ["Because of the number of rows", num(r.parts.from_rows)], r.parts && ["Because of the average", num(r.parts.from_average)]];
   const text = `${r.sentence} Before: ${side(r.before)}. After: ${side(r.after)}.`;
   return { title, text, periods, figures: [{ title, data, svg: bars(title, top), note: "Within one column, the parts add up to the whole change." }], plain: true };

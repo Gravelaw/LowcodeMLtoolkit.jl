@@ -43,8 +43,7 @@ def _name(store: Store, table: str, rows: Path, part: str = "") -> Path:
 
 
 def _keep(store: Store, rows: pl.DataFrame, place: Path) -> None:
-    (store.path / ".tmp").mkdir(exist_ok=True)
-    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}.parquet"
+    temporary = store.work_folder() / f"{uuid.uuid4().hex}.parquet"
     try:
         rows.write_parquet(temporary, compression="lz4")
         replace(temporary, place)

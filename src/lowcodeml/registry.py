@@ -159,9 +159,7 @@ def register(
             "lineage": {
                 "source": {
                     k: v
-                    for k, v in tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")[
-                        "source"
-                    ].items()
+                    for k, v in tables.named_now(store, run["table"], run["snapshot"]).items()
                     if k != "made"
                 },
                 "table": run["table"],
@@ -1080,7 +1078,9 @@ def rollback(
     is the version that was in production when somebody decided this: when that changed, nothing happens."""
     if not by.strip() or not reason.strip():
         raise PipelineError("Say who is rolling back and why.")
-    home = version_folder(store, name, 1).parent
+    home = store.path / "models" / check_name(name, "model name")
+    if not home.is_dir():
+        version_folder(store, name)  # says which models there are. The files of version 1 may be deleted
     with file_lock(home / ".lock"):  # until the pointer has moved, so that nobody comes between
         pointer = _pointer(home)
         _as_seen(pointer, expected, "roll back")
@@ -1410,7 +1410,7 @@ def drift(
     if scorer.forecasts:
         return forecasting.accuracy_check(scorer, baseline, lf)
     unusual = unusual or {}
-    raw = core.cast_table(lf, core.read_inputs(scorer.spec)).collect()
+    raw = core.typed_inputs(lf, scorer.spec).collect()
     if raw.height < min_rows:
         return {
             "status": "too few rows",

@@ -156,6 +156,7 @@ def _reads(entry: dict, numbers: dict[str, dict]) -> set[str]:
     """Every column an entry looks at, also those that a blank in it is estimated from."""
     own = _inputs(entry)
     found = [numbers.get(name) for name in own] if "inner" not in entry else []
+    found.append(entry.get("whole"))  # a date keeps there how its blanks are estimated
     return own.union(*({e["name"] for e in s["estimate"]["from"]} for s in found if s and s.get("estimate")))
 
 

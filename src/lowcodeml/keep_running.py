@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import getpass
 import json
+import ntpath
 import os
 import re
 import shlex
@@ -65,9 +66,9 @@ def text_for(
         beside = store.path.parent
         order += [
             "--in",
-            source or str(beside / "events-*.jsonl"),
+            _whole(source or str(beside / "events-*.jsonl")),
             "--out",
-            out or str(beside / "scored.jsonl"),
+            _whole(out or str(beside / "scored.jsonl")),
         ]
     else:
         order += ["--port", str(port)]
@@ -88,6 +89,11 @@ def text_for(
             f"is to run the model.{inside} {found['note']}"
         ).strip()
     return {"system": system, "name": name, **found}
+
+
+def _whole(path: str) -> str:
+    """The path from the top, because a service starts in another folder. The text can be for another computer."""
+    return path if ntpath.isabs(path) and ntpath.splitdrive(path)[0] else os.path.abspath(path)
 
 
 def program() -> list[str]:

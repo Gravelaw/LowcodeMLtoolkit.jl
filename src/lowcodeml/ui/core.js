@@ -40,7 +40,11 @@ export const madeDates = (info) => info.steps.filter((s) => s.op === "derive" &&
 
 /** The key of the address, until the app has answered to it. An old address must not replace the key of the open tabs. */
 let offered = new URLSearchParams(location.hash.slice(1)).get("token");
-if (offered) history.replaceState(null, "", location.pathname + "#/");
+/** The app opens its first page with a word that gives the key once, because other accounts can read that address. */
+const word = new URLSearchParams(location.hash.slice(1)).get("start");
+if (offered || word) history.replaceState(null, "", location.pathname + "#/");
+let entering = word && fetch("/api/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ word }) })
+  .then(async (r) => { if (r.ok) offered = (await r.json()).token; }).catch(() => {});
 
 export class ApiError extends Error {
   constructor(body) {
@@ -76,6 +80,8 @@ const signedIn = () => ({ Authorization: `Bearer ${offered ?? localStorage.getIt
 addEventListener("storage", (e) => e.key === "token" && connection.lost && get("app").catch(() => {}));
 const send = (method, path, body) => asking(path.match(/^projects\/([^/]+)\//)?.slice(1).map(decodeURIComponent)[0], () => sendOnce(method, path, body));
 async function sendOnce(method, path, body) {
+  if (entering) await entering;
+  entering = null;
   const headers = signedIn(), mine = offered, known = mine ?? localStorage.getItem("token");
   const raw = body instanceof Blob;
   if (body !== undefined && !raw) headers["Content-Type"] = "application/json";
@@ -261,7 +267,9 @@ function mend() {
   const now = document.activeElement ?? document.body;
   if (!held || usable(held.node) || (now !== document.body && now !== held.node)) return;
   const near = held.around.filter((n) => n.isConnected), { tag, name } = describe(held.node);
-  let next = near.length && ([...near[0].querySelectorAll(tag)].find((n) => usable(n) && describe(n).name === name) ?? stopIn(near[0]));
+  const opened = held.around.find((n) => n.matches("[popover]")); // a choice of a menu that closed: back to its button
+  const from = opened && document.querySelector(`[popovertarget="${opened.id}"]`);
+  let next = from && usable(from) ? from : near.length && ([...near[0].querySelectorAll(tag)].find((n) => usable(n) && describe(n).name === name) ?? stopIn(near[0]));
   for (const part of near) {
     if (next || part === document.body) break;
     next = [...part.querySelectorAll('h1, h2, h3, h4, [aria-current="step"]')].find(usable);
@@ -949,7 +957,10 @@ export function precision(values, name) {
   if (numbers.every(Number.isInteger)) return (v) => num(v, 6);
   let largest = 0;
   for (const v of numbers) largest = Math.max(largest, Math.abs(v));
-  const digits = Math.min(6, Math.max(0, 3 - Math.floor(Math.log10(largest || 1))));
+  // As many decimals as the values have, if they are few: 34.73 beside 1,529.17 is money. An average has endless ones.
+  let long = 0;
+  for (const v of numbers) long = Math.max(long, asStored(v).split(/[.e]/)[1]?.length ?? 0);
+  const digits = Math.min(6, Math.max(long <= 4 ? long : 2, 3 - Math.floor(Math.log10(largest || 1))));
   return (v) => (typeof v !== "number" || (v !== 0 && Math.abs(v) < 0.5 * 10 ** -digits) || largest >= 1e9 ? num(Math.abs(v) >= 1e9 && Math.abs(v) < 1e15 ? Math.round(v) : v) // not 2.06e+9 beside 2,140,549,626
     : v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 }
@@ -962,6 +973,12 @@ const beyond = (box) => {
 };
 /** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. In a list the focus moves it up and down. */
 const sizes = new ResizeObserver((seen) => {
+  for (const { target: box } of seen) {
+    box.classList.remove("narrow");
+    if (box.scrollWidth <= box.clientWidth) continue;
+    box.style.setProperty("--stays", `${Math.floor(0.4 * box.clientWidth)}px`);
+    box.classList.add("narrow");
+  }
   for (const { target: box } of seen) beyond(box);
   for (const { target: box } of seen) box.scrollWidth > box.clientWidth || (box.scrollHeight > box.clientHeight && !box.querySelector("[role=grid]")) ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
 });
@@ -981,7 +998,7 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
   const made = (row) => {
     const line = h("tr", { class: picked?.(row) ? "on" : "" }, shown.map((c) => {
       const value = c.render ? c.render(row) : typeof row[c.key] === "number" ? c.words(row[c.key]) : cell(row[c.key]);
-      return h(c.head ? "th" : "td", { scope: c.head ? "row" : null, class: `${c.num ? "num" : ""} ${c.wrap ? "wrap" : ""}`, title: typeof value === "string" && value.length > 30 ? value : null }, value);
+      return h(c.head ? "th" : "td", { scope: c.head ? "row" : null, class: `${c.num ? "num" : ""} ${c.wrap ? "wrap" : ""}`, title: typeof value === "string" && value.length > (c === shown[0] ? 10 : 30) ? value : null }, value);
     }));
     const extra = more?.(row);
     const all = extra ? [line, h("tr", { class: "more" }, h("td", { colspan: shown.length }, extra))] : [line];
@@ -1030,7 +1047,7 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
   draw(first);
   const top = h("tr", null, heads), whole = h("table", null, h("thead", null, top), body), naming = (line) => line.querySelector("th") ?? line.cells[0];
   const keys = oneStop(whole, { lines: () => [...body.children].filter((line) => !line.matches(".more")), head: () => top, grid: whole, label, each, name: (line) => (naming(line).querySelector("button, a") ?? naming(line)).textContent });
-  const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, whole, keys);
+  const box = h("div", { class: `scroll ${shown[0]?.key === "tick" ? "ticked" : ""}`, role: "region", "aria-label": label ?? "Table" }, whole, keys);
   sizes.observe(box);
   sizable(box, label ?? "the table", () => label ?? box.closest("section")?.querySelector("h2")?.textContent ?? "");
   box.addEventListener("scroll", () => beyond(box), { passive: true });

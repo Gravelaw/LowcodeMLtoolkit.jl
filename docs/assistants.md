@@ -39,11 +39,15 @@ It needs your yes, in a form it can't fill in, before it
 - scores the test rows, splits again, or changes the target
 - makes a version live or rolls back
 - replaces or removes a table, or changes how tables are stored
-- replaces words that you wrote in the report
+- replaces words that you wrote in the report, or a report that you saved as a file
+- turns values that don't fit a column into blanks, or takes away all cleaning steps of a table
+- saves fixes for all projects that hold values you typed
 - changes which columns stand for people
 - imports a file whose first row could be data instead of names
 
 If the assistant's app can't show such a form, the action is refused and you get the command to run yourself.
+
+It can't take a file out of a project with **Results only** into one that sends rows. You can, on the page.
 
 **All this holds for the connection only.** An assistant that may also run commands or open files on your computer can go around it. In such a chat, allow commands one by one.
 

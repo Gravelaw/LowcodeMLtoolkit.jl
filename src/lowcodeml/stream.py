@@ -343,6 +343,11 @@ class JsonlSink:
 
     def _drop_torn_line(self) -> None:
         with open(self.path, "rb+") as handle:
+            if (first := handle.read(1)) and first != b"{":
+                raise PipelineError(
+                    f"{self.path} exists already and is no file of scored rows. Choose another name.",
+                    "exists",
+                )
             end = handle.seek(0, os.SEEK_END)
             while end:
                 step = min(4096, end)

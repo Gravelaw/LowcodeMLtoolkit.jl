@@ -159,7 +159,10 @@ def save_tables(store: Store, kind: str = "parquet", progress: Progress = silent
     try:
         for at, table in enumerate(tables):
             progress(f"Writing {table}", at / len(tables))
-            out = folder / f"{table}.{kind}"
+            # Windows and macOS take Orders and orders for the same file.
+            twins = [t for t in tables[:at] if t.lower() == table.lower()]
+            name = f"{table} ({len(twins) + 1})" if twins else table
+            out = folder / f"{name}.{kind}"
             saved.append({"table": table, "file": out.name, "rows": data.write_file(store, table, out)[0]})
     except Exception as error:  # some of the tables would pass for all of them
         shutil.rmtree(folder, ignore_errors=True)

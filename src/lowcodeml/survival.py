@@ -31,6 +31,7 @@ from .stats import (
     _repeated_check,
     _rows,
     factor_matrix,
+    ranged,
     same_code,
     show,
     usual_reference,
@@ -853,7 +854,6 @@ def survival_curves(
         ),
     }
     called = [g if cut or not _bare(g) else f"{group} {g}" for g in said]
-    halves = [_half(c) for c in curves]
     if len(names) == 2:
         fit = _cox(length, status, (side == names[1]).astype(float)[:, None], strata, [said[1]], came)
         term = fit["terms"][0]
@@ -862,8 +862,7 @@ def survival_curves(
         checks += fit["checks"]
         said = (
             f"At any moment it happens {ratio:.3g} times as often for {called[1]} as for {called[0]} (95% range "
-            f"{low:.3g} to {high:.3g}; {_p_text(p)}). It has happened for half of the rows {halves[1]} for {called[1]} "
-            f"and {halves[0]} for {called[0]}."
+            f"{low:.3g} to {high:.3g}; {_p_text(p)}). {_halves(curves[::-1], called[::-1])}"
         )
         result["hazard_ratio"] = {"value": ratio, "interval": [low, high]}
         gap = _difference(*curves) if curves[0].get("average") else None
@@ -893,8 +892,7 @@ def survival_curves(
         )
         result["pairs"] = _pairs(curves, names, called, length, status, side, strata, came)
         result["method"] += ". Pairs by log-rank tests, adjusted by Holm"
-        told = ", ".join(f"{h} for {g}" for h, g in list(zip(halves, called, strict=True))[:6])
-        result["sentence"] = f"{apart} ({_p_text(p)}). It has happened for half of the rows {told}."
+        result["sentence"] = f"{apart} ({_p_text(p)}). {_halves(curves[:6], called[:6])}"
         differ = [
             f"{q['first']} and {q['second']}" for q in result["pairs"] if (q["adjusted"] or 1) < 1 - LEVEL
         ]
@@ -1118,10 +1116,10 @@ def _longer_words(gap: dict, called: list[str], upto: float, time: str) -> str:
     """Such as: Up to 24 (months), it takes 2.1 longer on average for new than for old (95% range 0.4 to 3.8)."""
     size, (low, high) = gap["value"], gap["interval"]
     word = "longer" if size >= 0 else "shorter"
-    ends = (low, high) if size >= 0 else (-high, -low)
+    span = ranged(low, high, size, "shorter", "longer", lambda v: f"{v:.3g}")
     return (
         f"Up to {show(upto)} ({time}), it takes {abs(size):.3g} {word} on average for {called[1]} than for "
-        f"{called[0]} (95% range {ends[0]:.3g} to {ends[1]:.3g})."
+        f"{called[0]} ({span})."
     )
 
 
@@ -1216,8 +1214,18 @@ def _in_order(group: str) -> tuple:
         return 1, 0.0, group
 
 
-def _half(one: dict) -> str:
-    return "not by the end" if one["median"] is None else f"by {show(one['median'])}"
+def _halves(curves: list[dict], called: list[str]) -> str:
+    """When half of the rows of each group had it, and which groups never came that far."""
+    there = [(show(c["median"]), g) for c, g in zip(curves, called, strict=True) if c["median"] is not None]
+    never = _listed([g for c, g in zip(curves, called, strict=True) if c["median"] is None])
+    if not there:
+        return f"By the end it had not happened for half of the rows for {never}."
+    said = f"It has happened for half of the rows {_listed([f'by {at} for {g}' for at, g in there])}."
+    return said + (f" For {never} it had not by the end." if never else "")
+
+
+def _listed(some: list[str]) -> str:
+    return some[0] if len(some) == 1 else f"{', '.join(some[:-1])} and {some[-1]}" if some else ""
 
 
 def _median_words(one: dict, time: str) -> str:

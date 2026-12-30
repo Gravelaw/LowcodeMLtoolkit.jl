@@ -426,7 +426,7 @@ def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[d
             )
         )
     skewed = [
-        g for g, v in groups.items() if v.std() > 0 and abs(scipy.stats.skew(v)) > 2 and method != "rank"
+        g for g, v in groups.items() if not flat(v) and abs(scipy.stats.skew(v)) > 2 and method != "rank"
     ]
     advice = "The rank test compares ranks instead of averages."
     if len(groups) > 2:
@@ -445,10 +445,17 @@ def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[d
                 + (" The range of Cohen's dz is then too narrow." if len(groups) == 1 else ""),
             )
         )
-    flat = [g for g, v in groups.items() if v.std() == 0]
-    if flat:
-        out.append(_check("no variation", False, f"All values are identical in: {', '.join(flat)}."))
+    same = [g for g, v in groups.items() if flat(v)]
+    if same:
+        out.append(_check("no variation", False, f"All values are identical in: {', '.join(same)}."))
     return out or [_check("shape", True, "No small or strongly skewed groups.")]
+
+
+def flat(values: np.ndarray, size: float | None = None) -> bool:
+    """Whether all values are the same but for the rounding of the computer. For differences, `size` is that of the
+    numbers they were taken from: 0.3 - 0.2 is not quite 0.1."""
+    size = float(np.abs(values).max()) if size is None else size
+    return bool(np.ptp(values) <= 8 * np.finfo(float).eps * size)
 
 
 def _quantile_plot(values: np.ndarray, points: int = 200) -> dict:
@@ -460,7 +467,7 @@ def _quantile_plot(values: np.ndarray, points: int = 200) -> dict:
 def mean_difference(a: np.ndarray, b: np.ndarray) -> dict:
     """Welch's comparison of two means: a minus b."""
     difference = float(a.mean() - b.mean())
-    if a.std() == 0 and b.std() == 0:
+    if flat(a) and flat(b):
         return {
             "estimate": difference,
             "interval": [difference, difference],
@@ -482,7 +489,7 @@ def mean_difference(a: np.ndarray, b: np.ndarray) -> dict:
 def _hedges(a: np.ndarray, b: np.ndarray) -> dict:
     n1, n2 = len(a), len(b)
     pooled = math.sqrt(((n1 - 1) * a.var(ddof=1) + (n2 - 1) * b.var(ddof=1)) / (n1 + n2 - 2))
-    if pooled == 0:
+    if pooled == 0 or (flat(a) and flat(b)):
         return {"name": "Hedges' g", "value": None, "interval": None}
     g = (1 - 3 / (4 * (n1 + n2) - 9)) * (a.mean() - b.mean()) / pooled
     error = math.sqrt((n1 + n2) / (n1 * n2) + g * g / (2 * (n1 + n2)))
@@ -947,8 +954,8 @@ def _by_rank(data: dict[str, np.ndarray], shuffle: bool) -> dict:
     places = [(i, j) for i in range(len(names)) for j in range(i + 1, len(names))]
     if shuffle and sum(len(values[i]) + len(values[j]) for i, j in places) > ranks.MOST_SHUFFLED:
         raise PipelineError(
-            "Shuffling is for small groups, and these have too many rows. Use the t distribution, which is right for "
-            "groups of this size."
+            "Shuffling is for small groups, and these have too many rows in all. Choose the usual way. If one group has "
+            "fewer than 10 rows, no way here gives it a safe p-value."
         )
     alpha, tests = 1 - LEVEL, len(places)
     found = [ranks.pair(values[i], values[j], alpha, tests=tests, shuffle=shuffle) for i, j in places]
@@ -1031,7 +1038,13 @@ def _rank_checks(data: dict[str, np.ndarray], result: dict, shuffle: bool) -> li
         text = f"{which} not overlap, so this test cannot give {lost}. Ranks cannot differ more clearly than this."
         out.append(_check("separation", False, text))
     if not shuffle and min(len(v) for v in data.values()) < ranks.FEW:
-        text = f"A group has fewer than {ranks.FEW} rows. Shuffled groups give a fairer p-value then: choose them in the options."
+        rows = sum(len(v) for v in data.values()) * max(len(data) - 1, 1)  # as `_by_rank` counts them
+        way = (
+            "Shuffled groups give a fairer p-value then: choose them in the options."
+            if rows <= ranks.MOST_SHUFFLED
+            else "With so many rows in the others, no way here gives a safe p-value. Read it as a rough one."
+        )
+        text = f"A group has fewer than {ranks.FEW} rows. {way}"
         out.append(_check("few rows", False, text))
     if len(data) > 2:
         text = "This test compares whole distributions. Groups can differ in spread or shape and have the same middle value."
@@ -1103,12 +1116,14 @@ def _matched(df: pl.DataFrame, value: str, group: str, pair: list[str], names: l
 
 def _paired(a: np.ndarray, b: np.ndarray, names: list[str], method: str) -> dict:
     differences = a - b
+    if same := flat(differences, max(float(np.abs(a).max()), float(np.abs(b).max()))):
+        differences = np.full(len(a), float(np.median(differences)))
     base = {
         "effect": {"name": "Cohen's dz", "value": None, "interval": None},
         "null_value": 0.0,
         "differences": _describe(differences),  # draw this against zero, not the two group averages
     }
-    if differences.std() > 0:
+    if not same:
         size = float(differences.mean() / differences.std(ddof=1))
         span = shares.paired_size_range(size * math.sqrt(len(a)), len(a), 1 - LEVEL)
         base["effect"] |= {"value": size, "interval": span}
@@ -1138,9 +1153,23 @@ def _paired(a: np.ndarray, b: np.ndarray, names: list[str], method: str) -> dict
             "code": f"from lowcodeml import ranks\n\nprint(stats.wilcoxon(a, b{how}))\n"
             f"print(ranks.within_pairs(a - b, {1 - LEVEL:.2f}))  # the typical difference and its range\n",
         }
+    mean = float(differences.mean())
+    if same:
+        sides = f"'{names[0]}' is {show(abs(mean))} {'higher' if mean >= 0 else 'lower'} than '{names[1]}'"
+        return {
+            **base,
+            "method": "Paired t-test",
+            "estimand": f"Mean of '{names[0]}' minus '{names[1]}' within pairs",
+            "estimate": mean,
+            "interval": [mean, mean],
+            "statistic": None,
+            "df": None,
+            "p": None,
+            "sentence": f"In every pair, {sides}. Without any spread there is no p-value.",
+            "code": "print((a - b).min(), (a - b).max())\n",
+        }
     result = scipy.stats.ttest_rel(a, b)
     interval = result.confidence_interval(LEVEL)
-    mean = float(differences.mean())
     span = ranged(float(interval.low), float(interval.high), mean, "lower", "higher")
     return {
         **base,
@@ -1162,7 +1191,7 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
     from statsmodels.stats.oneway import anova_oneway
 
     values = list(data.values())
-    if any(v.std() == 0 for v in values):
+    if any(flat(v) for v in values):
         raise PipelineError(
             "A group has identical values only, so Welch's ANOVA is not defined. Leave that group out."
         )
@@ -1453,7 +1482,7 @@ def relate_numbers(
     checks += _code_checks(df, factors)
     checks += _repeated_check(store, table, [first, second, *factors], where)
     a, b = _numeric(df, first), _numeric(df, second)
-    if a.std() == 0 or b.std() == 0:
+    if flat(a) or flat(b):
         raise PipelineError("One of the columns never changes, so a correlation is not defined.")
     held, stored = 0, filtered(store, table, where)[0].collect_schema()
     coded = [f for f in factors if df[f].dtype == pl.String and stored[f].is_numeric()]
@@ -1980,7 +2009,10 @@ def _adjusted_averages(
         None,
     )
     back = {"odds": scipy.special.expit, "rate": np.exp, None: float}[ratio]
-    df = math.inf if ratio == "odds" and not isinstance(fit, families.Fit) else float(fit.df_resid)
+    # With clusters, their number counts and not that of the rows, as in the table of the regression.
+    few = getattr(fit, "df_resid_inference", None)
+    plain = ratio == "odds" and not isinstance(fit, families.Fit)
+    df = float(few) if few is not None else math.inf if plain else float(fit.df_resid)
     middles, pairs, checks = [], [], []
     for level in design.levels(partner) if partner else [None]:
         within = {partner: level} if partner else {}
@@ -2137,7 +2169,7 @@ def _linear_extras(fit, x: np.ndarray, terms: list[str], checks: list[dict]) -> 
     return {
         "r_squared": float(fit.rsquared),
         "adjusted_r_squared": float(fit.rsquared_adj),
-        "df": float(fit.df_resid),
+        "df": float(few if (few := getattr(fit, "df_resid_inference", None)) is not None else fit.df_resid),
         "residuals": {"predicted": fit.fittedvalues[keep].tolist(), "residual": fit.resid[keep].tolist()},
         "quantile_plot": _quantile_plot(np.asarray(fit.resid)),
     }
@@ -2155,7 +2187,9 @@ def _logistic(sm, y, x, terms, covariance, values, checks):
         with warnings.catch_warnings():
             warnings.simplefilter("error", PerfectSeparationWarning)
             start = sm.Logit(y, x / scale).fit(disp=0, maxiter=200).params / scale
-            fit = sm.Logit(y, x).fit(start_params=start, disp=0, maxiter=200, **covariance)
+            fit = sm.Logit(y, x).fit(
+                start_params=start, disp=0, maxiter=200, use_t=bool(covariance), **covariance
+            )
     except (PerfectSeparationError, PerfectSeparationWarning, np.linalg.LinAlgError) as error:
         raise PipelineError(message, "separation") from error
     if not fit.mle_retvals.get("converged", True):
@@ -2229,7 +2263,7 @@ def _regression_code(
     fit = "fit()" if answer is not None else 'fit(cov_type="HC3", use_t=True)'
     if cluster:
         lines.append(f"clusters = {same_code(cluster)}.rank('dense').to_numpy()")
-        fit = f'fit(cov_type="cluster", cov_kwds={{"groups": clusters}}, use_t={answer is None})'
+        fit = 'fit(cov_type="cluster", cov_kwds={"groups": clusters}, use_t=True)'
     if steps:
         places = {name: i for i, name in enumerate(steps)}
         lines.append(

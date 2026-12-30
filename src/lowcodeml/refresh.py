@@ -37,6 +37,7 @@ def refresh(
 
     A file that changed in the last `settle` seconds, 10 unless said, is watched until it rested that long."""
     place = place_of(store, table)
+    _no_secrets(store, place)
     fits = {"accept_blanks": accept_blanks, "own_types": own_types, "keep_test_rows": keep_test_rows}
     lock = store.path / f".refresh-{digest(table)}.lock"
     with held(lock, f"'{table}' is being updated already. Wait for that to end."):
@@ -73,6 +74,21 @@ def place_of(store: Store, table: str) -> dict:
         "was added before the app kept its place. Add the file once more under the same name.",
         "no_place",
     )
+
+
+def _no_secrets(store: Store, place: dict) -> None:
+    """The place stands in the project, and a project can come from somebody else. Folders and files whose name begins
+    with a dot hold keys and settings, so nothing is read there because a project says so."""
+    for path in paths_of(place):
+        real = path.resolve()
+        inside = real.relative_to(store.path) if real.is_relative_to(store.path) else None
+        around = next((p for p in (store.path, *store.path.parents) if real.is_relative_to(p)), None)
+        if inside is None and any(p.startswith(".") for p in real.relative_to(around or real.anchor).parts):
+            raise PipelineError(
+                f"The project says that this table comes from {real}. That is a hidden file or folder, where programs keep "
+                "keys and settings, so it is not read. If it is your data, move it to another folder and add it again.",
+                "forbidden",
+            )
 
 
 def paths_of(place: dict) -> list[Path]:

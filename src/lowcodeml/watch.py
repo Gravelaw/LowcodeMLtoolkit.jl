@@ -31,7 +31,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import late, record_keys, registry
+from . import late, record_keys, registry, versions
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
@@ -216,9 +216,7 @@ class Recorder:
             total["rows"] += rows.height
             lines.append(self._answers(day, stamp, result, keys, rows))
         if items and not self.scorer.forecasts:  # dates and values of a history always move on
-            raw = pl.concat(
-                [core.cast_table(i[1].lazy(), core.read_inputs(self.scorer.spec)).collect() for i in items]
-            )
+            raw = pl.concat([core.typed_inputs(i[1].lazy(), self.scorer.spec).collect() for i in items])
             if set(self.baseline["columns"]) - set(raw.columns):  # not in models from before this was kept
                 raw = registry.as_read(raw, self.scorer.spec)
             weight = None
@@ -557,12 +555,41 @@ def add_outcomes(
     happened yet can be left out."""
     forget_old(store)
     path = registry.resolve(store, model)
+    paths = [path] if model.partition("@")[2].isdigit() else [path, *_others(path)]
+    out, faults, answered, rows = {"added": 0, "not_answered": 0, "model": model}, [], set(), set()
+    for one in paths:
+        try:
+            found = _add_to(store, model, one, source, key, actual, time, options)
+        except PipelineError as error:
+            if one != path and error.code not in ("empty", "not_found"):
+                continue  # such as the files of an old version that were changed
+            faults.append(error)
+            if error.code not in ("empty", "not_found"):
+                raise
+            continue
+        answered |= found["answered"]
+        rows |= found["rows"]
+        out |= {k: found[k] for k in ("strange", "note") if k in found and k not in out}
+    if not answered:
+        raise max(faults, key=lambda e: e.code == "not_found")
+    return {**out, "added": len(answered), "not_answered": len(rows - answered)}
+
+
+def _others(path: Path) -> list[Path]:
+    """The other versions of a model with a record. After a promotion, outcomes still arrive for the one before."""
+    found = (f for f in sorted(path.parent.glob("[0-9]*")) if f != path and not versions.deleted(f))
+    return [f for f in found if (live_folder(f) / "model.json").is_file()]
+
+
+def _add_to(store: Store, model: str, path: Path, source, key, actual, time, options) -> dict:
     scorer, folder = Scorer(path, model), live_folder(path)
     if why := no_outcomes(scorer.spec):
         raise PipelineError(why, "usage")
     answers = _lines(folder, "answers")
     if not answers.height:
-        text = f"No answers of {model} were recorded yet, so there is nothing to compare."
+        text = (
+            f"No answers of {model} that can take outcomes were recorded yet, so there is nothing to compare."
+        )
         if scorer.spec["task"] != "forecasting" and not scorer.spec.get("id"):
             text += (
                 " This model has no identifier column, so rows from a table or a file are only counted. To match "
@@ -583,9 +610,9 @@ def add_outcomes(
             "not_found",
         )
     write_outcomes(folder, known)
-    added = known["row"].n_unique()
-    store.audit("outcomes added", model=model, version=scorer.version, rows=added)
-    out = {"added": added, "not_answered": lines["row"].n_unique() - added, "model": model}
+    answered = set(known["row"].unique())
+    store.audit("outcomes added", model=model, version=scorer.version, rows=len(answered))
+    out = {"answered": answered, "rows": set(lines["row"].unique())}
     if strange:
         out |= {"strange": strange, "note": strange_words(strange, scorer.spec)}
     return out
@@ -1289,7 +1316,9 @@ def _with_range(
         return {"score": whole}
     # Leave out one block of rows after the other (jackknife).
     block = np.random.default_rng(0).permutation(len(real)) % core.BLOCKS
-    return core.leave_out(lambda use: [score(use)], block)[0]
+    found = core.leave_out(lambda use: [score(use)], block)[0]
+    found = found if forecasts else core.checked_range(found, metric, spec, real, said, weight)[0]
+    return {k: v for k, v in found.items() if k != "few"}
 
 
 def _by_label(spec: dict) -> dict:

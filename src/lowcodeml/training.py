@@ -4063,9 +4063,15 @@ def _slice_range(
         out["note"] = f"Too few for a range: that needs {least}."
     else:
         found = core.leave_out(score, block)[0]
+        known = "low" in found
+        found, note = core.checked_range(found, metric, spec, actual, predicted, weight, kind)
         if "low" in found:
             out["low"], out["high"] = _within(metric, spec, found["low"], found["high"])
-            out["note"] = shaky(spec, metric, actual, predicted, weight).replace(" of the test rows", "")
+            out["note"] = shaky(spec, metric, actual, predicted, weight, note).replace(
+                " of the test rows", ""
+            )
+        elif known:
+            out["note"] = note
         else:
             out["note"] = "Without some of the rows this score cannot be worked out, so no range is known."
     return out
@@ -4266,7 +4272,7 @@ def _ranged(
         least += "" if weight is None or kind == "groups" else " of equal weight"
         note = f"The test rows are too few for a range: that needs {least}."
     else:
-        out["blocks"], note = kind, shaky(spec, metric, actual, said, weight)
+        out["blocks"] = kind
         asked = {"only": metric, "own": own, "times": spec.get("times")}
 
         def both(use: np.ndarray) -> list[float | None]:
@@ -4288,14 +4294,25 @@ def _ranged(
             return [None, None]
 
         whole, against = core.leave_out(both, block)
-        if "low" not in whole:
+        plainly = whole
+        whole, note = core.checked_range(whole, metric, spec, actual, said, weight, kind)
+        if "low" in plainly and "low" not in whole:
+            out["verdict"] = _plain_verdict(run, score, simple)
+        elif "low" not in whole:
             note = "Without some of the rows this score cannot be worked out, so no range is known."
         else:
+            note = shaky(spec, metric, actual, said, weight, note)
             out["low"], out["high"] = _within(metric, spec, whole["low"], whole["high"])
             if simple is None:
                 out["verdict"] = "passed"
             elif "low" in against:
                 low, high = against["low"], against["high"]
+                if whole.get("few"):  # leaving rows out says too little about the distance as well
+                    ends = [
+                        core.loss(metric, whole[k], spec) - core.loss(metric, simple, spec)
+                        for k in ("low", "high")
+                    ]
+                    low, high = min(low, *ends), max(high, *ends)
                 out["verdict"] = "passed" if high < 0 else "failed" if low >= 0 else "unclear"
                 turned = core.higher_is_better(metric, spec)
                 out["difference"] = -against["score"] if turned else against["score"]
@@ -4314,16 +4331,26 @@ def _within(metric: str, spec: dict, low: float, high: float) -> tuple[float, fl
 
 
 def shaky(
-    spec: dict, metric: str, actual: np.ndarray, said: np.ndarray, weight: np.ndarray | None = None
+    spec: dict,
+    metric: str,
+    actual: np.ndarray,
+    said: np.ndarray,
+    weight: np.ndarray | None = None,
+    known: str = "",
 ) -> str:
-    """Why the range may be too narrow, or nothing."""
+    """Why the range may be too narrow, or nothing. `known` is what `checked_range` said already."""
     if weight is not None and (much := core.effective_rows(weight)) < len(weight) / 5:
         return (
             f"The weights are very uneven: these rows tell about as much as {much:,.0f} equal ones, so the real range "
             "is wider."
         )
+    if known:
+        return known
     if spec["task"] == "classification" and not core.is_multiclass(spec):
         yes = int(np.sum(actual == 1))
+        flagged = int(np.sum(said >= spec["threshold"]))
+        if metric == "precision" and flagged < core.LEAST_ROWS <= yes:
+            return f"Only {flagged} of the test rows are flagged as {spec['classes'][1]}, so the real range is wider."
         if yes < core.LEAST_ROWS:
             return f"Only {yes} of the test rows {'is' if yes == 1 else 'are'} {spec['classes'][1]}, so the real range is wider."
     if spec["task"] == "regression" and metric in ("rmse", "r2"):
@@ -4341,7 +4368,9 @@ def _far(run: dict, whole: dict) -> bool:
     fold = run["summary"][metric]
     if metric not in run["summary"] or folds < 2:
         return False
-    test = (whole["high"] - whole["score"]) / t.ppf(0.975, core.BLOCKS - 1)
+    # The side that points to validation counts: a share near 1 has far more room below than above.
+    side = whole["high"] - whole["score"] if fold["mean"] > whole["score"] else whole["score"] - whole["low"]
+    test = side / t.ppf(0.975, core.BLOCKS - 1)
     known = fold["sd"] / np.sqrt(folds)
     both = test**2 + known**2
     if not both:
@@ -4374,7 +4403,7 @@ def range_words(run: dict, found: dict) -> str:
     if found.get("far"):
         said += (
             f" Validation is far from the test: it said {short_number(run['summary'][metric]['mean'])}. The test rows "
-            "differ from the others, or an input knows the answer."
+            "differ from the others, or an input knows the answer, or it is chance, as in 1 of 20 tests."
         )
     return f"{said} {found['note']}".strip()
 

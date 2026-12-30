@@ -76,7 +76,10 @@ HELP = {
     "read_date": ('read_date({text}, "dd/mm/yyyy")', "a text as a date, when you say how it is written"),
     "replace": ('replace({text}, "a", "b")', "the text with some letters replaced"),
     "rest": ('rest({text}, ", ", 2)', "the second part of a text that is split at a mark, and all after it"),
-    "round": ("round({number}, 1)", "rounded to so many decimals"),
+    "round": (
+        "round({number}, 1)",
+        "rounded to so many decimals; a half goes to the even number, so 2.5 becomes 2",
+    ),
     "sqrt": ("sqrt({number})", "the square root"),
     "start_of_month": ("start_of_month({date})", "the first day of the month of the date"),
     "starts_with": ('starts_with({text}, "a")', "whether the text begins with these letters"),
@@ -90,7 +93,10 @@ HELP = {
     ),
     "week": ("week({date})", "the week of the year by the ISO rule, 1 to 53"),
     "weekday": ("weekday({date})", "the day of the week, 1 for Monday to 7 for Sunday"),
-    "whole": ("whole({number})", "rounded to a whole number, which text() writes without .0"),
+    "whole": (
+        "whole({number})",
+        "rounded to a whole number, a half to the even one, which text() writes without .0",
+    ),
     "with_time": ("with_time({date}, {text})", "a date with a time from another column"),
     "words": ("words({text})", "how many words the text has"),
     "year": ("year({date})", "the year"),
@@ -241,8 +247,23 @@ def places(formula: str, rows: pl.DataFrame) -> dict:
                 node.args[at], node.args[at + 1] = node.args[at + 1], node.args[at]
                 swapped = True
     out: dict = {}
+    if choices := [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "if_else" and n.args
+    ]:
+        kinds = rows.head(0)
+        open_ = [core.compile_formula(ast.unparse(n.args[0]), kinds.schema).is_null() for n in choices]
+        unsure = int(rows.select(pl.any_horizontal(open_).sum()).item() or 0) if rows.height else 0
+        if unsure:
+            out["notes"] = [
+                f"In {plural(unsure, 'row')} a blank leaves the condition of if_else open. These get its last value. For a "
+                "blank there, put if_else(is_missing(…), None, …) around it."
+            ]
     if outside:
-        out["notes"] = [f"{plural(outside, 'row')} {'has' if outside == 1 else 'have'} {NO_PLACE}"]
+        out.setdefault("notes", []).append(
+            f"{plural(outside, 'row')} {'has' if outside == 1 else 'have'} {NO_PLACE}"
+        )
     if swapped:
         other = re.sub(r"\bcol\('([^'\"\[\]\\]+)'\)", r"[\1]", ast.unparse(tree))
         out["asks"] = {

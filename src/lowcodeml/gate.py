@@ -1322,6 +1322,9 @@ class Gate:
         def walk(node: Any) -> Any:
             if isinstance(node, dict):
                 rows = node.get("rows")
+                if node.get("metric") == "max_error":  # the largest error is that of one row
+                    self.held += 1
+                    node = _no_figures(node)
                 if tool != "summarize" and "columns" in node and _nested(rows):  # a table, whoever made it
                     self.held += 1
                     node = {k: v for k, v in node.items() if k != "rows"}
@@ -1343,6 +1346,9 @@ class Gate:
                         n if n >= least or not n else f"fewer than {least}" for n in node["watched"]
                     ]
                 return self._cells(kept, least)
+            if isinstance(node, str) and (short := _LARGEST.sub("", node)) != node and _MEASURED.search(node):
+                self.held += 1
+                return short
             if not isinstance(node, list | tuple):
                 return node
             lines = [n for n in node if isinstance(n, dict)]
@@ -1839,8 +1845,49 @@ def _tried(gate: Gate, asked: dict, result: dict) -> dict:
 
 
 def _card(gate: Gate, asked: dict, result: dict) -> dict:
-    """The card of a model line by line, so that one line with a name in it does not take the others along."""
-    return {**result, "text": [line for line in result["text"].splitlines() if line.strip()]}
+    """The card of a model line by line, so that one line with a name in it does not take the others along. The largest
+    error is that of one row, so it stays here."""
+    lines = [line for line in result["text"].splitlines() if line.strip()]
+    text = [_LARGEST.sub("", line) for line in lines]
+    gate.held += sum(a != b for a, b in zip(lines, text, strict=True))
+    return {**result, "text": [line for line in text if re.search(r"\w", line)]}
+
+
+_FIGURE = r"[-+±\d.,e%]*\d[\d.,e+%]*"
+_LARGEST = re.compile(
+    rf"(?i)\b(?:max_error|largest error)\b[^\w\n]*(?:{_FIGURE}|\s|±|\(|\)|to\b|and\b|between\b|[|:,;])*"
+)
+
+
+_MEASURED = re.compile(r"(?i)\b(?:max_error|largest error)\b\W{0,3}[-+]?\d")
+
+
+def _no_figures(node: Any) -> Any:
+    """The same without its measured numbers, and without the sentences that repeat them."""
+    if isinstance(node, dict):
+        kept = {k: _no_figures(v) for k, v in node.items() if not isinstance(v, float)}
+        return {
+            k: v for k, v in kept.items() if not (k in _SAID and isinstance(v, str) and re.search(r"\d", v))
+        }
+    if isinstance(node, list | tuple):
+        return [_no_figures(v) for v in node if not isinstance(v, float)]
+    return node
+
+
+_SAID = {"sentence", "words", "verdict", "says", "said", "note", "why", "text"}
+
+
+def _unusual_beside(gate: Gate, asked: dict, result: dict) -> dict:
+    """How far searches for unusual rows agree, without single rows and without numbers of a few."""
+    least = gate.judge.smallest
+
+    def about(node: Any) -> Any:
+        return f"fewer than {least}" if _whole(node) and 0 < node < least else node
+
+    gate.held += len(result.get("top") or [])
+    return {k: about(v) for k, v in result.items() if k not in ("top", "runs")} | {
+        "runs": [{k: v if k == "run" else about(v) for k, v in r.items()} for r in result["runs"]]
+    }
 
 
 def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
@@ -2035,7 +2082,7 @@ def _looked(gate: Gate, asked: dict, result: dict) -> dict:
             what = (
                 "The day or the month first"
                 if one["code"] == "day_or_month"
-                else "A dot for thousands or decimals"
+                else f"A {'comma' if one['code'] == 'commas' else 'dot'} for thousands or decimals"
             )
             columns = ", ".join(f"'{c}'" for c in types)
             said = f"{what}, in {columns}? Ask the user, then give the type of these columns."
@@ -2112,8 +2159,8 @@ def _to_save(gate: Gate, asked: dict, result: dict) -> dict:
     out = {k: v for k, v in result.items() if k != "values"} | {"values_in_it": len(result["values"])}
     if "next" in out:
         out["next"] = (
-            "It holds values that are not sent here. Ask the user to look at them in the workbench, and call again with "
-            "values_seen if they may go to other projects."
+            "It holds values that are not sent here. Ask the user to look at them in the workbench. If they may go to "
+            "other projects, call again with values_seen; the user is then asked for a yes."
         )
     return out
 
@@ -2977,6 +3024,7 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "look_at_new_file": _new_file,
     "do_again": _made_again,
     "model_card": _card,
+    "compare_unusual": _unusual_beside,
     "save_query": _count,
     "save_combine": _count,
     "save_result": _count,

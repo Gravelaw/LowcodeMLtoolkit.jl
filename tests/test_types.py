@@ -249,7 +249,7 @@ def test_the_page_asks_for_families_too():
     # The exact decimal that stands for every number of places in the list of types, and
     # when rows were first seen: amounts would lose their sign, so only plain numbers are offered.
     # And the answers to questions about the ways of writing in a file.
-    known = ["core.js", "pages-deploy.js", "pages-look.js", "pages-look.js"]
+    known = ["core.js", "pages-deploy.js", *["pages-look.js"] * 3]
     assert [f.split(":")[0] for f in found] == known, found
 
 

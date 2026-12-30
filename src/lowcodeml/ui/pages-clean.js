@@ -502,7 +502,7 @@ export const FIXES = {
   } },
   flag: { group: "New column", title: "Mark rows with yes or no", make(context, start) {
     const name = newName(context, ""), columns = context.columns.filter((c) => !context.fixed.includes(c)), tests = conditions({ ...context, columns }, start.columns?.[0]);
-    return [() => ({ op: "derive", name: name.read(), formula: `if_else(${tests.formula()}, "yes", "no")` }), h("p", null, "Yes when"), ...tests.nodes, field("Name of the new column", name.box)];
+    return [() => ({ op: "derive", name: name.read(), formula: `if_else(is_missing(${tests.formula()}), None, if_else(${tests.formula()}, "yes", "no"))` }), h("p", null, "Yes when"), ...tests.nodes, h("small", null, "Where a blank leaves it open, the new column is blank too."), field("Name of the new column", name.box)];
   } },
   units: { group: "New column", title: "Numbers with units", needs: ["text"], make(context, start) {
     const { app } = context, units = Object.values(app.info.units).flat(), known = start.step?.formula?.match(/"([^"]+)"\)$/)?.[1] ?? Object.keys(lastLook(app, context.name)?.found.find((f) => f.kind === "units" && f.columns.includes(start.columns?.[0]))?.units ?? {})[0] ?? "kg";

@@ -474,7 +474,7 @@ function cleaning(app, name, mine) {
       drawList();
     }, { "aria-label": "Which columns to show" }));
     counted.textContent = listed.length < columns.length ? `${num(listed.length)} of ${plural(columns.length, "column")} shown.` : "";
-    const rest = [showing, canTick.length > 0 && button(all ? `Untick all ${num(canTick.length)}` : `Tick all ${num(canTick.length)}`, () => setTicks(canTick, !all), "text", { "aria-label": all ? "Untick all shown" : "Tick all shown" }),
+    const rest = [showing, canTick.length > 0 && button(all ? `Untick all ${num(canTick.length)}` : `Tick all ${num(canTick.length)}`, () => setTicks(canTick, !all), "text", { "aria-label": `${all ? "Untick" : "Tick"} all ${num(canTick.length)} shown` }),
       grown && tick("Numbered columns in one line", checkbox(mine.together, { onchange: (e) => {
         mine.together = e.target.checked;
         drawList();

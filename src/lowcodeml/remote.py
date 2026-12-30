@@ -479,7 +479,6 @@ def copy_table(
             if error.code == "stopped":
                 raise
         expected = about.get("bytes") or 0
-    (store.path / ".tmp").mkdir(exist_ok=True)
     free = shutil.disk_usage(store.path).free
     if free < 2 * expected + 2e8:
         raise PipelineError(

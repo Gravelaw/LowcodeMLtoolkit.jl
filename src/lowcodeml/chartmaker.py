@@ -628,12 +628,20 @@ def _summary_sentence(r: dict) -> str:
 
     top = max(rows, key=lambda x: x[measure])
     low = min(rows, key=lambda x: x[measure])
+    adds_up = measure == "rows" or measure.startswith("sum of ")
+    empty = []
+    if period and adds_up and low[measure] >= 0:  # a month without any row is the lowest of all
+        there = {str(x[by[0]]) for x in r["rows"]}
+        empty = [p for p in r["places"] if p is not None and str(p) not in there | skip]
     how, _, column = measure.partition(" of ")
     figure = f"{SAID[how]} of {column}" if column else "number of rows"
-    adds_up = measure == "rows" or measure.startswith("sum of ")
     if not period and adds_up and low[measure] >= 0 and r["overall"]:
         of = "all rows" if measure == "rows" else f"the {figure}"
         return f"{named(top)} makes up {top[measure] / r['overall']:.1%} of {of} ({show(top[measure])})."
+    if empty:
+        first = explore.period_name(datetime.date.fromisoformat(str(empty[0])[:10]), period)
+        others = f" and {len(empty) - 1} more" if len(empty) > 1 else ""
+        return f"The {figure} is highest for {named(top)} ({show(top[measure])}). No rows at all in {first}{others}."
     if top[measure] == low[measure]:
         return f"The {figure} is {show(top[measure])} everywhere."
     return f"The {figure} is highest for {named(top)} ({show(top[measure])}) and lowest for {named(low)} ({show(low[measure])})."

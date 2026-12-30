@@ -147,7 +147,6 @@ def look_at_file(
     store: Store, path: str, like: str | None = None, progress: Progress | None = None, **options: Any
 ) -> dict:
     """What a file holds, before it is added. Nothing is saved. With `like`, it is read as the next file of that table."""
-    (store.path / ".tmp").mkdir(exist_ok=True)
     before = None
     if like:
         entry = store.table_entry(like)
@@ -155,7 +154,7 @@ def look_at_file(
         options = data.settings_like(store, like, Path(path)) | given
         before = lambda found: data.types_like(store, entry, found)  # noqa: E731
     say = progress or training.silent
-    seen = look.look(path, folder=store.path / ".tmp", before=before, progress=say, **options)
+    seen = look.look(path, folder=store.work_folder(), before=before, progress=say, **options)
     of = data.prepared_of(store, like) if like else None
     if of and not locked.known_file(store, sha256_file(path)):
         seen["warnings"] = [data.not_known_again(of, "would not be")]
@@ -267,6 +266,8 @@ def remove_table(store: Store, table: str) -> dict:
     held, known = locked.without(store, table), past_answers.before_removal(store, table)
 
     def change(manifest: dict) -> None:
+        if table not in manifest["tables"]:
+            raise PipelineError(f"'{table}' was removed already.", "not_found")
         del manifest["tables"][table]
         for name, said in known.items():
             manifest["tables"][name]["past"] = said
@@ -508,10 +509,23 @@ def drift_check(
 
 def _a_table(store: Store, source: str) -> str:
     """A page or an assistant can only name a table of the project. Files are for the command line and Python."""
+    if not isinstance(source, str):
+        raise PipelineError("Choose a table of this project.")
     store.table_entry(source)
     return source
 
 
+def only_tables(store: Store, name: str, params: dict) -> None:
+    """Checks each `source` of an action, also of those that take a file from the command line."""
+    if name not in _FROM_TABLES:
+        return
+    for given in (params.get("source"), params.get("original_tables")):
+        for source in given.values() if isinstance(given, dict) else [given]:
+            if source is not None:
+                _a_table(store, source)
+
+
+_FROM_TABLES = {"score", "drift", "add_outcomes", "compare_versions", "train_again"}
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
     "copy_table": remote.copy_table,
@@ -902,6 +916,7 @@ def _run(store: Store, name: str, params: dict, progress: Progress | None) -> An
         inspect.signature(function).bind(store, **params)
     except TypeError as error:
         raise PipelineError(f"{name}: {error}.", "usage") from error
+    only_tables(store, name, params)
     if name in _STATISTICS:
         _load_statistics()
     if name in _KEPT and not params.get("table"):

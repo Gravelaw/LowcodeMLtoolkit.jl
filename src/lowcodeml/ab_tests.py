@@ -118,8 +118,14 @@ def compare_ab(
         text = "No planned number was given, so nobody can tell whether this look came too early. Looking again and again until a difference shows finds one by chance."
         checks.append(stats._check("planned number", False, text))
     elif not early:
+        fewest = min((0, 1), key=lambda i: visitors[i])
         text = f"The planned {planned:,} per version are reached."
-        checks.append(stats._check("planned number", True, text))
+        if short := visitors[fewest] < planned:
+            text = (
+                f"{sum(visitors):,} of the {2 * planned:,} planned visitors are in, but only {visitors[fewest]:,} of them "
+                f"saw '{said[fewest]}'. So the test finds small differences less often than planned."
+            )
+        checks.append(stats._check("planned number", not short, text))
     if chances:
         result["assumptions"] = WEAK_SHARES if share else WEAK
         checks.append(stats._check("what was assumed", True, result["assumptions"]))
@@ -222,7 +228,7 @@ def _shares(store, table, df, side, names, said, outcome, label, known, checks, 
 def _averages(df, side, names, said, outcome, chances) -> dict:
     numbers = stats._numeric(df, outcome)
     old, new = (numbers[(side == v).to_numpy()] for v in names)
-    if min(len(old), len(new)) < 2 or min(old.std(), new.std()) == 0:
+    if min(len(old), len(new)) < 2 or stats.flat(old) or stats.flat(new):
         raise PipelineError(f"Each version needs at least two different values of {outcome}.")
     result = {
         "kind": "average",

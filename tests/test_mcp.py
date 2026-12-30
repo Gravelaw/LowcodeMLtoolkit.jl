@@ -651,7 +651,7 @@ async def test_the_words_of_an_assistant_are_marked_in_the_report(home):
     client, asked = connect(server(home).mcp, NO)
     async with client:
         await Assistant(client, asked).refused("save_report", project="demo", summary="Theirs", replace=True)
-        assert "Replace the summary “Mine” with “Theirs”?" in asked[-1]
+        assert "Replace the summary “Mine” with “Theirs” and the file report.html" in asked[-1]
         assert report.words(store)["summary"] == "Mine"
     client, asked = connect(server(home).mcp, YES)
     async with client:
@@ -1062,6 +1062,8 @@ async def test_an_assistant_reuses_work_from_another_project(home, user_folder):
         (home / "shared" / "sent.json").write_text(file.read_text())
         added = await call("add_saved_file", project="demo", folder="shared", file="sent.json", name="sent")
         assert (added["name"], added["version"]) == ("sent", 1)
+        assert "with the values that were typed into 2 steps" in asked.pop(0)
+        assert "Take away all 2 cleaning steps of 'people'?" in asked.pop(0)
         assert asked == []
         await call("delete_saved_thing", project="demo", kind="fixes", name="sent")
         assert "Delete all versions of 'sent'" in asked[0]

@@ -545,6 +545,7 @@ def explain_change(
         periods.append(
             {
                 "filter": formula,
+                "label": _ready(formula)[0],
                 "rows": usable.height,
                 "missing": df.height - usable.height,
                 "mean": float(numbers.mean()),
@@ -625,20 +626,31 @@ def explain_change(
 _ONE_PERIOD = re.compile(r'(.+) >= "(\d{4}-\d\d-\d\d)" and (.+) < "(\d{4}-\d\d-\d\d)"')
 
 
-def _cut_short(lf: pl.LazyFrame, formula: str) -> str | None:
-    """A sentence when `formula` is one of the ready periods of `last_periods` and has rows for a part of it only."""
+def _ready(formula: str) -> tuple[str | None, datetime.date | None, str | None]:
+    """The name, first day and kind of one of the ready periods of `last_periods`, such as Sep 2022."""
     found = _ONE_PERIOD.fullmatch(formula.strip())
     if not found or found[1] != found[3]:
-        return None
+        return None, None, None
     try:
         start, end = (datetime.date.fromisoformat(found[i]) for i in (2, 4))
+    except ValueError:
+        return None, None, None
+    for period in ("month", "quarter", "year"):
+        if start.day == 1 and _next(start, period) == end:
+            return period_name(start, period), start, period
+    return None, None, None
+
+
+def _cut_short(lf: pl.LazyFrame, formula: str) -> str | None:
+    """A sentence when `formula` is one of the ready periods of `last_periods` and has rows for a part of it only."""
+    said, start, period = _ready(formula)
+    if said is None:
+        return None
+    try:
         [column] = core.formula_columns(formula)
     except ValueError:
         return None
-    period = next(
-        (p for p in ("month", "quarter", "year") if start.day == 1 and _next(start, p) == end), None
-    )
-    if period is None or not lf.collect_schema()[column].is_temporal():
+    if not lf.collect_schema()[column].is_temporal():
         return None
     spans = _spans(lf, column, period)
     here, ends = [s[0] for s in spans], unfinished_ends(spans, period)
