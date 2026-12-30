@@ -541,8 +541,21 @@ def curves(store: Store, run_id: str | int, *, outcome: str | None = None, rows:
         return total(both.select(sample.columns)).reshape(places.height, others.height).mean(axis=1)
 
     found, shapes = [], {}
+    silent = counted.who(store, run["table"]) if counted.least(store) else set()  # a place would be a person
     for name in spec["features"]:
-        values, kind = _places(store, run, sample, name, CURVE_POINTS)
+        try:
+            values, kind = (
+                _places(store, run, sample, name, CURVE_POINTS) if name not in silent else (None, "")
+            )
+        except PipelineError as few_people:
+            if few_people.code != "not_sent":
+                raise
+            silent.add(name)
+        if name in silent:
+            found.append(
+                {"column": name, "kind": "label", "size": 0.0, "points": [], "missing": None, "left_out": 0}
+            )
+            continue
         others = few if name in paired else few.head(1)
         real = sample.select(name)
         known = real.unique(maintain_order=True)
@@ -578,7 +591,7 @@ def curves(store: Store, run_id: str | int, *, outcome: str | None = None, rows:
         )
     start = float(np.average(total(sample), weights=much))
     fields = []
-    for pair in pairs:
+    for pair in [p for p in pairs if not silent & {*p}]:
         sides = [_places(store, run, sample, name, FIELD_POINTS)[0] for name in pair]
         grid = sides[0].to_frame().join(sides[1].to_frame(), how="cross", maintain_order="left_right")
         sums = tried(grid, few).reshape(len(sides[0]), len(sides[1]))
