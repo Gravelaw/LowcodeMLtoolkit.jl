@@ -344,6 +344,8 @@ def _judged(step: str, names: dict | None, loss: np.ndarray, rule: dict, task: s
 
 
 def _verdict(better: int, worse: int, tried: int) -> str:
+    if not tried:
+        return "No step could be tried."
     chance = tried - better - worse
     said = [f"The rule was closer than the average effect for {better} of {plural(tried, 'step')}"]
     said += [f"further away for {worse}"] if worse else []
