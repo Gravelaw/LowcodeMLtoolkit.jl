@@ -261,6 +261,8 @@ MODELS = [
     ("check_answer_rules", {**P, "run": "4", "rules": [{"when": "age == 40", "answer": "no"}]}),
     ("set_answer_rules", {**T, "rules": [{"when": "age > 40", "answer": "no", "share": 5}]}),
     ("find_weak_spots", {**P, "run": "4", "smallest": 10, "columns": ["ward", "arm", "day", "rare_flag"]}),
+    ("train_model", {**P, "model": "lightgbm", "params": {"curves": "yes", "n_estimators": 30}}),
+    ("model_curves", {**P, "run": "6"}),
     ("score_table", {**T, "run": "4", "out": "scores.csv"}),
     ("register_model", {**P, "run": "4", "name": "leaver"}),
     ("register_model", {**P, "run": "5", "name": "leaver"}),
