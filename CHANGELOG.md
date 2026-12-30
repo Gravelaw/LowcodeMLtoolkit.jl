@@ -16,7 +16,7 @@ Update with `uv tool upgrade ithax-ml`, then read **Do again** below. Ten review
 
 **Repaired**
 
-- **Security:** what assistants can reach, how the browser signs in, what a model service answers, and what a project from somebody else can make the app read are checked more strictly. Assistants need your yes in more cases: see [AI assistants](docs/assistants.md#what-it-has-to-ask-you).
+- **Security:** what assistants can reach, how the browser signs in, what a model service answers, and what a project from somebody else can make the app read are checked more strictly. Assistants need your yes in more cases: see [AI assistants](https://gravelaw.github.io/ithax-ml/assistants/#what-it-has-to-ask-you).
 - **Score ranges:** a score of 1, or close to it, had a range without any width and could be called "clearly better" with few rows. It now gets a range that fits its number of rows.
 - **Regressions with groups of rows** (`cluster`) were too sure of their averages, comparisons and odds when there were few groups.
 - **Training broke off** when a blank date was estimated from another column, and when SMOTE met parts of a date.
