@@ -65,6 +65,7 @@ def test_the_fast_trial_takes_the_place_of_the_best(games, monkeypatch):
     assert run["spec"]["params"] == run["trials"][fast - 1]["params"]
     assert run["summary"][run["metric"]]["mean"] == run["trials"][fast - 1]["mean"]
     assert run["tuning"]["said"].startswith(f"Trial {fast} is the model: it is 50 times as fast")
+    assert any(n.startswith("Chosen from 4 trials") for n in run["notes"])
     alone = games.train(from_trial=(best["id"], fast))
     assert alone["summary"] == run["summary"]  # the same model as that trial on its own
 

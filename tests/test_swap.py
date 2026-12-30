@@ -64,6 +64,8 @@ SETUPS = {
     "rich preparation, numbers": ("numbers", {"prep": RICH}, "group"),
     "rich preparation, two classes": ("two", {"prep": RICH, "threshold": "best", "metric": "f1"}, "group"),
     "rich preparation, three classes": ("three", {"prep": RICH}, "group"),
+    "likely classes": ("three", {"range": 0.9}, "random"),
+    "likely classes of two": ("two", {"range": 0.8}, "group"),
     "blanks left to the model": ("two", {"prep": {"numeric_missing": "keep"}}, "random"),
     "preparation by itself, log target": ("numbers", {"prep": "auto", "log_target": True}, "random"),
     "target on a logarithm, average": (

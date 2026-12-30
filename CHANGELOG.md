@@ -14,6 +14,10 @@ A project made with one version opens in every later one. It may not open in an 
 - **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
 - **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
 - **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
+- **Likely classes:** a model for outcomes can name every class that is still likely, so that they hold the real one for 9 in 10 rows of each class. Under "More" on the Model page, or `--answer-range 90`.
+- **The cheapest answer also for three or more classes,** when you choose by a score with costs.
+- **Score and speed:** a picture of the trials by their seconds, and a search can take the fastest one that is about as good as the best (`--prefer fast`).
+- **The best trials of a search together:** up to ten of one kind of model answer as one, each with a learned share (`--together 5`).
 - **"Would more rows help?"** on each run, and `ithax-ml more-rows 1`: the model learns again from parts of its rows, and a sentence says whether collecting more is worth it.
 - **A search can begin with the best settings of an earlier run** (`--start-from 12`), also one about another table.
 - **Rules that answers must meet:** say what you know beforehand, such as that nobody under 18 gets a loan. Every run of the table is checked against it, and so is a model before it goes to production. On the page of a run, or `ithax-ml answer-rules 1`.

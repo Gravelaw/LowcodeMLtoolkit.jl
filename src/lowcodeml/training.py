@@ -2068,6 +2068,8 @@ def train(
         luck = _luck(df, split, best, trials, keep, own, hunt.search if plan else None, summary)
         up = "higher" if core.higher_is_better(metric, spec) else "lower"
         notes.append(honest.said_of_best(luck, total, summary[metric]["mean"], score_words(metric, spec), up))
+        if plan and hunt.instead:  # not the best one
+            notes[-1] = notes[-1].replace("Best of", "Chosen from", 1)
     if settings_from:
         notes = [further.chosen_words(settings_from), *notes]
     if isinstance(link, further.Picked):

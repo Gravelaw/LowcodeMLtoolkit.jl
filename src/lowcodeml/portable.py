@@ -5165,8 +5165,9 @@ def kind_of(member: str) -> str:
 
 
 def member_label(member: str) -> str:
-    number = member.partition(":")[2]
-    return MODELS[kind_of(member)]["label"] + (f", {number}" if number else "")
+    label, number = MODELS[kind_of(member)]["label"], member.partition(":")[2]
+    name, more, rest = label.partition(" (")
+    return f"{name}, {number}{more}{rest}" if number else label
 
 
 def _can_join(member: str) -> bool:

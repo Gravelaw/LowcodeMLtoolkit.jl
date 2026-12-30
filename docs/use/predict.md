@@ -12,7 +12,7 @@ ithax-ml score --model titanic@production --in new.csv --out scored.csv
 | --- | --- |
 | `--with-ids` | puts columns that name the rows in front |
 | `--reasons 3` | adds the three columns that pushed each prediction most |
-| `--output both` | writes the answer and its chance; `range` for numbers |
+| `--output both` | writes the answer and its chance; `range` writes the range of a number, or the likely classes |
 | `--rejects bad.csv` | sets rows that can't be read aside; otherwise one bad value refuses the file |
 | `--rename Income=income` | reads a column that has another name in the new file |
 | `--run-key 2026-12-24` | makes sure that a repeated job doesn't run twice |

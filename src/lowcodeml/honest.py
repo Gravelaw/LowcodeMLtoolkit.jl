@@ -85,12 +85,12 @@ def _means(metric: str, spec: dict, real: np.ndarray, said: np.ndarray, at: floa
         if spec["task"] == "regression":
             gap = real - said
             return np.where(gap > 0, costs["too_low"] * gap, -costs["too_high"] * gap)[None], lambda m: m[0]
-        answer = core.chosen_class(said, spec["threshold"] if said.ndim == 2 else at)
+        answer = core.chosen_class(said, spec.get("threshold") if said.ndim == 2 else at)
         return core.cost_matrix(costs, spec["classes"])[real.astype(int), answer][None], lambda m: m[0]
     if spec["task"] == "regression":
         return _number_means(metric, real, said)
     if said.ndim == 2:
-        return _class_means(metric, real.astype(int), said, spec["threshold"])
+        return _class_means(metric, real.astype(int), said, spec.get("threshold"))
     if metric in core.LABEL_SCORES:
         yes, answer = real == 1, said >= at
         parts = np.array([answer & yes, answer & ~yes, ~answer & yes, ~answer & ~yes], dtype=np.float64)

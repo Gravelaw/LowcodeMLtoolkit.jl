@@ -333,7 +333,7 @@ export function searchResult(run, keep, { label, setting, pick }) {
     parts.push([title, chart({ title, keep: keep(title, `Settings of ${label(kind)}.`), legend: null, svg: bars(title, tuning.weights.map((w) => ({ label: setting(w.setting), value: w.share, tip: pct(w.share, 0) })), { format: (v) => pct(v, 0) }), data: { columns: [{ key: "setting", label: "Setting" }, { key: "share", label: "Share", num: true, render: (w) => pct(w.share) }], rows: tuning.weights.map((w) => ({ ...w, setting: setting(w.setting) })) },
       note: "How much a setting separates the good trials from the others. It is an estimate from few trials: trust the order more than the numbers." })]);
   }
-  const mine = done.filter((t) => !several || t.model === kind), numbers = tried(kind).filter((k) => new Set(mine.map((t) => String(t.all[k]))).size > 1);
+  const mine = done.filter((t) => (t.model ?? kind) === kind), numbers = tried(kind).filter((k) => new Set(mine.map((t) => String(t.all[k]))).size > 1);
   if (mine.length > 2 && numbers.length) {
     const spot = h("div"), ranked = [...tuning.weights.map((w) => w.setting).filter((k) => numbers.includes(k)), ...numbers.filter((k) => !tuning.weights.some((w) => w.setting === k))];
     const show = (k) => {
@@ -359,7 +359,7 @@ export function searchResult(run, keep, { label, setting, pick }) {
       rows: order.map((t) => ({ trial: t.trial, model: label(t.model ?? kind), ...Object.fromEntries(names.map((k, i) => [`s${i}`, t.all[k] ?? null])), mean: t.mean, sd: t.sd, seconds: t.seconds })) };
   };
   return h("div", { class: "form" },
-    run.honest?.expected != null && h("p", { class: "lead" }, `Best of ${done.length} trials: ${num(run.summary[run.metric].mean)}. Expect about ${num(run.honest.expected)} on new rows${run.honest.luck > 0 ? ", because part of the best score is luck" : ""}.`),
+    run.honest?.expected != null && h("p", { class: "lead" }, `${tuning.instead ? `Chosen from ${done.length} trials` : `Best of ${done.length} trials`}: ${num(run.summary[run.metric].mean)}. Expect about ${num(run.honest.expected)} on new rows${run.honest.luck > 0 ? ", because part of the best score is luck" : ""}.`),
     h("p", null, tuning.said),
     h("div", { class: "pair" }, parts.map(([title, node]) => h("div", { class: "form" }, h("h3", null, title), node))),
     fold(`All ${rows.length} trials, best first`,

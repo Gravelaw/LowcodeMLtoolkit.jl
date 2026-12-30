@@ -8,7 +8,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 from test_multiclass import medals
 from test_together_and_fast import FEW, QUICK
-from test_ui import page, take, workbench  # noqa: F401
+from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
 
@@ -27,13 +27,12 @@ def test_the_wishes_are_asked_for_with_a_search(page, workbench, medal):  # noqa
     page.goto(workbench)
     expect(page.get_by_role("link", name="medal").first).to_be_visible()
     page.evaluate("location.hash = '#/medal/model'")
-    take(page, "Model", "scikit-learn - Logistic regression")
-    page.get_by_label("Settings", exact=True).select_option(label="Search for good values")
+    page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
     page.get_by_text("More limits", exact=True).click()
     page.get_by_label("Trials, at most").fill("5")
     page.get_by_label("Take", exact=True).select_option("fast")
     page.get_by_label("Also try the best trials together").select_option("3")
-    page.get_by_role("button", name="Search", exact=False).last.click()
+    page.get_by_role("button", name="Train", exact=True).click()
     picture = page.get_by_role("figure", name="Score and speed").first
     expect(picture).to_be_visible()
     if folder := os.environ.get("ITHAX_PICTURES"):

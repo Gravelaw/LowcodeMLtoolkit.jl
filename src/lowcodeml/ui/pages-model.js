@@ -355,7 +355,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (key === "stack") {
       const parts = models.filter(([k]) => !["baseline", "stack", "custom_network"].includes(k)), kind = (k) => k.split(":")[0];
       // A search can put several of one kind together: xgboost, xgboost:2.
-      for (const k of spec?.model === "stack" ? spec.params.models : []) if (kind(k) !== k) parts.splice(parts.findLastIndex(([p]) => kind(p) === kind(k)) + 1, 0, [k, { label: `${app.info.models[kind(k)].label}, ${k.split(":")[1]}` }]);
+      for (const k of spec?.model === "stack" ? spec.params.models : []) if (kind(k) !== k) parts.splice(parts.findLastIndex(([p]) => kind(p) === kind(k)) + 1, 0, [k, { label: app.info.models[kind(k)].label.replace(/(?= \(|$)/, `, ${k.split(":")[1]}`) }]);
       const usual = app.info.models.stack.params.models, chosen = (spec?.model === "stack" ? spec.params.models : usual).filter((k) => parts.some(([p]) => p === k));
       const mix = checks("Models to combine", parts.map(([k, m]) => [k, m.label]), chosen, "They work best when they are of different kinds.");
       const members = parts.map(([k, m]) => ({ key: k, own: settings(kind(k), `${k}.`), label: m.label }));
