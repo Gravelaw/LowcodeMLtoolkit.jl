@@ -130,6 +130,8 @@ def combine(recipe: dict, files: dict[str, Path], out: Path, only: list[str] | N
         ):
             connection.execute(f"SET {setting}")
         if zone := recipe.get("zone"):  # a day in the query is a day there
+            if not core.zone_of(f"{core.ZONED}{zone}"):
+                raise PipelineError("The recipe of the tables names no time zone that exists.", "integrity")
             connection.execute(f"SET TimeZone = '{zone}'")
         for name, path in files.items():
             schema = pl.read_parquet_schema(path)

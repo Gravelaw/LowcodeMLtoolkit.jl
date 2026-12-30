@@ -262,6 +262,15 @@ def test_years_of_two_digits(tmp_path):
     assert "two digits" in " ".join(data.table_meta(p.store, "t")["notes"])
 
 
+def test_versions_and_chapters_are_no_dates(tmp_path):
+    frame = pl.DataFrame(
+        {"version": ["1.2.3", "1.10.4", "2.3.1"] * 20, "chapter": ["3.1.4", "3.1.12", "2.4.1"] * 20}
+    )
+    p = make(tmp_path, frame)
+    assert p.frame("t")["version"].cast(pl.String).to_list() == frame["version"].to_list()
+    assert p.frame("t")["chapter"].cast(pl.String).to_list() == frame["chapter"].to_list()
+
+
 def test_files_from_old_programs(tmp_path):
     p = lc.create(tmp_path / "p")
     (tmp_path / "mac.csv").write_bytes(b"a,b\r1,x\r2,y\r")

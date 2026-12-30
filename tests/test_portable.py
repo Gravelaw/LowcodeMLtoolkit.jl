@@ -1,6 +1,7 @@
 """portable.py is copied into exported projects, so it may not depend on this package."""
 
 import ast
+import json
 import re
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import lightgbm as lgb
 import numpy as np
 import polars as pl
 import pytest
+import xgboost as xgb
 
 from lowcodeml import portable as core
 from lowcodeml import portable_network, portable_sources
@@ -152,3 +154,124 @@ def test_a_lightgbm_tree_that_is_too_deep_is_refused():
     with pytest.raises(core.PipelineError, match="below each other") as refused:
         core.load_booster({"kind": "lightgbm", "text": chain(1001)}, 1)
     assert refused.value.code == "integrity"
+
+
+def test_a_damaged_xgboost_model_is_refused_before_xgboost_reads_it():
+    rng = np.random.default_rng(0)
+    x = np.c_[rng.normal(size=(500, 2)), rng.integers(0, 40, 500)].astype(float)
+    kinds = ["q", "q", "c"]
+    data = xgb.DMatrix(
+        x,
+        x[:, 0] / 9 + x[:, 2] % 3,
+        feature_names=["f0", "f1", "f2"],
+        feature_types=kinds,
+        enable_categorical=True,
+    )
+    text = xgb.train({"max_depth": 3, "verbosity": 0}, data, 3).save_raw("json").decode()
+    model = {"kind": "xgboost", "text": text, "feature_types": kinds}
+    assert core.predict_model(model, x).shape == (500,)
+
+    def change(*path, to):
+        """The model with another value at this place. For a list of a tree, the first one that a label or split has."""
+        made = json.loads(text)
+        part = made["learner"]
+        for step in path[:-1]:
+            part = part[step]
+        part[path[-1]] = to
+        return json.dumps(made, separators=(",", ":"))
+
+    trees = ("gradient_booster", "model", "trees")
+    first = (*trees, 0)
+    here = json.loads(text)["learner"]["gradient_booster"]["model"]["trees"][0]
+    assert here["categories_nodes"][0] == 0 and here["left_children"][0] == 1
+    count = len(here["left_children"])
+    assert change(*first, "id", to=0) == json.dumps(json.loads(text), separators=(",", ":"))
+    damaged = [
+        change(*first, "left_children", 0, to=10**7),
+        change(*first, "right_children", 0, to=-9),
+        change(*first, "left_children", 0, to=0),
+        change(*first, "right_children", 0, to=1),
+        change(*first, "left_children", 0, to=-1),
+        change(*first, "left_children", 0, to=1.5),
+        change(*first, "left_children", 0, to=2**70),
+        change(*first, "parents", 1, to=5),
+        change(*first, "split_indices", 0, to=3),
+        change(*first, "split_indices", 0, to=1),  # labels in a column of numbers
+        change(*first, "split_type", 0, to=0),
+        change(*first, "split_type", 0, to=7),
+        change(*first, "split_type", count - 1, to=1),
+        change(*first, "split_conditions", to=[1.0]),
+        change(*first, "base_weights", 0, to="1"),
+        change(*first, "categories", 0, to=2**31 - 1),
+        change(*first, "categories", 0, to=-1),
+        change(*first, "categories_segments", 0, to=10**8),
+        change(*first, "categories_sizes", 0, to=10**8),
+        change(*first, "categories_nodes", 0, to=count),
+        change(*first, "tree_param", "num_nodes", to="2000000000"),
+        change(*first, "tree_param", "size_leaf_vector", to="4"),
+        change(*trees, to=[]),
+        change("gradient_booster", "name", to="gblinear"),
+        change("gradient_booster", "model", "tree_info", 0, to=9),
+        change("gradient_booster", "model", "iteration_indptr", 1, to=10**6),
+        change("gradient_booster", "model", "gbtree_model_param", "num_trees", to="99"),
+        change("learner_model_param", "num_class", to="1000000000"),
+        change("learner_model_param", "num_feature", to="1"),
+        change("learner_model_param", "base_score", to="[1,2,3]"),
+        change("objective", "name", to="multi:softprob"),
+        change("feature_types", 2, to="q"),
+        text.replace('"left_children":', '"left_children":[7],"left_children":', 1),
+        " " + text,
+        text[:900],
+        "[" * 100_000,
+        "",
+    ]
+    for at, bad in enumerate(damaged):
+        assert bad != text
+        with pytest.raises(core.PipelineError) as refused:
+            core.predict_model({**model, "text": bad}, x)
+        assert refused.value.code == "integrity", at
+
+
+@pytest.mark.parametrize("goal", [*core._XGB_GOALS, "binary", "multiclass"])
+def test_every_xgboost_model_that_is_trained_here_can_be_read(goal):
+    rng = np.random.default_rng(1)
+    x = np.c_[rng.normal(size=(400, 2)), rng.integers(0, 9, 400)].astype(float)
+    x[rng.random(x.shape) < 0.05] = np.nan
+    classes = 4 if goal == "multiclass" else 1
+    y = rng.integers(0, classes if classes > 1 else 2, 400) + (goal in core._XGB_GOALS) * 0.5
+    settings = {"objective": core._XGB_GOALS.get(goal, "binary:logistic"), "verbosity": 0}
+    settings |= {"num_class": 4, "objective": "multi:softprob"} if classes > 1 else {}
+    settings |= {"quantile_alpha": 0.3} if goal == "quantile" else {}
+    names, kinds = ["f0", "f1", "f2"], ["q", "q", "c"]
+    data = xgb.DMatrix(x, y, feature_names=names, feature_types=kinds, enable_categorical=True)
+    text = xgb.train(settings, data, 12).save_raw("json").decode()
+    core.check_xgboost_text(text, kinds, classes)
+    with pytest.raises(core.PipelineError):
+        core.check_xgboost_text(text, kinds, classes + 1)
+
+
+def test_an_xgboost_tree_that_is_too_deep_is_refused():
+    def chain(splits):
+        count = 2 * splits + 1
+        left, right, above = [-1] * count, [-1] * count, [2**31 - 1] * count
+        for i in range(splits):
+            left[2 * i], right[2 * i] = 2 * i + 1, 2 * i + 2
+            above[2 * i + 1] = above[2 * i + 2] = 2 * i
+        made = json.loads(text)
+        tree = made["learner"]["gradient_booster"]["model"]["trees"][0]
+        tree |= {"left_children": left, "right_children": right, "parents": above}
+        tree |= {k: [0] * count for k in ("split_indices", "split_type", "default_left")}
+        tree |= {
+            k: [1.0] * count for k in ("split_conditions", "base_weights", "loss_changes", "sum_hessian")
+        }
+        tree["tree_param"]["num_nodes"] = str(count)
+        return {"kind": "xgboost", "text": json.dumps(made, separators=(",", ":")), "feature_types": ["q"]}
+
+    x = np.random.default_rng(0).normal(size=(300, 1))
+    data = xgb.DMatrix(x, x[:, 0], feature_names=["f0"], feature_types=["q"])
+    text = xgb.train({"verbosity": 0}, data, 1).save_raw("json").decode()
+    fine = chain(1000)
+    pushes = core.load_booster(fine, 1).predict(core.xgb_matrix(fine, x[:2]), pred_contribs=True)
+    assert pushes.shape == (2, 2)
+    with pytest.raises(core.PipelineError, match="below each other"):
+        core.load_booster(chain(1001), 1)
