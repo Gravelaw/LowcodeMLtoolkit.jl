@@ -235,7 +235,10 @@ def try_known(store: Store, run_id: str | int, column: str, progress: Progress =
     labels = df[column].cast(pl.String)
     counts = dict(labels.drop_nulls().value_counts().iter_rows())
     steps = [c for c in own["order"] if c in counts]
-    kept = counted.enough(store, run["table"], df.lazy().filter(pl.col(column).is_not_null()), [column])
+    rows = df.lazy().filter(pl.col(column).is_not_null())
+    kept = counted.enough(store, run["table"], rows, [column])
+    few = counted.rare(store, run["table"], rows, [], counts=[column])
+    lone = {*few[column].cast(pl.String)} if few else set()
     enough = set(kept.select(pl.col(column).cast(pl.String).unique()).collect()[column])
     ready = [c for c in steps if counts[c] >= FEWEST and c in enough]
     if len(steps) < 3 or not ready:
@@ -268,6 +271,9 @@ def try_known(store: Store, run_id: str | int, column: str, progress: Progress =
             )
             if rule is None:  # the column was not worth keeping, so no answer depends on it
                 rule = {"do": "average"}
+            if lone.intersection(rule.get("like", ())):
+                parts = []  # the answer would tell of the few people of a neighbour
+                break
             ruled = core.predict_pipeline(fitted, df, asked)[0]
             plain = core.predict_pipeline(_on_average(fitted, column, step), df, asked)[0]
             knew = _said_by_run(oof, df.filter(pl.Series(asked))[ROW], spec)
@@ -283,7 +289,7 @@ def try_known(store: Store, run_id: str | int, column: str, progress: Progress =
         "metric": "log_loss" if run["task"] == "classification" else "rmse",
         "steps": out,
         "fewest": FEWEST,
-        "left_out": len(steps) - len(ready),
+        "left_out": len(steps) - len(out),
         "words": _verdict(len(better), len(worse), len(out)),
     }
 

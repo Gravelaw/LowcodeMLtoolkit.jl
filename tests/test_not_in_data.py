@@ -669,8 +669,8 @@ def test_the_trial_counts_people_and_not_rows_for_an_assistant(tmp_path):
         found = not_in_data.try_known(p.store, run["id"], "grade")
     finally:
         ACTOR.reset(token)
-    # A second step is left out with it, or the total would tell about the one.
-    assert [one["name"] for one in found["steps"]] == ["Step 2", "Step 3"] and found["left_out"] == 2
+    # A second step is left out with it, or the total would tell about the one. The answer for Step 3 would come from it.
+    assert [one["name"] for one in found["steps"]] == ["Step 2"] and found["left_out"] == 3
 
 
 def test_a_step_without_a_place_in_the_order_is_asked_for(tmp_path):

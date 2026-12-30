@@ -5893,7 +5893,9 @@ def show_known_steps(result: dict) -> str:
         for s in result["steps"]
     ]
     if n := result["left_out"]:
-        lines.append(f"{plural(n, 'step')} with fewer than {result['fewest']} rows left out.")
+        lines.append(
+            f"{plural(n, 'step')} left out of the trial, such as those with fewer than {result['fewest']} rows."
+        )
     return "\n".join([*lines, result["words"]])
 
 
