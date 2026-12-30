@@ -2,7 +2,7 @@
 
 ## Something went wrong
 
-The app says in words what happened and what to try. If that doesn't help, [report it](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues/new/choose). Useful to add:
+The app says in words what happened and what to try. If that doesn't help, [report it](https://github.com/Gravelaw/ithax-ml/issues/new/choose). Useful to add:
 
 - what you did, and what you expected
 - the message, word for word
@@ -24,4 +24,4 @@ The app says in words what happened and what to try. If that doesn't help, [repo
 
 ## Have an idea?
 
-[Tell us what you would like to do](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues/new/choose), and how you do it today.
+[Tell us what you would like to do](https://github.com/Gravelaw/ithax-ml/issues/new/choose), and how you do it today.
