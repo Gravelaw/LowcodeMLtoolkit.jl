@@ -331,7 +331,7 @@ def export_run(
         final.parent.mkdir(parents=True, exist_ok=True)
     else:
         final = store.path / "exports" / f"run-{run['id']}{'' if format == 'project' else f'-{format}'}"
-    work = (final.parent if out else store.path / ".tmp") / f".export-{uuid.uuid4().hex}"
+    work = (final.parent if out else store.work_folder()) / f".export-{uuid.uuid4().hex}"
     try:
         if format == "project":
             result = _build(store, run, work, score_table, output, contract, since, ahead)

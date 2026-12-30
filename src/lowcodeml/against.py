@@ -403,6 +403,10 @@ def difference(
     }
     if out["low"] is None:
         return out | {"verdict": "unknown", "note": "This score cannot be worked out on these rows."}
+    if out["high"] - out["low"] <= 1e-12 and (limits[0] != limits[1] or not np.array_equal(mine, theirs)):
+        # Every part of the rows gives the same distance. That is no proof that chance plays no role.
+        note = "Every part of these rows gives the same difference, so no range is known."
+        return out | {"low": None, "high": None, "verdict": "unknown", "note": note}
     out["verdict"] = "better" if out["low"] > 0 else "worse" if out["high"] < 0 else "same"
     return out | {
         "note": training.shaky(spec, metric, real, mine, weight).replace("of the test rows", "of the rows")

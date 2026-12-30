@@ -357,18 +357,19 @@ def gaps(
         groups = [known.pop(str(p), {"name": str(p), **none}) for p in places] + list(known.values())
     full = [g for g in groups if all(v is not None for v in g["values"])]
     sure = [g for g in full if min(g["n"]) >= SMALL] or full
+    among = f"Among groups with at least {SMALL} rows: " if len(sure) < len(full) else ""
     if not full:
         sentence = "No group has a value at both ends." if count == 2 else "No group has a value."
     elif one:
         top, low = (f(sure, key=lambda g: g["values"][0]) for f in (max, min))
         sentence = (
-            f"The {ends[0]} is highest for {by} = {top['name']} ({show(top['values'][0])}) and lowest for "
+            f"{among}The {ends[0]} is highest for {by} = {top['name']} ({show(top['values'][0])}) and lowest for "
             f"{by} = {low['name']} ({show(low['values'][0])})."
         )
     else:
         most = max(sure, key=lambda g: abs(g["values"][1] - g["values"][0]))
         a, b = most["values"]
-        sentence = f"Largest gap: {by} = {most['name']}, {show(min(a, b))} to {show(max(a, b))}."
+        sentence = f"{among}Largest gap: {by} = {most['name']}, {show(min(a, b))} to {show(max(a, b))}."
     if thin := [g["name"] for g in full if min(g["n"]) < SMALL]:
         notes.append(
             f"Fewer than {SMALL} rows: {', '.join(thin[:12])}{' and more' if len(thin) > 12 else ''}."
@@ -500,6 +501,7 @@ def lean(
     if not explore.has_order(schema[by]) and not charts._places(by, dates):
         groups.sort(key=lambda g: g["left"] - g["right"])
     sure = [g for g in groups if sum(g["rows"]) >= SMALL] or groups
+    among = f"Among groups with at least {SMALL} rows: " if len(sure) < len(groups) else ""
     most = max(sure, key=lambda g: abs(g["right"] - g["left"]))
     side = names[-1] if most["right"] >= most["left"] else names[0]
     share = max(most["right"], most["left"])
@@ -519,7 +521,7 @@ def lean(
         "columns": rows.columns,
         "rows": tables.json_rows(rows.head(20_000)),
         "pairs": rows.height,
-        "sentence": f"{by} = {most['name']} leans most: {share:.0%} are on the side of {answers} = {side}.",
+        "sentence": f"{among}{by} = {most['name']} leans most: {share:.0%} are on the side of {answers} = {side}.",
         "notes": notes,
         "scope": scope,
         "doubt": explore.doubts(lf, [by, answers]),

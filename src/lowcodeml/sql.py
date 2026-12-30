@@ -255,14 +255,18 @@ _UNITS = {kind: f"DECIMAL(30,{11 + i})" for i, kind in enumerate(core.LENGTHS)}
 
 
 def shortened(connection: duckdb.DuckDBPyConnection, table: str, column: str) -> bool:
-    """Whether usual numbers cannot hold the exact decimals of a column."""
+    """Whether usual numbers cannot hold the exact decimals or the whole numbers of a column."""
     name, types = (
         quoted(column),
         dict(
             connection.execute(f"SELECT column_name, column_type FROM (DESCRIBE {quoted(table)})").fetchall()
         ),
     )
-    if not (kind := types.get(column, "")).startswith("DECIMAL"):
+    kind = types.get(column, "")
+    if kind in ("BIGINT", "UBIGINT"):
+        asked = f"SELECT max(abs({name}::HUGEINT)) > {2**53} FROM {quoted(table)}"
+        return bool(connection.execute(asked).fetchall()[0][0])
+    if not kind.startswith("DECIMAL"):
         return False
     asked = f"SELECT bool_or(TRY_CAST({name}::DOUBLE AS {kind}) IS DISTINCT FROM {name}) FROM {quoted(table)}"
     return bool(connection.execute(asked).fetchall()[0][0])
@@ -684,8 +688,7 @@ def _guessed(
 
 
 def workspace(store: Store) -> tempfile.TemporaryDirectory:
-    (store.path / ".tmp").mkdir(exist_ok=True)
-    return tempfile.TemporaryDirectory(dir=store.path / ".tmp", ignore_cleanup_errors=True)
+    return tempfile.TemporaryDirectory(dir=store.work_folder(), ignore_cleanup_errors=True)
 
 
 def _run(

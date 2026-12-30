@@ -155,6 +155,11 @@ _LOOKS = {
 _ELSEWHERE = re.compile(r"url\((?![\"']?#)", re.IGNORECASE)
 
 
+def _elsewhere(look: str) -> bool:
+    """Whether the look of a shape asks another place for something. No picture of the app writes a backslash."""
+    return "\\" in look or bool(_ELSEWHERE.search(re.sub(r"/\*.*?\*/|\s", "", look)))
+
+
 def drawing(markup: str | None, about: str) -> str:
     """A kept picture. Only shapes and their looks come through, never scripts or links. Like `drawn` in the app."""
     if not markup or "<!" in markup:
@@ -168,7 +173,7 @@ def drawing(markup: str | None, about: str) -> str:
         name = node.tag.rpartition("}")[2] if isinstance(node.tag, str) else ""
         if name not in _SHAPES or (first and name != "svg"):
             return ""
-        looks = {k: v for k, v in node.attrib.items() if k in _LOOKS and not _ELSEWHERE.search(v)}
+        looks = {k: v for k, v in node.attrib.items() if k in _LOOKS and not _elsewhere(v)}
         if first:
             looks |= {"role": "img", "aria-label": about, "class": "kept"}
         inside = escape(node.text or "", quote=False)
@@ -254,6 +259,25 @@ def _folded(words: str, columns: list[dict], rows: list[dict], caption: str = ""
     return grid if len(rows) <= MOST_ROWS else _tag("details", _text("summary", words), grid)
 
 
+# Sentences of the app about a picture. They say nothing where the picture is left out.
+_OF_PICTURES = (
+    "The part that changes least is at the bottom.",
+    "The band is the 95% range of the line, not of the points.",
+    "The band holds the whole curve 95% of the time.",
+    "The dashed line is the figure of all rows.",
+    "The straight line is at zero. Where the line through the points leaves zero, a straight line does not fit.",
+)
+
+
+def _note(part: dict) -> str:
+    note = part.get("note") or ""
+    if note and not drawing(part.get("image"), ""):
+        for line in _OF_PICTURES:
+            note = note.replace(line, "")
+        note = re.sub(r" {2,}", " ", note).strip()
+    return note
+
+
 def _figure(part: dict, about: dict) -> str:
     picture = drawing(part.get("image"), about.get("alt") or "")
     return _tag("figure", picture, _caption(about["figure"], about["about"], "figcaption")) if picture else ""
@@ -334,7 +358,7 @@ def _part(part: dict, about: dict, paper: bool, deep: int) -> str:
         _text(f"h{deep + 1}", part.get("title")),
         _text("p", part.get("text")),
         _figure(part, about),
-        _text("p", part.get("note"), class_="s"),
+        _text("p", _note(part), class_="s"),
         _numbers(part, about, paper),
         class_="part",
     )
@@ -354,7 +378,7 @@ def _result(finding: dict, place: int, about: list[dict], paper: bool, deep: int
         *(_text("p", line, class_="care") for line in said["shown"]),
         _more_notes(said["folded"]),
         _figure(finding, about[0]),
-        _text("p", finding.get("note"), class_="s"),
+        _text("p", _note(finding), class_="s"),
         _numbers(finding, about[0], paper),
         _text("p", TO_DRAW if "drawing" in finding else "", class_="care"),
         *(
@@ -649,6 +673,9 @@ def write_page(
     body = _tag("div", contents if long else "", main, class_="body with-list" if long else "body")
     return (
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+        # The file asks nobody for anything, whatever was kept in it.
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; "
+        "script-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'\">"
         f'<meta name="viewport" content="width=device-width">{_text("title", title)}'
         f"<style>{_fonts()}{STYLE}</style></head>"
         f"<body>{_tag('header', header)}{body}<script>{_script()}</script></body></html>"
@@ -698,7 +725,7 @@ def for_word(store: Store, key: str) -> dict:
             grid = _for_word(columns, rows, blank)
             html.append(grid[0])
             text.append(grid[1])
-        add(part.get("note"), look="font-size:9pt")
+        add(_note(part), look="font-size:9pt")
     said_of = finding.get("said") or {"shown": [careful(finding)], "folded": []}
     for line in [*said_of["shown"], finding.get("left_out"), source_of(finding)]:
         add(line, look="font-size:9pt")

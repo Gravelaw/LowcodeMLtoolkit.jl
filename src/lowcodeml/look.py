@@ -98,7 +98,11 @@ def _shown(
     lf = core.scan(source, meta["dialect"])
     names = [c for c in lf.collect_schema() if c != ROW]
     size, whole = path.stat().st_size, part == path
-    frame = lf.head(None if source.suffix == ".csv" else MOST_ROWS).collect()
+    try:
+        frame = lf.head(None if source.suffix == ".csv" else MOST_ROWS).collect()
+    except pl.exceptions.PolarsError as error:
+        message = f"The file could not be read: {data._first_line(error)}.{data._quotes(error)}"
+        raise PipelineError(message, "unreadable") from error
     if not frame.height:
         likely = data._title_rows("The file has no data rows.", meta)
         raise likely or PipelineError("The file has no data rows.", "empty")
@@ -180,6 +184,7 @@ def _type_questions(
             "Does the day or the month come first in {}? {} can be both, so it stays text until you say.",
         ),
         ("thousands", "Does the dot in {} separate thousands? {} is read with a decimal point."),
+        ("commas", "Does the comma in {} separate thousands? {} is read with a decimal comma."),
     ):
         open_ = [d for d in doubts if d["code"] == code and d["column"] not in types]
         if not open_:
@@ -191,7 +196,9 @@ def _type_questions(
                 parts = value.str.extract_groups(r"^(\d+)\D+(\d+)").struct
                 value = pl.coalesce(value.filter(parts[0] != parts[1]).first(), value.drop_nulls().first())
             else:
-                value = value.filter(value.str.contains(".", literal=True)).first()
+                value = value.filter(
+                    value.str.contains("," if code == "commas" else ".", literal=True)
+                ).first()
             shown = frame.select(value).item()
             now = found[one["column"]]
             details.append({"column": one["column"], "value": shown, "types": one["types"], "now": now})

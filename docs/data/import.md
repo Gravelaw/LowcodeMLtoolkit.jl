@@ -42,6 +42,8 @@ Some guesses could give wrong numbers later, so the app asks:
 | Lines with too many values | `--long-lines leave_out` |
 | Is 05/04/2024 in April or May? | column type `date_dmy` or `date_mdy` |
 
+Some things are only told, in the notes of the import: a code such as `NA` that became a blank, `1E5` or `3.10` that became a number, and dates in several ways of writing. Choose the type **Text** if the value is a name or a code.
+
 Lines that are left out are kept in `left_out.csv`, beside the import.
 
 In the browser, you choose the answer. In Python and on the command line, the file is refused, and the message names the setting. Only unclear dates don't stop it there: they stay text.

@@ -102,7 +102,7 @@ def how_sure(a: np.ndarray, b: np.ndarray, names: list[str], paired: bool) -> di
     first, second = names
     if paired:
         gaps = a - b
-        if gaps.std() == 0:
+        if stats.flat(gaps, max(float(np.abs(a).max()), float(np.abs(b).max()))):
             raise PipelineError("Every pair has the same difference, so there is no spread to work with.")
         law = scipy.stats.t(len(gaps) - 1, loc=gaps.mean(), scale=gaps.std(ddof=1) / math.sqrt(len(gaps)))
         found = {
@@ -116,7 +116,7 @@ def how_sure(a: np.ndarray, b: np.ndarray, names: list[str], paired: bool) -> di
             "print(law.sf(0), law.interval(0.95))  # the chance that a is larger, and the range\n"
         )
     else:
-        if min(a.std(), b.std()) == 0:
+        if stats.flat(a) or stats.flat(b):
             raise PipelineError("All values of a group are the same, so there is no spread to work with.")
         found = decide.larger(decide.average_after(a), decide.average_after(b), stats.LEVEL)
         code = (
@@ -154,8 +154,8 @@ def shuffled(data: dict[str, np.ndarray], paired: bool) -> dict:
     places = [(i, j) for i in range(len(names)) for j in range(i + 1, len(names))]
     if sum(len(values[i]) + len(values[j]) for i, j in places) > MOST_SHUFFLED:
         raise PipelineError(
-            "Shuffling is for small groups, and these have too many rows. Use the t distribution, which is right for "
-            "groups of this size."
+            "Shuffling is for small groups, and these have too many rows in all. Use the t distribution. If one group has "
+            "fewer than 10 rows, no way here gives it a safe p-value."
         )
     if paired or len(names) == 2:
         (first, second), (a, b) = names, values

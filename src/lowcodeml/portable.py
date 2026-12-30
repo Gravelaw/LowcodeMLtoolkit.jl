@@ -2933,6 +2933,13 @@ def _as_float(column: pl.Series) -> np.ndarray:
     return column.cast(pl.Float64).to_numpy()
 
 
+def _from_float(values: pl.Series, dtype: pl.DataType) -> pl.Series:
+    """The way back from `_as_float`, to the second."""
+    if isinstance(dtype, pl.Datetime):
+        return ((values * 86400).round().cast(pl.Int64) * 1_000_000).cast(pl.Datetime("us")).cast(dtype)
+    return values.round().cast(pl.Int64).cast(dtype)
+
+
 def _is_numeric(dtype: pl.DataType) -> bool:
     return dtype.is_numeric() or dtype == pl.Boolean or dtype.is_temporal()
 
@@ -3390,7 +3397,11 @@ def _fit_pieces(column: pl.Series, own: dict) -> dict | None:
     if width < 1:
         return None
     reduced = TruncatedSVD(width, algorithm="arpack", random_state=0).fit(weighed)
-    s["matrix"] = _pack(reduced.components_.T.astype(np.float32))
+    # Texts of few different words fill fewer columns than asked for. The rest is noise of the computer, which differs
+    # each time, and trees would split on it.
+    size, parts = reduced.singular_values_, np.round(reduced.components_, 6)
+    parts[size < 1e-6 * size.max()] = 0.0
+    s["matrix"] = _pack(parts.T.astype(np.float32))
     s["columns"], s["told"] = width, float(reduced.explained_variance_ratio_.sum())
     # One unit for all, that of the strongest: the later ones hold less, and must not be blown up.
     spread = _piece_matrix(texts, {**s, "unit": 1.0, "missing": False})[0].std(axis=0).max()
@@ -5408,7 +5419,10 @@ def _about_ways(spec: dict, state: list[dict], ways: list[int] | None) -> list[s
     """What somebody who set directions has to know about this model."""
     asked, out = spec.get("directions") or {}, []
     for s in state:
-        read = [e["name"] for e in (s.get("estimate") or {}).get("from", []) if e["name"] in asked]
+        guessed = (
+            s.get("estimate") or (s.get("whole") or {}).get("estimate") or {}
+        )  # a date has it in `whole`
+        read = [e["name"] for e in guessed.get("from", []) if e["name"] in asked]
         if read and s["name"] not in read:
             one = " and ".join(read[:3])
             out.append(
@@ -8622,6 +8636,8 @@ def _with_made_up_rows(
             known = v[np.isfinite(v)]
             columns[name] = np.round(new) if (known == np.floor(known)).all() else new
             columns[name] = pl.Series(name, columns[name]).fill_nan(None)
+            if whole[name].dtype.is_temporal():  # the preparation asks a date for its weekday
+                columns[name] = _from_float(columns[name], whole[name].dtype)
         elif kinds.get(name, "target") != "target":
             columns[name] = whole[name][labels[name][0][shown[name]]]
         else:
@@ -9608,6 +9624,80 @@ def leave_out(score: Callable[[np.ndarray], list[float | None]], block: np.ndarr
     return out
 
 
+FEW_CASES = 10
+
+
+def _share_behind(
+    metric: str, spec: dict, actual: np.ndarray, said: np.ndarray
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """For a score that is a share of rows: which rows it looks at, and which of them count as right."""
+    if spec["task"] != "classification" or metric in (spec.get("metrics") or {}):
+        return None
+    every = np.ones(len(actual), dtype=bool)
+    if said.ndim == 2:
+        if metric in ("accuracy", "f1_micro"):
+            return every, said.argmax(axis=1) == actual
+        if found := re.fullmatch(r"top_(\d)_accuracy", metric):
+            own = said[np.arange(len(said)), actual.astype(int)][:, None]
+            before = np.arange(said.shape[1]) < actual.astype(int)[:, None]
+            return every, ((said > own) | ((said == own) & before)).sum(axis=1) < int(found[1])
+        return None
+    yes, real = said >= spec["threshold"], actual == 1
+    return {
+        "accuracy": (every, yes == real),
+        "precision": (yes, real),
+        "recall": (real, yes),
+        "specificity": (~real, ~yes),
+    }.get(metric)
+
+
+def checked_range(
+    found: dict,
+    metric: str,
+    spec: dict,
+    actual: np.ndarray,
+    said: np.ndarray,
+    weight: np.ndarray | None = None,
+    kind: str = "rows",
+) -> tuple[dict, str]:
+    """The range from `leave_out`, repaired where leaving rows out says too little, and a note about it.
+
+    Without a single wrong answer all blocks give the same score, and its range would have no width. A share with few
+    right or few wrong rows gets Wilson's range. If rows belong together (`kind`), that one can be too narrow as well,
+    so the wider side of both counts. Any other score without width has no range."""
+    if "low" not in found:
+        return found, ""
+    value = found["score"]
+    if behind := _share_behind(metric, spec, actual, said):
+        at, right = np.flatnonzero(behind[0]), behind[1]
+        if not len(at):
+            return {"score": value}, "No row counts for this score, so no range is known."
+        much = None if weight is None else weight[at]
+        share, rows = _mean(right[at], much), len(at) if much is None else effective_rows(much)
+        few, side = min((share * rows, "right"), ((1 - share) * rows, "wrong"))
+        if round(few, 6) >= FEW_CASES:
+            return found, ""
+        z = 1.959963984540054
+        middle = (share + z * z / (2 * rows)) / (1 + z * z / rows)
+        half = z / (1 + z * z / rows) * np.sqrt(share * (1 - share) / rows + z * z / (4 * rows * rows))
+        low, high = min(float(middle - half), value), max(float(middle + half), value)
+        count = int((right[at] if side == "right" else ~right[at]).sum())
+        note = f"Of the {len(at):,} rows behind this score, only {count:,} {'is' if count == 1 else 'are'} {side}"
+        note = note.replace("only 0 are", "none is")
+        if kind == "rows":
+            return {
+                **found,
+                "low": low,
+                "high": high,
+                "few": True,
+            }, f"{note}, so the range is that for small numbers."
+        low, high = min(low, found["low"]), max(high, found["high"])
+        return {**found, "low": low, "high": high, "few": True}, f"{note}, so the real range can be wider."
+    if found["high"] - found["low"] <= 1e-12 * max(1.0, abs(value)):
+        return {"score": value}, "Every part of these rows gives the same score, so no range is known."
+    return found, ""
+
+
 def test_blocks(
     df: pl.DataFrame, split: dict, weight: np.ndarray | None = None
 ) -> tuple[str, np.ndarray | None]:
@@ -10318,6 +10408,20 @@ def _with_names(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
     return pl.concat([typed, lf.select(e.alias(c) for c, e in more.items())], how="horizontal")
 
 
+def without_point_zero(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
+    """New rows in which 3.0 is written as 3 in each column of whole numbers. pandas adds the .0 to a whole column as
+    soon as one of its cells is blank."""
+    schema = lf.collect_schema()
+    texts = [c for c, k in types.items() if k in WHOLE_TYPES and schema.get(c) == pl.String]
+    return lf.with_columns(pl.col(c).str.replace(r"^(\s*[+-]?\d+)\.0+(\s*)$", "${1}${2}") for c in texts)
+
+
+def typed_inputs(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
+    """New rows in the types of the inputs, before any step, as the record of a live model keeps them."""
+    types = read_inputs(spec)
+    return cast_table(without_point_zero(lf, types), types)
+
+
 def prepare_for_scoring(
     lf: pl.LazyFrame,
     spec: dict,
@@ -10326,7 +10430,7 @@ def prepare_for_scoring(
     refuse_unread: bool = True,
 ) -> pl.DataFrame:
     """Typed rows after the table steps. `from_rows` and `refuse_unread` are explained at `apply_steps`."""
-    lf = with_unread(lf, spec)
+    lf = without_point_zero(with_unread(lf, spec), spec["inputs"])
     schema, inputs = lf.collect_schema(), spec["inputs"]
     require_columns(schema, inputs)
     # One pass gives the typed rows and how many values there were. A second look is only needed for the message.

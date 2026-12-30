@@ -226,6 +226,8 @@ def cumulative(
     else:
         edges = charts.class_edges(values, whole, None) + (0.5 if whole else 0)
         at = float(min(edges, key=lambda e: abs(e - middle)))
+        if not 0.2 <= (known <= at).mean() <= 0.8:  # a long tail: the nearest round number says nothing
+            at = middle
     shares = [f"{(own <= at).mean():.0%}{f' for {by} = {name}' if by else ''}" for name, own in groups]
     listed = shares[0] if len(shares) == 1 else f"{', '.join(shares[:-1])} and {shares[-1]}"
     of = "" if by else " of the values"
@@ -414,16 +416,35 @@ def contours(store: Store, table: str, x: str, y: str, *, where: str | None = No
         raise PipelineError(
             f"Contour lines need at least {FEW} rows and {DIFFERENT} different values of each number. Use points."
         )
-    ends, sigmas = [], []
-    for v in pairs:
-        width = _width(v, 1) * df.height ** (1 / 5 - 1 / 6)  # two numbers need a little more smoothing
-        ends.append((float(v.min()) - 3 * width, float(v.max()) + 3 * width))
-        sigmas.append(width / ((ends[-1][1] - ends[-1][0]) / GRID))
+    # One far value makes the fields wider than the hills, and then the fullest place is wrong. So the picture leaves
+    # out the ends that need it, and says how many rows lie there.
+    whole = pairs
+    for share in (1.0, 0.99, 0.95):
+        frame = [np.quantile(v, ((1 - share) / 2, (1 + share) / 2)) for v in whole]
+        inside = np.all(
+            [(v >= low) & (v <= high) for v, (low, high) in zip(whole, frame, strict=True)], axis=0
+        )
+        pairs, ends, sigmas = [v[inside] for v in whole], [], []
+        if any(not _curved(v) for v in pairs):
+            break
+        for v in pairs:
+            width = _width(v, 1) * len(v) ** (1 / 5 - 1 / 6)  # two numbers need a little more smoothing
+            ends.append((float(v.min()) - 3 * width, float(v.max()) + 3 * width))
+            sigmas.append(width / ((ends[-1][1] - ends[-1][0]) / GRID))
+        if min(sigmas) >= 0.5:
+            break
+    if len(sigmas) < 2 or min(sigmas) < 0.5:
+        raise PipelineError(
+            f"A few values of {x} or {y} are so far from the others that contour lines would show a wrong place. "
+            "Use the 2D histogram, or filter the far values out."
+        )
+    used = len(pairs[0])
+    outside = df.height - used
     counts, across, up = np.histogram2d(*pairs, bins=GRID, range=ends)
     height = scipy.ndimage.gaussian_filter(counts, sigmas, mode="constant")
     # A line passes where the rows in the fullest fields add up to its share. The smooth hills themselves are wider.
     order = np.argsort(-height, axis=None)
-    ranked, held = height.ravel()[order], np.cumsum(counts.ravel()[order]) / df.height
+    ranked, held = height.ravel()[order], np.cumsum(counts.ravel()[order]) / used
     middles = [(e[:-1] + e[1:]) / 2 for e in (across, up)]
     rings = []
     for share in ENCLOSED:
@@ -448,10 +469,18 @@ def contours(store: Store, table: str, x: str, y: str, *, where: str | None = No
         "top": top,
         "x_ends": shown[0],
         "y_ends": shown[1],
-        "used": df.height,
+        "used": used,
         "blank": scope["total"] - df.height,
         "sentence": said,
-        "notes": ["From the inside out, the lines hold 50%, 80% and 95% of the rows."],
+        "notes": [
+            "From the inside out, the lines hold 50%, 80% and 95% of the rows"
+            + (
+                f" that are drawn. {charts._rows(outside)} with far lower or higher values "
+                f"{'lies' if outside == 1 else 'lie'} outside the picture."
+                if outside
+                else "."
+            )
+        ],
         "scope": scope,
         "doubt": doubts(lf, [x, y]),
     }

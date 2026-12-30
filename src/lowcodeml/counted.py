@@ -15,6 +15,7 @@ import re
 import shlex
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -1324,6 +1325,7 @@ def take_over(store: Store, table: str) -> list[str]:
     source, columns = meta["source"], set(meta["types"])
     never: set[str] = set()
     roles: dict[str, str] = {}
+    place = Path((store.table_entry(table).get("place") or {}).get("path") or "")
     for file in sorted([*store.path.parent.glob("*/project.toml"), store.path.parent / "project.toml"]):
         if file.parent.resolve() == store.path.resolve() or not file.is_file():
             continue
@@ -1333,7 +1335,9 @@ def take_over(store: Store, table: str) -> list[str]:
             other = Store(file.parent)
             for name, entry in other.manifest()["tables"].items():
                 was = data.table_meta(other, name)
-                same = was["source"].get("sha256") == source.get("sha256")
+                same = was["source"].get("sha256") == source.get("sha256") or place.is_relative_to(
+                    file.parent
+                )
                 if not (
                     same or was["source"].get("name") == source.get("name") or set(was["types"]) == columns
                 ):

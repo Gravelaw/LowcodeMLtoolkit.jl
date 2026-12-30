@@ -493,10 +493,11 @@ def _box_sentence(column: str, by: str | None, groups: list[dict]) -> str:
             f"{text}in the middle. {_rows(one['beyond'])} {'lies' if one['beyond'] == 1 else 'lie'} far out."
         )
     most, least = (pick(known, key=lambda g: g["median"]) for pick in (max, min))
-    if most["median"] == least["median"]:
+    among = f"Among groups with at least {SMALL} rows: " if len(known) < len(groups) else ""
+    if most["median"] == least["median"] and not among:
         return f"The middle value of {column} is {show(most['median'])} in every group."
     return (
-        f"The middle value of {column} is highest for {by} = {most['name']} ({show(most['median'])}) and lowest for "
+        f"{among}The middle value of {column} is highest for {by} = {most['name']} ({show(most['median'])}) and lowest for "
         f"{by} = {least['name']} ({show(least['median'])})."
     )
 
@@ -642,8 +643,9 @@ def _bars_sentence(by: str, split: str, groups: list[dict], series: list[str], f
         ]
         if len(shares) > 1 and max(shares)[0] > min(shares)[0]:
             (high, top), (low, bottom) = max(shares), min(shares)
+            among = f"Among groups with at least {SMALL} rows: " if len(shares) < len(groups) else ""
             return (
-                f"The share of {split} = {first} is highest for {by} = {top} ({high:.0%}) and lowest for "
+                f"{among}The share of {split} = {first} is highest for {by} = {top} ({high:.0%}) and lowest for "
                 f"{by} = {bottom} ({low:.0%})."
             )
         return f"The share of {split} = {first} is the same in every group with at least {SMALL} rows."

@@ -122,10 +122,15 @@ def test_the_browser_cannot_name_places_on_disk(client, home):
     assert start(client, "import", path=str(home / "secret.csv")).status_code == 403
     assert start(client, "export", run_id=1, out="/tmp/x").status_code == 403
     assert start(client, "export", run_id=1, contract=str(home / "secret.csv")).status_code == 403
-    assert start(client, "drift", model="m@1", source=str(home / "secret.csv")).status_code == 422
+    assert start(client, "drift", model="m@1", source=str(home / "secret.csv")).status_code == 404
+    assert start(client, "score", model="m@1", source=[str(home / "secret.csv")]).status_code == 422
+    for kind in ("compare_versions", "train_again", "score", "add_outcomes"):
+        assert start(client, kind, model="m@1", source=str(home / "secret.csv")).status_code == 404, kind
     assert start(client, "nope").status_code == 404
     assert client.get("/api/projects/demo/exports/..%2Fproject.toml").status_code == 404
     assert client.get("/api/projects/..").status_code == 404
+    job = finish(client, start(client, "import", root="shared", file="a.csv", name="t"))
+    assert job["state"] == "succeeded", job
     job = finish(client, start(client, "score", source="t", run=1, name="../../x.csv"))
     assert job["state"] == "failed"
 

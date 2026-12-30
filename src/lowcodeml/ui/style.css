@@ -361,6 +361,7 @@ fieldset {
 }
 .option {
   display: flex;
+  flex-wrap: wrap; /* where there is no room beside the name, the words go below it */
   gap: var(--space-4) var(--space-12);
   align-items: baseline;
 }
@@ -370,11 +371,11 @@ fieldset {
 }
 .option > :first-child:not(.cell),
 .option > .cell > :first-child {
-  flex: 1;
+  flex: 1 1 min(100%, 150px);
   min-width: 0;
 }
 .option small {
-  white-space: nowrap;
+  max-width: 100%;
 }
 .members {
   display: grid;
@@ -2757,6 +2758,33 @@ th:first-child {
 thead th:first-child {
   z-index: 2;
 }
+/* In a table that goes on to the right, the column that stays takes less than half of what is in sight (core.js). */
+.narrow tr:not(.more) > :first-child:not(.wrap),
+.narrow.ticked tr:not(.more) > :nth-child(2):not(.wrap) {
+  max-width: var(--stays);
+}
+.narrow tr:not(.more) > .wrap:first-child {
+  min-width: min(160px, var(--stays));
+}
+/* The box to tick goes away with the others, and the name beside it stays. */
+.ticked tr:not(.more) > :first-child {
+  left: auto;
+}
+.ticked tr:not(.more) > :nth-child(2) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg);
+}
+.ticked thead tr:not(.more) > :nth-child(2) {
+  z-index: 2;
+}
+.ticked tbody tr:not(.more):hover > :nth-child(2) {
+  background: var(--panel);
+}
+.ticked tbody tr.on:not(.more) > :nth-child(2) {
+  background: var(--tint);
+}
 tbody tr:last-child > * {
   border-bottom: 0;
 }
@@ -3084,6 +3112,9 @@ dialog.large {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.measuring > .stage > button {
+  flex: none;
 }
 .measuring progress {
   flex: 0 1 80px;

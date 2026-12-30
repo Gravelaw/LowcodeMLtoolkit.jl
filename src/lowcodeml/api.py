@@ -13,6 +13,7 @@ import os
 import secrets
 import shutil
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -72,7 +73,7 @@ from . import (
     writer,
 )
 from . import portable as core
-from .actions import BACKGROUND, IMMEDIATE, run_action
+from .actions import BACKGROUND, IMMEDIATE, only_tables, run_action
 from .advice import near
 from .jobs import FINISHED, JobRunner, get_job, list_jobs
 from .portable import (
@@ -293,8 +294,12 @@ def _peek(folder: os.DirEntry, until: float) -> dict:
     return {"files": files, "data": None if waiting or not sure else False}
 
 
-def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner | None = None) -> FastAPI:
+def create_app(
+    workspace: Workspace, token: str, port: int, *, runner: JobRunner | None = None, first: str | None = None
+) -> FastAPI:
+    """`first` is a word that gives a page the key of this app, once."""
     runner = runner or JobRunner()
+    unused = {first} if first else set()
     app = FastAPI(
         title="Ithax-ML workbench", version=__version__, docs_url=None, redoc_url=None, openapi_url=None
     )
@@ -304,17 +309,17 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         if path.is_dir():
             removal.finish(path, keep_folder=path == workspace.folder)
     for path in workspace.stores().values():
-        space.tidy(path)
-        runner.recover(Store(path))
-        with contextlib.suppress(PipelineError):  # the page of this project says what is wrong with it
-            forget_old(Store(path))
+        # One project that cannot be read must not keep the others closed. Its own page says what is wrong with it.
+        for look_after in (space.tidy, lambda p: runner.recover(Store(p)), lambda p: forget_old(Store(p))):
+            with contextlib.suppress(PipelineError, OSError, ValueError, KeyError, TypeError):
+                look_after(path)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
         origin = request.headers.get("origin")
         if request.headers.get("host") not in hosts or (origin and origin not in origins):
             return problem(PipelineError("This address only answers the workbench itself.", "forbidden"))
-        if request.url.path.startswith("/api/"):
+        if request.url.path.startswith("/api/") and request.url.path != "/api/start":
             sent = request.headers.get("authorization", "").removeprefix("Bearer ")
             if not hmac.compare_digest(sent.encode(), token.encode()):
                 text = "This page is not connected. Open the full address that 'ithax-ml ui' printed."
@@ -337,6 +342,22 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         )
 
     # ---- the app itself
+
+    @app.post("/api/start")
+    def first_page(word: str = Body("", embed=True)) -> dict:
+        """The browser is started with this word instead of the key, because every account of the computer can read
+        how a program was started. A word that was used once opens nothing any more."""
+        if word in unused:
+            unused.clear()
+            return {"token": token}
+        if first and hmac.compare_digest(word.encode(), first.encode()):
+            print(
+                "The page that this app opened asked for its key a second time. If you did not open it twice, somebody else "
+                "on this computer may have the key: stop the app and start it again.",
+                file=sys.stderr,
+                flush=True,
+            )
+        raise PipelineError("Open the full address that 'ithax-ml ui' printed.", "unauthorized")
 
     @app.get("/api/app")
     def about() -> dict:
@@ -693,6 +714,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         if (
             Path(name).suffix.lower() not in DATA_FILES | MODEL_FILES | {CATALOG, ".geojson"}
             or name != Path(name.replace("\\", "/")).name
+            or not name.isprintable()
         ):
             raise PipelineError(
                 "Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file, or a model file (.lcml).",
@@ -749,8 +771,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         blocked = NOT_FROM_BROWSER.get(kind, set()) & set(params)
         if blocked:
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
-        if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
-            raise PipelineError("Choose a table of this project.")
+        only_tables(store, kind, params)
         if kind in ("import", "look", "read_list") or (
             kind in ("look_again", "again") and params.keys() & {"upload", "root", "file"}
         ):
@@ -1144,8 +1165,9 @@ def free_port(wanted: int) -> int:
 def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser: bool = True) -> None:
     import uvicorn
 
+    data.APART = True
     workspace, token, port = Workspace(folder, roots), secrets.token_urlsafe(24), free_port(port)
-    address = f"http://127.0.0.1:{port}/#token={token}"
+    address, start = f"http://127.0.0.1:{port}/#token={token}", secrets.token_urlsafe(24)
 
     runner = JobRunner()
 
@@ -1165,9 +1187,10 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
                     flush=True,
                 )
             if open_browser:
-                threading.Thread(target=webbrowser.open, args=[address], daemon=True).start()
+                page = f"http://127.0.0.1:{port}/#start={start}"
+                threading.Thread(target=webbrowser.open, args=[page], daemon=True).start()
 
-    app = create_app(workspace, token, port, runner=runner)
+    app = create_app(workspace, token, port, runner=runner, first=start if open_browser else None)
     with contextlib.suppress(KeyboardInterrupt):
         # A page that connects just while the app stops keeps asking, and uvicorn would wait for it without end.
         settings = {"log_level": "warning", "timeout_graceful_shutdown": STOP_SECONDS}

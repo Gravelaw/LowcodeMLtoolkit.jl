@@ -114,8 +114,7 @@ def make_list(
 
     progress("Writing the list")
     # Written out of sight first: a list whose file could not be written would be of no use.
-    (store.path / ".tmp").mkdir(exist_ok=True)
-    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{out.suffix.lower()}"
+    temporary = store.work_folder() / f"{uuid.uuid4().hex}{out.suffix.lower()}"
     try:
         if excel:
             said = _about_sheet(run, id_column or keys["number"], verdict)

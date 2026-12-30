@@ -565,7 +565,7 @@ def _under_each_other(
         {**d, "column": same.get(d["column"], d["column"]), "note": f"{r.part.label}: {d['note']}"}
         for r in read
         for d in r.doubts
-        if d["code"] == "thousands"
+        if d["code"] in ("thousands", "commas")
     ]
     if marks["comma"]:
         meta["comma"] = marks["comma"]

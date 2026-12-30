@@ -4,6 +4,41 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## 0.2.0b4 (soon)
+
+Update with `uv tool upgrade ithax-ml`, then read **Do again** below. Ten reviewers tried the whole app and looked for ways to break in, and three more checked what they found. This version repairs what they found.
+
+**New**
+
+- **Text that looks like something else is told at the import:** codes such as `NA` that would become blanks, `1E5` and `3.10` that would become numbers, and dates written in several ways.
+- **Large tables with many fixes** are worked out in a program of their own. If the memory ends, the app stays open and says so.
+- **A list of names on a phone** keeps the name in sight when you move sideways, and never takes more than 40% of the width.
+
+**Repaired**
+
+- **Security:** what assistants can reach, how the browser signs in, what a model service answers, and what a project from somebody else can make the app read are checked more strictly. Assistants need your yes in more cases: see [AI assistants](docs/assistants.md#what-it-has-to-ask-you).
+- **Score ranges:** a score of 1, or close to it, had a range without any width and could be called "clearly better" with few rows. It now gets a range that fits its number of rows.
+- **Regressions with groups of rows** (`cluster`) were too sure of their averages, comparisons and odds when there were few groups.
+- **Training broke off** when a blank date was estimated from another column, and when SMOTE met parts of a date.
+- **The same training gives the same model again** when a text column is taken apart into pieces.
+- **New files with `3.0` for a whole number,** as pandas writes it, can be predicted.
+- **A version can be rolled back** after the files of version 1 were deleted. Outcomes also reach the version that answered, after another one went live.
+- **Two people or programs at one table:** a fix no longer disappears when both save. The second one is told.
+- **One project that can't be read** no longer keeps the app from starting. A full disk or a folder without write access is named as such.
+- **"Do it again"** says when codes lose their leading zeros in the new file.
+- **Tests on values that are all the same** gave p-values out of rounding. They now say that there is nothing to compare.
+- **Charts:** contour lines stay with the rows when one value is far away, headings say when small groups were left out, and months without rows are named.
+- **Commands:** `pipeline status` ends with 5 when the last run failed. `stream` doesn't write into a file that isn't its own.
+- An old link to a table or run that is gone says so.
+
+**Do again**
+
+- **You compared models or versions by a test score close to 1, with fewer than a few hundred test rows:** look at the range again.
+- **You ran a regression with groups of rows:** run it again, above all with fewer than 20 groups.
+- **You imported a table with a code `NA`,** such as Namibia or North America: add the file again and read the note.
+- **You trained trees or a forest on text taken apart into pieces:** train again, so that the result can be repeated.
+- **You used `if_else` on a column with blanks:** blanks went to the last value. Look at the note in the formula and add `is_missing` where that is wrong.
+
 ## 0.2.0b3
 
 Update with `uv tool upgrade ithax-ml`, then read **Do again** below: two faults of 0.2.0b2 could give a wrong result without a word.

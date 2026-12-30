@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import copy
+import errno
 import functools
 import hashlib
 import json
@@ -28,6 +29,7 @@ import os
 import platform
 import re
 import shutil
+import tempfile
 import time
 import tomllib
 import uuid
@@ -53,6 +55,7 @@ class Threads(ThreadPoolExecutor):
 
 
 FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1 only
+JOB = "LOWCODEML_JOB"  # in the process of a job: which one it is
 EXACT_FORMAT = (
     3  # also exact decimals, sizes of numbers and time zones, which older versions would refuse one by one
 )
@@ -238,6 +241,35 @@ def append_line(path: Path, entry: dict) -> None:
         os.fsync(handle.fileno())
 
 
+NOT_WRITABLE = "The folder {} cannot be written. Check its permissions, or whether the drive is read-only."
+
+
+def may_write(folder: Path) -> bool:
+    """Tried and not asked, because Windows and network drives answer otherwise than they act."""
+    try:
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
+
+
+def no_place(error: OSError) -> str | None:
+    """A sentence for a full disk or a place that cannot be written. None for any other fault."""
+    if (
+        error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+        or getattr(error, "winerror", 0) == 112
+    ):
+        return "The disk is full. Free some space, then do this again."
+    if error.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+        where = (
+            f"{error.filename} cannot be opened or written."
+            if error.filename
+            else "A file cannot be written."
+        )
+        return f"{where} Check the permissions, and whether another program has it open or the drive is read-only."
+    return None
+
+
 @contextlib.contextmanager
 def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
     """A short lock between processes. Never hold it while computing.
@@ -260,6 +292,8 @@ def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
             with contextlib.suppress(OSError):
                 if (handle := _take_over(path)) is not None:
                     break
+            if not path.exists() and not may_write(path.parent):
+                raise PipelineError(NOT_WRITABLE.format(path.parent), "cannot_write") from None
             if time.monotonic() > deadline:
                 raise PipelineError("The project is busy. Try again.", "locked") from None
             time.sleep(0.05)
@@ -317,7 +351,12 @@ def _take_over(path: Path) -> int | None:
 def held(path: Path, message: str) -> Iterator[None]:
     """A lock for as long as a program runs. The system lets go of it when the program ends, also after a crash."""
     while True:
-        handle = path.open("ab")  # open as long as the lock is held
+        try:
+            handle = path.open("ab")  # open as long as the lock is held
+        except PermissionError as error:
+            if path.exists() or may_write(path.parent):
+                raise PipelineError(message, "locked") from error
+            raise PipelineError(NOT_WRITABLE.format(path.parent), "cannot_write") from error
         try:
             _hold(handle.fileno())
         except (BlockingIOError, PermissionError) as error:
@@ -475,12 +514,19 @@ class Store:
 
     # ---- immutable folders
 
+    def work_folder(self) -> Path:
+        """Where unfinished files lie. A job has a folder of its own, which goes with it when it is stopped."""
+        folder, job = self.path / ".tmp", os.environ.get(JOB)
+        folder = folder / f"job-{job}" if job and (self.path / "jobs" / job).is_dir() else folder
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
     @contextlib.contextmanager
     def new_folder(self, parent: str, name: str | None = None, key: str = "") -> Iterator[Path]:
         """Build a folder out of sight, then move it into place complete. Without a name, number it.
 
         A named folder needs a `key`, see `fill_folder`."""
-        work = self.path / ".tmp" / uuid.uuid4().hex
+        work = self.work_folder() / uuid.uuid4().hex
         work.mkdir(parents=True)
         try:
             yield work

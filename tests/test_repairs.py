@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import os
 import re
 import signal
 import subprocess
@@ -832,3 +833,183 @@ def test_a_large_table_is_measured_from_random_rows(tmp_path, rows):
     df = pl.DataFrame({"__row": np.arange(rows), "machine": np.where(turn, "a", "b"), "bad": turn})
     [link] = profile._relations(df.lazy(), df.schema, "bad", rows)
     assert link["strength"] == pytest.approx(1.0)
+
+
+# ---- faults of the council of 2026-12-30
+
+
+def yes_no(tmp_path, right_of: int):
+    """A table in which one column tells the answer in all but some rows."""
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=600)
+    real = x > 0
+    real[rng.permutation(600)[:right_of]] ^= True
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(file(tmp_path, "t", {"x": x, "left": np.where(real, "yes", "no")}))
+    p.roles("t", left="target")
+    p.split("t", test_size=0.2)
+    return p
+
+
+SHARES = {"task": "classification", "threshold": 0.5, "classes": ["no", "yes"]}
+
+
+def test_a_perfect_score_still_has_a_range(tmp_path):
+    p = yes_no(tmp_path, 0)
+    found = p.final_evaluation(p.train("lightgbm", metric="accuracy"))["range"]
+    if found["score"] == 1:
+        assert found["low"] == pytest.approx(120 / (120 + 1.959964**2), abs=1e-3) and found["high"] == 1
+        assert "none is wrong" in found["note"]
+    assert found["low"] < found["score"] and found["verdict"] == "passed"
+    auc = p.final_evaluation(p.train("logistic", metric="roc_auc"))["range"]
+    assert auc["score"] < 1 or (auc["low"] is None and "the same score" in auc["note"])
+
+
+@pytest.mark.parametrize(
+    ("metric", "wrong"), [("accuracy", 0), ("accuracy", 4), ("recall", 2), ("precision", 1)]
+)
+def test_ranges_of_shares_hold_as_often_as_they_say(metric, wrong):
+    """Wilson's range by hand, and it stays as it was where there are enough rows of both kinds."""
+    real = np.repeat([1.0, 0.0], 100)
+    said = real.copy()
+    at = 100 if metric == "precision" else 0
+    said[at : at + wrong] = 1 - said[at : at + wrong]
+    block = np.arange(200) % core.BLOCKS
+
+    def score(use):
+        return [core.score_metrics(real[use], said[use], "classification", 0.5, only=metric)[metric]]
+
+    plain = core.leave_out(score, block)[0]
+    found, note = core.checked_range(plain, metric, SHARES, real, said)
+    n = {"accuracy": 200, "recall": 100, "precision": 100 + wrong}[metric]
+    low, high = scipy.stats.binomtest(n - wrong, n).proportion_ci(method="wilson")
+    assert (found["low"], found["high"]) == pytest.approx((low, high)) and "small numbers" in note
+    together, note = core.checked_range(plain, metric, SHARES, real, said, kind="groups")
+    assert together["low"] <= min(low, plain["low"]) and "can be wider" in note
+    said[90:110] = 1 - said[90:110]
+    plain = core.leave_out(score, block)[0]
+    assert core.checked_range(plain, "accuracy", SHARES, real, said) == (plain, "")
+
+
+def test_a_score_of_several_classes_with_few_errors_gets_a_range():
+    real = np.arange(90) % 3
+    said = np.eye(3)[real]
+    spec = {"task": "classification", "threshold": 0.5, "classes": ["a", "b", "c"]}
+    for metric in ("accuracy", "f1_micro", "top_2_accuracy"):
+        found, _ = core.checked_range({"score": 1.0, "low": 1.0, "high": 1.0}, metric, spec, real, said)
+        assert found["low"] == pytest.approx(90 / (90 + 1.959964**2), abs=1e-4)
+    found, note = core.checked_range({"score": 1.0, "low": 1.0, "high": 1.0}, "f1_macro", spec, real, said)
+    assert "low" not in found and note
+
+
+def test_clusters_count_and_not_their_rows(tmp_path):
+    rng = np.random.default_rng(1)
+    ward = np.repeat(np.arange(6), 40)
+    arm = np.where(ward % 2, "new", "old")
+    y = rng.normal(size=240) + rng.normal(size=6)[ward]
+    p = lc.create(tmp_path / "p")
+    p.add(
+        file(
+            tmp_path,
+            "t",
+            {"ward": [f"w{w}" for w in ward], "arm": arm, "y": y, "well": np.where(y > 0, "yes", "no")},
+        )
+    )
+    for outcome in ("y", "well"):
+        r = p.regression("t", outcome, ["arm"], cluster="ward")
+        [term] = [t for t in r["terms"] if "arm" in str(t["term"])]
+        t_value = abs(term["estimate"] / term["se"])
+        assert term["p"] == pytest.approx(2 * scipy.stats.t.sf(t_value, 5), rel=1e-3), outcome
+
+
+@pytest.mark.parametrize("model", ["logistic", "svm", "lightgbm"])
+def test_a_blank_date_can_be_estimated_from_another_date(tmp_path, model):
+    rng, rows = np.random.default_rng(0), 400
+    begin = np.datetime64("2024-01-01") + rng.integers(0, 300, rows)
+    end = begin + rng.integers(1, 9, rows)
+    y = rng.random(rows) < np.where(begin > np.datetime64("2024-06-01"), 0.8, 0.2)
+    df = pl.DataFrame(
+        {
+            "admitted": begin,
+            "discharged": end,
+            "age": rng.normal(50, 9, rows),
+            "back": np.where(y, "yes", "no"),
+        }
+    )
+    df = df.with_columns(
+        pl.when(pl.Series(rng.random(rows) > 0.1)).then(pl.col("discharged")).alias("discharged")
+    )
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(file(tmp_path, "t", df))
+    p.roles("t", back="target")
+    p.split("t")
+    assert p.train(model, prep="auto")["summary"]
+    assert p.train(model, prep={"numeric_missing": "estimate", "dates": "parts"})["summary"]
+
+
+def test_one_unreadable_project_does_not_keep_the_others_closed(tmp_path):
+    from lowcodeml import api, mcp_server
+    from lowcodeml.jobs import list_jobs
+
+    good, bad = lc.create(tmp_path / "work" / "good"), lc.create(tmp_path / "work" / "bad")
+    for rest in (bad.store.path / "jobs").iterdir():
+        rest.unlink()
+    (bad.store.path / "jobs").rmdir()
+    assert list_jobs(bad.store) == []
+    (bad.store.path / "project.toml").write_text("not = [a project")
+    broken = good.store.path / "jobs" / "x"
+    broken.mkdir()
+    (broken / "status.json").write_text("{")
+    space = api.Workspace(tmp_path / "work", [])
+    client = TestClient(
+        api.create_app(space, "key", 8765),
+        base_url="http://127.0.0.1:8765",
+        headers={"Authorization": "Bearer key"},
+    )
+    assert client.get("/api/projects/good").status_code == 200
+    assert client.get("/api/projects/good/jobs").json() == []
+    mcp_server.Server(space)
+
+
+def test_the_browser_is_started_without_the_key(tmp_path, capsys):
+    from lowcodeml import api
+
+    (tmp_path / "work").mkdir()
+    space = api.Workspace(tmp_path / "work", [])
+
+    def opened(first):
+        return TestClient(api.create_app(space, "key", 8765, first=first), base_url="http://127.0.0.1:8765")
+
+    client = opened("once")
+    assert client.post("/api/start", json={"word": "other"}).status_code == 401
+    foreign = client.post("/api/start", json={"word": "once"}, headers={"Origin": "http://evil.example"})
+    assert foreign.status_code == 403
+    assert client.post("/api/start", json={"word": "once"}).json() == {"token": "key"}
+    assert not capsys.readouterr().err
+    assert client.post("/api/start", json={"word": "once"}).status_code == 401
+    assert "a second time" in capsys.readouterr().err
+    assert opened(None).post("/api/start", json={"word": ""}).status_code == 401
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows opens its own browser")
+def test_the_page_that_the_app_opens_gets_in_once(page, tmp_path):  # noqa: F811
+    lc.create(tmp_path / "work" / "demo")
+    browser, opened = tmp_path / "browser", tmp_path / "opened"
+    browser.write_text(f'#!/bin/sh\necho "$1" > "{opened}"\n')
+    browser.chmod(0o755)
+    order = [sys.executable, "-m", "lowcodeml.cli", "ui", str(tmp_path / "work"), "--port", "0"]
+    app = subprocess.Popen(order, stdout=subprocess.DEVNULL, env={**os.environ, "BROWSER": str(browser)})
+    try:
+        until(lambda: opened.is_file() and opened.read_text().strip(), "the browser")
+        address = opened.read_text().strip()
+        assert "token" not in address
+        page.goto(address)
+        expect(page.get_by_role("link", name="demo").first).to_be_visible()
+        page.reload()
+        expect(page.get_by_role("link", name="demo").first).to_be_visible()
+        other = page.context.browser.new_context().new_page()
+        other.goto(address)
+        expect(other.locator("#lost")).to_contain_text("needs the private key")
+    finally:
+        app.terminate()
+        app.wait(PATIENCE)

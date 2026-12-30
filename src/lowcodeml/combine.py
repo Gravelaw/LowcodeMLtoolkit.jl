@@ -1172,12 +1172,19 @@ def _shorter(store: Store, connection: duckdb.DuckDBPyConnection, pairs: list[tu
     said = {}
     for pair in pairs:
         for (table, column), (other, theirs) in (pair, pair[::-1]):
-            exact = [k in core.EXACT_TYPES for k in (kinds[table].get(column), kinds[other].get(theirs))]
+            mine, beside = kinds[table].get(column), kinds[other].get(theirs)
+            if (table, column) in said or not sql.shortened(connection, table, column):
+                continue
             if (
-                exact == [True, False]
-                and (table, column) not in said
-                and sql.shortened(connection, table, column)
+                mine in core.WHOLE_TYPES
+                and beside in core.NUMERIC_TYPES - core.WHOLE_TYPES - core.EXACT_TYPES
             ):
+                said[table, column] = (
+                    f"{column} has whole numbers of more than 15 digits in {table}, and usual numbers in {other}, which "
+                    "hold about 15. Different ones can become the same, so rows can be matched wrongly. Give both the type "
+                    "Text on the Data page first."
+                )
+            elif mine in core.EXACT_TYPES and beside not in core.EXACT_TYPES:
                 said[table, column] = (
                     f"{column} is an exact decimal in {table} and a usual number in {other}. Together they are usual "
                     "numbers, which hold about 15 digits, so longer values are rounded. To keep every digit, give both "
@@ -1833,6 +1840,10 @@ class _Link:
             f"{', '.join(f'{quoted(c)} AS v{i}' for i, c in enumerate(own))} FROM {self.from_other()}"
             f") SEMI JOIN {several} USING ({ks}) GROUP BY {ks} ORDER BY {ks}"
         ).fetchall()
+        summed = self.recipe["measures"] if self.recipe["repeats"] == "summary" else None
+        apart = [
+            c for c in own if summed is not None and c not in summed
+        ]  # one value for several rows has no meaning
         rows = [r for r in rows if max(r[2:]) > 1]
         if not rows:
             return []
@@ -1842,6 +1853,9 @@ class _Link:
         names = [*names[:3], f"{len(names) - 3:,} more"] if len(names) > 4 else names
         most = "two rows" if max(r[1] for r in rows) == 2 else f"up to {max(r[1] for r in rows):,} rows"
         mixed = " The new columns mix them." if self.recipe["repeats"] == "summary" else ""
+        if mixed and apart:
+            named = [*apart[:4], f"{len(apart) - 4} more columns"] if len(apart) > 5 else apart
+            mixed = (" The new numbers mix them." if summed else "") + f" Not added: {_and(named)}."
         return [
             f"{len(rows):,} of {matched:,} values of {key} {'has' if len(rows) == 1 else 'have'} {most} in {other}, with "
             f"different {_and(shown)}: {_and(names)}.{mixed} If only one of these rows is right, take the others out of "

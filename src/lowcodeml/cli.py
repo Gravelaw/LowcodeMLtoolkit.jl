@@ -59,7 +59,7 @@ from .portable import (
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import TASKS, Store, held, size_words
+from .project import TASKS, Store, held, no_place, size_words
 from .sources import KINDS
 from .watched import UNITS
 from .words import listed, plural
@@ -81,6 +81,8 @@ EXIT = {
     "password_file": 9,
     "not_reached": 9,
     "being_written": 9,
+    "disk": 9,
+    "cannot_write": 9,
 }
 
 
@@ -2558,8 +2560,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         path, key = _model_path(args.project, args.model, to_serve=True), os.environ.get("ITHAX_ML_API_KEY")
         key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
-        print(f"Serving on http://{args.host}:{args.port}: {_served(path, args.model)}", file=sys.stderr)
-        options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
+        said = f"Serving on http://{args.host}:{args.port}: {_served(path, args.model)}"
+        options = {
+            "ready": lambda: print(said, file=sys.stderr, flush=True),
+            "allow_code": args.allow_code,
+            "watch": args.watch,
+            "follow": _follows(path, args.model),
+        }
         options |= {"since": args.since, "ahead": args.ahead}
         serve(path, args.host, args.port, api_key=key, **options)
         return None, 0
@@ -3876,6 +3883,8 @@ def _run_stream(args: argparse.Namespace) -> dict:
 
     checkpoint = args.checkpoint or f"{args.out}.checkpoint.json"
     refused = args.rejects or f"{args.out}.rejects.jsonl"
+    if Path(args.out).resolve() == Path(refused).resolve():
+        raise PipelineError("--rejects must be another file than --out.", "usage")
     pattern = is_pattern(args.source)
     for written in map(Path, (args.out, refused, checkpoint)):
         refuse_same_file(written, args.source)
@@ -4133,7 +4142,8 @@ def _run_pipeline(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
     from . import schedule
 
     found["schedule"] = schedule.standing(store, args.name)
-    return found, 5 if found["late"] else 0
+    failed = (found["last"] or {}).get("result") in pipelines.TROUBLE
+    return found, 5 if found["late"] or failed else 0
 
 
 def _changed_only(args: argparse.Namespace) -> dict[str, dict | None]:
@@ -6148,6 +6158,14 @@ def main(argv: list[str] | None = None) -> int:
     except MemoryError:
         print("error: not enough memory", file=sys.stderr)
         return 7
+    except OSError as error:
+        if not (words := no_place(error)):
+            raise
+        if as_json:
+            print(json.dumps({"error": words, "code": "disk", "details": []}))
+        else:
+            print(f"error: {words}", file=sys.stderr)
+        return EXIT["disk"]
     except KeyboardInterrupt:
         print("Stopped.", file=sys.stderr)
         if args.command == "train":

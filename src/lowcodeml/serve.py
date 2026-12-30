@@ -5,10 +5,12 @@ from __future__ import annotations
 import contextlib
 import copy
 import hmac
+import sys
 import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -33,6 +35,9 @@ from .watch import Answered, no_outcomes, outcomes_of, strange_words, write_outc
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
 MAX_BYTES = 10 << 20
+MOST_AT_ONCE = (
+    1000  # connections; more get a 503 at once instead of using up the files that a program may open
+)
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 STOP_SECONDS = (
     5  # after Ctrl+C or a stop signal, requests that run may take this long; then the program ends anyway
@@ -98,10 +103,12 @@ def create_app(
     follow: bool = False,
     since: str | None = None,
     ahead: float | None = None,
+    local: bool = False,
 ) -> FastAPI:
     """`watch` keeps a record of live use: True in the project of the model, or a folder. With `follow` the service
     changes to another version by itself when that one goes to production. `since` and `ahead` are for a model of the
-    time until something happens, asked about rows already under way."""
+    time until something happens, asked about rows already under way. A `local` service answers only when it is called by
+    a name of this computer, so that no web page can reach it under a name of its own."""
     follower = Follower(path, follow=follow, allow_code=allow_code, watch=watch, since=since, ahead=ahead)
     name, first, lock = follower.now.names["name"], follower.now.scorer, threading.Lock()
     counts: Counter = Counter()
@@ -124,6 +131,9 @@ def create_app(
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        if local and _host(request.headers.get("host", "")) not in LOOPBACK:
+            text = "Without an API key this service only answers to localhost and 127.0.0.1."
+            return problem(403, PipelineError(text, "forbidden"))
         if request.url.path != "/health" and api_key:
             sent = request.headers.get("authorization", "").removeprefix("Bearer ")
             if not hmac.compare_digest(sent.encode(), api_key.encode()):
@@ -131,7 +141,10 @@ def create_app(
                     401, PipelineError("Send the API key as 'Authorization: Bearer <key>'.", "unauthorized")
                 )
         length = request.headers.get("content-length")
-        if request.method == "POST" and (length is None or not length.isdigit() or int(length) > MAX_BYTES):
+        in_parts = "transfer-encoding" in request.headers  # then the length says nothing about the size
+        if request.method == "POST" and (
+            in_parts or length is None or not length.isdigit() or int(length) > MAX_BYTES
+        ):
             return problem(
                 413, PipelineError("Send at most 10 MB per request, with a Content-Length.", "too_large")
             )
@@ -153,6 +166,10 @@ def create_app(
     @app.exception_handler(PipelineError)
     async def refused(_: Request, error: PipelineError):
         return problem(503 if error.code == "withdrawn" else 422, error)
+
+    @app.exception_handler(UnicodeError)
+    async def no_text(_: Request, error: UnicodeError):  # half a character, such as \ud800
+        return problem(422, PipelineError("A text of the request holds a sign that is no letter.", "invalid"))
 
     @app.exception_handler(RequestValidationError)
     async def malformed(_: Request, error: RequestValidationError):
@@ -346,6 +363,11 @@ def create_app(
     return app
 
 
+def _host(sent: str) -> str:
+    """The name in a Host header, without the port."""
+    return sent[1:].partition("]")[0] if sent.startswith("[") else sent.partition(":")[0].lower()
+
+
 def _together(parts: list[tuple[pl.DataFrame, pl.DataFrame, list[int]]]) -> list[pl.DataFrame]:
     """Rows that were scored in several parts, in the order in which they came."""
     if len(parts) < 2:
@@ -365,7 +387,9 @@ def serve(
     follow: bool = False,
     since: str | None = None,
     ahead: float | None = None,
+    ready: Callable[[], None] | None = None,
 ) -> None:
+    """`ready` is called once the port is open."""
     import uvicorn
 
     if host not in LOOPBACK and not api_key:
@@ -373,5 +397,21 @@ def serve(
             "Other computers can reach this address, so an API key is required (ITHAX_ML_API_KEY).", "usage"
         )
     options = {"allow_code": allow_code, "watch": watch, "follow": follow, "since": since, "ahead": ahead}
-    app = create_app(path, api_key=api_key, **options)
-    uvicorn.run(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=STOP_SECONDS)
+    app = create_app(path, api_key=api_key, local=not api_key, **options)
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets=None) -> None:
+            await super().startup(sockets)
+            if self.started and ready:
+                ready()
+
+    settings = {
+        "log_level": "warning",
+        "timeout_graceful_shutdown": STOP_SECONDS,
+        "limit_concurrency": MOST_AT_ONCE,
+    }
+    server = Server(uvicorn.Config(app, host=host, port=port, **settings))
+    with contextlib.suppress(KeyboardInterrupt):
+        server.run()
+    if not server.started:
+        sys.exit(3)

@@ -78,6 +78,7 @@ class Follower:
         self._lock, self._looking = threading.Lock(), threading.Lock()
         self._end, self._thread = threading.Event(), None
         self._earlier: dict[Path, Scorer] = {}
+        self._closing: list[threading.Thread] = []
         self._in_project = self.path.is_dir() and versions.is_version(self.path.resolve())
         self.withdrawn = versions.withdrawn(self.path) if self._in_project else None  # what to say, or None
 
@@ -99,8 +100,12 @@ class Follower:
             with self._lock:
                 mine.users -= 1
                 last = mine.ended and not mine.users
-            if last and mine.recorder:
-                mine.recorder.close()
+            if (
+                last and mine.recorder
+            ):  # writing the rest of the record can take long, and the last answer waits
+                closing = threading.Thread(target=mine.recorder.close)
+                self._closing.append(closing)
+                closing.start()
 
     def look(self) -> bool:
         """Go along with production, at most every few seconds. True when another version answers from now on."""
@@ -175,6 +180,8 @@ class Follower:
             idle = not self._now.users
         if idle and self._now.recorder:
             self._now.recorder.close()
+        for one in self._closing:
+            one.join()
 
     def earlier(self) -> list[tuple[Path, Scorer]]:
         """Other versions with a record of their use: an outcome can belong to an answer from before the change."""

@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -21,7 +22,7 @@ import psutil
 from . import by_place, connections, counted, kept, passwords
 from .folds import MEMORY_LIMIT, kill_tree, kill_workers, tree
 from .portable import PipelineError
-from .project import ACTOR, Store, now, read_json, write_json
+from .project import ACTOR, JOB, Store, now, read_json, write_json
 
 FINISHED = {"succeeded", "failed", "cancelled", "interrupted"}
 CLOSED = {"message": "The app closed while this was running."}
@@ -64,9 +65,36 @@ def get_job(store: Store, job_id: str) -> dict:
 
 
 def list_jobs(store: Store, limit: int = 50) -> list[dict]:
-    jobs = [get_job(store, p.name) for p in (store.path / "jobs").iterdir() if (p / "status.json").is_file()]
+    folder = store.path / "jobs"  # a copy of a project without jobs may lack it, such as one from Git
+    places = folder.iterdir() if folder.is_dir() else ()
+    jobs = []
+    for place in places:
+        if (place / "status.json").is_file():
+            with contextlib.suppress(
+                OSError, ValueError, TypeError, PipelineError
+            ):  # half written, or half copied
+                job = _short(store, place)
+                jobs += [job] if {"created", "state", "kind"} <= job.keys() else []
     jobs.sort(key=lambda j: j["created"], reverse=True)
-    return [_brief(j) for j in jobs[:limit]]
+    return [{**j} for j in jobs[:limit]]
+
+
+_ENDED: dict[
+    str, tuple[tuple, dict]
+] = {}  # by folder: when its files were written, and the job without its result
+
+
+def _short(store: Store, place: Path) -> dict:
+    """A job without its result. One that ended is read once, because a page asks for the list several times a second."""
+    marks = tuple(
+        (s.st_mtime_ns, s.st_size) for s in ((place / n).stat() for n in ("request.json", "status.json"))
+    )
+    if (known := _ENDED.get(str(place))) and known[0] == marks:
+        return known[1]
+    job = _brief(get_job(store, place.name))
+    if job.get("state") in FINISHED:
+        _ENDED[str(place)] = (marks, job)
+    return job
 
 
 def _brief(job: dict) -> dict:
@@ -236,7 +264,7 @@ class JobRunner:
         elif too_much:
             _finish(store, job_id, "failed", {"message": _needed_more(self.limit), "code": "memory"})
         elif get_job(store, job_id)["state"] in FINISHED:
-            pass
+            _tidy(store, job_id)
         elif self._closing or process.returncode in TOLD_TO_STOP:
             # Ctrl+C reaches the job and the app at once, and the job is often gone first.
             _finish(store, job_id, "interrupted", CLOSED)
@@ -282,6 +310,12 @@ def _finish(store: Store, job_id: str, state: str, error: dict | None = None) ->
     if error:
         status["error"] = {"code": "failed", "details": [], **error}
     write_json(path, status)
+    _tidy(store, job_id)
+
+
+def _tidy(store: Store, job_id: str) -> None:
+    """Nothing of a job that ended stays behind: a stopped import would leave a whole copy of its file."""
+    shutil.rmtree(store.path / ".tmp" / f"job-{job_id}", ignore_errors=True)
 
 
 def _same_process(pid: int | None, started: float | None) -> bool:
@@ -340,6 +374,7 @@ def work(project: str, job_id: str) -> int:
     """Entry point of the job process."""
     from .actions import run_action
 
+    os.environ[JOB] = job_id  # for its workers too
     store = Store(project)
     folder = job_folder(store, job_id)
     request = read_json(folder / "request.json")
@@ -387,6 +422,7 @@ def work(project: str, job_id: str) -> int:
         message = f"Unexpected problem: {type(error).__name__}: {str(error)[:300]}"
         status |= {"state": "failed", "error": {"message": message, "code": "internal", "details": []}}
     status |= {"finished": now(), "share": None} | ({"seen": seen} if seen else {})
+    _tidy(store, job_id)  # before anybody hears that it ended
     write_json(folder / "status.json", status)
     return 0 if status["state"] == "succeeded" else 1
 

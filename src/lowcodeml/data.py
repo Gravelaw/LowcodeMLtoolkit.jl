@@ -6,6 +6,7 @@ import codecs
 import contextlib
 import csv
 import difflib
+import functools
 import glob
 import gzip
 import hashlib
@@ -28,6 +29,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import IO, Any
 
+import duckdb
 import polars as pl
 
 from . import by_place, locked, matches, own_code, places, reading, renames, statfiles, store_files
@@ -315,8 +317,7 @@ def add_table(
     if like:
         store.table_entry(like)
     was = table_meta(store, name) if name in store.manifest()["tables"] else None
-    (store.path / ".tmp").mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=store.path / ".tmp", ignore_cleanup_errors=True) as folder:
+    with tempfile.TemporaryDirectory(dir=store.work_folder(), ignore_cleanup_errors=True) as folder:
         work = Path(folder) / "table"
         work.mkdir()
         source, meta = fetch(work)
@@ -419,7 +420,7 @@ def add_table(
                 raise full from error
             if isinstance(error, OSError):
                 raise
-            message = f"The file could not be read: {_first_line(error)}."
+            message = f"The file could not be read: {_first_line(error)}.{_quotes(error)}"
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"], meta["first_rows"]
         meta.pop("count", None)
@@ -453,7 +454,20 @@ def add_table(
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
         store.update(
             lambda manifest: _name_table(
-                store, manifest, name, like, meta, work, defaults, own, chosen, unused, held, place, others
+                store,
+                manifest,
+                name,
+                like,
+                meta,
+                work,
+                defaults,
+                own,
+                chosen,
+                unused,
+                held,
+                place,
+                others,
+                was is None,
             )
         )
     replaced = was["rows"] if was else None
@@ -551,6 +565,7 @@ def _person_says(store: Store, model: str, doubts: list[dict], columns_of_file: 
     for code, words in (
         ("day_or_month", "date_dmy if the day comes first, date_mdy if the month does, or text"),
         ("thousands", "number if the dot is the decimal mark, or amount_comma if it separates thousands"),
+        ("commas", "amount_comma if the comma is the decimal mark, or amount if it separates thousands"),
     ):
         columns = [d["column"] for d in doubts if d["code"] == code and d["column"] not in known]
         columns = [f"column {order.index(c) + 1}" for c in dict.fromkeys(columns)]
@@ -810,6 +825,7 @@ class _Before:
         `view` has the typed rows, if all types were clear at once. Otherwise they are written there now when that
         `fits` in memory: they are read several times here, and the first look at the table needs them too."""
         found, accepted = meta["types"], _listed(accept, list(meta["types"]))
+        file = lf
         taken = types_like(self.store, self.entry, found) | self.chosen
         taken = {c: t for c, t in taken.items() if c not in own}
         types = {**found, **taken}
@@ -843,6 +859,9 @@ class _Before:
             raise _refusal(self.table, refused)
         now = {c: t for c, t in file_types(self.store, self.table).items() if c in own and t != found[c]}
         said["own"] = {c: {"type": found[c], "before": t} for c, t in now.items()}
+        said["zeros"] = _zeros(
+            file, [c for c in taken if found[c] in core.WORD_TYPES and taken[c] in core.NUMERIC_TYPES]
+        )
         said["idle"] = [] if before is None else self.idle(typed, before)
         return said
 
@@ -892,6 +911,16 @@ def _listed(asked: bool | list[str], columns: list[str]) -> list[str]:
     return list(asked)
 
 
+def _quotes(error: Exception) -> str:
+    """The way out when a sign such as the one for inches is taken for the begin of a text."""
+    if not re.search(r"malformed|quot|escap", str(error), re.IGNORECASE):
+        return ""
+    return (
+        ' A quote inside a value, such as 3" for inches, can be the reason. Then choose None for the sign around texts '
+        "(quote = none)."
+    )
+
+
 def _refusal(table: str | None, lost: dict[str, dict]) -> PipelineError:
     parts = [
         f"{c}: {f['count']:,} of {f['of']:,} values are not {core.TYPES[f['type']]}" for c, f in lost.items()
@@ -920,6 +949,15 @@ def _refusal(table: str | None, lost: dict[str, dict]) -> PipelineError:
     )
 
 
+def _zeros(lf: pl.LazyFrame, columns: list[str]) -> list[str]:
+    """Columns that are read as numbers, but have codes such as 01067 now."""
+    if not columns:
+        return []
+    ask = (core.clean_text(c).str.contains(r"^0\d+$").any().alias(c) for c in columns)
+    seen = lf.select(ask).collect(engine="streaming").row(0, named=True)
+    return [c for c in columns if seen[c]]
+
+
 def _says(compared: dict) -> list[str]:
     """The differences in sentences, the most serious first."""
     table, said = compared["with"], []
@@ -929,6 +967,11 @@ def _says(compared: dict) -> list[str]:
         said.append(
             f"'{column}': {f['count']:,} of {f['of']:,} values do not fit the type {f['type']} and were accepted as "
             f"blanks: {shown}."
+        )
+    for column in compared.get("zeros", []):
+        said.append(
+            f"'{column}' has values with leading zeros now. They are read as numbers, as in '{table}', so 007 and 7 are "
+            "the same here. If they are codes, give this column the type Text."
         )
     for column, f in compared["signs"].items():
         before = f"only {_and(f['before'])}" if f["before"] else "no sign"
@@ -978,8 +1021,13 @@ def _name_table(
     held: dict | None = None,
     place: dict | None = None,
     others: dict[str, dict | None] | None = None,
+    free: bool = False,
 ) -> None:
-    """Put the finished files in place and the table in the manifest."""
+    """Put the finished files in place and the table in the manifest. A name that was `free` must still be so."""
+    if free and name in manifest["tables"]:
+        raise PipelineError(
+            f"Another table was given the name '{name}' in the meantime. Choose another name.", "exists"
+        )
     snapshot, of = meta["id"], prepared_of(store, name)
     (store.path / "data").mkdir(exist_ok=True)
     store.coming(snapshot)
@@ -2520,13 +2568,28 @@ def infer_types(
                 value.str.contains(r"^[+-]?(\d+|[1-9]\d{0,2}(\.\d{3})+)$").all()
                 & value.str.contains(".", literal=True).any()
             ).alias(f"{i}|dots"),  # each dot may separate thousands: 250, 1.234, 12.500
+            # Each comma may separate thousands as well: $1,200 and 12,500, but not 2,5.
+            (
+                value.str.replace_all(r"[^0-9.,+-]", "")
+                .str.contains(r"^[+-]?(\d+|[1-9]\d{0,2}(,\d{3})+)$")
+                .all()
+                & value.str.contains(",", literal=True).any()
+            ).alias(f"{i}|by_thousands"),
             value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short_years"),
             value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d$").any().alias(f"{i}|no_years"),
             value.str.contains(r"^[+-]?\d+\.\d+$").any().alias(f"{i}|points"),
+            value.str.contains(_A_DAY).all().alias(f"{i}|days"),
+            value.str.contains(r"^\d+[eE]\d+$").all().alias(f"{i}|powers"),
+            (
+                value.str.contains(r"^\d{1,3}\.\d{1,2}$").all()
+                & value.str.contains(r"\.\d0$").any()
+                & value.str.contains(r"\.\d$").any()
+            ).alias(f"{i}|chapters"),  # 3.10 beside 3.1
             value.str.ends_with("%").mean().alias(f"{i}|percent"),
             _other_signs(value).alias(f"{i}|odd"),
             value.approx_n_unique().alias(f"{i}|unique"),
-            value.str.len_bytes().max().gt(DIGITS).alias(f"{i}|long"),
+            # More than 9 places were measured or calculated, as in most files from pandas or R. Nobody misses their end.
+            (value.str.len_bytes().gt(DIGITS) & ~value.str.contains(r"[.,]\d{10}")).any().alias(f"{i}|long"),
         ]
         if "boolean" in to_check[column]:
             expressions.append(_yes_and_no(value).alias(f"{i}|both"))
@@ -2602,6 +2665,12 @@ def infer_types(
             if fitting[0] in ("amount", "amount_comma") and mixed and mixed != ["%"]:
                 way = fitting[0]
                 types[column] = _money(way, full[f"{i}|{way}|places"] or 0, full[f"{i}|{way}|most"] or 0)
+            if types[column] == "number" and present and (full[f"{i}|powers"] or full[f"{i}|chapters"]):
+                same = "1E5 and 100000" if full[f"{i}|powers"] else "3.1 and 3.10"
+                what = "codes" if full[f"{i}|powers"] else "versions or chapters"
+                notes.append(
+                    f"'{column}' is read as numbers, so {same} are the same. If they are {what}, choose text."
+                )
             if types[column] in ("number", "amount", "amount_comma") and full[f"{i}|long"]:
                 notes += _digits_lost(lf, column, types[column])
             if column in comma and fitting[0] == "number" and full[f"{i}|dots"]:
@@ -2627,12 +2696,20 @@ def infer_types(
                 if other or fitting[0] == "amount_comma":
                     change = f" If that is wrong, choose {other[0]}." if other else ""
                     notes.append(f"'{column}': the comma is read as {mark}.{change}")
+                if fitting[0] == "amount_comma" and other and full[f"{i}|by_thousands"] and not commas:
+                    two = {"code": "commas", "types": ["amount_comma", "amount"]}
+                    doubts.append({**two, "column": column, "note": notes[-1]})
             continue
         types[column] = "category" if unique <= max(50, min(0.05 * rows, 1000)) else "text"
         nearly = [k for k in to_check[column] if 0.95 * present <= full[f"{i}|{k}"] < present]
         if nearly and not full[f"{i}|zeros"] and "could be day-first" not in (notes[-1] if notes else ""):
             bad = present - full[f"{i}|{nearly[0]}"]
             notes.append(f"'{column}' looks like {nearly[0]}, but {bad:,} value(s) do not fit. Kept as text.")
+        elif present and full[f"{i}|days"] and "could be day-first" not in (notes[-1] if notes else ""):
+            notes.append(
+                f"'{column}' looks like dates that are written in several ways, such as day first and month first. Kept as "
+                "text. Write them all in one way, such as 2024-01-31, to use them as dates."
+            )
         elif full[f"{i}|odd"]:
             notes.append(
                 f"'{column}' holds numbers with a sign that is not read, such as 1'234.50 or a long minus. Kept as text. To "
@@ -2714,7 +2791,8 @@ def _other_signs(value: pl.Expr) -> pl.Expr:
 
 # What stands for "nothing" in most files, and is a value in some: among codes of two letters NA can be Namibia, and
 # among names Null and Na are surnames.
-_CODES, _NAMES = r"^[A-Z]{2}$", r"^\p{Lu}[\p{L}'’ .-]*\p{Ll}[\p{L}'’ .-]*$"
+_CODES, _REGION = r"^[A-Z]{2,5}$", r"(?i)(^|[ _])(region|continent|country|nation)([ _]?code)?$"
+_NAMES = r"^\p{Lu}[\p{L}'’ .-]*\p{Ll}[\p{L}'’ .-]*$"
 
 
 def _blank_names(lf: pl.LazyFrame, sample: pl.LazyFrame, columns: list[str]) -> list[str]:
@@ -2722,8 +2800,10 @@ def _blank_names(lf: pl.LazyFrame, sample: pl.LazyFrame, columns: list[str]) -> 
     ask = []
     for i, column in enumerate(columns):
         raw, value = pl.col(column).cast(pl.String).str.strip_chars(), core.clean_text(column)
+        codes = value.str.contains(_CODES if not re.search(_REGION, column) else r"\p{L}").all()
+        codes &= ~(value.is_in(["YES", "NO"]).all() & value.eq("YES").any())  # NO alone may be Norway
         ask += [
-            (raw.eq("NA").any() & value.str.contains(_CODES).all() & value.count().gt(0)).alias(f"{i}|NA"),
+            (raw.eq("NA").any() & codes & value.count().gt(0)).alias(f"{i}|NA"),
             (raw.is_in(["Null", "Na"]).any() & value.str.contains(_NAMES).all() & value.count().gt(0)).alias(
                 f"{i}|Null"
             ),
@@ -2736,7 +2816,7 @@ def _blank_names(lf: pl.LazyFrame, sample: pl.LazyFrame, columns: list[str]) -> 
         if words:
             raw = pl.col(column).cast(pl.String).str.strip_chars()
             count = lf.select(raw.is_in(words).sum()).collect(engine="streaming").item()
-            what = "a code, such as Namibia" if words == ["NA"] else "a name"
+            what = "a code, such as Namibia or North America" if words == ["NA"] else "a name"
             notes.append(
                 f"'{column}': {' or '.join(words)} is read as blank, in {count:,} row{'s' * (count != 1)}. If this is {what}, "
                 "write it in another way in the file and add it again."
@@ -2812,6 +2892,9 @@ def _money(written: str, places: int, most: float) -> str:
 
 
 DIGITS = 15  # what a usual number keeps for certain
+
+
+_A_DAY = r"^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.](\d{4}|\d{2}))([ T]\d.*)?$"
 
 
 def _digits_lost(lf: pl.LazyFrame, column: str, kind: str) -> list[str]:
@@ -2968,6 +3051,15 @@ def table_meta(store: Store, table: str) -> dict:
 def snapshot_meta(store: Store, snapshot: str) -> dict:
     """The record of an import. It is never changed; only `keep_named` adds what an older version did not note."""
     return json.loads(read_kept(store.path / "data" / snapshot / "meta.json"))
+
+
+def named_now(store: Store, table: str, snapshot: str) -> dict:
+    """Where a snapshot came from. Files with the same rows share one, so the name is that of the file of this table."""
+    source, entry = snapshot_meta(store, snapshot)["source"], store.manifest()["tables"].get(table) or {}
+    place = entry.get("place") or {}
+    if entry.get("snapshot") == snapshot and place.get("kind") == "file":
+        return source | {"name": Path(place["path"]).name}
+    return source
 
 
 def file_types(store: Store, table: str) -> dict[str, str]:
@@ -3907,6 +3999,18 @@ def rows_per_id(store: Store, table: str) -> dict | None:
     }
 
 
+def _as_it_was(manifest: dict, table: str, entry: dict, said: str = "") -> dict:
+    """The table in a manifest that is about to change. Work on many rows takes seconds, and what somebody saved in the
+    meantime must not be lost."""
+    now = manifest["tables"].get(table)
+    if now is None or any(now[k] != entry[k] for k in ("snapshot", "types", "steps")):
+        said = said or f"'{table}'"
+        raise PipelineError(
+            f"{said} was changed at the same moment. Look at it again and repeat this.", "stale"
+        )
+    return now
+
+
 def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> list[dict]:
     """Replace the table steps after proving that they run. Returns row counts before and after each."""
     from . import counted
@@ -3938,7 +4042,7 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
 
     # Read again under the lock: a use that was given meanwhile follows too.
     def change(manifest: dict) -> None:
-        changed = manifest["tables"][table]
+        changed = _as_it_was(manifest, table, entry)
         counted.renamed(
             manifest, core.names_after(changed["steps"], columns), core.names_after(steps, columns)
         )
@@ -4238,7 +4342,12 @@ def save_copy(
         columns = table_meta(store, table)["columns"]
 
         def back(manifest: dict) -> None:
-            now = manifest["tables"][table]
+            now = _as_it_was(
+                manifest,
+                table,
+                entry,
+                f"The copy '{name}' was made. But '{table}' keeps its changes, because it",
+            )
             matches.follow(manifest, table, renames.changed(now["steps"], [], columns))
             _restore(now, columns)
 
@@ -4580,7 +4689,7 @@ def write_file(store: Store, table: str, out: Path, progress: Progress = silent)
     lf = core.in_size(lf, table_types(store, table), lengths=out.suffix in (".parquet", ".duckdb"))
     for folder in (out.parent, store.path / ".tmp"):
         folder.mkdir(exist_ok=True)
-    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{out.suffix}"
+    temporary = store.work_folder() / f"{uuid.uuid4().hex}{out.suffix}"
     progress("Writing the file")
     rows, notes = lf.select(pl.len()).collect().item(), []
     try:
@@ -4899,8 +5008,13 @@ def view_file(store: Store, table: str, steps: list[dict]) -> Path:
     )
 
 
+RULES = 2  # one more when a type or a fix gives other values than before, or the kept copies would hold the old ones
+APART = False  # whether large copies are made in a process of their own; the workbench and the assistants' server set it
+MANY_CELLS = 20_000_000
+
+
 def _view_name(types: dict[str, str], steps: list[dict], code_sha256: str) -> str:
-    return f"view-{digest([types, steps, code_sha256, pl.__version__])}"
+    return f"view-{digest([types, steps, code_sha256, pl.__version__, RULES])}"
 
 
 def _view(store: Store, table: str, steps: list[dict]) -> Path:
@@ -4908,15 +5022,35 @@ def _view(store: Store, table: str, steps: list[dict]) -> Path:
     place, types = view_file(store, table, steps), file_types(store, table)
     code = steps_file(store)
     if place.with_suffix(".json").exists() and (kept := store_files.find(place)):
-        return kept
+        if _opens(kept, kept.stat().st_mtime_ns):
+            return kept
+        with contextlib.suppress(
+            OSError
+        ):  # damaged, such as by a power cut. It only holds what is worked out below
+            place.with_suffix(".json").unlink()
+            kept.unlink()
+    if steps and any(s.get("op") == "python" for s in steps) and code.is_file():
+        own_code.require(code)
+    if APART and (table_meta(store, table).get("rows") or 0) * len(types) > MANY_CELLS:
+        from . import apart
+
+        apart.view(store, table, steps)
+        if place.with_suffix(".json").exists() and (kept := store_files.find(place)):
+            return kept
     rows, log = _typed_rows(store, table, types, exact=True), []
     if steps:
-        if any(s.get("op") == "python" for s in steps) and code.is_file():
-            own_code.require(code)
         rows, log = core.steps_done(rows.collect(), steps, types, code=code)
     path = store_files.write(store, rows, place)
     write_json(place.with_suffix(".json"), log)
     return path
+
+
+@functools.lru_cache(4096)
+def _opens(file: Path, changed: int) -> bool:
+    try:
+        return bool(store_files.schema(file, exact=True))
+    except (pl.exceptions.PolarsError, duckdb.Error, OSError, PipelineError):
+        return False
 
 
 def _typed_rows(store: Store, table: str, types: dict[str, str], *, exact: bool = False) -> pl.LazyFrame:

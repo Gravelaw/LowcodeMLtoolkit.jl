@@ -17,6 +17,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 | `/health`, `/metrics` | state, and numbers for Prometheus |
 
 - Send every column that `/v1/schema` lists, the id too.
+- Without a key, it only answers programs on your own computer that ask for `localhost` or `127.0.0.1`.
 - To listen beyond your own computer, set `ITHAX_ML_API_KEY` and add `--host 0.0.0.0`. Callers send `Authorization: Bearer <key>`.
 - One bad row refuses the request. With `"on_error": "skip"`, the good rows get their answers, and `errors` names the others.
 - Each error has a sentence (`message`), a `code`, the type that was `expected`, and more problems of the same row under `others`.
@@ -84,6 +85,7 @@ ithax-ml stream --model titanic --in events.jsonl --out scored.jsonl
 - It waits for more records. `--once` stops at the end of the file.
 - After a crash, the last batch may appear twice. Drop duplicates by `source` and `offset`. From standard input, nothing can be repeated.
 - For a new file every day, give a pattern in quotes: `--in "events-*.jsonl"`. The files are read in the order of their names, and `events-9` comes before `events-10`. A file is finished when a later one exists. Rows written to it after that are not read, and neither is a new file with an earlier name; a warning names the file. Put them in a file with a later name. Don't rename files that were read, or they are scored again.
+- `--out` has to be a new file or one that `stream` wrote before. Others are refused, so nothing of yours is cut off.
 - Records that can't be scored go to `scored.jsonl.rejects.jsonl`, with the reason and its `code`.
 - Blanks aren't filled from the record before, because the answer would depend on where a batch ends. If the records are a history in order, add `--fill-from-batch`.
 - For Kafka or another broker, write a class like `FileSource` in `stream.py`. None is included.

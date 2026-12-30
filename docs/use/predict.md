@@ -17,6 +17,8 @@ ithax-ml score --model titanic@production --in new.csv --out scored.csv
 | `--rename Income=income` | reads a column that has another name in the new file |
 | `--run-key 2026-12-24` | makes sure that a repeated job doesn't run twice |
 
+A CSV file holds each text as it is. If a text begins with `=`, `+`, `-` or `@`, Excel may take it for a formula. For data from other people, add the file to the project and save the table as an Excel file, where every text stays a text.
+
 ## Fixes of the new table
 
 A table of the project is predicted with its own cleaning steps, and the answer says so. A file is read as it is.
@@ -53,6 +55,6 @@ goes back to the model, who approved it, its test rows and the training file.
 
 ## Exit codes
 
-For scripts: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data doesn't fit, 4 a check failed, 5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy or test rows in the way, 9 a file couldn't be reached.
+For scripts: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data doesn't fit, 4 a check failed, 5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy or test rows in the way, 9 a file couldn't be reached or written, or the disk is full.
 
 Work on the command line stops at three quarters of the computer's memory, before it takes everything else down. `ui`, `mcp`, `serve` and `stream` have no such limit.

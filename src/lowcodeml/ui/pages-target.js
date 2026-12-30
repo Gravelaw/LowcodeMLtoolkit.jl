@@ -207,7 +207,7 @@ export function targetDialog(app, name, at = "target") {
       show();
     }
     const likely = seen.likely_targets.filter((l) => l.column !== before);
-    if (!before && likely.length) guess.replaceChildren(h("ul", { class: "found" }, likely.map((l) => h("li", null, h("div", null, h("b", null, `Perhaps ${l.column}?`), h("small", null, `${l.why} Only a guess: ${about(l.column)}.`)), h("div", { class: "tools" }, button("Choose it", () => picker.set([l.column]), "", { "aria-label": `Predict ${l.column}` }))))));
+    if (!before && likely.length) guess.replaceChildren(h("ul", { class: "found" }, likely.map((l) => h("li", null, h("div", null, h("b", null, `Perhaps ${l.column}?`), h("small", null, `${l.why} Only a guess: ${about(l.column)}.`)), h("div", { class: "tools" }, button("Choose it", () => picker.set([l.column]), "", { "aria-label": `Choose it: predict ${l.column}` }))))));
   }
 
   // ---- 2: the columns to learn from

@@ -739,7 +739,7 @@ def _in_labels(name: str, counts: pl.DataFrame, kind: str | None) -> list[dict]:
     known = known.sort(["rows", "value"], descending=[True, False]).with_columns(
         pl.col("value").str.strip_chars().str.replace_all(r"\s+", " ").first().over("same").alias("best")
     )
-    odd = known.filter(pl.col("value") != pl.col("best"))
+    odd = known.filter((pl.col("value") != pl.col("best")) & (pl.len().over("same") > 1))
     if odd.height and known["value"].str.len_chars().median() <= LONGEST_LABEL:
         rows = int(odd["rows"].sum())
         pairs = dict(zip(odd["value"].to_list(), odd["best"].to_list(), strict=True))

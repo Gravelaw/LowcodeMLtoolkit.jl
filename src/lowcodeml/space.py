@@ -325,11 +325,12 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
 def tidy(project: Path) -> None:
     """Delete what uploads and stopped programs left behind more than a day ago."""
     for path in (project / ".tmp").glob("*"):
-        if time.time() - path.stat().st_mtime > ABANDONED:
-            if path.is_dir():
+        if time.time() - _touched(path) > ABANDONED:
+            if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path, ignore_errors=True)
             else:
-                path.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):  # still open on Windows
+                    path.unlink(missing_ok=True)
 
 
 def _abandoned(store: Store) -> list[Path]:

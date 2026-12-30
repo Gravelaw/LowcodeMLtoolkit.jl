@@ -88,8 +88,8 @@ def test_the_numbers_are_those_of_scikit_learn():
     theirs = weigh.fit_transform(texts.to_list())
     assert np.abs((core._weigh_pieces(texts, s) - theirs).toarray()).max() < 1e-9
     reduced = TruncatedSVD(30, algorithm="arpack", random_state=0).fit(theirs)
-    assert np.abs(reduced.components_.T - core._unpack(s["matrix"])).max() < 1e-7  # rounded to 32 bits
-    assert ours == pytest.approx(theirs @ reduced.components_.T, abs=1e-6)
+    assert np.abs(reduced.components_.T - core._unpack(s["matrix"])).max() < 6e-7  # rounded to six places
+    assert ours == pytest.approx(theirs @ reduced.components_.T, abs=5e-6)
     assert json.dumps(core._fit_pieces(texts, {})) == json.dumps(s)
 
 
