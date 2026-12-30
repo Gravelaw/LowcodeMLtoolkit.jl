@@ -10,7 +10,6 @@ import ast
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
@@ -75,7 +74,7 @@ def rows(
     steps: list[dict],
     *,
     learned: Iterable[dict] = (),
-    code: Path | None = None,
+    code: core.Code | None = None,
     given: dict[str, str] | None = None,
     more: Iterable[str] = (),
     unread: Iterable[str] = (),
@@ -408,7 +407,7 @@ class _Model:
     parts: list[_Part]
     made: set[int]  # those of its parts that the table has as well
     unread: list[str]
-    code: Path | None
+    code: core.Code | None
 
 
 class _Seen:

@@ -52,7 +52,7 @@ def checked(tmp_path):
 
 def test_a_list_says_nothing_about_the_search(checked):
     p, run, _ = checked
-    made = p.make_list(run)
+    made = p.make_list(run, kind="csv")
     assert (made["rows"], made["others"], made["rest"]) == (120, 24, 2880)
     sheet = pl.read_csv(made["path"], infer_schema=False)
     assert (
@@ -66,7 +66,7 @@ def test_a_list_says_nothing_about_the_search(checked):
     kept = json.loads((p.store.path / "lists" / "0001" / "list.json").read_text("utf-8"))
     assert kept["seed"] == 42 and kept["method"] == "distance" and kept["chance"] == pytest.approx(24 / 2880)
     # The same seed draws the same rows, another one others. A name that is taken gets a number.
-    again, other = p.make_list(run), p.make_list(run, seed=1, rows=50, others=1.0)
+    again, other = p.make_list(run, kind="csv"), p.make_list(run, seed=1, rows=50, others=1.0, kind="csv")
     assert again["file"] == "payments to check 2.csv"
     assert pl.read_csv(again["path"]).equals(pl.read_csv(made["path"]))
     assert (other["rows"], other["others"]) == (50, 50)
@@ -75,7 +75,7 @@ def test_a_list_says_nothing_about_the_search(checked):
 
 def test_a_checked_list_becomes_a_table_with_a_target(checked, tmp_path):
     p, run, real = checked
-    made = p.make_list(run)
+    made = p.make_list(run, kind="csv")
     judged(made, real).write_csv(tmp_path / "back.csv", separator=";")
     found = p.read_list(1, tmp_path / "back.csv", judge="Dana")
     top, low = found["flagged"], found["others"]
@@ -113,7 +113,7 @@ def lc_task(p):
 
 def test_no_verdict_is_never_a_no(checked, tmp_path):
     p, run, real = checked
-    made = p.make_list(run)
+    made = p.make_list(run, kind="csv")
     sheet = judged(made, real)
     part = sheet.with_columns(verdict=pl.when(pl.int_range(pl.len()) < 100).then("verdict"))
     part.write_csv(tmp_path / "part.csv")
@@ -137,7 +137,7 @@ def test_no_verdict_is_never_a_no(checked, tmp_path):
 
 def test_other_verdicts_and_one_kind(checked, tmp_path):
     p, run, real = checked
-    made = p.make_list(run)
+    made = p.make_list(run, kind="csv")
     sheet = judged(made, real)
     sheet.with_columns(verdict=pl.lit("no")).write_csv(tmp_path / "no.csv")
     found = p.read_list(1, tmp_path / "no.csv")
@@ -165,7 +165,7 @@ def test_other_verdicts_and_one_kind(checked, tmp_path):
 
 def test_changed_and_repeated_ids_are_refused(checked, tmp_path):
     p, run, real = checked
-    sheet = judged(p.make_list(run), real)
+    sheet = judged(p.make_list(run, kind="csv"), real)
     first = pl.int_range(pl.len()) == 0
     for change, said in (
         (sheet.with_columns(id=pl.when(first).then(pl.lit("p999999")).otherwise("id")), "not on list 0001"),
@@ -183,14 +183,14 @@ def test_an_id_that_repeats_cannot_carry_a_verdict(tmp_path):
     twice = table.with_columns(id=pl.when(pl.col("id") == "p7").then(pl.lit("p8")).otherwise("id"))
     p = project(tmp_path, twice, id="id")
     with pytest.raises(PipelineError, match="'id' repeats: p8"):
-        p.make_list(p.find_unusual("payments"))
+        p.make_list(p.find_unusual("payments"), kind="csv")
 
 
 def test_ids_that_excel_would_change(tmp_path):
     table, real = payments()
     table = table.with_columns(id=pl.col("id").str.strip_prefix("p").str.zfill(6))
     p = project(tmp_path, table, id="id")
-    made = p.make_list(p.find_unusual("payments"))
+    made = p.make_list(p.find_unusual("payments"), kind="csv")
     assert "drops zeros in front" in made["notes"][0]
     sheet = judged(made, {f"{int(k[1:]):06d}": v for k, v in real.items()})
     sheet.with_columns(pl.col("id").str.strip_chars_start("0")).write_csv(tmp_path / "excel.csv")
@@ -203,7 +203,7 @@ def test_ids_that_excel_would_change(tmp_path):
 def test_without_ids_rows_have_numbers(tmp_path):
     table, real = payments()
     p = project(tmp_path, table.drop("id"))
-    made = p.make_list(p.find_unusual("payments", handle="40/1000"))
+    made = p.make_list(p.find_unusual("payments", handle="40/1000"), kind="csv")
     sheet = judged(made, {str(int(k[1:]) + 1): v for k, v in real.items()}, "row")
     assert sheet.columns[:2] == ["row", "table_checksum"] and sheet["table_checksum"].n_unique() == 1
     book = Workbook()  # as Excel saves it: numbers are numbers, and yes is a word
@@ -228,7 +228,7 @@ def test_answers_that_are_already_there_stay_off_the_list(tmp_path):
         fraud=pl.Series([1 if v and i % 2 else 0 for i, v in enumerate(real.values())])
     )
     p = project(tmp_path, table, id="id")
-    made = p.make_list(p.find_unusual("payments", handle="40/1000", known="fraud=1"))
+    made = p.make_list(p.find_unusual("payments", handle="40/1000", known="fraud=1"), kind="csv")
     sheet = judged(made, real)
     assert "fraud" not in sheet.columns and any("'fraud'" in n or "fraud" in n for n in made["notes"])
     sheet.write_csv(tmp_path / "back.csv")
@@ -240,7 +240,7 @@ def test_a_survey_weight_goes_into_the_new_one(tmp_path):
     table, real = payments()
     table = table.with_columns(people=pl.Series(1 + np.arange(3000) % 3))
     p = project(tmp_path, table, id="id", people="weight")
-    made = p.make_list(p.find_unusual("payments", handle="40/1000", learn_weight=False))
+    made = p.make_list(p.find_unusual("payments", handle="40/1000", learn_weight=False), kind="csv")
     judged(made, real).write_csv(tmp_path / "back.csv")
     found = p.read_list(1, tmp_path / "back.csv")
     kept = store_files.read(data.view_path(p.store, found["table"]))
@@ -250,7 +250,7 @@ def test_a_survey_weight_goes_into_the_new_one(tmp_path):
 
 def test_the_table_may_change_after_the_search(checked, tmp_path):
     p, run, real = checked
-    made = p.make_list(run)
+    made = p.make_list(run, kind="csv")
     p.steps("payments", [{"op": "derive", "name": "twice", "formula": "speed * 2"}])
     judged(made, real).write_csv(tmp_path / "back.csv")
     found = p.read_list(1, tmp_path / "back.csv")
@@ -262,9 +262,9 @@ def test_wrong_asks(checked, tmp_path):
     groups = p.find_groups("payments", 3)
     for ask, said in (
         (lambda: p.make_list(groups), "unusual rows"),
-        (lambda: p.make_list(run, 121), "1 to 120 flagged"),
-        (lambda: p.make_list(run, 0), "1 to 120 flagged"),
-        (lambda: p.make_list(run, others=0), "more than 0"),
+        (lambda: p.make_list(run, 121, kind="csv"), "1 to 120 flagged"),
+        (lambda: p.make_list(run, 0, kind="csv"), "1 to 120 flagged"),
+        (lambda: p.make_list(run, others=0, kind="csv"), "more than 0"),
         (lambda: p.make_list(run, file="../x.csv"), "plain name"),
         (lambda: p.make_list(run, file="x.pdf"), "must end in"),
         (lambda: p.read_list(7, tmp_path / "x.csv"), "no list 0007"),
@@ -281,7 +281,7 @@ def test_the_weighted_share_is_right_on_average(tmp_path):
     run = p.find_unusual("payments", handle="40/1000")
     off, plain = [], []
     for seed in range(40):
-        made = p.make_list(run, seed=seed)
+        made = p.make_list(run, seed=seed, kind="csv")
         judged(made, real).write_csv(tmp_path / "back.csv")
         found = p.read_list(made["list"], tmp_path / "back.csv", f"t{seed}")
         kept = store_files.read(data.view_path(p.store, f"t{seed}"), columns=["verdict", "stands_for"])
@@ -312,7 +312,7 @@ def test_ids_that_moved_to_other_rows_are_refused(tmp_path):
         day=pl.date(2026, 1, 1) + pl.duration(days=pl.int_range(pl.len()) % 90), pin=pl.lit("007")
     )
     p = project(tmp_path, table, id="id")
-    sheet = judged(p.make_list(p.find_unusual("payments", handle="40/1000")), real)
+    sheet = judged(p.make_list(p.find_unusual("payments", handle="40/1000"), kind="csv"), real)
 
     def read(changed):
         changed.write_csv(tmp_path / "back.csv", separator=";")
@@ -352,7 +352,7 @@ def test_ids_that_moved_to_other_rows_are_refused(tmp_path):
 def test_moved_row_numbers_are_refused(tmp_path):
     table, real = payments()
     p = project(tmp_path, table.drop("id"))
-    made = p.make_list(p.find_unusual("payments", handle="40/1000"))
+    made = p.make_list(p.find_unusual("payments", handle="40/1000"), kind="csv")
     sheet = judged(made, {str(int(k[1:]) + 1): v for k, v in real.items()}, "row")
     sheet.with_columns(row=pl.col("row").shift(1, fill_value=sheet["row"][-1])).write_csv(
         tmp_path / "back.csv"
@@ -389,7 +389,7 @@ def test_an_excel_list_keeps_ids_and_offers_yes_and_no(tmp_path):
     p.types("payments", id="text")
     p.roles("payments", id="id")
     run = p.find_unusual("payments", handle="40/1000")
-    plain, made = p.make_list(run), p.make_list(run, kind="xlsx")
+    plain, made = p.make_list(run, kind="csv"), p.make_list(run, kind="xlsx")
     assert made["file"] == "payments to check.xlsx" and plain["file"] == "payments to check.csv"
     assert any("Excel changes some ids" in n for n in plain["notes"]) and not made["notes"]
 
@@ -447,9 +447,9 @@ def test_an_excel_list_without_ids(tmp_path):
 def test_the_kind_of_a_list(checked, tmp_path, capsys):
     p, run, _ = checked
     for options, words in (
-        ({"kind": "parquet"}, "written as csv or xlsx"),
+        ({"kind": "parquet"}, "written as xlsx or csv"),
         ({"kind": "xlsx", "file": "mine.csv"}, "does not end in .xlsx"),
-        ({"file": "mine.parquet"}, "must end in .csv or .xlsx"),
+        ({"file": "mine.parquet"}, "must end in .xlsx or .csv"),
     ):
         with pytest.raises(PipelineError, match=words):
             p.make_list(run, **options)
@@ -466,4 +466,4 @@ def test_a_list_that_cannot_be_written_is_not_kept(tmp_path):
     with pytest.raises(PipelineError, match="longer text"):
         p.make_list(run, kind="xlsx")
     assert p.lists() == [] and not list((p.store.path / "exports").glob("*"))
-    assert p.make_list(run)["list"] == "0001"
+    assert p.make_list(run, kind="csv")["list"] == "0001"
