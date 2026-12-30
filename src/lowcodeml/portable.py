@@ -6599,6 +6599,7 @@ _LGB_NODES = {  # one value per split
     *("internal_value", "internal_weight", "internal_count"),
 }
 _LGB_LEAVES = {"leaf_value", "leaf_weight", "leaf_count"}  # one value per leaf
+_LGB_DEEPEST = 1000  # splits below each other, also the highest `max_depth` that can be set here
 _LGB_OTHER = {"Tree", "num_leaves", "num_cat", "cat_boundaries", "cat_threshold", "is_linear", "shrinkage"}
 
 
@@ -6630,7 +6631,7 @@ def _lgb_whole(text: str) -> np.ndarray:
 def _lgb_tree(block: str, number: int, features: int) -> None:
     tree = _lgb_fields(block, _LGB_NODES | _LGB_LEAVES | _LGB_OTHER)
     leaves, cats = (int(_lgb_whole(tree[k])[0]) for k in ("num_leaves", "num_cat"))
-    if tree["Tree"] != str(number) or tree.get("is_linear", "0") != "0" or leaves < 1 or cats < 0:
+    if tree["Tree"] != str(number) or tree.get("is_linear", "0") != "0" or not 0 <= cats < leaves:
         raise ValueError("a tree has an unknown form")
     _lgb_numbers(tree["shrinkage"], 1)
     if leaves == 1:  # no split: LightGBM reads only the value of the leaf
@@ -6643,6 +6644,14 @@ def _lgb_tree(block: str, number: int, features: int) -> None:
     # Every node below the first has exactly one parent, so following the children always ends at a leaf.
     if not np.array_equal(np.sort(children), np.r_[-leaves:0, 1 : leaves - 1]):
         raise ValueError("a split points to a node that does not exist")
+    # For SHAP values LightGBM calls itself once per level, so a very deep tree would end the whole process.
+    if leaves - 1 > _LGB_DEEPEST:
+        below, level = children.reshape(2, -1), np.zeros(1, dtype=np.int64)
+        for _ in range(_LGB_DEEPEST):
+            level = below[:, level].ravel()
+            level = level[level > 0]
+        if len(level):
+            raise ValueError(f"a tree has more than {_LGB_DEEPEST} splits below each other")
     used, kinds = _lgb_whole(tree["split_feature"]), _lgb_whole(tree["decision_type"])
     if used.min() < 0 or used.max() >= features or kinds.min() < 0 or kinds.max() > 15:
         raise ValueError("a split uses a column that does not exist")

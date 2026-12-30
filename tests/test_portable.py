@@ -110,6 +110,7 @@ def test_a_crafted_lightgbm_model_is_refused_before_lightgbm_reads_it():
         change("leaf_value", "1 2"),
         change("leaf_value", "0x"),  # LightGBM would end the whole process
         change("num_leaves", "7"),
+        change("num_cat", "2147483647"),  # a list of this length would fill the memory
         change("is_linear", "1"),
         change("shrinkage", "1\n\nleaf_value=1"),
         text.replace("tree_sizes=", "tree_sizes=1"),
@@ -122,3 +123,32 @@ def test_a_crafted_lightgbm_model_is_refused_before_lightgbm_reads_it():
         with pytest.raises(core.PipelineError) as refused:
             core.predict_model({"kind": "lightgbm", "text": bad}, x)
         assert refused.value.code == "integrity"
+
+
+def test_a_lightgbm_tree_that_is_too_deep_is_refused():
+    """SHAP values of a tree with 100,000 splits below each other ended the whole process."""
+    x = np.random.default_rng(0).normal(size=(300, 1))
+    text = lgb.train({"num_leaves": 3, "verbosity": -1}, lgb.Dataset(x, x[:, 0]), 1).model_to_string()
+
+    def chain(splits):
+        def row(name, values):
+            return f"{name}=" + " ".join(map(str, values))
+
+        names = ("split_gain", "threshold", "internal_value", "internal_weight", "internal_count")
+        tree = [
+            "Tree=0", f"num_leaves={splits + 1}", "num_cat=0", "is_linear=0", "shrinkage=1",
+            row("split_feature", [0] * splits), row("decision_type", [2] * splits),
+            row("left_child", range(-1, -splits - 1, -1)),
+            row("right_child", [*range(1, splits), -splits - 1]),
+            *(row(name, [1] * splits) for name in names),
+            *(row(name, [1] * (splits + 1)) for name in ("leaf_value", "leaf_weight", "leaf_count")),
+        ]  # fmt: skip
+        block = "\n".join(tree) + "\n\n\n"
+        start, end = text.index("Tree="), text.index("end of trees")
+        return re.sub(r"tree_sizes=\d+", f"tree_sizes={len(block)}", text[:start]) + block + text[end:]
+
+    model = {"kind": "lightgbm", "text": chain(1000)}
+    assert core.load_booster(model, 1).predict(x[:2], pred_contrib=True).shape == (2, 2)
+    with pytest.raises(core.PipelineError, match="below each other") as refused:
+        core.load_booster({"kind": "lightgbm", "text": chain(1001)}, 1)
+    assert refused.value.code == "integrity"
