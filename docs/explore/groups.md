@@ -95,7 +95,7 @@ The column `fraud` is left out of the search and only used to count: "14 of your
 Turn flagged rows into a table that a model can learn from:
 
 ```
-ithax-ml make-list 3 --kind xlsx
+ithax-ml make-list 3
 ithax-ml read-list 1 checked.xlsx
 ```
 

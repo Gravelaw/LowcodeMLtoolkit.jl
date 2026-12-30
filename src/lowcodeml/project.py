@@ -105,6 +105,14 @@ def check_name(name: str, what: str = "name") -> str:
     return name
 
 
+def is_link(path: Path) -> bool:
+    """A symbolic link, or on Windows a junction."""
+    try:
+        return path.is_symlink() or bool(getattr(path.lstat(), "st_reparse_tag", 0) == 0xA0000003)
+    except OSError:
+        return False
+
+
 NO_ROOM = 50_000_000  # bytes of free space below which a disk counts as full
 
 

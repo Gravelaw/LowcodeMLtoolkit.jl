@@ -19,7 +19,7 @@ import psutil
 from . import keep_running, registry
 from .jobs import FINISHED, list_jobs
 from .portable import PipelineError
-from .project import IGNORED, Store, file_lock, held, read_json, replace, write_json
+from .project import IGNORED, Store, file_lock, held, is_link, read_json, replace, write_json
 
 ID = r"[0-9a-f]{8,64}"
 NUMBER = r"\d+"
@@ -166,7 +166,7 @@ def _sorted_out(folder: Path, keep_exports: bool = False) -> tuple[list[Path], l
     """What the app made, project.toml first, and what somebody else put there. Locks and litter are in neither."""
     goes, stays = [], []
     for path in _inside(folder):
-        name, linked = path.name, _is_link(path)
+        name, linked = path.name, is_link(path)
         if name.startswith(GOING) or LOCKS.fullmatch(name) or name in LITTER:
             continue
         if name == "exports" and keep_exports:
@@ -198,7 +198,7 @@ def _made(folder: str, path: Path) -> bool:
         return False
     if folder in ("models", "live", "networks"):  # they have the names that people gave them
         return (
-            not _is_link(path)
+            not is_link(path)
             and path.is_dir()
             and all(
                 re.fullmatch(r"\d+(\.json)?|(production|states|uses|last)\.json", p.name)
@@ -224,17 +224,9 @@ def _inside(folder: Path) -> list[Path]:
         return []
 
 
-def _is_link(path: Path) -> bool:
-    """A symbolic link, or on Windows a junction."""
-    try:
-        return path.is_symlink() or bool(getattr(path.lstat(), "st_reparse_tag", 0) == 0xA0000003)
-    except OSError:
-        return False
-
-
 def _files(path: Path) -> Iterator[Path]:
     """Every file below a path, without following links."""
-    if _is_link(path) or not path.is_dir():
+    if is_link(path) or not path.is_dir():
         yield path
         return
     for one in _inside(path):
@@ -376,7 +368,7 @@ def _begun(folder: Path) -> list[Path]:
     return [
         p
         for p in _inside(folder)
-        if re.fullmatch(rf"{re.escape(GOING)}[0-9a-f]{{8}}", p.name) and not _is_link(p)
+        if re.fullmatch(rf"{re.escape(GOING)}[0-9a-f]{{8}}", p.name) and not is_link(p)
     ]
 
 
@@ -448,6 +440,6 @@ def _names_below(folder: Path, names: list[str]) -> list[str]:
     out = []
     for name in names:
         path = folder / name
-        own = name in FOLDERS and name != "exports" and path.is_dir() and not _is_link(path)
+        own = name in FOLDERS and name != "exports" and path.is_dir() and not is_link(path)
         out += [f"{name}/{p.name}" for p in _inside(path)] if own else [name]
     return out
