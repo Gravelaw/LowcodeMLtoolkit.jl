@@ -2421,7 +2421,8 @@ def _projects_and_data(app: Server) -> None:
             ready = {c: n and {"names": n, **said} for c, n in names.items()}
             ready |= {c: said for c, n in names.items() if n == {} and said}
             done = codes.set_names(store, table, ready, by=by)
-            out |= {k: done[k] for k in ("notes",) if k in done}
+            if notes := [*dict.fromkeys([*out.get("notes", ()), *done.get("notes", ())])]:
+                out["notes"] = notes
         # These hold values of a column, also rare ones, so at most their number is said.
         known = {
             c: {k: v for k, v in e.items() if k not in ("order", "reasons", "middle", "compared", "expected")}

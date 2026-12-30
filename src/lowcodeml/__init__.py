@@ -346,7 +346,8 @@ class Project:
         out = codes.from_file(self.store, table, file, keep=keep) if file else {}
         if columns:
             done = codes.set_names(self.store, table, columns)
-            out |= {k: done[k] for k in ("notes",) if k in done}
+            if notes := [*dict.fromkeys([*out.get("notes", ()), *done.get("notes", ())])]:
+                out["notes"] = notes
         return out | {"codes": codes.codes_of(self.store, table)}
 
     def measures(self, table: str, **columns: str | bool | None) -> dict:

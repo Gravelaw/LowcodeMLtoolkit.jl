@@ -671,3 +671,33 @@ def test_the_trial_counts_people_and_not_rows_for_an_assistant(tmp_path):
         ACTOR.reset(token)
     # A second step is left out with it, or the total would tell about the one.
     assert [one["name"] for one in found["steps"]] == ["Step 2", "Step 3"] and found["left_out"] == 2
+
+
+def test_a_step_without_a_place_in_the_order_is_asked_for(tmp_path):
+    """A file can bring the name of a step later. Where it belongs, only a person knows."""
+    rng = np.random.default_rng(4)
+    wind = rng.permutation(np.repeat(["calm", "breeze", "gale"], 60))
+    level = pl.Series(wind).replace_strict({"calm": 0, "breeze": 1, "gale": 2}).to_numpy()
+    pl.DataFrame({"wind": wind, "y": level + rng.normal(size=180)}).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "home", task="regression")
+    p.add(tmp_path / "t.csv", "t")
+    p.roles("t", y="target")
+    p.names("t", wind={"kind": "steps", "order": ["calm", "breeze", "gale"]})
+    (tmp_path / "names.csv").write_text("column,code,name\nwind,storm,Storm\nwind,gale,Gale\n", "utf-8")
+    [note] = p.names("t", file=tmp_path / "names.csv")["notes"]
+    assert note.startswith("'storm' has no place in the order of wind yet")
+    token = ACTOR.set("an assistant")
+    try:
+        [told] = codes.set_names(p.store, "t", {"wind": {"names": {"storm": "Storm"}}})["notes"]
+    finally:
+        ACTOR.reset(token)
+    assert told.startswith("1 category has no place") and "storm" not in told.lower()
+    p.split("t", folds=3)
+    said = not_in_data.sentences(p.train("linear")["expected"])
+    assert "Storm is answered with the average effect, because it has no place in the order" in said[0]
+    done = p.names("t", wind={"order": ["calm", "breeze", "gale", "storm"]})
+    assert not any("no place" in n for n in done.get("notes", []))
+    said = not_in_data.sentences(p.train("linear")["expected"])
+    assert "Storm is answered like gale, the nearest step" in said[0]
+    p.names("t", wind={"order": ["calm", "breeze", "gale"], "expected": {"storm": {"do": "average"}}})
+    assert "no place" not in str(p.train("linear")["expected"])  # somebody chose it

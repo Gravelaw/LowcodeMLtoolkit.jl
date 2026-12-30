@@ -364,7 +364,8 @@ export function openNamesFile(app, name, done = () => app.reload()) {
     const r = await app.act("names_from_file", { table: name, upload: sent.upload });
     key = Object.keys(r.named).length ? sent.upload : null;
     found.replaceChildren(...[r.left_out.length > 0 && notice("warn", `${plural(r.left_out.length, "column")} of the file ${r.left_out.length === 1 ? "does" : "do"} not fit and will be left out.`, list(r.left_out.slice(0, 20).map((i) => i.why)), r.left_out.length > 20 && h("p", null, `And ${r.left_out.length - 20} more.`)),
-      key ? h("p", null, `${plural(Object.keys(r.named).length, "column")} will get names: ${Object.keys(r.named).slice(0, 8).join(", ")}${Object.keys(r.named).length > 8 ? " and more" : ""}.`) : h("p", null, "Nothing in this file fits the table.")].filter(Boolean));
+      key ? h("p", null, `${plural(Object.keys(r.named).length, "column")} will get names: ${Object.keys(r.named).slice(0, 8).join(", ")}${Object.keys(r.named).length > 8 ? " and more" : ""}.`) : h("p", null, "Nothing in this file fits the table."),
+      r.notes.length > 0 && notice("beside", r.notes.join(" "))].filter(Boolean));
     go.textContent = key ? "Save the names" : "Read the file";
   };
   const body = form("Read the file", async (say) => {

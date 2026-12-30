@@ -48,13 +48,21 @@ def lines(fitted: dict, spec: dict, known: dict[str, dict]) -> list[dict]:
             one |= {"like": like} if like else {}
             # A reason belongs to the choice, so it is left out where a fold or a run had to take the usual rule.
             one |= {k: asked[k] for k in ("why", "by") if k in asked and asked.get("do") == rule["do"]}
+            # Nobody said where the step belongs, for example when a file brought its name later.
+            order = own.get(column, {}).get("order")
+            one |= (
+                {"no_place": True}
+                if order and code not in order and one["do"] == "average" and not asked.get("do")
+                else {}
+            )
             out.append(one | {"words": words(one)})
     return out
 
 
 def words(one: dict) -> str:
     """Such as: answered as between Mild and Severe."""
-    return core.how_answered(one["do"], [(like["name"], like["share"]) for like in one.get("like", [])])
+    said = core.how_answered(one["do"], [(like["name"], like["share"]) for like in one.get("like", [])])
+    return f"{said}, because it has no place in the order of the steps yet" if one.get("no_place") else said
 
 
 def _told(one: dict) -> str:

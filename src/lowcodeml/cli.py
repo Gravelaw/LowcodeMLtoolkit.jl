@@ -4939,6 +4939,7 @@ def show(result: Any) -> str:
             for one in changed
         ]
         lines += [f"no rows: {column} {', '.join(codes)}" for column, codes in result["without_rows"].items()]
+        lines += [f"note: {note}" for note in result["notes"]]
         return "\n".join([*lines, f"Names were given to {len(result['named']):,} columns."])
     if result.keys() == {"codes"}:
         names = result["codes"].items()

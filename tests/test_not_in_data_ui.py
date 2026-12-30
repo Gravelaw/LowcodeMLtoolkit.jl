@@ -149,7 +149,6 @@ def test_the_model_page_says_what_is_missing_and_tries_the_rule(page, workbench,
             "severity: 3 of 7 categories have no training rows. They follow a rule: None, Mild, Severe."
         )
     ).to_be_visible()
-    page.get_by_role("link", name="0001").first.click()
     there = page.get_by_role("region", name="Categories without training rows")
     expect(there).to_contain_text("answered as between Low and Moderate")
     page.get_by_role("button", name="Try it on a known step").click()

@@ -110,6 +110,24 @@ def without_rows(entry: dict | None, values: Iterable) -> list[str]:
     return [c for c in listed(entry) if c not in there]
 
 
+def without_place(entry: dict | None) -> list[str]:
+    """The listed categories of a column of steps that stand nowhere in its order."""
+    if not entry or entry["kind"] != "steps" or not entry.get("order"):
+        return []
+    return [c for c in listed(entry) if c not in entry["order"] and c not in entry.get("reasons", ())]
+
+
+def _ask_for_place(column: str, entry: dict | None) -> list[str]:
+    if not (open_ := without_place(entry)):
+        return []
+    one = len(open_) == 1
+    said = f"{len(open_):,} categor{'y' if one else 'ies'}" if ACTOR.get() else _few(open_)
+    return [
+        f"{said} {'has' if one else 'have'} no place in the order of {column} yet, so models give "
+        f"{'it' if one else 'them'} the average effect. Say where {'it belongs' if one else 'they belong'}."
+    ]
+
+
 def not_there(entry: dict | None, named: pl.LazyFrame, column: str) -> dict | None:
     """The listed categories that these rows lack, by name, for a chart or a table that shows them with 0 rows. `named`
     holds names in the place of codes. `order` is the whole list, as somebody arranged it."""
@@ -574,6 +592,7 @@ def set_names(
         ready[column] = _entry(column, given, before.get(column), lf.collect_schema()[column])
         if ready[column].get("order") and ready[column]["order"] != before.get(column, {}).get("order"):
             notes += _odd_steps(lf, column, ready[column])
+        notes += _ask_for_place(column, ready[column])
     for column, entry in ready.items():
         if _make_blank(store, table, column, (entry or {}).get("reasons", {}), whole[column], revision):
             revision = None  # the steps were saved, so the project has another one now
@@ -637,6 +656,7 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
         given.keys() <= settings
         and (
             given.get("kind") in KINDS
+            or isinstance(given.get("order"), list | tuple)
             or given.keys() & {"reasons", "middle", "compared", "expected", "complete"}
         )
     )
@@ -880,6 +900,7 @@ def take(
         "given": {c: {"title": t, "names": [*n.items()]} for c, (t, n) in plain.items()},
         "differs": differs,
         "without_rows": _none_have(lf, ready),
+        "notes": [note for column, entry in ready.items() for note in _ask_for_place(column, entry)],
     }
 
 
