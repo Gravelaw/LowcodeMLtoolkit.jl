@@ -645,3 +645,29 @@ def test_a_survival_model_answers_with_the_mean_of_two_curves(tmp_path, model):
         low, mid, high = said[column].to_list()
         assert mid == pytest.approx((low + high) / 2)
     assert "without" in json.dumps(not_in_data.sentences(run["expected"]))
+
+
+def test_the_trial_counts_people_and_not_rows_for_an_assistant(tmp_path):
+    """Thirty rows of a step can all be about one patient, and the error on them would then tell of that one."""
+    rng = np.random.default_rng(3)
+    grade = np.repeat([1, 2, 3, 5], [60, 60, 60, 60])
+    patient = np.arange(240) // 2
+    patient[180:] = 180  # everybody else came twice, and this one was the only one with the highest step
+    frame = pl.DataFrame({"patient": patient, "grade": grade, "y": grade + rng.normal(size=240)})
+    frame.write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "home", task="regression")
+    p.add(tmp_path / "t.csv", "t")
+    p.roles("t", patient="group", y="target")
+    p.names("t", grade={"names": {str(i): f"Step {i}" for i in range(1, 6)}, "kind": "steps"})
+    p.split("t", folds=3)
+    run = p.train("linear")
+    p.assistants(people=["t.patient"], send="results")
+    names = [one["name"] for one in not_in_data.try_known(p.store, run["id"], "grade")["steps"]]
+    assert names == ["Step 1", "Step 2", "Step 3", "Step 5"]
+    token = ACTOR.set("an assistant")
+    try:
+        found = not_in_data.try_known(p.store, run["id"], "grade")
+    finally:
+        ACTOR.reset(token)
+    # A second step is left out with it, or the total would tell about the one.
+    assert [one["name"] for one in found["steps"]] == ["Step 2", "Step 3"] and found["left_out"] == 2

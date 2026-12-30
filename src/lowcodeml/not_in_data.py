@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import polars as pl
 
-from . import codes, store_files
+from . import codes, counted, store_files
 from . import data as tables
 from . import portable as core
 from .portable import FOLD, ROW, PipelineError
@@ -227,7 +227,9 @@ def try_known(store: Store, run_id: str | int, column: str, progress: Progress =
     labels = df[column].cast(pl.String)
     counts = dict(labels.drop_nulls().value_counts().iter_rows())
     steps = [c for c in own["order"] if c in counts]
-    ready = [c for c in steps if counts[c] >= FEWEST]
+    kept = counted.enough(store, run["table"], df.lazy().filter(pl.col(column).is_not_null()), [column])
+    enough = set(kept.select(pl.col(column).cast(pl.String).unique()).collect()[column])
+    ready = [c for c in steps if counts[c] >= FEWEST and c in enough]
     if len(steps) < 3 or not ready:
         raise PipelineError(
             f"This trial needs three steps with training rows, and one of them with {FEWEST} rows or more.",
