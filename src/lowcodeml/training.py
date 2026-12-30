@@ -4250,13 +4250,13 @@ def _slice_range(
     out: dict = {"score": score(np.arange(len(actual)))[0], "low": None, "high": None, "note": ""}
     if rows.height > most:
         return out | {"note": "Not worked out: with so many rows, chance hardly plays a role."}
-    kind, block = core.test_blocks(rows, how, weight)
+    kind, block = core.test_blocks(rows, how, weight, metric, actual)
     if out["score"] is None:
         out["note"] = "This score cannot be worked out here."
     elif metric in core.NO_RANGE:
         out["note"] = "This score hangs on a few rows, so no range is known."
     elif block is None:
-        least = f"{core.BLOCKS} groups" if kind == "groups" else f"{core.LEAST_ROWS} rows"
+        least = f"{core.BLOCKS} {kind}" if kind in ("groups", "lists") else f"{core.LEAST_ROWS} rows"
         out["note"] = f"Too few for a range: that needs {least}."
     else:
         found = core.leave_out(score, block)[0]
@@ -4458,15 +4458,15 @@ def _ranged(
     if way := entry.get("simple_guess", {}).get(metric):
         out["guess"] = way
     weight = core.row_weights(test, spec)
-    kind, block = core.test_blocks(test, split["settings"], weight)
+    kind, block = core.test_blocks(test, split["settings"], weight, metric, actual)
     if score is None:
         note = f"{score_words(metric, spec)} cannot be worked out on the test rows."
     elif metric in core.NO_RANGE:
         out["verdict"] = _plain_verdict(run, score, simple)
         note = "This score hangs on a few rows, so no range is known."
     elif block is None:
-        least = f"{core.BLOCKS} groups" if kind == "groups" else f"{core.LEAST_ROWS} rows"
-        least += "" if weight is None or kind == "groups" else " of equal weight"
+        least = f"{core.BLOCKS} {kind}" if kind in ("groups", "lists") else f"{core.LEAST_ROWS} rows"
+        least += "" if weight is None or kind in ("groups", "lists") else " of equal weight"
         note = f"The test rows are too few for a range: that needs {least}."
     else:
         out["blocks"] = kind

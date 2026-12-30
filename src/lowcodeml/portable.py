@@ -10110,10 +10110,17 @@ def checked_range(
 
 
 def test_blocks(
-    df: pl.DataFrame, split: dict, weight: np.ndarray | None = None
+    df: pl.DataFrame,
+    split: dict,
+    weight: np.ndarray | None = None,
+    metric: str | None = None,
+    real: np.ndarray | None = None,
 ) -> tuple[str, np.ndarray | None]:
     """The blocks of rows to leave out for a range, by how the rows were split: whole groups, neighbouring moments or
-    random rows. Rows that belong together must leave together, or the range is far too narrow. None: too few."""
+    random rows. Rows that belong together must leave together, or the range is far too narrow. None: too few.
+    A score within lists is an average over the lists that the `real` values know, so whole lists leave."""
+    if metric in LIST_SCORES and getattr(real, "lists", None) is not None:
+        return "lists", list_blocks(real.lists)
     rng = np.random.default_rng(0)
     if split["strategy"] == "group":
         columns = [split["group"]] if isinstance(split["group"], str) else split["group"]
@@ -10127,6 +10134,13 @@ def test_blocks(
         place[df[split["time"]].arg_sort().to_numpy()] = np.arange(df.height)
         return "moments", place * BLOCKS // df.height
     return "rows", rng.permutation(df.height) % BLOCKS
+
+
+def list_blocks(lists: np.ndarray) -> np.ndarray | None:
+    """The block of each row, where the rows of a list stay together. None: too few lists."""
+    codes = np.unique(lists, return_inverse=True)[1]
+    count = int(codes.max()) + 1 if len(codes) else 0
+    return np.random.default_rng(0).permutation(count)[codes] % BLOCKS if count >= BLOCKS else None
 
 
 test_blocks.__test__ = False  # not a pytest test

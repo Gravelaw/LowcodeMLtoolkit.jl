@@ -175,6 +175,14 @@ def _test_rows(store: Store, new: Scorer) -> pl.DataFrame:
     )
 
 
+def _real(rows: pl.DataFrame, spec: dict) -> np.ndarray:
+    """What really happened, with the list of each row where the rows of a list are compared with each other."""
+    real, names = rows["real"].to_numpy(), {f"in {c}": c for c in core.as_names(spec.get("within"))}
+    if not names or core.is_survival(spec) or not set(names) <= set(rows.columns):
+        return real
+    return core.in_lists(real, core.list_numbers(rows.select(*names).rename(names), spec), spec.get("top"))
+
+
 def _few(store: Store, new: Scorer, rows: pl.DataFrame, keep: np.ndarray, source: str | None) -> str | None:
     """For an assistant: whether the rows that neither version learned from are about too few people."""
     fewest = counted.least(store)
@@ -235,6 +243,7 @@ def _extra_columns(store: Store, scorer: Scorer) -> dict[str, str]:
         return {}
     kinds = _kinds(store, split)
     more = [*core.as_names(split["settings"].get("group")), *core.as_names(scorer.spec.get("weight"))]
+    more += core.as_names(scorer.spec.get("within"))
     return {**_time_columns(store, scorer), **{c: kinds[c] for c in more if c in kinds}}
 
 
@@ -355,9 +364,9 @@ def difference(
     """The scores of both on the kept rows, and the range of the difference. Above 0, the new one is better."""
     at = np.flatnonzero(keep)
     at = at[core.some_rows(len(at), ROWS, 0)]
-    real, mine, theirs = rows["real"].to_numpy()[at], new_said[at], old_said[at]
+    real, mine, theirs = _real(rows, spec)[at], new_said[at], old_said[at]
     weight = _weights(rows, spec, at)
-    kind, block = core.test_blocks(_apart(rows[at], how), how, weight)
+    kind, block = core.test_blocks(_apart(rows[at], how), how, weight, metric, real)
     own = core.own_scores(
         {**spec, "metrics": {n: m for n, m in (spec.get("metrics") or {}).items() if n == metric}}
     )
@@ -382,7 +391,7 @@ def difference(
         note = (
             "This score hangs on a few rows, so no range is known."
             if metric in core.NO_RANGE
-            else f"Too few for a range: that needs {core.BLOCKS if kind == 'groups' else core.LEAST_ROWS} {kind}."
+            else f"Too few for a range: that needs {core.BLOCKS if kind in ('groups', 'lists') else core.LEAST_ROWS} {kind}."
         )
         return {
             "score": one,
@@ -554,7 +563,7 @@ def on_validation(store: Store, new: Scorer, old: Scorer) -> dict | None:
     path = data.split_file(store, new.manifest["lineage"]["split"], "dev")
     more = dict.fromkeys(
         c for c in (*core.as_names(how.get("group")), how.get("time"), new.spec.get("id")) if c
-    )
+    ) | dict.fromkeys(core.as_names(new.spec.get("within")))
     more = [c for c in more if c in store_files.schema(path)]
     dev = store_files.read(path, [ROW, *more])
     rows = rows.join(

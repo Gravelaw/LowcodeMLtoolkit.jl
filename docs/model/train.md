@@ -68,6 +68,26 @@ ithax-ml train lightgbm --answer-range 90
 
 To write the range into a file, add `--output range` when you [predict](../use/predict.md). It needs at least 50 validation rows, and holds on average, not for each kind of row.
 
+## Put rows in order
+
+Some questions are about an order within a list: which horse of a race, which product of a search, which patient of a ward first. Open **Put rows in order within lists** and choose the column that names the list:
+
+```
+ithax-ml train lightgbm --within race --top 3
+```
+
+The run is then chosen by [scores for the order](scores.md), and a picture shows in how many lists a right row is among the first places, next to shuffled lists. Predictions get the place of each row in its list, 1 for the first. New rows need the column with the list too, and all rows of a list should be in one file.
+
+Set the test rows aside by group, with the same column, so that each list stays whole.
+
+Are whole lists high or low for reasons that no column tells, such as a wet day for all horses? For a number, learn only the differences:
+
+```
+ithax-ml train lightgbm --within race --target-scale lists
+```
+
+Then read the order of the answers, not their size. All kinds of models can do both, neural networks too.
+
 ## More than two classes
 
 A target with 3 to 100 labels needs no extra setting. Each class gets its own probability. `accuracy` hides rare classes; `f1_macro` and `balanced_accuracy` count each class the same.
