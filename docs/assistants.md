@@ -12,7 +12,7 @@ Claude, or another app that speaks [MCP](https://modelcontextprotocol.io), can w
 uv tool install "ithax-ml[mcp]"
 ```
 
-**2. Print the text for your app.**
+**2. Print the text for your app.** Use a folder that exists already.
 
 ```
 ithax-ml mcp my-projects --root path/to/data --setup
@@ -47,7 +47,7 @@ Do this once for each table you import. Until then, an assistant gets only the t
 
 - **People** are counted, not rows: a patient with 20 visits is one. Without the tick, an assistant can get numbers of a single person.
 - **Shops or machines** need no tick. Their values are sent like any label.
-- **A table without a column of people**, such as an average for each ward, sends no numbers until you allow it.
+- **A table without a column of people**, such as an average for each ward, sends no numbers until you allow it. The same holds for a table that an assistant makes with its own SQL. For totals, ask it to use the first table.
 
 Your answer also holds for newer files and for tables made from this one. A new column in a newer file is told only by its place, until you save this page again.
 
@@ -56,7 +56,7 @@ Your answer also holds for newer files and for tables made from this one. A new 
 - "What is in the passengers table, and is anything wrong with it?"
 - "Why did the average order fall in March? Test whether the difference is real."
 - "Train three models on churn, compare them, and explain the best one."
-- "Forecast the next eight weeks for each shop and add the result to the report."
+- "Forecast the next eight weeks for each shop."
 
 Everything it makes is in the project; reload the browser to see it. Check its answers: an assistant can choose a wrong column or draw a wrong conclusion.
 
@@ -90,6 +90,7 @@ If the app can't show such a form, nothing happens, and you get the command to r
 | Single rows, free text, ids, names of people | no | yes |
 | Smallest and largest value | no; the 5% and 95% points stand in | yes |
 | Why one row got its answer | no | yes |
+| Past forecasts beside what happened | no, only the average error of each series | yes |
 | Closed columns, even their names | no | no |
 | Locked test rows | no | no |
 
@@ -103,6 +104,8 @@ ithax-ml assistants --allow visits_2025  # send the numbers of a table without a
 ithax-ml assistants --never salary name  # close columns
 ithax-ml assistants --send rows          # allow rows; --send results ends it
 ```
+
+`--allow` takes the place of the earlier list, so name all tables again.
 
 ### What stays possible
 
