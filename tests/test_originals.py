@@ -1047,6 +1047,10 @@ def test_a_recipe_from_somebody_else_reaches_no_files(clinic, tmp_path):
         (folder / "sources.json").write_text(json.dumps({**recipe, "query": query}))
         with pytest.raises(PipelineError, match=words):
             clinic.predict(run, {"patients": tmp_path / "patients.csv"}, tmp_path / "x.csv")
+    for zone in ("Nowhere/Town", 5):
+        (folder / "sources.json").write_text(json.dumps({**recipe, "zone": zone}))
+        with pytest.raises(PipelineError, match="no time zone that exists"):
+            clinic.predict(run, {"patients": tmp_path / "patients.csv"}, tmp_path / "x.csv")
 
 
 def test_drift_and_an_assistant(clinic, tmp_path):

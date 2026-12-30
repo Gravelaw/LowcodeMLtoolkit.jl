@@ -2521,6 +2521,7 @@ def infer_types(
                 & value.str.contains(".", literal=True).any()
             ).alias(f"{i}|dots"),  # each dot may separate thousands: 250, 1.234, 12.500
             value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short_years"),
+            value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d$").any().alias(f"{i}|no_years"),
             value.str.contains(r"^[+-]?\d+\.\d+$").any().alias(f"{i}|points"),
             value.str.ends_with("%").mean().alias(f"{i}|percent"),
             _other_signs(value).alias(f"{i}|odd"),
@@ -2585,7 +2586,8 @@ def infer_types(
                 f"as text, because 5% and 5 may not mean the same. If they do, choose {fitting[0]}."
             )
             continue
-        if "date" in fitting:  # year first also fits the other two
+        # Year first also fits the other two. No year has one digit: 1.2.3 is a version or a chapter.
+        if "date" in fitting or full[f"{i}|no_years"]:
             fitting = [k for k in fitting if k not in ("date_dmy", "date_mdy")]
         if "date_dmy" in fitting and "date_mdy" in fitting:
             notes.append(

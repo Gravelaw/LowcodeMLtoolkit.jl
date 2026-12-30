@@ -6599,7 +6599,7 @@ _LGB_NODES = {  # one value per split
     *("internal_value", "internal_weight", "internal_count"),
 }
 _LGB_LEAVES = {"leaf_value", "leaf_weight", "leaf_count"}  # one value per leaf
-_LGB_DEEPEST = 1000  # splits below each other, also the highest `max_depth` that can be set here
+_DEEPEST = 1000  # splits below each other, also the highest `max_depth` that can be set here
 _LGB_OTHER = {"Tree", "num_leaves", "num_cat", "cat_boundaries", "cat_threshold", "is_linear", "shrinkage"}
 
 
@@ -6645,13 +6645,13 @@ def _lgb_tree(block: str, number: int, features: int) -> None:
     if not np.array_equal(np.sort(children), np.r_[-leaves:0, 1 : leaves - 1]):
         raise ValueError("a split points to a node that does not exist")
     # For SHAP values LightGBM calls itself once per level, so a very deep tree would end the whole process.
-    if leaves - 1 > _LGB_DEEPEST:
+    if leaves - 1 > _DEEPEST:
         below, level = children.reshape(2, -1), np.zeros(1, dtype=np.int64)
-        for _ in range(_LGB_DEEPEST):
+        for _ in range(_DEEPEST):
             level = below[:, level].ravel()
             level = level[level > 0]
         if len(level):
-            raise ValueError(f"a tree has more than {_LGB_DEEPEST} splits below each other")
+            raise ValueError(f"a tree has more than {_DEEPEST} splits below each other")
     used, kinds = _lgb_whole(tree["split_feature"]), _lgb_whole(tree["decision_type"])
     if used.min() < 0 or used.max() >= features or kinds.min() < 0 or kinds.max() > 15:
         raise ValueError("a split uses a column that does not exist")
@@ -6721,6 +6721,129 @@ def lightgbm() -> Any:
     except OSError as error:
         raise PipelineError(_no_openmp("Boosted trees and forests need"), "usage") from error
     return lightgbm
+
+
+_XGB_LISTS = {  # one value per node
+    *("left_children", "right_children", "parents", "split_indices", "split_type", "default_left"),
+    *("split_conditions", "base_weights", "loss_changes", "sum_hessian"),
+}
+_XGB_LABELS = ("categories_nodes", "categories_segments", "categories_sizes", "categories")
+
+
+def _xgb_list(values: Any, count: int | None, kinds: str = "i") -> np.ndarray:
+    found = np.asarray(values)
+    if not isinstance(values, list) or found.ndim != 1 or (values and found.dtype.kind not in kinds):
+        raise ValueError("a list has a value of the wrong kind")
+    if count is not None and len(found) != count:
+        raise ValueError("a list has the wrong length")
+    return found if values else np.zeros(0, dtype=np.int64)
+
+
+def _xgb_tree(tree: dict, number: int, kinds: np.ndarray) -> int:
+    """Refuse a tree that points to something that is not there. Gives the bytes that its labels take in XGBoost."""
+    about, count = tree["tree_param"], len(tree["left_children"])
+    if set(tree) != {"id", "tree_param", *_XGB_LISTS, *_XGB_LABELS} or tree["id"] != number or not count:
+        raise ValueError("a tree has an unknown form")
+    fits = about["num_nodes"] == str(count) and about["num_feature"] == str(len(kinds))
+    if not fits or about["num_deleted"] != "0" or about["size_leaf_vector"] not in ("0", "1"):
+        raise ValueError("a tree has an unknown form")
+    numbers = {"split_conditions", "base_weights", "loss_changes", "sum_hessian"}
+    lists = {k: _xgb_list(tree[k], count, "if" if k in numbers else "i") for k in _XGB_LISTS}
+    left, right = lists["left_children"], lists["right_children"]
+    splits = np.flatnonzero(left != -1)
+    children = np.concatenate([left[splits], right[splits]])
+    # Every node below the first has exactly one parent, so following the children always ends at a leaf.
+    if (right[left == -1] != -1).any() or not np.array_equal(np.sort(children), np.arange(1, count)):
+        raise ValueError("a split points to a node that does not exist")
+    if (lists["parents"][children] != np.concatenate([splits, splits])).any():
+        raise ValueError("a node has another parent than the split above it")
+    level = np.zeros(1, dtype=np.int64)
+    for _ in range(_DEEPEST + 1):
+        level = level[left[level] != -1]
+        level = np.concatenate([left[level], right[level]])
+        if not len(level):
+            break
+    else:
+        raise ValueError(f"a tree has more than {_DEEPEST} splits below each other")
+    used = lists["split_indices"][splits]
+    if (used < 0).any() or (used >= len(kinds)).any():
+        raise ValueError("a split uses a column that does not exist")
+    by_label = np.flatnonzero(lists["split_type"])
+    nodes, starts, sizes, labels = (_xgb_list(tree[k], None) for k in _XGB_LABELS)
+    asks = np.isin(by_label, splits).all() and (kinds[lists["split_indices"][by_label]] == "c").all()
+    if not asks or (lists["split_type"][by_label] != 1).any() or not np.array_equal(nodes, by_label):
+        raise ValueError("a split uses labels that do not exist")
+    ends = np.cumsum(sizes)
+    whole = len(starts) == len(sizes) == len(nodes) and (sizes > 0).all() and (sizes <= len(labels)).all()
+    if not whole or not np.array_equal(starts, ends - sizes) or len(labels) != (ends[-1] if len(ends) else 0):
+        raise ValueError("a list of labels is not valid")
+    if (labels < 0).any() or (labels >= 2**24).any():
+        raise ValueError("a list of labels is not valid")
+    return int(np.maximum.reduceat(labels, starts).sum()) // 8 if len(starts) else 0
+
+
+def check_xgboost_text(text: str, kinds: list[str], classes: int = 1) -> None:
+    """Refuse a damaged or crafted model before XGBoost reads it.
+
+    XGBoost (seen up to 3.5.0) believes the positions in a model file, too: a changed one made Python stop at once, or
+    never answer."""
+
+    def once(pairs: list[tuple[str, Any]]) -> dict:  # of two parts with one name, XGBoost may take the other
+        if len(found := dict(pairs)) != len(pairs):
+            raise ValueError("a part is there twice")
+        return found
+
+    try:
+        if not text.isascii() or not text.startswith('{"learner":'):  # else XGBoost expects another form
+            raise ValueError("unknown form")
+        model = json.loads(text, object_pairs_hook=once)
+        learner, version = model["learner"], _xgb_list(model["version"], 3)
+        booster, about, goal = (learner[k] for k in ("gradient_booster", "learner_model_param", "objective"))
+        if set(model) != {"learner", "version"} or not 3 <= version[0] < 100 or booster["name"] != "gbtree":
+            raise ValueError("unknown form")
+        columns, each = len(kinds), "0" if classes == 1 else str(classes)
+        if (
+            not set(kinds) <= {"q", "c"}
+            or learner["feature_types"] != kinds
+            or learner["feature_names"] != [f"f{i}" for i in range(columns)]
+        ):
+            raise ValueError("the columns do not fit this pipeline")
+        if (about["num_feature"], about["num_class"], about["num_target"]) != (str(columns), each, "1"):
+            raise ValueError("the answers do not fit this pipeline")
+        start = re.fullmatch(r"\[(.*)\]|([^\[\],]*)", about["base_score"])
+        if not start or len((start[1] or "").split(",")) not in (1, classes):
+            raise ValueError("the answers do not fit this pipeline")
+        goals = {"multi:softprob"} if classes > 1 else {"binary:logistic", *_XGB_GOALS.values()}
+        if goal["name"] not in goals:
+            raise ValueError("unknown objective")
+        if classes > 1 and goal["softmax_multiclass_param"] != {"num_class": each}:
+            raise ValueError("the answers do not fit this pipeline")
+        if goal["name"] == "reg:quantileerror" and "," in goal["quantile_loss_param"]["quantile_alpha"]:
+            raise ValueError("the answers do not fit this pipeline")
+        forest = booster["model"]
+        trees, held = forest["trees"], forest["gbtree_model_param"]
+        if held != {"num_parallel_tree": "1", "num_trees": str(len(trees))} or len(trees) % classes:
+            raise ValueError("some classes have fewer trees than others")
+        turns, of = _xgb_list(forest["iteration_indptr"], None), _xgb_list(forest["tree_info"], len(trees))
+        if not np.array_equal(turns, np.arange(0, len(trees) + 1, classes)):
+            raise ValueError("the trees are not where the header says")
+        if not np.array_equal(of, np.arange(len(trees)) % classes):
+            raise ValueError("the trees are not where the header says")
+        if any((forest.get("cats") or {}).values()):  # names of labels, which the app keeps itself
+            raise ValueError("unknown parts")
+        wanted = np.array(kinds)
+        if sum(_xgb_tree(tree, number, wanted) for number, tree in enumerate(trees)) > 2**30:
+            raise ValueError("a list of labels is not valid")
+    except (
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+    ) as error:
+        raise PipelineError(f"The XGBoost model is damaged or was changed: {error}.", "integrity") from error
 
 
 _CAT_PARTS = ("ctr_data", "features_info", "oblivious_trees", "scale_and_bias")
@@ -6946,8 +7069,11 @@ def load_boosters(model: dict, features: int) -> list[Any]:
     loaded = _BOOSTERS.get(key)
     if loaded is None:
         if kind == "xgboost":
-            xgb = xgboost()
-
+            xgb = xgboost()  # says what is missing before it looks at the text
+            if len(model["feature_types"]) != features:
+                raise PipelineError("The XGBoost model does not fit this pipeline.", "integrity")
+            for text in texts:
+                check_xgboost_text(text, model["feature_types"], classes)
             try:
                 loaded = [xgb.Booster(model_file=bytearray(text.encode())) for text in texts]
             except xgb.core.XGBoostError as error:
