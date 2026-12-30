@@ -29,6 +29,7 @@ from . import (
     Project,
     __version__,
     alerts,
+    answer_rules,
     card,
     kept,
     more_rows,
@@ -2028,6 +2029,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="start of the random numbers: the same seed gives the same result (default: 42)",
     )
     p.add_argument("--again", action="store_true", help="work it out anew, even if it is kept")
+    p = command("answer-rules", "Rules that answers must meet: check a run, or set them for a table")
+    p.add_argument("run", nargs="?", help="the run to check against the rules of its table")
+    p.add_argument("--table", help="with a file: the table whose rules are set")
+    p.add_argument(
+        "--file", help='JSON with all rules, such as [{"when": "age < 18", "answer": "no", "share": 95}]'
+    )
     p = command("slices", "Show the scores of a run for each value of a column")
     p.add_argument("run")
     p.add_argument("column")
@@ -3050,6 +3057,16 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "weak":
         asked = {k: getattr(args, k) for k in ("smallest", "columns", "seed", "again")}
         return project.weak_spots(args.run, **asked), 0
+    if name == "answer-rules":
+        rules = json.loads(Path(args.file).read_text(encoding="utf-8")) if args.file else None
+        if args.table:
+            if args.run or not args.file:
+                raise PipelineError("Use --table together with --file, and without a run.", "usage")
+            return project.answer_rules(args.table, rules), 0
+        if not args.run:
+            raise PipelineError("Name a run to check, or --table and --file to set rules.", "usage")
+        found = project.check_answers(args.run, rules)
+        return found, 3 if any(r["state"] != "met" for r in found["rules"]) else 0
     if name == "more-rows":
         return project.more_rows(args.run, seed=args.seed, again=args.again), 0
     if name == "slices":
@@ -4996,6 +5013,10 @@ def show(result: Any) -> str:
         return "\n".join(lines + ([result["beside"]["words"]] if "beside" in result else []))
     if "steps" in result and "verdict" in result and "metric" in result:
         return "\n".join(more_rows.lines(result))
+    if "met" in result and "given" in result:
+        return "\n".join(answer_rules.lines(result))
+    if "answer_rules" in result and "words" in result:
+        return "\n".join(result["words"]) or "No rules are set for the answers of this table."
     if "groups_tried" in result:
         return "\n".join(weak.lines(result))
     if "groups" in result and "all" in result:

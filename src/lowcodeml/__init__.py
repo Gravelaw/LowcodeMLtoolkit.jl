@@ -1344,6 +1344,20 @@ class Project:
 
         return more_rows(self.store, _run_id(run), seed, again)
 
+    def answer_rules(self, table: str, rules: list[dict]) -> dict:
+        """Set the rules that answers must meet, for all runs of a table. A rule says which rows it is about with
+        `when`, a formula such as "age < 18"; what they must get, `answer` for an outcome, `min` and `max` for a
+        number; and `share`, the percentage of these rows that must meet it (100 without it)."""
+        from .answer_rules import set_rules
+
+        return set_rules(self.store, table, rules)
+
+    def check_answers(self, run: dict | str | int, rules: list[dict] | None = None) -> dict:
+        """Whether the answers of a run for left-out rows meet the rules of its table, or the ones given here."""
+        from .answer_rules import check
+
+        return check(self.store, _run_id(run), rules)
+
     def slices(self, run: dict | str | int, column: str) -> dict:
         """The scores for each value of a column, and a 95% range of the run's own score."""
         from .training import slices

@@ -586,6 +586,14 @@ Rules = Annotated[
         "that may break it)"
     ),
 ]
+AnswerRules = Annotated[
+    list[dict[str, Any]],
+    Field(
+        description='Such as {"when":"age < 18","answer":"no","share":95}: at least 95 percent of these rows get that '
+        'answer. "when" is a formula, and left out it means all rows. For a predicted number "min" and "max" instead '
+        'of "answer". "share" is 100 if left out'
+    ),
+]
 Prep = Annotated[
     dict[str, Any] | str | None,
     Field(
@@ -5671,6 +5679,20 @@ def _operations(app: Server) -> None:
         """How many rows break each rule of a table, with the first of them. Without `rules` the saved ones are
         checked; with them, others are tried and nothing is saved. A blank in a compared column breaks no rule."""
         return await app.job(ctx, project, "check_rules", table=table, rules=rules)
+
+    @app.tool("Check the rules that answers must meet", reads=True)
+    def check_answer_rules(project: Project, run: RunId, rules: AnswerRules | None = None) -> dict:
+        """Whether the answers of a run for left-out rows meet the rules that people set for its table, with the first
+        rows that do not. Without `rules` the saved ones are checked; with them, others are tried and nothing is saved.
+        `given` are the rules as they are written."""
+        return app.act(project, "check_answer_rules", run_id=run, rules=rules)
+
+    @app.tool("Set the rules that answers must meet")
+    def set_answer_rules(project: Project, table: Table, rules: AnswerRules) -> dict:
+        """Replace all rules that answers must meet, for every run of a table; include those that should stay
+        (check_answer_rules shows them as `given`). They change no answer. A version whose run breaks one needs a
+        reason to go to production. Set only what the user knows about the field."""
+        return app.act(project, "answer_rules", table=table, rules=rules)
 
     @app.tool("Set the rules of a table")
     def set_table_rules(project: Project, table: Table, rules: Rules) -> dict:

@@ -16,6 +16,7 @@ import { bendName } from "./network-canvas.js";
 import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
 import { pairPart } from "./pages-pair.js";
+import { answerRules } from "./answer-rules.js";
 import { cardFields } from "./model-card.js";
 import { tryParts } from "./pages-try.js";
 import { fits, noteButton, star, tagsOf, written } from "./run-notes.js";
@@ -690,7 +691,7 @@ function detail(app, run) {
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
   const fair = names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups);
-  const found = searchFound(app, run, keep), enough = learned && moreRows(app, run), net = run.network && h("div", { class: "pair" }, networkSection(app, run, keep), howItLearned(app, run, keep));
+  const found = searchFound(app, run, keep), enough = learned && moreRows(app, run), ruled = ["classification", "regression"].includes(run.task) && learned && app.view.tables[run.table] && answerRules(app, run), net = run.network && h("div", { class: "pair" }, networkSection(app, run, keep), howItLearned(app, run, keep));
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict new rows"),
@@ -703,8 +704,8 @@ function detail(app, run) {
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),
-    jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["Would more rows help?", enough], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
-    found, net, figures, fair, enough,
+    jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["Rules for the answers", ruled], ["Would more rows help?", enough], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
+    found, net, figures, fair, ruled, enough,
     run.model !== "baseline" && h("div", { class: "pair" }, many, measures(app, run)),
     run.model !== "baseline" && h("div", { class: "pair" }, one, column),
     run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from", run.id), { app, run, member: m.model }))),

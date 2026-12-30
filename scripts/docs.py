@@ -58,7 +58,7 @@ METHODS = {
     "look_at_target",
     "Train and tune": "train tune find_values network networks save_network check_network network_code metrics "
     "add_metric remove_metric allow_code",
-    "Compare and check": "runs log note compare weak_spots more_rows slices largest_errors out_of_fold limit final_evaluation",
+    "Compare and check": "runs log note compare weak_spots more_rows check_answers answer_rules slices largest_errors out_of_fold limit final_evaluation",
     "Explain": "explain_row explain_rows shap_values importance partial_dependence try_row",
     "Forecasts": "forecast backtest last_periods keep_forecast kept_forecast kept_forecasts correct_forecast "
     "write_forecast compare_forecast delete_forecast",

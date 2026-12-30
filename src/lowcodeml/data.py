@@ -1037,7 +1037,16 @@ def _name_table(
     if old:
         entry["types"] = {c: t for c, t in types_like(store, old, meta["types"]).items() if c not in own}
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
-        for kept in ("prep", "known_before", "independent", "rules", "outcomes", "once", "endings"):
+        for kept in (
+            "prep",
+            "known_before",
+            "independent",
+            "rules",
+            "answer_rules",
+            "outcomes",
+            "once",
+            "endings",
+        ):
             if old.get(kept):
                 entry[kept] = old[kept]
         # The types from before may have changed, so names stay only with columns that are still there.
