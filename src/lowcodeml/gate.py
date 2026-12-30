@@ -2760,7 +2760,7 @@ def _in_use(gate: Gate, asked: dict, result: dict) -> dict:
 
 def _run(gate: Gate, asked: dict, result: dict) -> dict:
     """A run without the ends of its columns, without the errors of single people, and without groups of a few."""
-    result = _without("top", "preparation", "edges")(gate, asked, result)
+    result = _without("top", "stands_out", "kinds", "preparation", "edges")(gate, asked, result)
     table = result.get("table")
     if table not in gate.judge.tables:
         return result

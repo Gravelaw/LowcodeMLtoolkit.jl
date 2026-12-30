@@ -22,7 +22,7 @@ export function patternForm({ app, name, holder }, task) {
   const methods = Object.entries(app.info.patterns).filter(([, m]) => m.task === task);
   const once = app.view.once[name], weight = once ?? Object.keys(info.roles).find((c) => info.roles[c] === "weight"), usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== weight || once);
   const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && (info.roles[c] || (!isType(info.types[c], "text") && !namesRows(c))));
-  const features = columnPicker("Compare rows by", usable, usual), method = select(methods.map(([k, m]) => [k, m.label]), methods[0][0]);
+  const features = columnPicker("Compare rows by", usable, usual), method = select(groups ? methods.map(([k, m]) => [k, m.label]) : inParts(methods), methods[0][0]);
   const number = input("", { type: "number", min: 2, max: 50, placeholder: "Find a good number" });
   const few = input(10, { type: "number", min: 1, required: true, "aria-label": "Rows you can check", style: { width: "5em" } }), many = input(1000, { type: "number", min: 3, required: true, "aria-label": "Out of how many rows", style: { width: "5em" } });
   const value = select([], null), restChecked = checkbox(false), cases = h("div", { class: "form", hidden: true }, field("The value that marks a known case", value), tick("All other rows were checked too, and are fine", restChecked), h("small", null, "Tick this only if somebody looked at them. Then the app can also say how many flagged rows are wrong."));
@@ -37,12 +37,19 @@ export function patternForm({ app, name, holder }, task) {
   };
   const near = input(50, { type: "number", min: 10, max: 200, required: true }), nearby = h("div", { hidden: true }, field("Neighbours", near, "More neighbours look at a wider surrounding."));
   const METHODS = { distance: "Finds extreme values and values that do not fit together. The usual choice.", isolation_forest: "Makes no assumption about the shape of the data. Finds some rows between groups.", neighbours: "Finds rows that are odd for their surroundings. For tables from 2,000 rows, best from 20,000.",
-    autoencoder: "A network learns what usual rows have in common, also in curves and in readings over time. Rows that do not fit stand out. It takes longer and needs PyTorch. No method is best on every table, so the result also says what the two simpler ones find." }, about_method = h("small");
+    autoencoder: "A network learns what usual rows have in common, also in curves and in readings over time. Rows that do not fit stand out. It takes longer and needs PyTorch. No method is best on every table, so the result also says what the two simpler ones find.",
+    ecod: "Finds values far out in single columns, also on the short side of a column with a long tail. Nothing to set.", hbos: "Finds rows with several rare values at once, also where columns have long tails. It is fast. It misses a single extreme value.",
+    gmm: "For tables with several kinds of usual rows, such as two machines. Finds rows that fit none of them. It takes a crowd of similar wrong rows for a kind of its own.", mcd: "For tables where many rows are wrong in the same way, up to about one in five. They would pull the average towards them. For numbers rather than labels." }, about_method = h("small");
+  const bins = input(app.info.patterns.hbos.params.bins, { type: "number", min: 3, max: 200, required: true }), binned = h("div", { hidden: true }, field("Bars per column", bins, "More bars look at values more closely, and need more rows."));
+  const kinds = input("", { type: "number", min: 1, max: 20, placeholder: "Find a good number" }), kinded = h("div", { hidden: true }, field("Kinds of usual rows", kinds, "Empty tries 1 to 6. A kind has at least 5% of the rows.")), lacking = h("div", { hidden: true }, app.info.pyod.missing && notice("warn", app.info.pyod.missing));
   const rebuilding = rebuilder(app);
   const told = () => {
     about_method.textContent = METHODS[method.value] ?? "";
     nearby.hidden = method.value !== "neighbours";
     rebuilding.node.hidden = method.value !== "autoencoder";
+    binned.hidden = method.value !== "hbos";
+    kinded.hidden = method.value !== "gmm";
+    lacking.hidden = !app.info.pyod.missing || app.info.patterns[method.value].needs !== "pyod";
   };
   // Only k-means can count rows by a weight. For the others the box is empty and says why.
   const weigh = checkbox(true), weighs = h("small"), weighing = () => {
@@ -70,13 +77,25 @@ export function patternForm({ app, name, holder }, task) {
     const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value, ...(groups && { transform: tails.value, outliers: far.value }) }, ...(weight && !weigh.checked ? { learn_weight: false } : {}), seed: Number(seed.value), label: label.value.trim() };
     const made = groups
       ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null, metric: number.value ? null : by.value }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
-      : await app.run("find_unusual", { ...shared, params: method.value === "neighbours" ? { neighbours: Number(near.value) } : method.value === "autoencoder" ? rebuilding.params() : null, handle: [Number(few.value), Number(many.value)], known: known.value ? { column: known.value, value: value.value } : null, rest_checked: Boolean(known.value) && restChecked.checked }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
+      : await app.run("find_unusual", { ...shared, params: { neighbours: () => ({ neighbours: Number(near.value) }), autoencoder: rebuilding.params, hbos: () => ({ bins: Number(bins.value) }), gmm: () => (kinds.value ? { kinds: Number(kinds.value) } : null) }[method.value]?.() ?? null, handle: [Number(few.value), Number(many.value)], known: known.value ? { column: known.value, value: value.value } : null, rest_checked: Boolean(known.value) && restChecked.checked }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
     if (made) app.go("explore", { table: name, q, run: made.id }, groups ? "The groups are found." : "The unusual rows are found.");
   }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : h("fieldset", null, h("legend", null, "How many rows can you check?"), h("div", { class: "row" }, few, "out of every", many), h("small", null, "Your choice. The data cannot say how many rows are wrong.")),
   !groups && field("Column with known cases", known, "Such as fraud that was found before. It never changes the answer; it only shows how many are found."), !groups && cases,
-  groups && field("Clearest by", by), field("Method", method), !groups && about_method, !groups && nearby, !groups && rebuilding.node, weight && h("div", null, tick("Count rows by their weight", weigh), weighs), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
+  groups && field("Clearest by", by), field("Method", method), !groups && about_method, !groups && lacking, !groups && whichFits(), !groups && nearby, !groups && binned, !groups && kinded, !groups && rebuilding.node, weight && h("div", null, tick("Count rows by their weight", weigh), weighs), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   fold("Options", groups && field("Pull in long tails", tails, "Otherwise a few very large values can decide the groups."), groups && field("Far values", far, "Limiting them can hide a small group that lies far away. A note says when that may have happened."), field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
 }
+
+/** The methods for unusual rows, the usual choice first and those of the optional part last. */
+function inParts(methods) {
+  const [first, ...others] = methods.map(([k, m]) => ({ needs: m.needs, choice: [k, m.label] }));
+  return [{ group: "Start here", options: [first.choice] }, { group: "More ways", options: others.filter((m) => m.needs !== "pyod").map((m) => m.choice) }, { group: "More ways, with PyOD", options: others.filter((m) => m.needs === "pyod").map((m) => m.choice) }];
+}
+
+/** What somebody looks for, and the method for it. Each line is a trial with planted rows that the others mostly missed. */
+const whichFits = () => fold("Which method fits?", facts([
+  ["Impossible values, or values that do not go together", "Mahalanobis distance"], ["Rows between groups", "Isolation forest, or LOF from 2,000 rows"], ["Rows unlike the ones around them", "LOF"],
+  ["Values far out on the short side of a long tail", "ECOD"], ["Several rare values in one row, with long tails", "HBOS"], ["Rows that fit none of several kinds", "Gaussian mixture"], ["Many rows that are wrong in the same way", "MCD"],
+]), h("small", null, "Not sure? Take the distance first, then a second one, and compare both side by side."));
 
 /** The settings of the network that rebuilds rows. A drawn one takes the place of the two sizes. */
 function rebuilder(app) {
@@ -344,6 +363,29 @@ function knownFound(app, run) {
   ]), h("div", null, button("Add to report", () => keeper(app, run, title, words)({}), "text", { "aria-label": "Add the known cases to the report" }))];
 }
 
+/** The rows on the list by the columns that count most: whether one value makes a row stand out, or many small ones. */
+function standsOut(app, run) {
+  const { columns, rows, ids, values } = run.result.stands_out, title = "What stands out in each row", names = rows.map((row, i) => String(ids[i] ?? row)), id = run.spec.id ?? "Row";
+  const usual = values.flat().filter((v) => v > 0).sort((a, b) => a - b), limit = Math.max(1e-9, usual[Math.floor(usual.length * 0.95)] ?? 0); // else one huge value leaves the others pale
+  return part(title, chart({
+    title, svg: heatmap(title, { rows: names, columns, values, row_tree: [], column_tree: [] }, { limit, scaleLabel: "fall in score with the usual value", tip: (i, j) => `${id} ${names[i]}\n${columns[j]}\nscore falls by ${num(values[i][j], 3)}` }),
+    data: { columns: [{ key: "row", label: id }, ...columns.map((c, j) => ({ key: `c${j}`, label: c, num: true }))], rows: names.map((row, i) => ({ row, ...Object.fromEntries(columns.map((_, j) => [`c${j}`, values[i][j]])) })) },
+    keep: keeper(app, run, title, ""), note: `How much the score of a row falls when the column gets ${run.result.kinds ? "the value that goes best with the rest of the row" : "its usual value"}. ${names.length > 1 ? `The ${names.length} most unusual rows` : "The most unusual row"}, the most unusual first.${values.flat().some((v) => v < 0) ? " Orange: the usual value would make the row more unusual." : ""}${run.spec.features.length > columns.length ? ` The ${columns.length} columns that count most.` : ""}`,
+  }));
+}
+
+/** The kinds of usual rows of a mixture, and how their number was chosen. */
+function kindsShown(app, run) {
+  const { found, tried } = run.result.kinds, title = "Kinds of usual rows", number = "How many kinds?", chosen = found.length;
+  return [section(title, null, h("p", null, "A row is unusual when it fits none of these."), table([
+    { key: "kind", label: "Kind", render: (k) => `Kind ${k.kind}` }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true, render: (k) => pct(k.share) }, { key: "traits", label: "What sets it apart", wrap: true, render: (k) => (k.traits.length ? k.traits.join("; ") : "Close to the average row") },
+  ], found, { label: title })), tried.length > 1 && h("div", { class: "pair" }, part(number, chart({
+    title: number, svg: curve(number, tried.map((t) => ({ x: t.kinds, y: t.bic, tip: `${plural(t.kinds, "kind")}\n${num(t.bic, 4)}${t.kinds === chosen ? "\nchosen" : ""}` })), { x: "Number of kinds", y: `${metricName("bic")}, lower is better`, xTicks: tried.map((t) => [t.kinds, String(t.kinds)]) }, { xs: padded(tried.map((t) => t.kinds)), ys: padded(tried.map((t) => t.bic), 0.1) }),
+    data: { columns: [{ key: "kinds", label: "Kinds", num: true }, { key: "bic", label: metricName("bic"), num: true }, { key: "smallest", label: "Share of the smallest", num: true }], rows: tried },
+    keep: keeper(app, run, number, `${plural(chosen, "kind")} chosen.`), note: `${chosen} chosen: the lowest value where each kind has at least 5% of the rows. A smaller one may be the unusual rows themselves.`,
+  })))];
+}
+
 function unusualShown(app, run) {
   const r = run.result, title = `Unusual rows in ${run.table}`, id = run.spec.id, spread = "Spread of the scores", which = "Columns that make rows unusual", why = h("div", { class: "form" });
   const explain = async (row) => {
@@ -364,6 +406,8 @@ function unusualShown(app, run) {
       { key: "reasons", label: "What stands out", wrap: true, render: (t) => t.reasons.map((c) => `${c.column} = ${text(c.value)} (usual: ${text(c.usual)})`).join("; ") || "Only the combination" },
     ], r.top, { label: "Most unusual rows" }), h("p", null, h("small", null, "Choose a row to see why.")), why),
     ...(r.beside ? rebuiltShown(app, run) : []),
+    ...(r.kinds ? kindsShown(app, run) : []),
+    r.stands_out?.columns.length > 1 && h("div", { class: "pair" }, standsOut(app, run)),
     h("div", { class: "pair" },
       part(spread, chart({ title: spread, legend: legendOf([[`Flagged, from ${num(r.threshold, 3)}`, "--c2"], ["Other rows", "--c1"]]), svg: histogram(spread, r.scores, "Score, higher is more unusual", false, r.threshold), data: { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }], rows: r.scores.counts.map((rows, i) => ({ from: r.scores.edges[i], to: r.scores.edges[i + 1], rows })) }, keep: keeper(app, run, spread, `${num(r.flagged)} rows are flagged.`), note: "Rows far to the right, apart from the others, are the ones to look at first." })),
       part(which, chart({ title: which, svg: bars(which, r.columns.slice(0, 15).map((c) => ({ label: c.column, value: c.contribution })), { format: (v) => num(v, 2) }), data: { columns: [{ key: "column", label: "Column" }, { key: "contribution", label: "Average fall in score", num: true }], rows: r.columns }, keep: keeper(app, run, which, ""), note: `The average fall in score of ${r.flagged > 200 ? "the 200 most unusual" : "the flagged"} rows when the column gets its usual value.` })),

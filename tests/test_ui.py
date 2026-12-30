@@ -849,6 +849,60 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     assert not problems
 
 
+def test_unusual_rows_with_pyod(page, workbench, tmp_path, pyod):
+    rng, n = np.random.default_rng(2), 600
+    second = np.arange(n) % 2 == 1
+    load = rng.normal(0, 1, n)
+    heat = np.where(second, -1, 1) * load + rng.normal(0, 0.15, n)
+    load[4], heat[4] = 2, -2  # the first kind, with the link of the second
+    table = {"id": np.arange(1, n + 1), "load": load + 8 * second, "heat": heat + 8 * second}
+    pl.DataFrame(table).write_csv(tmp_path / "machines.csv")
+    project = lc.create(tmp_path / "projects" / "plant")
+    project.add(tmp_path / "machines.csv")
+    project.roles("machines", id="id")
+    page.goto(workbench)
+    page.get_by_role("link", name="plant").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Which rows are unusual?").click()
+    method = page.get_by_role("combobox", name="Method", exact=True)
+    expect(method.locator("optgroup")).to_have_count(3)
+    page.get_by_text("Which method fits?", exact=True).click()
+    expect(page.get_by_text("Rows that fit none of several kinds")).to_be_visible()
+    method.select_option("gmm")
+    expect(page.get_by_role("spinbutton", name="Kinds of usual rows")).to_be_visible()
+    expect(page.get_by_role("spinbutton", name="Bars per column")).to_be_hidden()
+    page.get_by_role("button", name="Find unusual rows").click()
+    expect(page.get_by_role("figure", name="How many kinds?")).to_be_visible()
+    expect(page.get_by_role("region", name="Kinds of usual rows")).to_contain_text("Kind 2")
+    expect(page.get_by_role("figure", name="What stands out in each row")).to_be_visible()
+    expect(page.get_by_role("button", name="Why is id 5 unusual?")).to_be_visible()
+    method.select_option("hbos")
+    page.get_by_role("spinbutton", name="Bars per column").fill("20")
+    page.get_by_role("button", name="Find unusual rows").click()
+    expect(page.get_by_role("link", name="0002")).to_have_attribute("aria-current", "true")
+    assert project.runs()[-1]["spec"]["params"] == {"bins": 20}
+
+
+def test_a_missing_pyod_is_said_before_the_search(page, workbench, tmp_path):
+    shoppers()[0].write_csv(tmp_path / "shoppers.csv")
+    lc.create(tmp_path / "projects" / "shop").add(tmp_path / "shoppers.csv")
+
+    def without(route):
+        said = route.fetch()
+        info = said.json()
+        info["pyod"]["missing"] = "This method needs PyOD, which is not installed."
+        route.fulfill(response=said, json=info)
+
+    page.route("**/api/app", without)
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Which rows are unusual?").click()
+    expect(page.get_by_text("This method needs PyOD")).to_be_hidden()
+    page.get_by_role("combobox", name="Method", exact=True).select_option("ecod")
+    expect(page.get_by_text("This method needs PyOD")).to_be_visible()
+
+
 def test_groups_count_rows_by_their_weight(page, workbench, tmp_path):
     table = shoppers()[0].with_columns(people=pl.int_range(pl.len()) % 4 + 1)
     table.write_csv(tmp_path / "shoppers.csv")

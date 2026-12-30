@@ -266,7 +266,7 @@ _RUN_PARTS = [
     "relies",
     "originals",
 ]
-_RUN_CUT = ("result.map", "result.scores", "explanation.rows")
+_RUN_CUT = ("result.map", "result.scores", "result.stands_out", "explanation.rows")
 _CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level", "levels")
 
 
@@ -3885,16 +3885,21 @@ def _questions(app: Server) -> None:
             bool, Field(description="True only if the user says that all other rows were checked too")
         ] = False,
         method: Annotated[
-            Literal["distance", "isolation_forest", "neighbours", "autoencoder"],
+            Literal[
+                "distance", "isolation_forest", "neighbours", "autoencoder", "ecod", "hbos", "gmm", "mcd"
+            ],
             Field(
                 description="distance first. autoencoder also finds rows that break curved relations or run another "
-                "way over time; it needs PyTorch and always says what the two simpler ones flag"
+                "way over time; it needs PyTorch and always says what the two simpler ones flag. The last four need "
+                "PyOD: ecod for extreme single values, also on the short side; hbos for several rare values "
+                "together, in long tails too; gmm when there are several kinds of usual rows; mcd when up to about "
+                "a fifth of the rows may be wrong in the same way"
             ),
         ] = "distance",
         settings: Annotated[
             dict[str, Any] | None,
             Field(
-                description="Of the method, such as neighbours; for the autoencoder middle, layers as '64, 32', noise, "
+                description="Of the method, such as neighbours; bins for hbos; kinds for gmm; for the autoencoder middle, layers as '64, 32', noise, "
                 "noise_kind (swap, blank), max_epochs, or network: the name of a drawn one"
             ),
         ] = None,

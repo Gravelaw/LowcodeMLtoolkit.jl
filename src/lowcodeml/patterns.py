@@ -46,6 +46,7 @@ MOST_TRIED = 10  # groups, when the number is chosen from the data
 TRIAL_ROWS = 20_000
 MAP_ROWS = 1_500
 LISTED = 50  # unusual rows kept with their reasons
+SHOWN_ROWS, SHOWN_COLUMNS = 20, 15  # of these, in the picture of rows by columns
 SHUFFLES = 3
 HANDLE = (10, 1000)  # rows that somebody can check, when nobody says how many
 FEW_KNOWN, MANY_KNOWN = (
@@ -326,6 +327,8 @@ def _find(
         if params["network"]:
             drawn = networks.get_network(store, params["network"])
             params["network"] = f"{drawn['name']}@{drawn['version']}"
+    if core.PATTERNS[method].get("needs") == "pyod" and (why := core.pyod_missing()):
+        raise PipelineError(why, "missing_package")
     prep, mark = reuse.split_prep(prep)
     prep = dict(core.AUTO_PREP) if prep == "auto" else prep
     locked.may_learn(store, table)
@@ -420,6 +423,8 @@ def _find(
             spec["params"] = {"groups": next(t["groups"] for t in trials if t["chosen"])}
         progress("Learning from all rows", None)
         fitted = core.fit_pipeline(df, spec)
+        if method == "gmm":  # the checks below learn as many kinds
+            spec["params"] = fitted["spec"]["params"]
         if steps:
             progress("Checking that raw rows can be scored", None)
             _check_scoring(store, source, df, fitted, code)
@@ -457,6 +462,8 @@ def _find(
                 notes.append(
                     f"With fewer than {core.SMALL:,} rows this method mostly misses rows that lie between two groups."
                 )
+            if method == "gmm":
+                view["kinds"] = _kinds(df, chosen, fitted)
             notes += _unusual_notes(view, summary, share, asked.get("handle"))
             if case:  # only now, when nothing can change any more
                 case = _check_known(store, table, lf, df, fitted, values, case, asked["rest_checked"])
@@ -991,7 +998,8 @@ def _usual(df: pl.DataFrame, fitted: dict) -> dict:
 
 def _falls(fitted: dict, rows: pl.DataFrame, usual: dict) -> tuple[list[str], np.ndarray, list[list]]:
     """How much the score of each row falls when one column gets its usual value: rows by columns. Also gives the
-    usual values, a list for each column. Among neighbours, usual is what the nearest averages have."""
+    usual values, a list for each column. Among neighbours, usual is what the nearest averages have. Among several
+    kinds of rows, it is what goes best with the other columns of the row."""
     x, _ = core.apply_prep(rows, fitted["prep"])
     model = fitted["model"]
     before = core.predict_patterns(model, x)
@@ -1003,12 +1011,16 @@ def _falls(fitted: dict, rows: pl.DataFrame, usual: dict) -> tuple[list[str], np
             continue
         at, name = slice(place, place + width), state["name"]
         kept = x[:, at].copy()
-        x[:, at] = usual["matrix"][at] if local is None else local[:, at]
+        if model["kind"] == "density":
+            fitting = _fitting(model, x, at, state["kind"] in ("onehot", "bins"))
+        else:
+            fitting = None if local is None else local[:, at]
+        x[:, at] = usual["matrix"][at] if fitting is None else fitting
         falls.append(before - core.predict_patterns(model, x))
         x[:, at] = kept
         names.append(name)
         constant = [usual["values"][name]] * rows.height
-        said.append(constant if local is None else _in_words(state, local[:, at], rows.schema[name]))
+        said.append(constant if fitting is None else _in_words(state, fitting, rows.schema[name]))
         place += width
     return names, np.column_stack(falls), said
 
@@ -1019,6 +1031,27 @@ def _around(model: dict, x: np.ndarray) -> np.ndarray:
     for i in range(0, len(x), 1024):
         near = core._nearest(x[i : i + 1024].astype(np.float64), centers, model["neighbours"])[1]
         out[i : i + 1024] = centers[near].mean(axis=1)
+    return out
+
+
+def _fitting(model: dict, x: np.ndarray, at: slice, labels: bool) -> np.ndarray:
+    """What one column would have in a usual row whose other columns are those of this row. Each kind of row expects
+    its own value; the one that makes the row most usual counts. The middle of all kinds may itself fit none."""
+    own, rest = range(at.start, at.stop), [j for j in range(x.shape[1]) if not at.start <= j < at.stop]
+    x = x.astype(np.float64)
+    tried, best, out = x.copy(), np.full(len(x), np.inf), x[:, at].copy()
+    for center, whiten in zip(model["centers"], model["whiten"], strict=True):
+        links = np.array(whiten) @ np.array(whiten).T
+        pull = np.linalg.solve(links[np.ix_(own, own)], links[np.ix_(own, rest)])
+        for i, j in enumerate(own):  # column by column, so a row gets the same answer alone and in a batch
+            tried[:, j] = center[j]
+            for k, other in enumerate(rest):
+                tried[:, j] -= pull[i, k] * (x[:, other] - center[other])
+        if labels:
+            tried[:, at] = np.eye(len(own))[tried[:, at].argmax(axis=1)]
+        score = core.predict_patterns(model, tried)
+        better = score < best
+        out[better], best[better] = tried[better][:, at], score[better]
     return out
 
 
@@ -1058,8 +1091,8 @@ def reasons(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[list[dict]]:
 
 def reason_columns(fitted: dict, rows: pl.DataFrame, usual: dict, count: int) -> list[pl.Series]:
     """The strongest reasons of every row as text columns. Empty where no column makes the row stand out. With
-    neighbours, a large file gets them for the flagged rows only, because each takes a new search."""
-    if fitted["model"]["kind"] == "neighbours" and rows.height > core.SMALL:
+    neighbours or kinds, a large file gets them for the flagged rows only, because each takes a new search."""
+    if fitted["model"]["kind"] in ("neighbours", "density") and rows.height > core.SMALL:
         flagged = core.predict_pipeline(fitted, rows)[0] >= fitted["spec"]["threshold"]
         at = np.flatnonzero(flagged)
         found = reason_columns(fitted, rows[at], usual, count) if 0 < len(at) <= core.SMALL else []
@@ -1150,6 +1183,7 @@ def _describe_unusual(df: pl.DataFrame, fitted: dict, scores: np.ndarray, usual:
         for c in usual["values"]
     }
     ids = tables.json_rows(df[top[:LISTED]].select(spec["id"])) if spec["id"] else [{}] * len(top)
+    most = sorted(totals, key=lambda c: -totals[c])[:SHOWN_COLUMNS]
     listed = [
         {
             "row": int(df[ROW][int(i)]) + 1,
@@ -1175,6 +1209,28 @@ def _describe_unusual(df: pl.DataFrame, fitted: dict, scores: np.ndarray, usual:
             ({"column": c, "contribution": v} for c, v in totals.items()), key=lambda r: -r["contribution"]
         ),
         "top": listed,
+        "stands_out": {
+            "columns": most,
+            "rows": [r["row"] for r in listed[:SHOWN_ROWS]],
+            "ids": [r["id"] for r in listed[:SHOWN_ROWS]],
+            "values": [
+                [next(r["contribution"] for r in w if r["column"] == c) for c in most]
+                for w in why[: min(SHOWN_ROWS, len(listed))]
+            ],
+        },
+    }
+
+
+def _kinds(df: pl.DataFrame, chosen: list[str], fitted: dict) -> dict:
+    """The kinds of usual rows that a mixture found: how large each is and what sets it apart."""
+    mixture = {**fitted["model"], "kind": "mixture"}
+    values, _ = core.predict_pipeline({**fitted, "model": mixture}, df)
+    found = _describe_groups(df, chosen, core.group_numbers(values), values, {**fitted, "model": mixture})
+    return {
+        "found": [
+            {"kind": g["group"], **{k: g[k] for k in ("rows", "share", "traits")}} for g in found["groups"]
+        ],
+        "tried": fitted["model"]["tried"],
     }
 
 
