@@ -745,7 +745,7 @@ def train(
     }
     if "pretrained" in {model, *(name for t in trials for name in t.get("models") or ())}:
         spec["pretrained"] = pretrained.ready()
-    code = own_code.require(store.path / "steps.py").read_bytes() if split["code_sha256"] else None
+    code = own_code.approved(store.path / "steps.py") if split["code_sha256"] else None
     if code is not None and _code_sha(store, split["steps"]) != split["code_sha256"]:
         raise PipelineError("steps.py changed after this split was made. Create a new split.", "stale_split")
     own, score_code = scores.scorers(store, spec), scores.code_bytes(store, spec)

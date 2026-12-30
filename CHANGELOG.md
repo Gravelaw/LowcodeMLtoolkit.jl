@@ -4,6 +4,22 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## 0.2.0b5 (soon)
+
+**New**
+
+- **A model can answer over HTTPS:** `ithax-ml serve` takes `--certificate` and `--certificate-key`. For other computers it warns when it answers without: see [For other computers](https://gravelaw.github.io/ithax-ml/use/serve/#for-other-computers).
+
+**Repaired**
+
+- **Security:** folders that repeat a report, projects behind links, the project's own Python code, workbooks and the first page in the browser are checked more strictly.
+- **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`. The answer says if there are such texts.
+- **"The table the model gets"** opened with an error for groups and unusual rows if the table had a step in Python.
+
+**Do again**
+
+- **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
+
 ## 0.2.0b4
 
 Update with `uv tool upgrade ithax-ml`, then read **Do again** below. Ten reviewers tried the whole app and looked for ways to break in, and three more checked what they found. This version repairs what they found.

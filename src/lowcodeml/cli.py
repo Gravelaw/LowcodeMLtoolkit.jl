@@ -1775,7 +1775,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--file", help="name of a new .csv or .xlsx file in the exports folder")
     p.add_argument(
-        "--kind", choices=("csv", "xlsx"), help="kind of file; csv, if left out. xlsx is for Excel"
+        "--kind",
+        choices=("csv", "xlsx"),
+        help="kind of file; xlsx, if left out. csv is for other programs: a spreadsheet can run its texts as formulas",
     )
     p = command("lists", "Lists that were made to be checked, and what was found on them")
     p.add_argument("run", nargs="?")
@@ -2443,6 +2445,14 @@ def build_parser() -> argparse.ArgumentParser:
         default="127.0.0.1",
         help="address to listen on; 0.0.0.0 lets other computers in and needs ITHAX_ML_API_KEY",
     )
+    p.add_argument(
+        "--certificate",
+        metavar="FILE",
+        help="answer over HTTPS with this certificate (PEM, with those above it)",
+    )
+    p.add_argument(
+        "--certificate-key", metavar="FILE", help="its private key (PEM), if it is not in the same file"
+    )
     p.add_argument("--port", type=int, default=8080, help="port to listen on (default: 8080)")
     p.add_argument(
         "--allow-code",
@@ -2507,7 +2517,8 @@ COPY ${BUNDLE} /model.lcml
 USER app
 EXPOSE 8080
 HEALTHCHECK CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health')"
-# Set ITHAX_ML_API_KEY when starting the container.
+# Set ITHAX_ML_API_KEY when starting the container. It answers over HTTP, so publish the port to a proxy with HTTPS
+# alone, such as with -p 127.0.0.1:8080:8080, or mount a certificate and add --certificate and --certificate-key.
 CMD ["ithax-ml", "serve", "--model", "/model.lcml", "--host", "0.0.0.0"]
 """
 
@@ -2560,7 +2571,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         path, key = _model_path(args.project, args.model, to_serve=True), os.environ.get("ITHAX_ML_API_KEY")
         key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
-        said = f"Serving on http://{args.host}:{args.port}: {_served(path, args.model)}"
+        scheme = "https" if args.certificate else "http"
+        said = f"Serving on {scheme}://{args.host}:{args.port}: {_served(path, args.model)}"
         options = {
             "ready": lambda: print(said, file=sys.stderr, flush=True),
             "allow_code": args.allow_code,
@@ -2568,6 +2580,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             "follow": _follows(path, args.model),
         }
         options |= {"since": args.since, "ahead": args.ahead}
+        options |= {"certificate": args.certificate, "certificate_key": args.certificate_key}
         serve(path, args.host, args.port, api_key=key, **options)
         return None, 0
     if name == "stream":
