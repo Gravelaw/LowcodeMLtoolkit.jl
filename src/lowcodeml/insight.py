@@ -500,6 +500,124 @@ def partial_dependence(
     }
 
 
+CURVE_POINTS, FIELD_POINTS = 60, 6  # places at which a curve and the picture of a pair are worked out
+CURVE_ROWS = 200  # other values that a column of a pair is averaged over
+
+
+def curves(store: Store, run_id: str | int, *, outcome: str | None = None, rows: int = 2000) -> dict:
+    """The whole model as pictures, for a run with one curve per column: what each value adds to the answer.
+
+    Everything stands on the scale on which the parts add up. Each curve is 0 on average, so `start` and one value of
+    every curve give the answer of a row. A pair that acts together has a grid of what comes on top of its two curves,
+    and those are then averages over the other column."""
+    run, scorer = _open(store, run_id)
+    fitted, spec = scorer.fitted, scorer.spec
+    if spec["params"].get("curves") != "yes":
+        raise PipelineError(
+            f"Run {run['id']} mixes its columns, so it has no curve per column. Train LightGBM or XGBoost with "
+            "curves=yes, or look at the effect of one column.",
+            "usage",
+        )
+    if core.is_multiclass(spec) and outcome is None:
+        outcome = (spec["labels"] or spec["classes"])[0]
+    at = _class_at(fitted, outcome) if core.is_multiclass(spec) else 0
+    sample = _sample(store, run, rows)
+    much = _weights(sample, spec)
+    pairs = [list(p) for p in fitted["model"].get("pairs", [])]
+    paired = {name for pair in pairs for name in pair}
+    few = sample.head(1)
+    if paired:
+        few = sample.sample(min(CURVE_ROWS, sample.height), seed=spec["seed"])
+
+    def total(frame: pl.DataFrame) -> np.ndarray:
+        return _totals(fitted, core.predict_pipeline(fitted, frame)[0])[:, at]
+
+    def tried(places: pl.DataFrame, others: pl.DataFrame) -> np.ndarray:
+        """The average sum for each row of `places`, with every other column as in `others`."""
+        rest = others.drop(places.columns).with_columns(pl.lit(0, dtype=pl.Int8).alias("__one"))
+        both = places.with_columns(pl.lit(0, dtype=pl.Int8).alias("__one")).join(
+            rest, on="__one", how="left", maintain_order="left_right"
+        )
+        return total(both.select(sample.columns)).reshape(places.height, others.height).mean(axis=1)
+
+    found, shapes = [], {}
+    for name in spec["features"]:
+        values, kind = _places(run, sample[name], name, CURVE_POINTS)
+        others = few if name in paired else few.head(1)
+        real = sample.select(name)
+        known = real.unique(maintain_order=True)
+        if name in paired and known.height > CURVE_POINTS:
+            known = known.sample(CURVE_POINTS, seed=spec["seed"])
+            real = real.join(known, on=name, how="semi", nulls_equal=True)
+        height = known.with_columns(__sum=tried(known, others))
+        sums = real.join(height, on=name, how="left", nulls_equal=True, maintain_order="left")[
+            "__sum"
+        ].to_numpy()
+        share = much if much is not None and len(sums) == sample.height else None
+        middle = float(np.average(sums, weights=share))
+        shapes[name] = lambda one, others=others, middle=middle: tried(one, others) - middle
+        names = run.get("codes", {}).get(name)
+        labelled = names and names["kind"] not in codes.NUMBERS
+        shown = [r[name] for r in tables.json_rows(values.to_frame(name))]
+        points = [
+            {"value": v, "adds": float(a), **({"label": codes.name_of(names, v)} if labelled else {})}
+            for v, a in zip(shown, shapes[name](values.to_frame(name)), strict=True)
+        ]
+        blank = pl.DataFrame({name: [None]}, schema={name: sample.schema[name]})
+        found.append(
+            {
+                "column": name,
+                "kind": "label" if labelled else kind,
+                "size": float(np.average(np.abs(sums - middle), weights=share)),
+                "points": points,
+                "missing": float(shapes[name](blank)[0]) if sample[name].null_count() else None,
+                "left_out": max(0, sample[name].drop_nulls().n_unique() - len(points))
+                if kind == "label"
+                else 0,
+            }
+        )
+    start = float(np.average(total(sample), weights=much))
+    fields = []
+    for pair in pairs:
+        sides = [_places(run, sample[name], name, FIELD_POINTS)[0] for name in pair]
+        grid = sides[0].to_frame().join(sides[1].to_frame(), how="cross", maintain_order="left_right")
+        sums = tried(grid, few).reshape(len(sides[0]), len(sides[1]))
+        extra = sums - sums.mean(axis=1, keepdims=True) - sums.mean(axis=0, keepdims=True) + sums.mean()
+        written = [[r[n] for r in tables.json_rows(s.to_frame(n))] for n, s in zip(pair, sides, strict=True)]
+        fields.append(
+            {"columns": pair, "values": written, "adds": extra.tolist(), "size": float(np.abs(extra).mean())}
+        )
+    return {
+        "run": run["id"],
+        "scale": _scale(fitted),
+        "outcome": _outcome(spec, outcome),
+        "start": start,
+        "rows": sample.height,
+        "curves": sorted(found, key=lambda one: -one["size"]),
+        "pairs": sorted(fields, key=lambda one: -one["size"]),
+    }
+
+
+def _places(run: dict, column: pl.Series, name: str, points: int) -> tuple[pl.Series, str]:
+    """Real values of a column at which a curve is worked out, in order, and what kind of values they are."""
+    present, meant = column.drop_nulls(), (run["spec"].get("prep") or {}).get("columns", {}).get(name, {})
+    if present.is_empty():
+        return present, "label"
+    if "meaning" in meant or not (present.dtype.is_temporal() or present.dtype.is_numeric()):
+        counts = present.value_counts(name="__rows").sort(["__rows", name], descending=[True, False])
+        chosen = counts[name].head(min(points, MAX_LABELS)).to_list()
+        if order := meant.get("order"):
+            chosen.sort(key=lambda v: order.index(str(v)) if str(v) in order else len(order))
+        return pl.Series(name, chosen, dtype=present.dtype), "label"
+    kind = "date" if present.dtype.is_temporal() else "number"
+    values = present.unique().sort()
+    if values.len() <= points:
+        return values, kind
+    ordered = present.sort()
+    places = np.round(np.linspace(0.01, 0.99, points) * (ordered.len() - 1)).astype(int)
+    return ordered[places.tolist()].unique().sort(), kind
+
+
 def _moves_with(run: dict, column: str) -> list[str]:
     """Inputs that say nearly the same as this one. They keep their values while it changes, so its curve can be flat
     although the model relies on what they share."""
