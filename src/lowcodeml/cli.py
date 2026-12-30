@@ -31,6 +31,7 @@ from . import (
     alerts,
     card,
     kept,
+    more_rows,
     notes,
     outcomes,
     overview_again,
@@ -2007,6 +2008,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="start of the random numbers: the same seed gives the same result (default: 42)",
     )
     p.add_argument("--again", action="store_true", help="work it out anew, even if it is kept")
+    p = command("more-rows", "Would more rows help? Learn again from parts of the rows and compare")
+    p.add_argument("run")
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="start of the random numbers: the same seed gives the same result (default: 42)",
+    )
+    p.add_argument("--again", action="store_true", help="work it out anew, even if it is kept")
     p = command("slices", "Show the scores of a run for each value of a column")
     p.add_argument("run")
     p.add_argument("column")
@@ -3029,6 +3039,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "weak":
         asked = {k: getattr(args, k) for k in ("smallest", "columns", "seed", "again")}
         return project.weak_spots(args.run, **asked), 0
+    if name == "more-rows":
+        return project.more_rows(args.run, seed=args.seed, again=args.again), 0
     if name == "slices":
         return project.slices(args.run, args.column), 0
     if name == "errors":
@@ -4971,6 +4983,8 @@ def show(result: Any) -> str:
     if "words" in result and "left_out" in result:
         lines = [result["words"], *result.get("notes", [])]
         return "\n".join(lines + ([result["beside"]["words"]] if "beside" in result else []))
+    if "steps" in result and "verdict" in result and "metric" in result:
+        return "\n".join(more_rows.lines(result))
     if "groups_tried" in result:
         return "\n".join(weak.lines(result))
     if "groups" in result and "all" in result:

@@ -1332,6 +1332,13 @@ class Project:
 
         return weak_spots(self.store, _run_id(run), smallest, columns, seed, again)
 
+    def more_rows(self, run: dict | str | int, seed: int = 42, again: bool = False) -> dict:
+        """Would more rows help? The run learns again from an eighth, a quarter and half of its rows, and `sentence`
+        says what the last doubling brought. The test rows stay locked. The result is kept."""
+        from .more_rows import more_rows
+
+        return more_rows(self.store, _run_id(run), seed, again)
+
     def slices(self, run: dict | str | int, column: str) -> dict:
         """The scores for each value of a column, and a 95% range of the run's own score."""
         from .training import slices

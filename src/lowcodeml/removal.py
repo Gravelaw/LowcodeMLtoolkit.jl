@@ -51,6 +51,7 @@ FOLDERS = {
     "live": r".*",
     "locked": rf"{ID}\.(duckdb|parquet)",
     "models": r".*",
+    "more_rows": rf"{NUMBER}\.json",
     "networks": r".*",
     "notes": rf"{NUMBER}\.json",
     "overviews": r"only|.*-[0-9a-f]+\.json",

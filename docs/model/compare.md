@@ -20,4 +20,14 @@ ithax-ml compare 1 2 --detail
 
 A group with a large error isn't always a fault of the model, because some groups are harder to predict. A **weak spot** is a group where a correction, learned on one half of the rows, also helped on the other half. Finding none doesn't prove that there is none.
 
-In Python: `p.side_by_side(a, b)`, `p.largest_errors(a)`, `p.slices(a, "Sex")`, `p.weak_spots(a)`, and `p.out_of_fold(a)` for every validation prediction.
+## Would more rows help?
+
+Before you collect more rows, press **Find out** under **Would more rows help?**, or:
+
+```
+ithax-ml more-rows 1
+```
+
+The model learns again from an eighth, a quarter and half of its rows, and is scored on the same left-out rows each time. What the last doubling brought is about the most that the next one can bring. With a split by time the newest rows are kept, so you see whether the older ones help. It speaks of more rows of the same kind, not of rows from another place.
+
+In Python: `p.side_by_side(a, b)`, `p.largest_errors(a)`, `p.slices(a, "Sex")`, `p.weak_spots(a)`, `p.more_rows(a)`, and `p.out_of_fold(a)` for every validation prediction.

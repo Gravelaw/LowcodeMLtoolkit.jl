@@ -234,6 +234,7 @@ RIGHT = [
     ("export_run", {**P, "run": "3"}),
     ("register_model", {**P, "run": "3", "name": "churn"}),
     ("find_weak_spots", {**P, "run": "3"}),
+    ("would_more_rows_help", {**P, "run": "3"}),
     ("model_card", {**P, "model": "churn@1"}),
     ("origin_of_predictions", P),
     ("origin_of_predictions", {**P, "file": "s.csv"}),

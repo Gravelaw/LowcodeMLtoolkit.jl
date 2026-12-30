@@ -256,6 +256,7 @@ MODELS = [
     *(("column_effect", {**P, "run": "4", "column": c}) for c in ("rare_lab", "rare_flag", "income", "ward")),
     *(("score_by_group", {**P, "run": "4", "column": c}) for c in ("ward", "arm", "age")),
     ("find_weak_spots", {**P, "run": "4", "smallest": 10}),
+    ("would_more_rows_help", {**P, "run": "4"}),
     ("find_weak_spots", {**P, "run": "4", "smallest": 10, "columns": ["ward", "arm", "day", "rare_flag"]}),
     ("score_table", {**T, "run": "4", "out": "scores.csv"}),
     ("register_model", {**P, "run": "4", "name": "leaver"}),

@@ -4864,6 +4864,13 @@ def _models(app: Server) -> None:
         mean that there is none."""
         return await app.job(ctx, project, "weak_spots", run_id=run, smallest=smallest, columns=columns)
 
+    @app.tool("Find out whether more rows would help", reads=False)
+    async def would_more_rows_help(ctx: Context, project: Project, run: RunId) -> dict:
+        """Learn again from an eighth, a quarter and half of the rows and score the same left-out rows. `verdict` is
+        helps, may, hardly, unclear, few (too few rows to tell) or older_hurt. It takes about twice as long as one
+        training with the settings of the run, and speaks only of more rows of the same kind."""
+        return await app.job(ctx, project, "more_rows", run_id=run)
+
     @app.tool("See the table a model gets")
     async def prepared_table(
         project: Project,
