@@ -7,7 +7,7 @@ import pytest
 pytest.importorskip("playwright")
 from playwright.sync_api import expect
 from test_origin import made_up
-from test_ui import page, take, workbench  # noqa: F401
+from test_ui import page, summarize, take, workbench  # noqa: F401
 
 
 def test_a_column_says_where_it_comes_from(page, workbench, tmp_path):  # noqa: F811
@@ -34,12 +34,10 @@ def test_a_column_says_where_it_comes_from(page, workbench, tmp_path):  # noqa: 
     expect(page.locator(".lead")).to_contain_text("The result has 200 rows")
     # The table 'kept' was made of these two, so the page starts with its way of matching.
     expect(page.get_by_text("As in the last combination of these tables.")).to_be_visible()
-    expect(page.get_by_role("checkbox", name="last of lab")).to_have_count(1)
     take(page, "Which rows count", "Summarize them")
-    expect(page.get_by_role("checkbox", name="last of lab")).to_have_count(0)  # nothing says what came last
     take(page, "Which rows count", "A summary of the time before")
     expect(page.locator(".lead")).to_contain_text("known by then")
-    page.get_by_role("checkbox", name="last of lab").check()
+    summarize(page, "lab", "last")
     expect(page.get_by_role("columnheader", name=re.compile("last_lab"))).to_be_visible()
     page.get_by_role("button", name="Save as a new table").click()
     page.wait_for_url(re.compile("people_visits"))

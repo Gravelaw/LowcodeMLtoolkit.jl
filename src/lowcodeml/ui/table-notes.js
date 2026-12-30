@@ -38,7 +38,7 @@ const bars = (info) => h("div", { class: "match-bars", role: "group", "aria-labe
 export function tableNote({ name, title: called, link, info, notes = [], adds, beside, picked, waiting, open, pick, turn, help, details }) {
   const say = (warn, title, text, ...more) => h("div", { class: `link-note ${warn ? "warn" : ""} ${picked ? "on" : ""} ${waiting ? "waiting" : ""}`, role: "group", "aria-label": `About ${called}`, "aria-busy": waiting && "true", onclick: (e) => !e.target.closest("a, button, details, .chart-box, .opened") && pick() },
     h("button", { type: "button", class: "title", "data-key": name, "data-column": "note", "aria-pressed": String(Boolean(picked)), onclick: pick }, warn && icon("warn", 16), h("span", null, title)), text && h("p", null, text), more);
-  if (!info) return say(false, "Looking for what matches…", "");
+  if (!info) return waiting ? say(false, "Looking for what matches…", "") : say(true, "Not worked out", "See what is said below.");
   const [first] = notes, warn = first?.weight >= LOOK, none = info.linked && info.left.matched === 0 && !WAYS[link.repeats];
   const [title, then] = none ? ["No row matches", "Choose other columns."] : warn ? [first.short, first.then] : info.linked ? quiet(link, info) : ["Not linked yet", ""];
   const others = notes.length - (warn && !none ? 1 : 0), way = none ? help({ do: "match" }) : warn && help(first);

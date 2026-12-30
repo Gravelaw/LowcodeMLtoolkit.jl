@@ -88,6 +88,7 @@ SENT: dict[str, dict[str, str]] = {
     "query": {GATE: "rows"},
     "save_query": {GATE: "rows"},
     "try_combine": {GATE: "**"},
+    "try_own_summary": {},
     "save_combine": {GATE: "rows"},
     "save_unmatched": {GATE: "rows"},
     "suggest_names": {},

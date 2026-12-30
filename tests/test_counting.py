@@ -116,6 +116,9 @@ ELSEWHERE = {
     "it says how many matches have two rows of the same moment, and `gate._AT_ONE_MOMENT` takes the number out": {
         "portable_sources.moment_words"
     },
+    "it shows a person the rows behind a summary while they write it, and an assistant never gets them": {
+        "try_summary._groups"
+    },
 }
 
 

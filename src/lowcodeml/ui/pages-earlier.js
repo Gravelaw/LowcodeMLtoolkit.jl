@@ -52,7 +52,7 @@ export function earlierPage(app) {
       const can = (m) => fits[c]?.includes(m), text = listed.options.right[c] === "text", some = [];
       if (state.last) some.push(state.last > 1 && can("rows_back") ? "rows_back" : "last");
       for (const m of ["average_of", "change", "first", "slope"]) if (state[m] && can(m)) some.push(m);
-      if (state.share && can("share") && (!text || state.labels[c])) some.push(text ? `share=${state.labels[c]}` : "share");
+      if (state.share && listed.options.right[c] !== "number" && can("share") && (!text || state.labels[c])) some.push(text ? `share=${state.labels[c]}` : "share");
       some.push(...state.all.filter(can));
       if (some.length) out[c] = some;
     }

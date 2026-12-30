@@ -179,9 +179,14 @@ def record(store: Store) -> list[dict]:
     for call in calls.values():
         if "tool" not in call:
             continue
-        # A question to the person ends the call, and the same call comes back with the answer.
+        # A question to the person ends the call, and the same call comes back with the answer. By then it can also name
+        # the table that it made.
         before = out[-1] if out else {}
-        if before.get("result") == "asked" and all(before.get(k) == call.get(k) for k in ("tool", *_NAMES)):
+        if (
+            before.get("result") == "asked"
+            and before["tool"] == call["tool"]
+            and all({*before.get(k, ())} <= {*call.get(k, ())} for k in _NAMES)
+        ):
             out.pop()
         out.append(call)
     return out

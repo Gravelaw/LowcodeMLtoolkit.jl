@@ -48,9 +48,9 @@ function filled(example, { app, columns, kinds }, written) {
 
 /**
  * `start`: the formula so far. `written(app, column)`: a column as a formula names it. `filters`: it must be true or false.
- * `at`: the number of the saved fix that it belongs to. Returns { node, read() }.
+ * `at`: the number of the saved fix that it belongs to. `check(formula)`: asks in another way what it gives. Returns { node, read() }.
  */
-export function formulaBox(context, start, { label, hint, written, filters = false, at, refuse }) {
+export function formulaBox(context, start, { label, hint, written, filters = false, at, refuse, check }) {
   const { app, name, columns, kinds } = context, help = Object.entries(app.info.formula_help).map(([f, { example, gives }]) => {
     const whole = filled(example, context, written);
     return [f, gives, whole.slice(whole.indexOf(`${f}(`)), whole];
@@ -61,7 +61,7 @@ export function formulaBox(context, start, { label, hint, written, filters = fal
     const mine = ++asked, formula = paper.text.trim();
     if (!formula) return answer.replaceChildren();
     try {
-      const found = await app.act("check_formula", { table: name, formula, filters, at });
+      const found = await (check ? check(formula) : app.act("check_formula", { table: name, formula, filters, at }));
       if (mine !== asked) return undefined;
       if (found.wrong) {
         paper.mark(found.at);
@@ -71,7 +71,7 @@ export function formulaBox(context, start, { label, hint, written, filters = fal
         h("div", { class: "form" }, (found.notes ?? []).map((n) => notice("warn", n)), found.asks && notice("warn", found.asks.text, button("Swap them", () => {
           paper.set(found.asks.formula);
           look();
-        }, "text"))), table(Object.keys(found.examples[0] ?? {}).map((key) => ({ key, label: key === "result" ? "Result" : key, num: typeof found.examples[0][key] === "number", render: (r) => (r[key] == null ? h("span", { class: "missing" }, "blank") : String(r[key])) })), found.examples));
+        }, "text"))), table(Object.keys(found.examples[0] ?? {}).map((key) => ({ key, label: key === "result" ? "Result" : key, num: typeof found.examples[0][key] === "number", render: (r) => (r[key] == null ? h("span", { class: "missing" }, "blank") : typeof r[key] === "number" ? num(r[key], 6) : String(r[key])) })), found.examples));
     } catch (error) {
       return mine === asked && answer.replaceChildren(problem(error));
     }

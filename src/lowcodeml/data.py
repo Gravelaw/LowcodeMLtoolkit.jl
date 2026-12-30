@@ -302,6 +302,7 @@ def add_table(
     keep_test_rows: bool = False,
     as_text: bool = False,
     said: dict | None = None,
+    logged: dict | None = None,
 ) -> dict:
     """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project.
 
@@ -487,6 +488,7 @@ def add_table(
         rows=meta["rows"],
         **({"rows_before": replaced} if was else {}),
         **({"made_blank": blank} if blank else {}),
+        **(logged or {}),
     )
     if ACTOR.get() and "inputs" not in meta["source"] and "copied" not in meta["source"]:
         meta["notes"] = [*meta["notes"], *counted.take_over(store, name)]

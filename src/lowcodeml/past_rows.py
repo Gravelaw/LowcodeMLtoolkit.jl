@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from . import data, in_time, store_files
+from . import data, in_time, store_files, summaries
 from .portable import PipelineError
 from .portable_sources import EARLIER
 from .store_files import quoted
@@ -21,8 +21,9 @@ if TYPE_CHECKING:
     from .combine import _Link
     from .project import Store
 
-MEASURES = ("first", "share", "slope", "change", "average_of", "days_since")
-DATED = ("first", "slope", "change", "average_of", "days_since")  # they need to know when each row was
+MEASURES = ("first", "share", "slope", "change", "first_to_last", "average_of", "days_since")
+# These need to know when each row was.
+DATED = ("first", "slope", "change", "first_to_last", "average_of", "days_since")
 USUAL_AVERAGE = 3
 SLOW = ("median", "rows_back")  # these take long for one patient with many rows
 MANY = 50_000
@@ -30,7 +31,7 @@ MANY = 50_000
 
 def plain(measure: str) -> str:
     """share for "share=late", the share of one label."""
-    return "share" if measure.startswith("share=") else measure
+    return summaries.plain(measure)
 
 
 def _label(measure: str) -> str:
@@ -42,9 +43,7 @@ def name_of(column: str, measure: str, recipe: dict) -> str:
         return "days_since_last"
     if measure == "average_of":
         return f"average_of_last_{recipe.get('average_of') or USUAL_AVERAGE}_{column}"
-    if plain(measure) == "share" and _label(measure):
-        return f"share_{_label(measure)}_{column}"
-    return f"{measure}_{column}"
+    return summaries.name_of(column, measure) or f"{measure}_{column}"
 
 
 # ---- the settings
@@ -95,14 +94,13 @@ def checked(store: Store, base: str, link: dict) -> dict:
 
 
 def check_measures(link: _Link, column: str, wanted: list[str]) -> None:
-    text = link.right[column] == "text"
     for measure in wanted:
-        if plain(measure) == "share" and bool(_label(measure)) != text:
-            raise PipelineError(
-                f"Say whose share of {column} it is, such as share=late."
-                if text
-                else f"{column} is yes or no, and share is that of yes. Leave out the label."
-            )
+        summaries.check(column, link.right[column], measure)
+    if "days_since" in wanted and not link.time:
+        raise PipelineError(
+            "days_since counts up to the moment of each row. Choose the dates with known_by and dated.",
+            "when",
+        )
     if "days_since" in wanted and column != link.recipe["dated"]:
         raise PipelineError(
             f"days_since counts from the last row, by its date {link.recipe['dated']}. Ask for it with that column, not "
@@ -149,28 +147,32 @@ def figure(link: _Link, column: str, measure: str, alias: str, over: str) -> str
     """One of these measures over a group, or over a window."""
     value, there = f"{alias}{quoted(column)}", f"{alias}{quoted(column)} IS NOT NULL"
     then, order = f"{alias}{in_time.THEN}", f"({alias}{in_time.THEN}, {alias}{in_time.NR})"
+    if (
+        not link.time and plain(measure) != "share"
+    ):  # a row that does not say when it was is neither the first nor the last one
+        there = f"{there} AND {then} IS NOT NULL"
     if measure == "first":
-        return f"arg_min({value}, {order}){over}"
+        return f"arg_min({value}, {order}){'' if link.time else f' FILTER ({there})'}{over}"
     if measure == "days_since":  # `InTime.since` takes it from the moment of the row
         return f"max({then}){over}"
     if plain(measure) == "share":
-        is_it = f"{value} = {_text(_label(measure))}" if _label(measure) else value
+        is_it = summaries.same(link, column, measure, value)
         return f"avg(CASE WHEN {there} THEN CAST({is_it} AS INTEGER) END){over}"
     if measure == "change":
         value = f"CAST({value} AS BIGINT)" if column in link.other.whole else value
         last = f"arg_max({value}, {order}, 2) FILTER ({there}){over}"
         return f"({last})[1] - ({last})[2]"
+    if measure == "first_to_last":  # one value alone has not changed
+        value = f"CAST({value} AS BIGINT)" if column in link.other.whole else value
+        last, first = (f"{f}({value}, {order}) FILTER ({there}){over}" for f in ("arg_max", "arg_min"))
+        return f"CASE WHEN count(*) FILTER ({there}){over} > 1 THEN {last} - {first} END"
     if measure == "average_of":
         value = f"CAST({value} AS INTEGER)" if link.right[column] == "yes/no" else value
         rows = f"arg_max(struct_pack(v := {value}), {order}, {link.recipe['average_of']}) FILTER ({then} IS NOT NULL)"
         return f"list_avg([r.v for r in ({rows}{over})])"
-    at = f"epoch({then}) / 86400" if link.time.dates else then
+    at = f"epoch({then}) / 86400" if link.by_dates() else then
     low, high = (f"{f}({at}) FILTER ({there}){over}" for f in ("min", "max"))
     return f"CASE WHEN {low} < {high} THEN regr_slope({value}, {at}){over} END"  # one moment has no slope
-
-
-def _text(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
 
 
 # ---- in words
@@ -179,17 +181,19 @@ def _text(value: str) -> str:
 def told(column: str | None, how: str | None, link: _Link) -> str | None:
     """The beginning of the rule of a column, up to the rows that it comes from."""
     if how is None or plain(how) not in MEASURES:
-        return None
+        return summaries.told(column, how) if how and column else None
     if how == "days_since":
         unit = "days" if link.time.dates else link.recipe["known_by"]
         return f"{unit} since the last row, from"
     if plain(how) == "share":
         return f"share of {_label(how) or 'yes'} of {column} in"
     if how == "slope":
-        per = "day" if link.time.dates else f"1 of {link.recipe['dated']}"
+        per = "day" if link.by_dates() else f"1 of {link.recipe['dated'] or link.recipe['order']}"
         return f"slope of {column} (its change per {per}, by a straight line) in"
     if how == "change":
         return f"last value minus the one before of {column} in"
+    if how == "first_to_last":
+        return f"last value minus the first one of {column} in"
     if how == "average_of":
         return f"average of {column} over the last {link.recipe['average_of']} of"
     return f"first value of {column} in"

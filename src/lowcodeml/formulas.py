@@ -184,6 +184,14 @@ def check_formula(
         note = scope["note"]
     else:
         lf, note = tables.rows_at(store, table, at)
+    return {
+        **look(formula, lf, store.table_entry(table)["roles"], store.manifest()["task"], filters),
+        "note": note,
+    }
+
+
+def look(formula: str, lf: pl.LazyFrame, roles: dict[str, str], task: str, filters: bool = False) -> dict:
+    """The same for any rows, whose columns can have a role."""
     schema = pl.Schema({c: t for c, t in lf.collect_schema().items() if c != ROW})
     try:
         used = core.formula_columns(formula)
@@ -194,8 +202,8 @@ def check_formula(
         else:
             tables.check_steps(
                 [{"op": "derive", "name": "result", "formula": formula}],
-                store.table_entry(table)["roles"],
-                store.manifest()["task"],
+                roles,
+                task,
             )
         rows = lf.head(LOOK_AT).collect()
         made, _ = core.apply_steps(rows, [{"op": "derive", "name": "__result", "formula": formula}])
@@ -217,7 +225,6 @@ def check_formula(
         "looked_at": rows.height,
         **places(formula, rows),
         "examples": tables.json_rows(first),
-        "note": note,
     }
 
 

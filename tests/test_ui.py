@@ -89,6 +89,15 @@ def take(page, legend, name):
     page.get_by_role("group", name=legend, exact=True).get_by_role("button", name=name).first.click()
 
 
+def summarize(page, column, *names):
+    """Open the menu of a column in the list of summaries and choose some."""
+    page.get_by_role("button", name=f"Add a summary of {column}", exact=True).click()
+    menu = page.get_by_role("dialog", name=f"Summaries of {column}", exact=True)
+    for name in names:
+        menu.get_by_role("button", name=name, exact=True).click()
+    page.keyboard.press("Escape")
+
+
 def take_kind(page, kind):
     """Choose a kind of chart, whether the columns fit it or not."""
     page.get_by_role("button", name=re.compile("^Kind of chart: ")).click()
@@ -1458,7 +1467,7 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
         about.get_by_role("figure", name="How many rows of players and track find a match")
     ).to_be_visible()
     expect(page.get_by_label("Column of players, match 1")).to_have_value("nfl_id")
-    page.get_by_label("highest of s", exact=True).check()
+    summarize(page, "s", "highest")
     preview = page.get_by_role("region", name="Preview of the result")
     expect(preview.get_by_role("columnheader", name="highest_s")).to_be_visible()
     page.get_by_role("radio", name="Keep them all").check()
@@ -1862,8 +1871,10 @@ def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
     expect(page.get_by_text("Now choose the column of another table")).to_be_visible()
     column("plays", "nfl_id").press("Enter")
     expect(line).to_have_count(3)
-    expect(page.get_by_label("average of week", exact=True)).to_be_checked()  # passed on by games
-    page.get_by_label("highest of week", exact=True).check()
+    expect(
+        page.get_by_role("button", name="Remove average of week", exact=True)
+    ).to_be_visible()  # passed on by games
+    summarize(page, "week", "highest")
     preview = page.get_by_role("region", name="Preview of the result")
     expect(preview.get_by_role("columnheader", name="highest_week")).to_be_visible()
     page.get_by_role(
@@ -3729,13 +3740,13 @@ def test_a_weak_match_and_a_replaced_table_say_so(page, workbench, tmp_path):
     page.get_by_role("link", name="shop").first.click()
     page.get_by_role("link", name="Combine tables").click()
     page.get_by_role("checkbox", name=re.compile("^orders")).check()
-    expect(page.get_by_label("average of price")).to_be_checked()
+    expect(page.get_by_role("button", name="Remove average of price")).to_be_visible()
     page.get_by_role("checkbox", name=re.compile("^towns")).check()
     towns, orders = (page.get_by_role("group", name=f"About {name}") for name in ("towns", "orders"))
     expect(towns).to_contain_text("One row per customer")
     expect(towns).to_contain_text("1 column added.")
     orders.get_by_role("button", name="Up to 5 rows per customer").click()
-    page.get_by_label("total of price").check()
+    summarize(page, "price", "total")
     expect(orders).to_contain_text("3 columns added.")
     page.get_by_label("Column of orders, match 1").select_option("order_id")
     expect(orders).to_contain_text("The suggested match finds more rows")

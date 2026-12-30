@@ -1,9 +1,10 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
 import { ApiError, button, byProject, checkbox, choice, empty, field, fold, form, goTo, h, input, jumps, notice, num, openPanel, pct, plural, problem, s, section, select, split, step, table, tell, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
-import { SUMMARIES } from "./builder.js";
 import { diagram } from "./diagram.js";
+import { equationDialog, equationList } from "./equations.js";
 import { sqlFrom } from "./pages-sql.js";
+import { summaryList, summaryWords } from "./summaries.js";
 import { tableNote } from "./table-notes.js";
 import { openAlone, openNearly, pairedNames } from "./pages-alone.js";
 
@@ -13,7 +14,7 @@ import { openAlone, openNearly, pairedNames } from "./pages-alone.js";
  * share of rows that it matched on both sides. Neither is part of the recipe.
  */
 const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true, rows_back: null };
-const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, same: null, auto: false, before: false, ...TIME };
+const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, same: null, order: null, own: null, auto: false, before: false, ...TIME };
 const LINK = { to: null, keep: "all", ...LATER };
 const WEAK = 0.5; // a chosen match is much weaker when it finds less than half of what the suggested one finds
 const ALIKE = 0.7; // as in combine.py: tables of one kind share this part of their columns
@@ -76,10 +77,10 @@ export function combinePage(app) {
   if (!state || inUse(state).some((n) => !tables[n])) {
     const base = names.includes(app.query.table) ? app.query.table : names[0];
     const links = names.length === 2 ? [{ ...LINK, tables: names.filter((n) => n !== base) }] : [];
-    const fresh = { how: "columns", base, tables: [], links, sample: SAMPLE, picked: 0 };
+    const fresh = { how: "columns", base, tables: [], equations: [], links, sample: SAMPLE, picked: 0 };
     state = under.length > 1 || app.query.how === "rows" ? { ...fresh, how: "rows", tables: under, links: [] } : fresh;
     const made = from && tables[from].options.combine;
-    if (made) state = { ...fresh, how: made.how, base: made.base ?? base, tables: made.how === "rows" ? made.tables : [], links: linksOf(made), rename: made.rename, read: made.read };
+    if (made) state = { ...fresh, how: made.how, base: made.base ?? base, tables: made.how === "rows" ? made.tables : [], links: linksOf(made), equations: made.equations ?? [], rename: made.rename, read: made.read };
     if (inUse(state).some((n) => !tables[n])) state = { ...fresh, links: [] };
     drafts.set(key, state);
   } else if (!from && app.query.table && tables[app.query.table] && state.base !== app.query.table && !state.links.length) state.base = app.query.table;
@@ -102,7 +103,7 @@ export function combinePage(app) {
     const rename = Object.fromEntries(Object.entries(state.rename ?? {}).filter(([n, names]) => state.tables.includes(n) && Object.keys(names).length));
     return { ...(Object.keys(rename).length && { rename }), ...(Object.keys(state.read ?? {}).length && { read: state.read }) };
   };
-  const recipe = () => (state.how === "rows" ? { how: "rows", tables: state.tables, ...under_() } : { base: state.base, links: state.links.map(({ auto, before, idea, ...link }) => link) });
+  const recipe = () => ({ ...(state.how === "rows" ? { how: "rows", tables: state.tables, ...under_() } : { base: state.base, links: state.links.map(({ auto, before, idea, ...link }) => link) }), equations: state.equations });
   /** The link whose settings are shown, and what is known about it. */
   const chosen = () => state.links[state.picked], facts = () => found?.links?.[state.picked];
   /** What hangs on each table, so that a change can be seen. */
@@ -121,7 +122,7 @@ export function combinePage(app) {
   // ---- asking for the result, again after every change
 
   let anew = false; // the settings of the match depend on the next answer
-  let asked = 0, timer = null, stop = null, found = null, typed = null;
+  let asked = 0, timer = null, stop = null, found = null, failed = false, typed = null;
   let known = new Map(); // what the last answer said about each added table, which stays in sight until the next one
   const opened = new Set(); // the tables whose note is open
   /** `all`: the tables or the match changed, so the choices below them are suggested again. */
@@ -155,6 +156,7 @@ export function combinePage(app) {
     stop?.();
     stop = null;
     found = null;
+    failed = false;
     saving(true);
     sum();
     if (!complete()) {
@@ -192,12 +194,22 @@ export function combinePage(app) {
       } catch (error) {
         if (mine !== asked) return;
         tell(error.message);
+        failed = true;
+        known = new Map();
+        drawDiagram();
         // A column that was chosen here is gone, for example because the step that made it was undone.
         const again = error.code === "column_missing" && state.how === "columns" && button("Suggest the columns again", () => change({ links: state.links.map((l) => ({ ...l, ...LATER })) }, true));
+        const mine_ = error.code === "own_summary" && error.details[0]?.own; // one that somebody wrote does not work any more
+        if (mine_) return void answer.replaceChildren(problem(error), h("div", { class: "row" }, button("Change it", () => {
+          if (list) return list.change(mine_);
+          reopen = state.links.flatMap((l) => l.own ?? []).find((o) => o.name === mine_);
+          return leaveOut(mine_);
+        }), button(`Leave out ${mine_}`, () => leaveOut(mine_))));
+        const [unfit] = error.code === "summary" ? error.details : []; // one from the list does not fit the column any more
+        if (unfit) return void answer.replaceChildren(problem(error), button(`Leave out ${summaryWords(unfit.measure)} of ${unfit.column}`, () => leaveOut(unfit.measure, unfit.column)));
         answer.replaceChildren(problem(error), ...(again ? [h("p", null, "The table changed after you made these choices. Your tables stay ticked. What to match on and what to add is suggested anew. ", again)] : []));
         first.replaceChildren();
         lead.replaceChildren();
-        known = new Map();
       } finally {
         if (mine === asked) {
           stop = null;
@@ -234,7 +246,7 @@ export function combinePage(app) {
     try {
       const result = await app.run("combine_sample", { ...recipe(), sample: wanted() }, "Show other rows", { say, always: true });
       if (mine !== asked || !result) return;
-      now.preview = result;
+      Object.assign(now, { preview: result, equations: result.equations });
       first.replaceChildren(...preview());
     } catch (error) {
       if (mine === asked) first.replaceChildren(problem(error));
@@ -386,7 +398,7 @@ export function combinePage(app) {
       if (!made.has(info)) made.set(info, h("div", { class: "form" }, details(l, info, all)));
       return made.get(info);
     };
-    return tableNote({ name, title: joined(l.tables), link, info, notes: all, adds: info?.linked ? adds(link, info) : 0, beside: boxOf(link.to) !== state.base && link.to, picked: chosen() === l, waiting: !found, open: opened.has(name),
+    return tableNote({ name, title: joined(l.tables), link, info, notes: all, adds: info?.linked ? adds(link, info) : 0, beside: boxOf(link.to) !== state.base && link.to, picked: chosen() === l, waiting: !found && !failed, open: opened.has(name),
       pick: () => show(name), help: (n) => help(l, info, n), details: look, turn: () => {
         opened.has(name) ? opened.delete(name) : opened.add(name);
         show(name);
@@ -603,7 +615,7 @@ export function combinePage(app) {
         const number = rows.some((r) => typeof r[k] === "number");
         return { key: k, num: number, render: number && rows.every((r) => r[k] == null || Number.isInteger(r[k])) ? (r) => plainNumber(r[k]) : null };
       });
-      parts.push(section("The result for these rows", null, h("p", null, found.preview.about), found.preview.notes.map((n) => notice("warn", n)), rows.length > 0 && pages(list, rows, "Preview of the result")));
+      parts.push(section("The result for these rows", [button("New column from an equation…", () => equation())], h("p", null, found.preview.about), equationList(found.equations ?? found.preview.equations ?? [], { change: (at) => equation({ at }), remove: (at) => setEquations(state.equations.toSpliced(at, 1)) }), found.preview.notes.map((n) => notice("warn", n)), rows.length > 0 && pages(list, rows, "Preview of the result")));
       parts.push(fold("For experts: the SQL behind this", h("pre", null, found.sql), h("p", null, button("Change it as SQL", () => sqlFrom(app, found.sql), "text"))));
     }
     return parts;
@@ -644,26 +656,44 @@ export function combinePage(app) {
     fit(sample.how);
   }
 
+  let list = null; // the summaries of the table that is shown
+  let reopen = null; // one's own summary that has to be changed as soon as the list is there
+  const leaveOut = (name, of = null) => {
+    adding.replaceChildren();
+    change({ links: state.links.map((l) => {
+      if (of) return l.measures?.[of]?.includes(name) ? { ...l, measures: { ...l.measures, [of]: l.measures[of].filter((m) => m !== name) } } : l;
+      return l.own?.some((o) => o.name === name) ? { ...l, own: l.own.filter((o) => o.name !== name) } : l;
+    }) });
+  };
+  /** Ask what equations give, for the rows that are shown. */
+  const tryEquations = async (equations) => (await app.act("try_equations", { ...recipe(), sample: wanted(), equations })).equations;
+  const setEquations = (equations) => {
+    Object.assign(state, { equations, touched: true });
+    again();
+  };
+  const equation = (more = {}) => {
+    if (!found?.preview) return toast("Wait until the result is shown.");
+    const { columns, kinds } = found.preview;
+    return equationDialog(app, { columns, kinds, all: state.equations, check: tryEquations, done: setEquations, ...more });
+  };
+
   /** Which columns the other table gives. It stays on screen while the result is worked out again. */
   function drawAdding() {
     const info = facts(), now = chosen();
     if (state.how === "rows" || !info?.linked || !(info.left.matched || byTime(now))) return adding.replaceChildren();
     const { right, fits, other } = info.options, used = new Set([...now.on.map(([, b]) => b), now.dated, now.until]);
     const columns = Object.keys(right).filter((c) => !used.has(c));
+    list = null;
     if (now.repeats === "summary") {
-      const measures = { ...now.measures }, WORDS = byTime(now) ? { last: "last", ...SUMMARIES, rows_back: "the last ones" } : SUMMARIES, all = Object.keys(WORDS), side = () => Object.values(measures).some((m) => m.includes("rows_back"));
-      const toggle = (c, m, on) => {
-        const now = all.filter((x) => (x === m ? on : measures[c]?.includes(x)));
-        now.length ? (measures[c] = now) : delete measures[c];
-        several.hidden = !side();
-        relink({ measures: { ...measures }, rows_back: side() ? number() : null });
-      };
-      // As many as are typed, within what is possible.
-      const many = input(now.rows_back ?? 20, { type: "number", min: 1, max: 100, onchange: () => relink({ rows_back: number() }) }), number = () => (many.value = Math.min(100, Math.max(1, Math.round(Number(many.value)) || 20)), Number(many.value));
-      const several = h("div", { class: "row", hidden: !side() }, field("How many side by side", many, "The last one is number 1. Up to 100."), !info.picked && tick("Add how long ago each one was", checkbox(now.age, { onchange: (e) => relink({ age: e.target.checked }) })));
-      adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column.${info.picked ? "" : " The number of rows is always added."}${byTime(now) ? ' "The last ones" puts the last rows before each row side by side, so that a network can read them in order.' : ""}`)),
-        several,
-        table([{ key: "column", label: "Column" }, ...all.map((m) => ({ key: m, label: WORDS[m], render: (r) => fits[r.column].includes(m) ? checkbox(measures[r.column]?.includes(m), { "aria-label": `${WORDS[m]} of ${r.column}`, onchange: (e) => toggle(r.column, m, e.target.checked) }) : h("i", { "aria-hidden": "true" }, "–") }))], columns.map((column) => ({ column })), { label: `How to summarize ${other}` })));
+      list = summaryList(app, { info, now, timed: byTime(now), change: relink, given: recipe, equation: (text) => equation({ text }),
+        suggest: () => {
+          adding.replaceChildren();
+          relink({ measures: null, order: null });
+        },
+        values: async (column) => app.act("column_values", { table: now.tables[0], column }) });
+      adding.replaceChildren(list.node);
+      if (reopen) list.write(reopen);
+      reopen = null;
     } else {
       const filled = new Set(now.fill ?? []), same = (a, b) => a.toLowerCase() === b.toLowerCase(), isFilled = (c) => [...filled].some((f) => same(f, c));
       const free = columns.filter((c) => !isFilled(c)), ticked = new Set(now.columns ?? free);

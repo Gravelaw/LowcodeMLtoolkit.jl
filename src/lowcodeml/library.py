@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -304,6 +305,24 @@ def _values_of_report(content: dict) -> list[dict]:
     return typed_values(content)
 
 
+def _check_summary(content: dict) -> dict:
+    from . import own_summary
+
+    kinds = content.get("columns")
+    if not isinstance(kinds, dict):
+        raise PipelineError("A saved summary says which columns it reads.")
+    own = own_summary.read(content.get("sql"), list(kinds))
+    return {
+        "sql": own.sql,
+        "columns": {c: k if (k := kinds[c]) in COLUMN_KINDS else ANY for c in own.columns},
+    }
+
+
+def _values_of_summary(content: dict) -> list[dict]:
+    words = [w.replace("''", "'") for w in re.findall(r"'((?:[^']|'')*)'", content["sql"])]
+    return [{"where": "the summary", "values": list(dict.fromkeys(words))}] if words else []
+
+
 KINDS = {
     "fixes": Kind("fixes", "set of fixes", ("steps", "columns"), _check_fixes, _values_of_fixes),
     "preparation": Kind(
@@ -322,6 +341,7 @@ KINDS = {
     "report": Kind(
         "reports", "report pattern", ("title", "style", "entries"), _check_report, _values_of_report
     ),
+    "summary": Kind("summaries", "summary", ("sql", "columns"), _check_summary, _values_of_summary),
 }
 
 

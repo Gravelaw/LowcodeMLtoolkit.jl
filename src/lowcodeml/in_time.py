@@ -145,7 +145,8 @@ def place(how: str | None) -> int:
 
 def ordered(added: list) -> bool:
     """Whether a summary asks which row came last. Then the order in the file decides between equal moments."""
-    return any(how in ("last", "first", "change", "average_of") or place(how) for *_, how in added)
+    ask = ("last", "first", "change", "first_to_last", "average_of")
+    return any(how in ask or place(how) for *_, how in added)
 
 
 def _with_moments(added: list) -> bool:
@@ -243,7 +244,9 @@ def _compared(same: str, number: str, column: str) -> str:
     )
 
 
-from . import past_rows  # noqa: E402  it uses the names above
+from . import past_rows, summaries  # noqa: E402  they use the names above
+
+_BY_PAIRS = ("most_common", *summaries.BY_PAIRS)
 
 
 class InTime:
@@ -603,7 +606,9 @@ class InTime:
         """One line for each row of the first table that has something in the time before it."""
         added = self.link.added if added is None else added
         # DuckDB counts the most common value anew for each row, unless it may choose between equal ones by chance.
-        if (reach := self._reach()) is None or any(how == "most_common" for *_, how in added):
+        if (reach := self._reach()) is None or any(
+            how in _BY_PAIRS or (how or "").startswith("own ") for *_, how in added
+        ):
             return self._before_by_pairs(first, source, added)
         return self._before_in_order(first, source, added, reach)
 

@@ -278,3 +278,142 @@
 .noted .on-line {
   padding: 0;
 }
+
+/* How several rows become one: a line per column with its summaries as chips (summaries.js). */
+.summaries {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-table);
+}
+.summaries thead th {
+  color: var(--soft);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.summaries :is(th, td) {
+  padding: var(--space-4) var(--space-10) var(--space-4) 0;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+.summaries thead :is(th, td) {
+  border-top: 0;
+}
+.summaries tbody th {
+  max-width: 260px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.summaries td:last-child {
+  width: 100%;
+}
+.summaries .what {
+  color: var(--soft);
+  white-space: nowrap;
+}
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  align-items: center;
+}
+.chosen .chip {
+  padding-block: 0;
+}
+.chosen .chip button.text {
+  min-height: 24px;
+}
+.find-summaries {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-16);
+  align-items: center;
+}
+.find-summaries input {
+  width: 220px;
+}
+@container page (width < 640px) {
+  .find-summaries input {
+    width: 100%;
+  }
+  .summaries thead {
+    display: none;
+  }
+  .summaries :is(tbody, tr) {
+    display: grid;
+  }
+  .summaries tr[hidden] {
+    display: none;
+  }
+  .summaries tr {
+    grid-template-columns: 24px 1fr auto;
+    padding: var(--space-6) 0;
+    border-top: 1px solid var(--line);
+  }
+  .summaries :is(th, td) {
+    height: auto;
+    padding: var(--space-2) 0;
+    border-top: 0;
+  }
+  .summaries td:last-child {
+    grid-column: 2 / -1;
+  }
+}
+
+/* The menu that adds a summary, with the box for one's own. */
+.summary-menu {
+  width: 440px;
+  max-height: calc(100vh - 16px);
+  padding: var(--space-14);
+}
+.summary-menu:popover-open {
+  display: grid;
+  gap: var(--space-10);
+}
+.summary-menu .head {
+  align-items: center;
+}
+.summary-menu :is(h3, h4, p) {
+  margin: 0;
+  padding: 0;
+}
+.summary-menu .ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-14);
+}
+.summary-menu .ways button.text {
+  color: var(--ink);
+  font-weight: 400;
+}
+.summary-menu button.text[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 700;
+}
+.summary-menu .found {
+  display: grid;
+  gap: var(--space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.summary-menu .found small {
+  display: block;
+}
+.own-summary {
+  padding-top: var(--space-10);
+  border-top: 1px solid var(--line);
+}
+.own-summary .pad-text {
+  min-height: 0;
+}
+.own-summary .pad.short .pad-text > :is(pre, textarea) {
+  min-height: 3.6em;
+}
+.own-summary .examples {
+  display: grid;
+  justify-items: start;
+}
+.own-summary .examples button.text {
+  font: var(--text-small) var(--mono);
+}
