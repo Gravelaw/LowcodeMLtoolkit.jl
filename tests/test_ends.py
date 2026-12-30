@@ -418,6 +418,8 @@ def whole(part: str) -> list[tuple[str, dict]]:
         ("check_model", {**P, "name": "leaver", "version": 1}),
         ("compare_versions", {**P, "first": "leaver@1", "second": "leaver@2", "source": "old"}),
         ("check_drift", {**P, "model": "leaver@1", "table": "old"}),
+        ("train_model", {**P, "model": "lightgbm", "params": {"curves": "yes", "n_estimators": 30}}),
+        ("model_curves", {**P, "run": "6"}),
     ]
 
 

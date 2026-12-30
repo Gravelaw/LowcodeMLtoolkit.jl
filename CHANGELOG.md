@@ -9,7 +9,7 @@ A project made with one version opens in every later one. It may not open in an 
 **New**
 
 - **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
-- **A model you can read:** LightGBM and XGBoost can learn one curve per column (`curves=yes`). The page draws the whole model, and says which pairs of columns act together. `ithax-ml curves 1` prints it.
+- **A model you can read:** LightGBM and XGBoost can learn one curve per column (`curves=yes`). The page draws the whole model, and says which pairs of columns act together. `ithax-ml curves 1` prints it. Assistants read it with the tool `model_curves`.
 - **Order within lists:** which horse of a race, which product of a search comes first? Name the column with the lists under "Put rows in order within lists" (`--within race`). The run gets scores for the order and a picture of how often a right row is near the top, and predictions tell the place of each row. It works with every kind of model.
 - **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
 - **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
