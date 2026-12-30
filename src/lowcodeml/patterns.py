@@ -414,7 +414,7 @@ def _find(
         **({"weight": weight} if weight else {}),
         **({"once": once} if once else {}),
     }
-    code = own_code.require(store.path / "steps.py").read_bytes() if source["code_sha256"] else None
+    code = own_code.approved(store.path / "steps.py") if source["code_sha256"] else None
     with PeakMemory() as memory:
         trials, usual, chosen_by = [], None, None
         if task == "clustering" and params["groups"] is None:

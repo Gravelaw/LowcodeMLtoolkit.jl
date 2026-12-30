@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hmac
+import ssl
 import sys
 import threading
 import time
@@ -376,6 +377,26 @@ def _together(parts: list[tuple[pl.DataFrame, pl.DataFrame, list[int]]]) -> list
     return [pl.concat([p[i] for p in parts])[order] for i in (0, 1)]
 
 
+def _certificate(certificate: str | Path | None, key: str | Path | None) -> dict[str, str]:
+    """The settings of the server for HTTPS. What is wrong with the files is said here, before the model is opened."""
+    if not certificate:
+        if key:
+            raise PipelineError("A --certificate-key needs its --certificate.", "usage")
+        return {}
+    for file in filter(None, (certificate, key)):
+        if not Path(file).is_file():
+            raise PipelineError(f"There is no file {file}.", "not_found")
+    try:  # without the password here, the server would ask for one on the screen and wait
+        ssl.create_default_context(ssl.Purpose.CLIENT_AUTH).load_cert_chain(certificate, key, password="")
+    except (ssl.SSLError, OSError, ValueError) as error:
+        raise PipelineError(
+            f"{certificate} cannot be used for HTTPS. It must be a certificate in PEM form, with a private key that "
+            "belongs to it and has no password.",
+            "usage",
+        ) from error
+    return {"ssl_certfile": str(certificate)} | ({"ssl_keyfile": str(key)} if key else {})
+
+
 def serve(
     path: str | Path,
     host: str = "127.0.0.1",
@@ -388,13 +409,23 @@ def serve(
     since: str | None = None,
     ahead: float | None = None,
     ready: Callable[[], None] | None = None,
+    certificate: str | Path | None = None,
+    certificate_key: str | Path | None = None,
 ) -> None:
-    """`ready` is called once the port is open."""
+    """`ready` is called once the port is open. With a `certificate` it answers over HTTPS alone."""
     import uvicorn
 
     if host not in LOOPBACK and not api_key:
         raise PipelineError(
             "Other computers can reach this address, so an API key is required (ITHAX_ML_API_KEY).", "usage"
+        )
+    secure = _certificate(certificate, certificate_key)
+    if host not in LOOPBACK and not secure:
+        print(
+            "Warning: this service answers over HTTP, so whoever is on the way can read the API key, the rows and the "
+            "answers. Give it a --certificate, or put a proxy with HTTPS in front and let only that one reach this port.",
+            file=sys.stderr,
+            flush=True,
         )
     options = {"allow_code": allow_code, "watch": watch, "follow": follow, "since": since, "ahead": ahead}
     app = create_app(path, api_key=api_key, local=not api_key, **options)
@@ -409,6 +440,7 @@ def serve(
         "log_level": "warning",
         "timeout_graceful_shutdown": STOP_SECONDS,
         "limit_concurrency": MOST_AT_ONCE,
+        **secure,
     }
     server = Server(uvicorn.Config(app, host=host, port=port, **settings))
     with contextlib.suppress(KeyboardInterrupt):
