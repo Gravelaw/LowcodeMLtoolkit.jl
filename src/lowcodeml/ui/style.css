@@ -727,6 +727,9 @@ fieldset {
   min-width: 0;
   font-weight: 600;
 }
+.beside > span {
+  overflow-wrap: break-word; /* gives way between words, never inside one */
+}
 .beside select {
   max-width: 260px;
   font-weight: 400;

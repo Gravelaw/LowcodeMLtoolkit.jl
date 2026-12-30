@@ -64,6 +64,21 @@ def test_no_page_is_wider_than_a_split_window_or_a_large_monitor(clinic, page): 
     assert not problems
 
 
+def test_the_name_of_a_field_breaks_between_words_only(clinic, page):  # noqa: F811
+    resize(page, 1280, 800)
+    page.goto(f"{clinic}/explore")
+    expect(page.get_by_text("Only rows where", exact=True)).to_be_visible()
+    broken = page.locator(".beside > span").evaluate_all("""(names) => names.flatMap((n) => {
+        const text = n.firstChild, words = [...(text?.data ?? "").matchAll(/\\S+/g)], range = document.createRange();
+        return words.filter((w) => {
+            range.setStart(text, w.index);
+            range.setEnd(text, w.index + w[0].length);
+            return range.getClientRects().length > 1;
+        }).map((w) => w[0]);
+    })""")
+    assert not broken
+
+
 def test_in_a_split_window_the_menu_is_at_the_side_and_opens_over_the_page(clinic, page):  # noqa: F811
     top = page.locator("#top")
     resize(page, 1366)
