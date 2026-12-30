@@ -35,6 +35,7 @@ Update with `uv tool upgrade ithax-ml`, then read **Do again** below: two faults
 - Setting the last rows aside by such a date had the same fault. Now the whole hour stays in one part.
 - "Do two things go together?" took codes that you had called labels, such as 1 to 3 for a site, for amounts and gave a correlation. Now it names the question that compares groups.
 - The note on rows that were added again under new numbers left out columns with a few labels when it compared rows.
+- **Model files from other people:** two more kinds of damaged or crafted LightGBM models are refused. One ended the app when you asked for the reasons of an answer, the other filled the memory.
 - A drawn network that learns with Muon could stop on Windows with "The process ended unexpectedly", on computers with an Intel Xeon processor from 2023 or newer. Finished models are right.
 - After you removed another table, the first press on "Save" could say that the project was changed somewhere else.
 - Labels on Explore, such as "Compare with", broke in the middle of a word.
