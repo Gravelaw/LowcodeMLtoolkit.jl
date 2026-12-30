@@ -1270,16 +1270,18 @@ def relate_categories(
         result = relate_within(store, table, first, second, within, where)
         variables = {"first": first, "second": second, "within": within, "where": where}
         return record(store, table, result, variables, family)
+    named = codes.only_labels(store, table, [first, second])
     try:
         df, n, checks, scope = _rows(store, table, [first, second], where, counts=[first, second])
     except PipelineError as error:
         types = filtered(store, table, where)[0].collect_schema()
-        amount, other = (first, second) if types[first].is_numeric() else (second, first)
-        if error.code != "empty" or not types[amount].is_numeric():
+        amounts = [c for c in (first, second) if types[c].is_numeric() and c not in named]
+        if error.code != "empty" or not amounts:
             raise
+        amount = amounts[0]
         raise PipelineError(
-            f"Too few rows share a value of '{amount}' to count them, because it is a number. Compare its average "
-            f"between the groups of '{other}' instead.",
+            f"Too few rows share a value of '{amount}' to count them, because it is a number. "
+            + _BETWEEN.format(amount, second if amount == first else first),
             "empty",
         ) from error
     checks += _repeated_check(store, table, [first, second], where)
@@ -1288,6 +1290,12 @@ def relate_categories(
     if min(len(rows), len(columns)) < 2:
         raise PipelineError("Each column needs at least two different values.")
     if len(rows) * len(columns) > 400:
+        amounts = [c for c in (first, second) if df[c].dtype.is_numeric() and c not in named]
+        if len(amounts) == 1:
+            label = second if amounts[0] == first else first
+            raise PipelineError(
+                f"'{amounts[0]}' is a number with too many values to count. {_BETWEEN.format(amounts[0], label)}"
+            )
         raise PipelineError(
             f"{len(rows)} by {len(columns)} values make too large a table. Group the labels first."
         )
@@ -1432,13 +1440,23 @@ def relate_numbers(
         raise PipelineError(f"Hold at most {MOST_HELD} columns equal.")
     if {first, second} & set(factors):
         raise PipelineError("A column cannot be compared and held equal at the same time.")
-    df, n, checks, scope = _rows(store, table, [first, second, *factors], where, crossed=True)
+    if named := codes.only_labels(store, table, [first, second]):
+        other = second if named[0] == first else first
+        raise PipelineError(
+            f"'{named[0]}' and '{other}' hold codes for labels, not amounts. Compare them as two sets of labels."
+            if len(set(named)) == 2
+            else f"'{named[0]}' holds codes for labels, not amounts, so nothing rises or falls with it. {_BETWEEN.format(other, named[0])}"
+        )
+    df, n, checks, scope = _rows(
+        store, table, [first, second, *factors], where, factors=factors, crossed=True
+    )
     checks += _code_checks(df, factors)
     checks += _repeated_check(store, table, [first, second, *factors], where)
     a, b = _numeric(df, first), _numeric(df, second)
     if a.std() == 0 or b.std() == 0:
         raise PipelineError("One of the columns never changes, so a correlation is not defined.")
-    held = 0
+    held, stored = 0, filtered(store, table, where)[0].collect_schema()
+    coded = [f for f in factors if df[f].dtype == pl.String and stored[f].is_numeric()]
     if factors:
         a, b, held = _left_over(df, a, b, factors, codes.codes_of(store, table))
         others = "Other columns that matter may be missing, so this is not proof of a direct link."
@@ -1514,7 +1532,7 @@ def relate_numbers(
         "sentence": sentence,
         "code": _load(store, table, [first, second, *factors], where)
         + (
-            _partial_code(first, second, factors, held)
+            _partial_code(first, second, factors, held, coded)
             if factors
             else f"\nprint(stats.{whole}(df[{first!r}].cast(pl.Float64), df[{second!r}].cast(pl.Float64)))\n"
         ),
@@ -1526,6 +1544,7 @@ def relate_numbers(
 
 
 MOST_HELD = 10  # columns held equal
+_BETWEEN = "Ask 'Is a difference real?' to compare '{}' between the groups of '{}'."
 DRAWN_POINTS = 2_000
 
 
@@ -1558,9 +1577,11 @@ def _left_over(
     return left[0], left[1], held
 
 
-def _partial_code(first: str, second: str, factors: list[str], held: int) -> str:
+def _partial_code(first: str, second: str, factors: list[str], held: int, coded: list[str]) -> str:
+    """`coded` are the factors with codes that stand for labels."""
+    text = f"df = df.with_columns(pl.col({coded!r}).cast(pl.String))  # codes, not amounts\n" if coded else ""
     return (
-        f"\nimport numpy as np\n\nx = df.select({factors!r}).to_dummies("
+        f"\nimport numpy as np\n\n{text}x = df.select({factors!r}).to_dummies("
         f"[c for c in {factors!r} if not df[c].dtype.is_numeric()], drop_first=True)\n"
         "x = np.column_stack([np.ones(df.height), *(c.cast(pl.Float64).to_numpy() for c in x)])\n"
         f"y = df.select(pl.col({[first, second]!r}).cast(pl.Float64)).to_numpy()\n"

@@ -933,11 +933,11 @@ class Project:
     def relate(self, table: str, first: str, second: str, **options: Any) -> dict:
         """Test two columns together: a correlation for numbers, a chi-squared test for labels. Options: method and
         factors (held equal) for numbers, exact or within (layers, such as sites) for labels, where, family."""
-        from . import stats
+        from . import codes, stats
 
         schema = self.frame(table).schema
         numbers = [schema[c].is_numeric() for c in (first, second) if c in schema]
-        both = numbers == [True, True]
+        both = numbers == [True, True] and not codes.only_labels(self.store, table, [first, second])
         wrong = [k for k in (["exact", "within"] if both else ["method", "factors"]) if options.pop(k, None)]
         if wrong and both:
             text = f"The {'exact test is' if wrong[0] == 'exact' else 'layers are'} for labels, and these are two numbers. Leave it out, or set their type to category."
