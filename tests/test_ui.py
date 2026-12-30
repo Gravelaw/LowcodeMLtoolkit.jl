@@ -4289,7 +4289,7 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.get_by_label("Trials, at most").fill("10")
     page.get_by_text("Where to look").click()
     page.get_by_role("textbox", name="Leaves per tree: to").fill("40")
-    page.get_by_text("A limit for each trial", exact=True).click()
+    page.get_by_text("More limits", exact=True).click()
     page.get_by_label("Seconds for one trial, at most").fill("30")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()

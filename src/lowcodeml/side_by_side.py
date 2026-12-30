@@ -236,7 +236,7 @@ def settings(store: Store, one: dict, other: dict) -> list[dict]:
     else:
         add("Inputs", a["features"], b["features"], names)
     if one["model"] == other["model"]:
-        mine, theirs = a["params"], b["params"]
+        mine, theirs = (training.settled(r["model"], r["task"], r["spec"]["params"]) for r in (one, other))
         for key in dict.fromkeys([*mine, *theirs]):
             if key != "network":
                 add(key, mine.get(key), theirs.get(key), _value, param=key)

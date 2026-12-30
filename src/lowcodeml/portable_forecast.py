@@ -88,7 +88,7 @@ FORECASTERS: dict[str, dict] = {
     "related": {"label": core.called(core.OWN, "Related series (VAR)"), "params": {"lags": 0}},
     "ridge": {
         "label": core.called("scikit-learn", "Ridge regression on past values"),
-        "params": {"lags": 0, "alpha": 1.0},
+        "params": {"lags": 0, "alpha": 1.0, "l1_share": 0.0},
     },
     "lightgbm": {
         "label": core.called("LightGBM", "Gradient-boosted trees on past values"),

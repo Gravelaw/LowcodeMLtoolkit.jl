@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -46,7 +47,7 @@ SPACES: dict[str, dict[str, Any]] = {
     },
     "svm": {
         "C": (0.01, 100.0, "log"),
-        "gamma": ["scale", 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0],
+        "gamma": (0.0005, 10.0, "log"),  # the usual "scale" is about 1 / columns
     },
     "neural_network": {
         "layers": (1, 4, "even"),
@@ -75,7 +76,12 @@ SPACES: dict[str, dict[str, Any]] = {
         "min_child_samples": (5, 200, "log"),
         "reg_lambda": (0.001, 10.0, "log"),
     },
-    "xgboost": {**_BOOSTED, "max_depth": (2, 10, "even"), "reg_lambda": (0.01, 100.0, "log")},
+    "xgboost": {
+        **_BOOSTED,
+        "max_depth": (2, 10, "even"),
+        "min_child_weight": (1.0, 30.0, "log"),
+        "reg_lambda": (0.01, 100.0, "log"),
+    },
     # Its trees are full, so each level more doubles the time and the size of the model.
     "catboost": {**_BOOSTED, "max_depth": (3, 9, "even"), "reg_lambda": (0.1, 100.0, "log")},
 }
@@ -95,19 +101,96 @@ AUTO_ROWS = {
 }  # with more rows these take too long to be tried unasked
 
 
-def usual_space(model: str, task: str, params: dict | None = None) -> dict[str, Any]:
-    """Where the settings of a model are looked for. For a stack, those of its members with their names in front."""
+@dataclass(frozen=True)
+class Table:
+    """What the usual places follow. Without it they are those of a table of middling size."""
+
+    rows: int | None = None  # to learn from
+    columns: int | None = None  # that the model may use
+    season: int | None = None  # periods, of a forecast
+
+
+ANY = Table()
+FEW_ROWS, MANY_ROWS, WIDE = 2_000, 100_000, 100  # rows and columns from which other places are worth a try
+
+
+def table_of(split: dict, columns: int | None = None) -> Table:
+    """The table of a split. `columns`: how many inputs a model gets, when that is known."""
+    settings = split["settings"]
+    if settings["strategy"] == "horizon":
+        return Table(season=settings["season"])
+    return Table(split["rows"]["dev"], columns)
+
+
+def usual_space(model: str, task: str, params: dict | None = None, table: Table = ANY) -> dict[str, Any]:
+    """Where the settings of a model are looked for. For a stack, those of its members with their names in front.
+    `params` holds those that have a value: they can leave others nothing to do, or less room."""
+    params = params or {}
     if model != "stack":
         counted = model in (*core.BOOSTED, "step_trees") and task in ("survival", "forecasting")
-        return {**(_NUMBER_OF_TREES if counted else {}), **SPACES.get(model, {})}
-    names = (params or {}).get("models") or []
-    return {f"{n}.{k}": v for n in names for k, v in usual_space(n, task).items()}
+        space = {**(_NUMBER_OF_TREES if counted else {}), **SPACES.get(model, {})}
+        if not (task in ("regression", "forecasting") and params.get("objective") in (None, *AS_ROWS)):
+            space.pop("min_child_weight", None)
+        return _fitting(model, space, params, table)
+    names = params.get("models") or []
+    own = {n: {k.partition(".")[2]: v for k, v in params.items() if k.startswith(f"{n}.")} for n in names}
+    return {f"{n}.{k}": v for n in names for k, v in usual_space(n, task, own[n], table).items()}
 
 
-def spaces_shown(task: str) -> dict[str, dict]:
+# With these goals each row weighs the same. With others, such as yes or no, rows with a clear answer weigh next to
+# nothing: a limit on the weight then stops good splits, and trying it made the found models worse.
+AS_ROWS = ("squared", "absolute", "quantile")
+
+
+def _fitting(model: str, space: dict, params: dict, table: Table) -> dict:
+    """The places for this table: a setting that would change nothing there is not worth a trial."""
+    rows, columns = table.rows, table.columns
+
+    def to(name: str, most: float) -> None:
+        if name in space:
+            low, _, steps = space[name]
+            space[name] = (low, type(low)(max(most, low + 1)), steps)
+
+    if model == "lightgbm":
+        if rows and rows > MANY_ROWS:
+            to("min_child_samples", 1000)
+        if rows:
+            to("num_leaves", min(space["num_leaves"][1], rows // 2))
+        depth = params.get("max_depth", -1)
+        if _number(depth) and 0 < depth < 17:  # a tree cannot have more leaves than its depth allows
+            to("num_leaves", min(space["num_leaves"][1], 2 ** int(depth)))
+            if depth <= 2:  # nearly nothing to choose
+                del space["num_leaves"]
+    if model == "random_forest" and columns and columns > WIDE:
+        space["colsample_bynode"] = (0.03, *space["colsample_bynode"][1:])
+    if model == "svm":
+        if rows and rows < FEW_ROWS:
+            to("C", 1000)
+        if params.get("kernel") == "linear":  # a straight border has no reach
+            del space["gamma"]
+    if table.season and model in PAST and params.get("lags") is None:
+        seasons = [table.season, 2 * table.season] if table.season > 1 else [3, 12]
+        if some := [n for n in seasons if n <= MOST_LAGS]:
+            space["lags"] = [0, *some]
+    return space
+
+
+PAST = (
+    "ridge",
+    "lightgbm",
+    "xgboost",
+    "catboost",
+    "neural_network",
+)  # learn from a chosen number of past values
+MOST_LAGS = 400  # as in `portable_forecast.check_forecaster`
+
+
+def spaces_shown(task: str, table: Table = ANY) -> dict[str, dict]:
     """The usual ranges for the pages and for assistants: {model: {setting: {from, to} or a list}}."""
     known = pf.FORECASTERS if task == "forecasting" else core.MODELS
-    return {m: {k: shown(v) for k, v in usual_space(m, task).items()} for m in SPACES if m in known}
+    return {
+        m: {k: shown(v) for k, v in usual_space(m, task, None, table).items()} for m in SPACES if m in known
+    }
 
 
 def shown(place: Any) -> Any:
@@ -135,6 +218,8 @@ class Plan:
     unfit: list[dict] = field(
         default_factory=list
     )  # kinds that cannot aim for what was asked, with the reason
+    no_better: int | None = None  # end after this many trials without a better one
+    table: Table = ANY
     saved: dict | None = None  # the saved values to try that this came from: name, version, checksum
 
     def fixed_of(self, model: str) -> dict:
@@ -146,9 +231,13 @@ class Plan:
         return [k.removeprefix("prep.") for k in self.space[self.models[0]] if k.startswith("prep.")]
 
 
-def check_limits(search: dict, task: str, auto: bool) -> tuple[int, float | None, float | None]:
-    """How long a search may go on: trials, minutes, and seconds for one trial. Refuses settings it does not know."""
-    known = {"trials", "minutes", "trial_seconds", "space", "models", "stack"}
+FEWEST_WITHOUT = 5  # trials without a better one that a search has to bear
+
+
+def check_limits(search: dict, task: str, auto: bool) -> tuple[int, float | None, float | None, int | None]:
+    """How long a search may go on: trials, minutes, seconds for one trial, and trials without a better one. Refuses
+    settings it does not know."""
+    known = {"trials", "minutes", "trial_seconds", "no_better", "space", "models", "stack"}
     if unknown := set(search) - known:
         raise PipelineError(
             f"A search has no setting {', '.join(sorted(unknown))}. Use: {', '.join(sorted(known))}.", "usage"
@@ -170,21 +259,37 @@ def check_limits(search: dict, task: str, auto: bool) -> tuple[int, float | None
         trials = MAX_TRIALS if minutes else USUAL_TRIALS_AUTO if auto else USUAL_TRIALS
     if not _number(trials) or trials != int(trials) or not 2 <= trials <= MAX_TRIALS:
         raise PipelineError(f"trials must be a whole number from 2 to {MAX_TRIALS}.", "usage")
-    return int(trials), minutes, each
+    idle = search.get("no_better")
+    if idle is not None and (
+        not _number(idle) or idle != int(idle) or not FEWEST_WITHOUT <= idle <= MAX_TRIALS
+    ):
+        raise PipelineError(
+            f"no_better must be a whole number from {FEWEST_WITHOUT} to {MAX_TRIALS}: after so many trials without a "
+            "better one the search ends.",
+            "usage",
+        )
+    return int(trials), minutes, each, None if idle is None else int(idle)
 
 
 def plan(
-    model: str, task: str, params: dict | None, search: Any, rows: int, usual: dict[str, Any] | None = None
+    model: str,
+    task: str,
+    params: dict | None,
+    search: Any,
+    rows: int,
+    usual: dict[str, Any] | None = None,
+    table: Table = ANY,
 ) -> Plan:
     """Check a request such as {"trials": 40, "minutes": 10, "space": {"num_leaves": {"from": 8, "to": 128}}}.
-    `usual` replaces the usual ranges, for a network whose settings follow from its drawing."""
+    `usual` replaces the usual ranges, for a network whose settings follow from its drawing. Otherwise they follow the
+    `table`."""
     search = {} if search in (None, True) else search
     if not isinstance(search, dict):
         raise PipelineError(
             'search must be settings by name, such as {"trials": 40, "minutes": 10}.', "usage"
         )
     auto, params = model == "auto", dict(params or {})
-    trials, minutes, each = check_limits(search, task, auto)
+    trials, minutes, each, idle = check_limits(search, task, auto)
     wanted = dict(search.get("space") or {})
     # The scale of the target is tried like a setting of the preparation: every model learns from it.
     wanted = {f"prep.{k}" if k == "target.scale" else k: v for k, v in wanted.items()}
@@ -202,7 +307,8 @@ def plan(
         if search.get("models") or search.get("stack"):
             raise PipelineError('Choosing models and a stack at the end need the model "auto".', "usage")
         checked = _checked(model, task, params)["params"]
-        usual = usual_space(model, task, checked) if usual is None else usual
+        given = checked if model == "stack" else params
+        usual = usual_space(model, task, given, table) if usual is None else usual
         # Naming the settings to try means only those. Otherwise all usual ones that were not given a value.
         chosen = own if "space" in search else {k: v for k, v in usual.items() if k not in params}
         space = {k: _place(model, k, v, usual.get(k)) for k, v in chosen.items()}
@@ -216,7 +322,18 @@ def plan(
         for name, place in space.items():  # every choice and both ends of every range must be allowed
             for value in place if isinstance(place, list) else place[:2]:
                 _checked(model, task, params | {name: value})
-        return Plan([model], trials, minutes, each, {model: space | ways}, params, False, False)
+        return Plan(
+            [model],
+            trials,
+            minutes,
+            each,
+            {model: space | ways},
+            params,
+            False,
+            False,
+            no_better=idle,
+            table=table,
+        )
 
     names = search.get("models") or auto_models(task, rows)
     allowed = pf.FORECASTERS if task == "forecasting" else core.MODELS
@@ -248,7 +365,7 @@ def plan(
     for name in names:
         known, stays = _settings(name, task), {**aims, **set_.get(name, {})}
         set_[name] = {k: v for k, v in stays.items() if k in known or k not in aims}
-        usual = usual_space(name, task)
+        usual = usual_space(name, task, set_[name], table)
         # As with one model: naming the settings of a kind to try means only those.
         chosen = limits.get(name) or {k: v for k, v in usual.items() if k not in set_[name]}
         if both := [k for k in chosen if k in set_[name]]:
@@ -260,7 +377,8 @@ def plan(
             for value in place if isinstance(place, list) else place[:2]:
                 _checked(name, task, set_[name] | {key: value})
     fixed = {m: v for m, v in set_.items() if v}
-    return Plan(names, trials, minutes, each, space, {}, bool(search.get("stack")), True, fixed, unfit)
+    more = {"own": fixed, "unfit": unfit, "no_better": idle, "table": table}
+    return Plan(names, trials, minutes, each, space, {}, bool(search.get("stack")), True, **more)
 
 
 # What a model aims for. It is asked once for all kinds, because models with other goals cannot be compared.
@@ -400,6 +518,7 @@ class Search:
         self.before = 0.0  # seconds that an earlier search took, when this one goes on from it
         self.rounds: list[dict] = []  # which trials were asked for together, and the kinds that were still in
         self.gaps = 0  # numbers of earlier trials that were left out
+        self.taken = 0  # trials that came from an earlier search
         self.exact = True  # whether the rounds bring every sampler to where it is
         self.aside = 0.0  # seconds of the time limit that are kept for what comes after the trials
         self.stages = math.ceil(math.log2(len(plan.models))) + 1
@@ -417,7 +536,7 @@ class Search:
     # ---- asking
 
     def round(self, enough: Callable[[], bool] | None = None) -> list[Trial]:
-        """The next trials, or none when the search is over."""
+        """The next trials, or none when the search is over. They come in rounds, so it can only end between two."""
         found = self._next(enough)
         if found:
             self._note(found)
@@ -448,11 +567,20 @@ class Search:
                 return []
         if room < 1:
             return []
+        if self.plan.no_better and self.idle >= self.plan.no_better:
+            self.ended = "no_better"
+            return []
         self._drop()
         found = self._more([k for k in self.kinds if k.left_after is None], room)
         if not found:
             self.ended = "all"
         return found
+
+    @property
+    def idle(self) -> int:
+        """How many trials came after the best one. Going on from an earlier search begins to count again."""
+        best = min((k.best for k in self.kinds if k.best), key=lambda t: (t.loss, t.number), default=None)
+        return self.count - max(self.taken, best.number + 1 if best else 0)
 
     @property
     def tried(self) -> int:
@@ -572,7 +700,10 @@ class Search:
     def _key(self, kind: _Kind, values: dict) -> str:
         """Tells trials apart by what they really use."""
         usual = {**self.standards[kind.model], **{f"prep.{k}": v for k, v in self.prep.items()}}
-        return json.dumps({k: _alike(values.get(k, usual.get(k))) for k in kind.space}, sort_keys=True)
+        used = {k: _alike(values.get(k, usual.get(k))) for k in kind.space}
+        if kind.model == "svm" and values.get("kernel", usual.get("kernel")) == "linear":
+            used.pop("gamma", None)  # a straight border does not read it, so another value is no other trial
+        return json.dumps(used, sort_keys=True)
 
     def _drop(self) -> None:
         """Leave the weaker kinds behind when a stage is over. One without settings to try takes no place: when it leads,
@@ -643,6 +774,7 @@ class Search:
                     waiting.append(trial)
                 else:
                     self.tell(trial, found[0], **found[1])
+        self.taken = self.count
         return waiting
 
     def adopt(self, number: int, model: str, values: dict | None, loss: float | None, **ended: Any) -> Trial:
@@ -690,7 +822,8 @@ class Search:
         """Begin to ask after `count` trials that were taken in. The samplers must not repeat their first draws."""
         import optuna
 
-        self.count, self.before = count, seconds
+        self.count = self.taken = count
+        self.before = seconds
         self.gaps = count - sum(len(kind.trials) for kind in self.kinds)
         for at, kind in enumerate(self.kinds):
             kind.study.sampler = optuna.samplers.TPESampler(
@@ -731,6 +864,8 @@ class Search:
         import optuna
 
         usual = {**self.standards[kind.model], **{f"prep.{k}": v for k, v in self.prep.items()}}
+        if kind.model == "svm" and usual.get("gamma") == "scale":
+            usual["gamma"] = 1 / max(1, self.plan.table.columns or 10)  # what it comes to for scaled columns
         at = {}
         for name, place in kind.space.items():
             value = usual[name]
@@ -756,9 +891,13 @@ class Search:
         if len(done) < ENOUGH_TO_WEIGH or len(kind.space) < 2 or len({t.loss for t in done}) < 3:
             return []
         try:
-            found = optuna.importance.get_param_importances(
-                kind.study, evaluator=optuna.importance.PedAnovaImportanceEvaluator()
-            )
+            with (
+                warnings.catch_warnings()
+            ):  # a trial with a usual value outside the range, such as "scale", lacks it
+                warnings.filterwarnings("ignore", message="Some regimes", category=UserWarning)
+                found = optuna.importance.get_param_importances(
+                    kind.study, evaluator=optuna.importance.PedAnovaImportanceEvaluator()
+                )
         except (ValueError, RuntimeError):  # too little varied to tell
             return []
         if not np.isfinite(list(found.values())).all() or sum(found.values()) <= 0:
@@ -785,7 +924,9 @@ class Search:
                 "minutes": self.plan.minutes,
                 "trial_seconds": self.plan.trial_seconds,
                 "stack": self.plan.stack,
+                **({"no_better": self.plan.no_better} if self.plan.no_better else {}),
             },
+            "table": {k: v for k, v in vars(self.plan.table).items() if v is not None},
             "stays": {k: v for k, v in self.plan.fixed.items() if k != "network"},
             "ended": self.ended,
             "unfinished": self.unfinished,
@@ -807,6 +948,7 @@ class Search:
                 else ""
             )
             + "With a time limit, another computer may try more or fewer.",
+            "no_better": f"The search ended after {self.tried} trials: the last {self.idle} brought nothing better.",
             "all": f"The search ended after {self.tried} trials: nothing new was left to try.",
             "stopped": f"The search was ended by hand after {self.tried} trials.",
         }.get(self.ended)
@@ -823,6 +965,48 @@ def _place_of(value: Any, place: Any) -> Any:
     if not _number(value) or not place[0] <= value <= place[1]:
         return None
     return type(place[0])(value)
+
+
+def at_edges(run: dict) -> list[dict]:
+    """The settings whose best value lies within 3% of an end of the range that was tried, counted in the steps of the
+    search: the best place may lie further out. An end that nothing can go beyond does not count."""
+    hunt, best = run.get("tuning"), run.get("best_trial")
+    winner = next((t for t in run.get("trials") or [] if t.get("trial") == best), None)
+    if not hunt or winner is None:
+        return []
+    model = winner.get("model", run["model"])
+    given, out = {**winner["params"], **{f"prep.{k}": v for k, v in (winner.get("prep") or {}).items()}}, []
+    for name, place in hunt["space"].get(model, {}).items():
+        value = given.get(name)
+        if isinstance(place, list) or not _number(value) or not place["from"] <= value <= place["to"]:
+            continue
+        low, high = place["from"], place["to"]
+        flat = math.log if low > 0 and high / low >= 20 else float
+        at = (flat(value) - flat(low)) / (flat(high) - flat(low))
+        end = "lowest" if at < 0.03 else "highest" if at > 0.97 else None
+        if end is None or (
+            (limit := _furthest(model, name))
+            and limit[end == "highest"] == place["from" if end == "lowest" else "to"]
+        ):
+            continue
+        out.append({"setting": name, "value": value, "end": end, **place})
+    return out
+
+
+def _furthest(model: str, name: str) -> tuple[float, float] | None:
+    """The lowest and the highest value that a setting can have at all."""
+    owner, dot, setting = name.rpartition(".")
+    return core._LIMITS.get(owner if dot and owner in core._LIMITS else model, {}).get(setting)
+
+
+def edge_words(edges: list[dict]) -> str | None:
+    if not edges:
+        return None
+    each = [
+        f"{e['setting']} {e['value']:.4g} ({e['end']} tried: {e['from' if e['end'] == 'lowest' else 'to']:g})"
+        for e in edges
+    ]
+    return f"The best value lies at the edge of what was tried: {', '.join(each)}. A wider range may find a better one."
 
 
 def quicker(run: dict) -> dict | None:

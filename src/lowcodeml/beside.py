@@ -123,7 +123,7 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
     elif asked is None:
         asked = "weights" if core.undoes_weights(spec) else 0.5
     return (
-        spec["params"] == params
+        training.settled(model, run["task"], spec["params"]) == training.settled(model, run["task"], params)
         and sorted(spec["features"]) == sorted(how["features"])
         and all(spec[k] == how[k] for k in ("prep", "log_target", "seed"))
         and ("calibrate" not in spec or spec["calibrate"] == how["calibrate"])
