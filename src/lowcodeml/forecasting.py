@@ -836,6 +836,7 @@ def train(
                 standards[plan.models[0]] |= networks.drawn_settings(graphs, plan.space[plan.models[0]])
             problem = None
             notes += [f"Not tried: {one['why']}" for one in plan.unfit]
+            notes += [tuning.starts_words(plan.starts)] if plan.starts else []
 
             def new() -> tuning.Search:
                 return tuning.Search(plan, standards, {}, seed)

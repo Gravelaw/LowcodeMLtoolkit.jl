@@ -184,7 +184,7 @@ def beside_words(row: dict, higher: bool) -> str:
         return f"clearly {better}"
     if row.get("chosen_here"):
         return f"{better}, but it won a search here, so it may be luck"
-    return f"{better}, could be chance"
+    return f"{better}, could be chance{' among ' + str(row['many']) + ' runs' if row.get('many') else ''}"
 
 
 def _sentence(one: dict, other: dict, metric: str, row: dict, higher: bool) -> str:

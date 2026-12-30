@@ -12,6 +12,11 @@ A project made with one version opens in every later one. It may not open in an 
 - **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
 - **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
 - **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
+- **"Would more rows help?"** on each run, and `ithax-ml more-rows 1`: the model learns again from parts of its rows, and a sentence says whether collecting more is worth it.
+- **A search can begin with the best settings of an earlier run** (`--start-from 12`), also one about another table.
+- **Rules that answers must meet:** say what you know beforehand, such as that nobody under 18 gets a loan. Every run of the table is checked against it, and so is a model before it goes to production. On the page of a run, or `ithax-ml answer-rules 1`.
+- **Two settings in one picture:** where the good trials of a search lie. All trials can be saved as a CSV file.
+- **Comparing many runs:** a difference is only called clear when it holds for all compared runs together. Say how small a difference still matters (`--matters 0.01`), and smaller ones are named as such.
 - **The best value at the edge of its range** is now also named on the command line and to assistants.
 
 ## 0.2.0b4

@@ -21,7 +21,21 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from . import blocks, captions, codes, data, figures, holds, scores, sql, training, units, weak
+from . import (
+    answer_rules,
+    blocks,
+    captions,
+    codes,
+    data,
+    figures,
+    holds,
+    more_rows,
+    scores,
+    sql,
+    training,
+    units,
+    weak,
+)
 from . import portable as core
 from .portable import PipelineError
 from .project import ACTOR, Store, digest, file_lock, now, read_json, write_json
@@ -773,6 +787,8 @@ REPORTED = {
     "summary": "summary",
     "try_row": "try_row",
     "find_weak_spots": "weak_spots",
+    "would_more_rows_help": "more_rows",
+    "check_answer_rules": "check_answer_rules",
     "score_by_group": "slices",
     "largest_errors": "largest_errors",
     "origin_of_predictions": "lineage",
@@ -969,6 +985,7 @@ def _scores(store: Store, result: dict) -> dict:
         )
         if "difference" in row:
             clear = "clear" if row.get("clear") else "within noise"
+            clear += ", and too small to matter" if row.get("small") else ""
             lines.append(f"Run {row['run']} against run {result['reference']}: the difference is {clear}.")
     name = scores.name_of(result["metric"])
     columns = [
@@ -1079,6 +1096,8 @@ _WRITTEN = {
     "score_by_group": _group_scores,
     "largest_errors": _worst_rows,
     "find_weak_spots": weak.finding,
+    "would_more_rows_help": more_rows.finding,
+    "check_answer_rules": answer_rules.finding,
     "origin_of_predictions": _origin,
     "compare_versions": _versions,
 }

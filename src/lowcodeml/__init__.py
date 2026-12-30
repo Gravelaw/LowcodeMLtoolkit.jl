@@ -1148,6 +1148,7 @@ class Project:
         minutes: float | None = None,
         trial_seconds: float | None = None,
         no_better: int | None = None,
+        start_from: dict | str | int | None = None,
         space: dict[str, Any] | None = None,
         models: list[str] | None = None,
         stack: bool = False,
@@ -1158,7 +1159,7 @@ class Project:
         Without a grid, a search picks the values and learns from each trial. `trials` and `minutes` limit it, and
         a trial whose folds together take longer than `trial_seconds` is stopped. After `minutes` the model is ready;
         only the first trial and the last training are never cut short. `no_better=30` ends the search after 30 trials
-        without a better one.
+        without a better one. `start_from=12` tries the best settings of run 12 first, which can be about another table.
         `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
         The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
         `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
@@ -1173,6 +1174,7 @@ class Project:
             "minutes": minutes,
             "trial_seconds": trial_seconds,
             "no_better": no_better,
+            "start_from": None if start_from is None else _run_id(start_from),
             "space": space,
             "models": models,
             "stack": stack or None,
@@ -1303,11 +1305,14 @@ class Project:
 
         return show(self.store, _run_id(run), metric)
 
-    def compare(self, *runs: dict | str | int, metric: str | None = None) -> dict:
-        """Compare runs fold by fold: the difference, its range, and whether it could be chance."""
+    def compare(
+        self, *runs: dict | str | int, metric: str | None = None, matters: float | None = None
+    ) -> dict:
+        """Compare runs fold by fold: the difference, its range, and whether it could be chance. With several runs,
+        "clear" counts how many there are. `matters`: the smallest difference that is worth something."""
         from .training import compare
 
-        return compare(self.store, [_run_id(r) for r in runs], metric)
+        return compare(self.store, [_run_id(r) for r in runs], metric, matters)
 
     def side_by_side(
         self, first: dict | str | int, second: dict | str | int | None = None, metric: str | None = None
@@ -1331,6 +1336,27 @@ class Project:
         from .weak import weak_spots
 
         return weak_spots(self.store, _run_id(run), smallest, columns, seed, again)
+
+    def more_rows(self, run: dict | str | int, seed: int = 42, again: bool = False) -> dict:
+        """Would more rows help? The run learns again from an eighth, a quarter and half of its rows, and `sentence`
+        says what the last doubling brought. The test rows stay locked. The result is kept."""
+        from .more_rows import more_rows
+
+        return more_rows(self.store, _run_id(run), seed, again)
+
+    def answer_rules(self, table: str, rules: list[dict]) -> dict:
+        """Set the rules that answers must meet, for all runs of a table. A rule says which rows it is about with
+        `when`, a formula such as "age < 18"; what they must get, `answer` for an outcome, `min` and `max` for a
+        number; and `share`, the percentage of these rows that must meet it (100 without it)."""
+        from .answer_rules import set_rules
+
+        return set_rules(self.store, table, rules)
+
+    def check_answers(self, run: dict | str | int, rules: list[dict] | None = None) -> dict:
+        """Whether the answers of a run for left-out rows meet the rules of its table, or the ones given here."""
+        from .answer_rules import check
+
+        return check(self.store, _run_id(run), rules)
 
     def slices(self, run: dict | str | int, column: str) -> dict:
         """The scores for each value of a column, and a 95% range of the run's own score."""

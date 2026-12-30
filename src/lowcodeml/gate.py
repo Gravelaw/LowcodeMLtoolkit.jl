@@ -468,6 +468,7 @@ SAVES = {"import_file", "import_together", "refresh_table", "do_again", "copy_da
 ROWS_OF: dict[str, str] = {
     "explain_prediction": "Why one row got its answer shows the values of that row.",
     "largest_errors": "The largest errors are single rows.",
+    "check_answer_rules": "Such a rule can be about a single person. A person can look on the Model page.",
     "suggest_names": "Names without a match are values of single rows. A person can compare them under Combine tables.",
 }
 # Tools whose answers hold names of files and projects, and nothing from a table.
