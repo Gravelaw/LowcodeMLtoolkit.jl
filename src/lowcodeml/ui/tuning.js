@@ -1,6 +1,7 @@
 // Automatic tuning: what to search on the left, and what the search found on the right.
-import { button, checkbox, checks, closer, dialog, field, fold, form, get, h, input, num, pct, plural, select, table, tell, tick } from "./core.js";
+import { button, checkbox, checks, closer, copyTable, dialog, field, fold, form, get, h, input, num, pct, plural, save, select, table, tell, tick } from "./core.js";
 import { bars, chart, legendOf, lines, scatterPlot, swarm } from "./charts.js";
+import { csv } from "./chart-file.js";
 import { GOAL, costOf, higher, metricName, scoreText } from "./scores.js";
 import { savedDialog, stampOf, stampWords } from "./saved.js";
 
@@ -331,10 +332,17 @@ export function searchResult(run, keep, { label, setting, pick }) {
     const pick = select(ranked.map((k) => [k, setting(k)]), ranked[0], show, { "aria-label": "Setting", style: { width: "auto" } });
     show(ranked[0]);
     parts.push([h("span", { class: "row" }, "Score by setting", pick), spot]);
+    const both = twoTogether(ranked.filter((k) => mine.every((t) => typeof t.all[k] === "number")), { mine, best, cost, name, setting, tipOf, places: tuning.space[run.model], keep, kind: label(run.model) });
+    if (both) parts.push(both);
   }
 
   const usual = run.trials.length > 1 ? tuning.kinds.length : 0, stopped = rows.filter((t) => t.first_fold != null).length, slow = rows.filter((t) => t.slow).length, failed = rows.filter((t) => t.problem && !t.slow).length;
   const order = [...done].sort((a, b) => cost(a) - cost(b)).concat(rows.filter((t) => t.mean == null)), one = several ? null : tried(run.model);
+  const every = () => {
+    const names = [...new Set(order.flatMap((t) => (["stack", "average"].includes(t.model) ? [] : tried(t.model ?? run.model))))];
+    return { columns: [{ key: "trial", label: "Trial", num: true }, { key: "model", label: "Model" }, ...names.map((k, i) => ({ key: `s${i}`, label: setting(k) })), { key: "mean", label: name, num: true }, { key: "sd", label: "±", num: true }, { key: "seconds", label: "Seconds", num: true }],
+      rows: order.map((t) => ({ trial: t.trial, model: label(t.model ?? run.model), ...Object.fromEntries(names.map((k, i) => [`s${i}`, t.all[k] ?? null])), mean: t.mean, sd: t.sd, seconds: t.seconds })) };
+  };
   return h("div", { class: "form" },
     run.honest?.expected != null && h("p", { class: "lead" }, `Best of ${done.length} trials: ${num(run.summary[run.metric].mean)}. Expect about ${num(run.honest.expected)} on new rows${run.honest.luck > 0 ? ", because part of the best score is luck" : ""}.`),
     h("p", null, tuning.said),
@@ -342,6 +350,7 @@ export function searchResult(run, keep, { label, setting, pick }) {
     fold(`All ${rows.length} trials, best first`,
       stopped > 0 && h("small", null, `${plural(stopped, "trial")} stopped after the first fold, because it was worse than any fold of the best one. The table shows the score on that fold.`),
       slow > 0 && h("small", null, `${plural(slow, "trial")} took longer than ${num(tuning.asked.trial_seconds)} seconds and ${slow === 1 ? "was" : "were"} stopped.`),
+      h("div", { class: "tools" }, button("Copy", () => { const all = every(); copyTable(all.columns, all.rows); }, "text"), button("Download as CSV", () => save(new Blob([csv(every())], { type: "text/csv" }), `trials-run-${run.id}.csv`), "text")),
       pick.node,
       failed > 0 && h("small", null, `${plural(failed, "trial")} could not be trained.`),
       table([pick.column, several && { key: "model", label: "Model", render: (t) => label(t.model) },
@@ -349,6 +358,24 @@ export function searchResult(run, keep, { label, setting, pick }) {
         several && { key: "settings", label: "Settings", wrap: true, render: (t) => (t.trial <= usual ? "the usual ones" : tried(t.model).map((k) => `${setting(k).toLowerCase()} ${words(t.all[k])}`).join(", ") || (["stack", "average"].includes(t.model) ? t.params.models.map(label).join(" + ") : "")) },
         { key: "mean", label: name, num: true, render: (t) => (t.mean != null ? scoreText(run.metric, t.mean) : t.slow ? "too slow" : t.problem ? h("span", { class: "bad", title: t.problem }, "failed") : `stopped at ${num(t.first_fold)}`) },
         { key: "sd", label: "±", num: true, render: (t) => (t.sd == null ? "" : num(t.sd)) }, { key: "seconds", label: "Seconds", num: true, render: (t) => num(t.seconds, 1) }].filter(Boolean), order, { label: "All trials", picked: (t) => t.trial === run.best_trial })));
+}
+
+/** Two settings together: where in the plane the good trials lie. Null with fewer than two numbers or eight trials. */
+function twoTogether(numbers, { mine, best, cost, name, setting, tipOf, places, keep, kind }) {
+  if (numbers.length < 2 || mine.length < 8) return null;
+  const sorted = [...mine].sort((a, b) => cost(a) - cost(b)), good = new Set(sorted.slice(0, Math.ceil(mine.length / 3)));
+  const spot = h("div"), wide = (k) => !Array.isArray(places[k]) && places[k].from > 0 && places[k].to / places[k].from >= 20;
+  const draw = () => {
+    const x = across.value, y = up.value, title = `${setting(x)} and ${setting(y).toLowerCase()}`, tone = (t) => (t === best ? "--c2" : good.has(t) ? "--c1" : "--c-rest");
+    const text = "Each dot is a trial. Where the filled dots lie close together, both settings suit your data. When they lie everywhere, these two matter little.";
+    spot.replaceChildren(x === y ? h("p", null, "Choose two different settings.") : chart({ title, keep: keep(title, text, undefined, [`Trials of ${kind}.`]), legend: legendOf([["The best trial", "--c2"], ["Best third", "--c1"], ["Other trials", "--c-rest"]]),
+      svg: scatterPlot(title, sorted.toReversed().map((t) => ({ x: t.all[x], y: t.all[y], tone: tone(t), tip: tipOf(t) })), { x: setting(x), y: setting(y) }, { logX: wide(x), logY: wide(y) }),
+      data: { columns: [{ key: "trial", label: "Trial", num: true }, { key: "x", label: setting(x), num: true }, { key: "y", label: setting(y), num: true }, { key: "mean", label: name, num: true }], rows: sorted.map((t) => ({ trial: t.trial, x: t.all[x], y: t.all[y], mean: t.mean })) }, note: text }));
+  };
+  const choice = (value, words) => select(numbers.map((k) => [k, setting(k)]), value, draw, { "aria-label": words, style: { width: "auto" } });
+  const across = choice(numbers[0], "Setting across"), up = choice(numbers[1], "Setting upwards");
+  draw();
+  return [h("span", { class: "row" }, "Two settings together", across, up), spot];
 }
 
 /** Within 3% of one end of the range, counted in the steps the search takes. */

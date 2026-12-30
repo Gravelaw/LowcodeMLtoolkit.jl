@@ -35,6 +35,12 @@ To try more later, press **Continue this search…**, or:
 ithax-ml train --continue 12 --trials 20
 ```
 
+A new search can begin where an earlier run was good, also with another table of the same project. The five best settings of that run come right after the usual ones:
+
+```
+ithax-ml train lightgbm --search --start-from 12
+```
+
 If a trial is nearly as good and much faster, take that one: **Train trial 7**, or `ithax-ml train --from-trial 12:7`.
 
 ## Save time

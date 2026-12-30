@@ -7,6 +7,8 @@ ithax-ml compare 1 2 --detail
 ```
 
 - **Could be chance**, or "within noise", means that the data can't tell the two apart. Prefer the simpler model.
+- With several runs, some look better by luck. So a difference is only called clear when it holds for all of them together.
+- **Too close to matter:** say how small a difference is still worth something, with **Smallest difference that matters** or `--matters 0.01`.
 - **Always the average** is the guess without a model. A run has to beat it.
 - Runs on different splits aren't ranked together.
 
