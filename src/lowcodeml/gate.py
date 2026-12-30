@@ -2709,24 +2709,95 @@ def _two_tables(gate: Gate, asked: dict, result: dict) -> dict:
 
 # Of a logged test: figures of the rows, and chances, which say little about any one of them.
 _FIGURES = {"estimate", "interval", "statistic", "df", "effect", "rows"}
-_CHANCES = {"p", "p_holm", "p_adjusted"}
+_ADJUSTED = ("p_holm", "p_adjusted")
+_FILTERS = {"where", "before", "after"}
+# What a test was told that is a word of the program. All else names a column or a label.
+_WAYS = {"model", "method", "kind", "weights", "one_row", "every", "combine"}
 
 
 def _tests_of(gate: Gate, asked: dict, result: list) -> list:
-    """The tests of tables whose people can be counted. The p-values of a test that an assistant made go along: groups
-    of a few people were left out of it. Its other figures stay here, because nobody counts again who is behind them.
-    `test_again` does."""
+    """The tests of tables whose people can be counted. The p-value of a test that an assistant made under the rules of
+    today goes along: groups of a few people were left out of it. An adjusted one goes along only if that holds for
+    each test it was adjusted for, because it can be a multiple of the p-value of another. The other figures stay
+    here, because nobody counts again who is behind them. `test_again` does."""
+    store = gate.judge.store
+    whole = testlog.test_log(store)
+    fair = {one["number"] for one in whole if _counted_as_today(gate, one)}
+    known = {one["repeat_of"] or one["number"] for one in whole if one["number"] in fair}
+
+    def beside(tests: list[dict], question: str = "") -> set[int]:
+        """The tests that an adjustment counts."""
+        those = [t for t in tests if t["p"] is not None and t["repeat_of"] is None]
+        return {t["number"] for t in those if not question or t["family"] == question}
+
     kept = []
     for one in result:
         if one.get("table") in gate.judge.unsure:
             gate.held += 1
             continue
-        settings = (one.get("asked") or {}).get("settings") or {}
-        mine = one.get("by") == ASSISTANT and gate._enough_behind({**settings, "table": one["table"]})
-        left = {k: v for k, v in one.items() if k not in _FIGURES and (mine or k not in _CHANCES)}
+        left = {k: v for k, v in one.items() if k not in _FIGURES}
+        others = {"p_holm": beside(result), "p_adjusted": beside(whole, one["family"])}
+        for key in _ADJUSTED:
+            if one["number"] not in fair or not known.issuperset(others[key]):
+                left.pop(key)
+        if one["number"] not in fair:
+            left.pop("p")
+        elif one["p"] is not None and "p_adjusted" not in left:
+            left["note"] = f"{one['note'] or ''} " + (
+                f"The adjustment counts {len(others['p_adjusted'])} tests, and some of them are not sent, so only the "
+                "p-value before the adjustment is here. Say so, and that the test log of the app shows the adjusted one."
+            )
+            left["note"] = left["note"].strip()
         gate.held += any(one.get(k) is not None for k in one.keys() - left.keys())
-        kept.append(left)
+        kept.append(left | {"variables": _told_to(gate, one)})
     return kept
+
+
+def _counted_as_today(gate: Gate, one: dict) -> bool:
+    """Whether a logged test left out the groups that would be left out now."""
+    table, how = one.get("table"), one.get("counted") or {}
+    if one.get("by") != ASSISTANT or table not in gate.judge.tables or table in gate.judge.unsure:
+        return False
+    if (how.get("smallest") or 0) < gate.judge.smallest:
+        return False
+    if how.get("people") != sorted(counted.people(gate.judge.store, table)):
+        return False
+    try:
+        return gate._enough_behind({**((one.get("asked") or {}).get("settings") or {}), "table": table})
+    except PipelineError:  # such as a filter on a column that is gone
+        return False
+
+
+def _told_to(gate: Gate, one: dict) -> dict:
+    """What a logged test was asked, without the labels that only a few people share."""
+    table = one["table"]
+    there = table in gate.judge.tables
+    shared = gate.judge.about(table)["shared"] if there else set()
+    columns = gate.judge.columns(table) if there else set()
+
+    def is_known(text: str) -> bool:
+        return text in columns or text in shared or text.rpartition(":")[0] in columns
+
+    def told(key: str, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k if is_known(k) else WITHHELD: told(key, v) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return [told(key, v) for v in value]
+        if value is None or isinstance(value, bool):
+            return value
+        if key in _FILTERS and isinstance(value, str):
+            return gate._masked(value)
+        text = _text(value)
+        if is_known(text) or (key in _WAYS and _all_known(text, ())):
+            return value
+        for between in (", ", " x ", " = "):  # several columns, or a column and its label
+            parts = text.split(between)
+            if len(parts) > 1:
+                return between.join(p if is_known(p) else WITHHELD for p in parts)
+        gate.held += 1
+        return WITHHELD
+
+    return {k: told(k, v) for k, v in one["variables"].items()}
 
 
 def _halves(gate: Gate, asked: dict, result: dict) -> dict:

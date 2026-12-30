@@ -69,6 +69,73 @@ async def test_a_test_in_the_log_can_be_found_and_run_again(home):
         assert await call("test_again", **P, number=theirs["number"])
 
 
+@pytest.fixture
+def wards(home):
+    """Three people are in ward R and earn far more; the other four wards have forty each."""
+    rows = [
+        {"badge": 1000 + i, "ward": w, "pay": pay + i % 9, "age": 30 + i * 7 % 30}
+        for i, (w, pay) in enumerate(
+            [("R", 900)] * 3 + [(w, 100) for w in ("North", "South", "East", "West") for _ in range(40)]
+        )
+    ]
+    pl.DataFrame(rows).write_csv(home / "staff.csv")
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "staff.csv", "staff")
+    p.roles("staff", badge="id")
+    counted.as_it_looks(p.store)
+    return p
+
+
+PAY = {**P, "table": "staff", "value": "pay", "group": "ward"}
+
+
+async def the_log(home, *calls) -> list[dict]:
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        for tool, arguments in calls:
+            await call(tool, **arguments)
+        return sorted(await call("test_log", **P), key=lambda one: one["number"])
+
+
+@pytest.mark.anyio
+async def test_a_p_value_from_a_looser_rule_stays_here(home, wards):
+    """The three people of ward R were a group while rows were allowed."""
+    wards.assistants(send="rows")
+    [loose] = await the_log(home, ("compare_groups", PAY))
+    assert loose["p"] < 1e-6
+    wards.assistants(send="results")
+    old, new = await the_log(home, ("compare_groups", PAY))
+    assert "p" not in old and "p_adjusted" not in old and "p_holm" not in old
+    assert float(new["p"]) > 0.01
+    wards.report(smallest=10)
+    assert all("p" not in one for one in await the_log(home)), "the smallest group is larger now"
+
+
+@pytest.mark.anyio
+async def test_an_adjusted_p_value_tells_nothing_about_the_tests_of_a_person(home, wards):
+    [alone] = await the_log(home, ("compare_groups", PAY))
+    assert float(alone["p_adjusted"]) == float(alone["p_holm"]) == float(alone["p"])
+    wards.compare_groups("staff", "age", "ward")
+    mine, theirs = await the_log(home)
+    assert float(mine["p"]) == float(alone["p"])
+    assert not {"p_holm", "p_adjusted"} & mine.keys() and not {"p", "p_holm", "p_adjusted"} & theirs.keys()
+    assert "counts 2 tests" in mine["note"]
+    # Inside a question of its own, the tests of a person don't count.
+    named = (await the_log(home, ("compare_groups", {**PAY, "value": "age", "family": "ages"})))[-1]
+    assert "p_adjusted" in named and "p_holm" not in named
+
+
+@pytest.mark.anyio
+async def test_the_log_says_no_label_of_a_few(home, wards):
+    wards.compare_groups("staff", "pay", "ward", groups=["R", "North"])
+    wards.compare_groups("staff", "pay", "ward", control="R")
+    wards.compare_groups("staff", "pay", "ward", where='ward != "R"')
+    few, control, rows = (one["variables"] for one in await the_log(home))
+    assert few["groups"] in (["North"], ["(not sent)", "North"]) and control["control"] == "(not sent)"
+    assert few["value"] == "pay" and few["group"] == "ward" and '"R"' not in rows["where"]
+
+
 @pytest.mark.anyio
 async def test_advice_leads_on(home):
     client, asked = connect(server(home).mcp, YES)

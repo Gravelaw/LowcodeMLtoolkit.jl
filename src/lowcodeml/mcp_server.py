@@ -455,7 +455,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "check_agreement": lambda r: prune(r, "points", "table", "raters"),
     "time_trend": lambda r: prune(r, "points"),
     "relate_numbers": lambda r: prune(r, "points"),
-    "test_log": lambda r: prune(r, "*.asked", "*.versions", "*.fingerprint"),
+    "test_log": lambda r: prune(r, "*.asked", "*.versions", "*.fingerprint", "*.counted"),
     "test_again": lambda r: prune(r, *_TEST_CUT),
     "survival_curves": lambda r: prune(
         r,
