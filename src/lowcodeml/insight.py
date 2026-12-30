@@ -542,7 +542,7 @@ def curves(store: Store, run_id: str | int, *, outcome: str | None = None, rows:
 
     found, shapes = [], {}
     for name in spec["features"]:
-        values, kind = _places(run, sample[name], name, CURVE_POINTS)
+        values, kind = _places(store, run, sample, name, CURVE_POINTS)
         others = few if name in paired else few.head(1)
         real = sample.select(name)
         known = real.unique(maintain_order=True)
@@ -579,7 +579,7 @@ def curves(store: Store, run_id: str | int, *, outcome: str | None = None, rows:
     start = float(np.average(total(sample), weights=much))
     fields = []
     for pair in pairs:
-        sides = [_places(run, sample[name], name, FIELD_POINTS)[0] for name in pair]
+        sides = [_places(store, run, sample, name, FIELD_POINTS)[0] for name in pair]
         grid = sides[0].to_frame().join(sides[1].to_frame(), how="cross", maintain_order="left_right")
         sums = tried(grid, few).reshape(len(sides[0]), len(sides[1]))
         extra = sums - sums.mean(axis=1, keepdims=True) - sums.mean(axis=0, keepdims=True) + sums.mean()
@@ -598,11 +598,16 @@ def curves(store: Store, run_id: str | int, *, outcome: str | None = None, rows:
     }
 
 
-def _places(run: dict, column: pl.Series, name: str, points: int) -> tuple[pl.Series, str]:
+def _places(store: Store, run: dict, sample: pl.DataFrame, name: str, points: int) -> tuple[pl.Series, str]:
     """Real values of a column at which a curve is worked out, in order, and what kind of values they are."""
-    present, meant = column.drop_nulls(), (run["spec"].get("prep") or {}).get("columns", {}).get(name, {})
+    present, meant = (
+        sample[name].drop_nulls(),
+        (run["spec"].get("prep") or {}).get("columns", {}).get(name, {}),
+    )
     if present.is_empty():
         return present, "label"
+    if careful := counted.least(store):  # no value that only a few people have
+        present = _shared(store, run, sample, name, careful)
     if "meaning" in meant or not (present.dtype.is_temporal() or present.dtype.is_numeric()):
         counts = present.value_counts(name="__rows").sort(["__rows", name], descending=[True, False])
         chosen = counts[name].head(min(points, MAX_LABELS)).to_list()
