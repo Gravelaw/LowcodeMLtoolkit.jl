@@ -52,7 +52,6 @@ A project made with one version opens in every later one. It may not open in an 
 - If you asked "Do two things go together?" with a column of codes that you had called labels, ask "Is a difference real?" instead.
 - **Tests of two labels with two values each, and few rows:** until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you. Choose the exact test if you want it.
 - **Regressions with a label that has a single row, or lies in one cluster only:** its p-value could be far too small. Such labels are now left out and named.
-- **Model files from other people:** two more kinds of damaged or crafted LightGBM models are refused. One ended the app when you asked for the reasons of an answer, the other filled the memory.
 
 ## 0.2.0b2
 
