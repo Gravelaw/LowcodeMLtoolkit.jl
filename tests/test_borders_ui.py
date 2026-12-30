@@ -106,6 +106,9 @@ def test_a_map_from_the_file_to_the_dashboard(page, atlas):  # noqa: F811
     assert "at Oslo" in entry["note"]
 
     # Saved again, the chart comes back with its borders and its note.
+    # Over another page, or what follows is still pressed on the chart from before.
+    page.goto(f"{page.url.split('#')[0]}#/atlas/report")
+    expect(page.get_by_role("heading", name="Report", exact=True, level=1)).to_be_visible()
     page.goto(f"{page.url.split('#')[0]}#/atlas/explore?table=patients&chart={kept['id']}")
     expect(drawn(page).locator(".note")).to_contain_text("A new ward")
     expect(field(page, "Borders")).to_have_value("counties")

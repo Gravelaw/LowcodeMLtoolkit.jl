@@ -48,7 +48,7 @@ def walk(page: Page, address: str, theme: str) -> None:
     take("data")
 
     page.goto(place + "explore")
-    page.get_by_text("Worth a look").first.wait_for()
+    page.get_by_text("Add to report").first.wait_for()  # the findings are there, not only their heading
     take("explore")
 
     page.goto(place + "model")

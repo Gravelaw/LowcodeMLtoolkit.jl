@@ -4,54 +4,50 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
-## 0.2.0b3 (soon)
+## 0.2.0b3
 
-- **Repaired:** a file with the word "none" in two or more text columns can be added again. 0.2.0b2 refused it with "projections contained duplicate output name".
-- The note on rows that were added again under new numbers no longer leaves out columns with a few labels, such as `admission_type_id`, when it compares rows.
-- **Clean by pointing:** "Choose these rows" beside a picture keeps, removes or fixes the rows you clicked on. "Correct one value…" changes one cell, found by its ID, with your reason in the log.
-- **Replace a part of a text** or a pattern, with or without capitals, also in numbers, dates and yes/no. Before you save, the page names different values that become the same.
-- **Broken letters:** `SÃ£o` becomes `São` again. "Tidy up text…" can take accents off.
-- **Split a column, put columns together, take a part out of a text,** without a formula. New in formulas: `part`, `part_by`, `rest`, `cut`, `inside`, `number_in`, `join`, `join_all` and `entry`.
-- **Repeated rows:** choose which one stays, and what it takes from the others.
-- **The same person twice:** pairs of nearly equal rows side by side. You say which are the same, and a split keeps them together.
+Update with `uv tool upgrade ithax-ml`, then read **Do again** below: two faults of 0.2.0b2 could give a wrong result without a word.
+
+**New**
+
+- **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
+- **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
+- **CatBoost models** for numbers, classes and forecasts, with search, stack, reasons for an answer, export and live models. They often suit tables with labels, such as towns or products. An optional part: `uv tool install "ithax-ml[catboost]"`.
+- **More ways to find unusual rows:** ECOD, HBOS, Gaussian mixture and MCD, from the library PyOD. "Which method fits?" helps to choose, and a chart shows what stands out in each row, for every method. An optional part: `uv tool install "ithax-ml[pyod]"`.
+- **Columns from earlier rows** of the same patient, shop or machine: the last value, an average of the last few, the change, and how long ago. Only what came before a row counts, for new rows too.
+- **Compare a number within its group,** such as a value with the average of its hospital, and see the change against a base column, as a difference or in percent.
+- **Clean by pointing:** "Choose these rows" beside a picture keeps, removes or fixes the rows you clicked on. "Correct one value…" changes one cell, with your reason in the log.
+- **Texts:** replace a part or a pattern, split a column, put columns together, repair broken letters (`SÃ£o` becomes `São`), all without a formula.
+- **Repeated rows and the same person twice:** choose which row stays and what it takes from the others. Pairs of nearly equal rows stand side by side, and a split keeps the same person together.
 - **Lists in Parquet and JSON files** can be imported, and get a row or a column for each entry.
 - **Swap rows and columns** on "Combine tables", and order or leave out columns on "Clean this table".
-- **Columns from earlier rows** of the same patient, shop or machine: the last value, an average of the last few, the change, and how long ago. Only what came before a row counts, for new rows too. If you take earlier answers, a split that would give answers away is refused.
-- **Model names begin with their library,** such as "LightGBM - Random forest" or "XGBoost - Gradient-boosted trees". "Ithax-ML" in front means that the app calculates the model with code of its own. Earlier runs and registered models show the new names too. Names you gave yourself stay, and so do the short names in commands and Python.
-- **CatBoost models** for numbers, classes and forecasts, with everything other boosted trees have: search, stack, reasons for an answer, export and live models. They often suit tables with labels, such as towns or products. CatBoost is an optional part: `uv tool install "ithax-ml[catboost]"`.
-- **Four more ways to find unusual rows,** from the library PyOD: ECOD, HBOS, Gaussian mixture and MCD. "Which method fits?" helps to choose. PyOD is an extra (`ithax-ml[pyod]`); only the search needs it, not the answers.
-- **What stands out in each row:** a chart of the most unusual rows by the columns that count, for every method.
-- **Compare a number within its group,** such as a value with the average of its hospital, in every kind of model.
-- **Change against a base column** for tables with one column per visit, as a difference or in percent.
-- **Distances** between two places in formulas, with `distance_km`.
-- **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
-- **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
-- **More questions on Explore:** is a share different, which of two versions is better (A/B test), how many rows do I need, does it rise or fall from step to step, do raters agree, and what does a survey say about everybody.
-- **"Do groups differ?"** can compare all groups with one control, hold a value from before equal, compare the same people three times or more, and say whether a difference is small enough to ignore.
-- **Regressions** also take counts, steps in an order, amounts with a few rows far from the rest, and rows that resemble each other. They give the average of each group with the others held equal, and can fill blanks 20 times.
-- **"Do two things go together?"** can hold up to 10 other columns equal, compare inside each site, and use the exact test. "Is there a trend or a season?" can test the trend.
-- **Maps** on your own file of borders. Nothing is loaded from the internet.
-- **Notes on a chart,** at a bar, a point, a line or a stretch. They replace the line at a value of your own, and appear in images, reports and dashboards.
-- **Charts go by their usual names,** such as clustermap, scatter plot or violin plot. "Kind of chart" shows them as small pictures. Each explains what it shows, which question it answers and what it needs.
-- **New charts:** pie and doughnut, with the five largest shares and all others together.
-- **Search the questions on Explore,** by their words or by the name of a test or chart, such as t-test, chi-squared or Kaplan-Meier.
-- **Steadier reasons for an answer (SHAP values)** for models where they are estimated: support vector machines, neural networks, stacks and some others. In trials on five tables, single values were off by 40 to 60% less. A chart of them takes about twice as long. Earlier runs and registered models keep the reasons they had; train again to get the new ones.
-- **Repaired: a drawn network that learns with Muon could stop on Windows** with "The process ended unexpectedly", on computers with a newer Intel Xeon processor (from 2023). In a program of your own, Python itself ended. Other processors and other ways of learning were not affected. Finished models are right; the same training once more gives slightly other numbers.
+- **Formulas:** `distance_km` between two places, and `part`, `part_by`, `rest`, `cut`, `inside`, `number_in`, `join`, `join_all` and `entry` for texts and lists.
+- **More questions on Explore:** is a share different, which of two versions is better (A/B test), how many rows do I need, does it rise or fall from step to step, do raters agree, and what does a survey say about everybody. Search them by their words or by the name of a test, such as t-test.
+- **Tests that hold more equal:** compare all groups with one control, hold a value from before or up to 10 other columns equal, and ask whether a difference is small enough to ignore. Regressions also take counts, steps in an order and rows that resemble each other.
+- **Charts go by their usual names,** such as clustermap or violin plot, and are chosen from small pictures. New: pie, doughnut, maps on your own file of borders, and notes on a chart.
+- **Model names begin with their library,** such as "LightGBM - Random forest". "Ithax-ML" in front means that the app calculates the model with code of its own. The short names in commands and Python stay.
+- **Steadier reasons for an answer (SHAP values)** for support vector machines, neural networks and stacks. A chart of them takes about twice as long.
 
 **Repaired**
 
-- Tables matched by time compared what the clock showed, not the moment, if their dates have a time zone. In the night when the clocks go back, a row could get a value from up to an hour later, and lengths of time over a change of the clocks were an hour off.
-- Setting the last rows aside by such a date had the same fault: if the cut between two parts fell into that hour, a few rows to learn from could be up to an hour later than the first test rows. Now the whole hour stays in one part.
-- After you removed another table, the first press on "Save" could say that the project was changed somewhere else.
+- A file with the word "none" in two or more text columns can be added again. 0.2.0b2 refused it with "projections contained duplicate output name".
+- Tables matched by dates with a time zone compared what the clock showed, not the moment. In the night when the clocks go back, a row could get a value from up to an hour later, and lengths of time over a change of the clocks were an hour off.
+- Setting the last rows aside by such a date had the same fault. Now the whole hour stays in one part.
 - "Do two things go together?" took codes that you had called labels, such as 1 to 3 for a site, for amounts and gave a correlation. Now it names the question that compares groups.
+- The note on rows that were added again under new numbers left out columns with a few labels when it compared rows.
+- **Model files from other people:** two more kinds of damaged or crafted LightGBM models are refused. One ended the app when you asked for the reasons of an answer, the other filled the memory.
+- A drawn network that learns with Muon could stop on Windows with "The process ended unexpectedly", on computers with an Intel Xeon processor from 2023 or newer. Finished models are right.
+- After you removed another table, the first press on "Save" could say that the project was changed somewhere else.
+- Labels on Explore, such as "Compare with", broke in the middle of a word.
 
 **Do again**
 
-- If you combined tables by dates with a time zone in 0.2.0b2, combine them again and train again what learned from them. Dates without a time zone were right.
-- If you set rows aside by such a date, and the table has rows from the night when the clocks go back, set them aside again and train again.
-- If you asked "Do two things go together?" with a column of codes that you had called labels, ask "Is a difference real?" instead.
-- **Tests of two labels with two values each, and few rows:** until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you. Choose the exact test if you want it.
-- **Regressions with a label that has a single row, or lies in one cluster only:** its p-value could be far too small. Such labels are now left out and named.
+- **You combined tables by dates with a time zone in 0.2.0b2:** combine them again, and train again what learned from them. Dates without a time zone were right.
+- **You set the last rows aside by such a date,** and the table has rows from the night when the clocks go back: set them aside again and train again.
+- **You asked "Do two things go together?" with a column of codes that you had called labels:** ask "Is a difference real?" instead.
+- **You tested two labels with two values each, with few rows:** the app used to change to Fisher's exact test by itself. It now keeps chi-squared and warns you. Choose the exact test if you want it.
+- **You ran a regression with a label that has a single row, or lies in one cluster only:** its p-value could be far too small. Run it again; such labels are now left out and named.
+- **You want the steadier reasons** for a run from before: train it again. Earlier runs keep the reasons they had.
 
 ## 0.2.0b2
 
@@ -72,7 +68,7 @@ Update with `uv tool upgrade ithax-ml`, then read **Do again** below: some score
 - **Keep the test rows** of a file for its newer version, so that the scores of both can be compared.
 - **Lists and tables with the keyboard:** one stop of the Tab key each, arrow keys inside, letters go to a name.
 - **Reports:** save the pattern for other projects. Tables show the unit in the heading.
-- **Docs:** a [site](https://gravelaw.github.io/LowcodeMLtoolkit.jl/) with one short page for each task.
+- **Docs:** a [site](https://gravelaw.github.io/ithax-ml/) with one short page for each task.
 
 **Repaired**
 
