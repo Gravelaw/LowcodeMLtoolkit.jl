@@ -593,6 +593,11 @@ def curves(store: Store, run_id: str | int, *, outcome: str | None = None, rows:
                 else 0,
             }
         )
+    nothing = 1e-9 * max((one["size"] for one in found), default=0)
+    for one in found:
+        if one["size"] <= nothing:  # what is left of sums that cancel out
+            one["size"] = 0.0
+            one["points"] = [point | {"adds": 0.0} for point in one["points"]]
     start = float(np.average(total(sample), weights=much))
     fields = []
     for pair in [p for p in pairs if not silent & {*p}]:

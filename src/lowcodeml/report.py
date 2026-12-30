@@ -788,6 +788,7 @@ REPORTED = {
     "try_row": "try_row",
     "find_weak_spots": "weak_spots",
     "would_more_rows_help": "more_rows",
+    "model_curves": "model_curves",
     "check_answer_rules": "check_answer_rules",
     "score_by_group": "slices",
     "largest_errors": "largest_errors",
@@ -1028,6 +1029,68 @@ def _importance(store: Store, run_id: str | int) -> dict:
     }
 
 
+_ADD_UP = {  # the scale on which the parts of a model add up
+    "log-odds": "log-odds",
+    "score": "score of the class",
+    "log": "logarithm of the target",
+    "both_sides": "rescaled target",
+    "share": "log-odds",
+}
+
+
+def _curves(store: Store, run: str | int, outcome: str | None = None) -> dict:
+    """A model with one curve per column in a table: how far each moves the answer, and between which values."""
+    from .insight import curves
+
+    of, found = training.get_run(store, run), curves(store, run, outcome=outcome)
+    unit = _ADD_UP.get(found["scale"], of["spec"]["target"])
+
+    def place(point: dict) -> str:
+        value = point.get("label", point["value"])
+        return num(value) if isinstance(value, float) else str(value)
+
+    rows, silent = [], []
+    for one in found["curves"]:
+        if not one["points"] or not one["size"]:
+            silent.append(one["column"])
+            continue
+        low, high = (f(one["points"], key=lambda p: p["adds"]) for f in (min, max))
+        rows.append(
+            {
+                "column": one["column"],
+                "size": one["size"],
+                "lowest_at": place(low),
+                "lowest": low["adds"],
+                "highest_at": place(high),
+                "highest": high["adds"],
+            }
+        )
+    rows += [{"column": " and ".join(p["columns"]), "size": p["size"]} for p in found["pairs"]]
+    heads = {
+        "column": "Column",
+        "size": "Moves the answer by",
+        "lowest_at": "Lowest at",
+        "lowest": "Adds there",
+        "highest_at": "Highest at",
+        "highest": "Adds there",
+    }
+    texts = ("column", "lowest_at", "highest_at")
+    whose = f" for {found['outcome']}" if found["outcome"] is not None else ""
+    return {
+        "title": f"The curve of each column, run {of['id']}",
+        "table": of["table"],
+        "run": of["id"],
+        "text": f"This is the whole model. Every answer{whose} starts at {num(found['start'])} ({unit}), and each column adds "
+        "what its curve says for the value of the row. The curves say how the model answers, not what would happen if "
+        "somebody changed a value.",
+        "notes": [f"No curve is shown for {listed(silent)}."] if silent else [],
+        "method": of["label"],
+        "columns": [{"key": k, "label": v, "num": k not in texts} for k, v in heads.items()],
+        "rows": rows,
+        "draw": _bars("column", "size", f"how far a column moves the answer on average ({unit})"),
+    }
+
+
 def _group_scores(store: Store, run: str | int, column: str) -> dict:
     found, of = training.slices(store, run, column), training.get_run(store, run)
     name = scores.name_of(found["metric"])
@@ -1097,6 +1160,7 @@ _WRITTEN = {
     "largest_errors": _worst_rows,
     "find_weak_spots": weak.finding,
     "would_more_rows_help": more_rows.finding,
+    "model_curves": _curves,
     "check_answer_rules": answer_rules.finding,
     "origin_of_predictions": _origin,
     "compare_versions": _versions,

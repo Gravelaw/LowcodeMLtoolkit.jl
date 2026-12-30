@@ -1969,10 +1969,12 @@ async def test_a_model_of_curves_is_read_without_its_people(p, tmp_path):
     calls = [
         ("train_model", {**P, "model": "lightgbm", "params": params}),
         ("model_curves", {**P, "run": "1"}),
+        ("add_to_report", {**P, "title": "", "tool": "model_curves", "arguments": {"run": "1"}}),
+        ("read_report", P),
     ]
     said = await ask(server(tmp_path), calls)
     assert not any(error for _, error, _ in said), said
-    assert not PLANTED.search(said[1][2])
+    assert not any(PLANTED.search(text) for _, _, text in said)
     found = json.loads(said[1][2])
     age = next(c for c in found["curves"] if c["column"] == "age")
     assert len(age["values"]) == len(age["adds"]) == 9 and age["adds"][0] < 0 < age["adds"][-1]
