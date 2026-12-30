@@ -8,11 +8,18 @@ A project made with one version opens in every later one. It may not open in an 
 
 **New**
 
+- **Combine tables, all in one picture:** each added table has a note beside it that says what needs a look, how many rows match and what you can do about it. **Details** opens the rest. The notes and buttons that stood in several places below are gone.
+- **The picture of Combine tables keeps its height** when you add tables, and scrolls to the new one.
 - **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
 - **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
 - **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
 - **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
 - **The best value at the edge of its range** is now also named on the command line and to assistants.
+
+**Repaired**
+
+- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
+- **Replacing a table by its file** says so in fewer words.
 
 ## 0.2.0b4
 

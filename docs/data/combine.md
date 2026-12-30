@@ -10,7 +10,7 @@ On **Data**, press **Combine tables**.
 
 1. Choose the table to start from. Its rows are the rows of the result.
 2. Tick the tables to add. Each appears as a box, with a suggested line to the column it shares.
-3. Click a box to see how many rows match, and examples of those that don't. To change a match, drag from one column to another. The × removes a line.
+3. Read the note beside each table. It says what needs a look, how many rows of both tables find a match, and what you can do. **Details** shows everything: examples of IDs, the chart, and the rows without a match. To change a match, drag from one column to another. The × removes a line.
 4. Look at the preview, on random rows or on rows you know.
 5. Save. The result is a new table. When a source changes, press **Update this table**.
 

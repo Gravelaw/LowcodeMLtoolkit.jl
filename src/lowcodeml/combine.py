@@ -21,6 +21,7 @@ import polars as pl
 from . import data, in_time, matches, origin, past_rows, renames, sql
 from . import portable as core
 from .explore import doubts
+from .link_notes import KNOW, LOOK, WRONG, Note, one_and_many, sorted_out
 from .portable import PipelineError
 from .project import ACTOR, Store
 from .similar import same_column
@@ -163,12 +164,22 @@ def check(
             plan = _plan(store, connection, recipe)
             found = plan.look(say)
             data.same_measure(store, plan.compared())
-            found["warnings"] += _shorter(store, connection, plan.compared())
-            found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
+            noted = found.pop("noted", [])  # each warning with the link that it is about
+
+            def note(texts: list[str], of: Callable[[str], int | None] | int | None = None) -> None:
+                found["warnings"] += texts
+                noted.extend((of(w) if callable(of) else of, w) for w in texts)
+
+            note(_shorter(store, connection, plan.compared()), lambda w: _about(recipe, w))
+            note(notes, lambda w: _about(recipe, w, "'"))
+            for i, t in enumerate(_added_tables(recipe)):
+                note(_twice(store, t), i)
             if how == "rows":
-                found["warnings"] += _names_under(store, plan.names, plan.renamed)[1]
+                note(_names_under(store, plan.names, plan.renamed)[1])
             if how == "columns":
-                found["warnings"] += _there_already(store, plan.recipe) + _doubtful(store, plan.recipe)
+                note(_there_already(store, plan.recipe), lambda w: _about(recipe, w))
+                for i, link in enumerate(plan.recipe.get("links", [plan.recipe])):
+                    note(_doubtful(store, link), i)
             if how == "columns" and found["ready"]:
                 roles = store.table_entry(recipe["base"])["roles"]
                 found["later"] = plan.later(next((c for c, r in roles.items() if r == "time"), None))
@@ -177,10 +188,25 @@ def check(
                 found["sql"] = plan.sql()
                 found["preview"] = _shown(connection, plan, sample, Path(folder))
     if how == "columns" and store.manifest()["task"] != "analysis":
-        found["warnings"] += _split_notes(store, plan, found) + found.get("later", [])
+        note(_split_notes(store, plan, found), next((i for i, x in plan.found.items() if x.repeated), None))
+        note(found.get("later", []), lambda w: _about(recipe, w))
+    if how == "columns":
+        found["notes"] = sorted_out(noted)
+    found["warnings"] = [str(w) for w in found["warnings"]]
     if apart := data.rows_apart(store, names):
         found["sentence"] += f" {apart}"
     return {"recipe": plan.recipe, "scope": {"note": scope}, **found}
+
+
+def _about(recipe: dict, text: str, mark: str = "") -> int | None:
+    """The link whose table a text names first, if it names one."""
+    places = [
+        (found.start(), i)
+        for i, names in enumerate(_added_tables(recipe))
+        for n in dict.fromkeys((*names, _label(names) or names[0]))
+        if (found := re.search(rf"(?<!\w){mark}{re.escape(n)}{mark}(?!\w)", text))
+    ]
+    return min(places)[1] if places else None
 
 
 def try_sample(store: Store, sample: dict, progress: Progress | None = None, **recipe) -> dict:
@@ -725,12 +751,15 @@ def _twice(store: Store, names: list[str]) -> list[str]:
     for name in names:
         inside = [n for n in data.table_meta(store, name)["source"].get("inputs", {}) if n in names]
         if inside:
-            notes.append(f"{name} was made from {_and(inside)}, so the same rows would be counted twice.")
+            text = f"{name} was made from {_and(inside)}, so the same rows would be counted twice."
+            notes.append(Note(text, weight=WRONG))
     files: dict[str, list[str]] = {}
     for name in names:
         files.setdefault(data.table_meta(store, name)["source"]["sha256"], []).append(name)
     same = [
-        f"{_and(n)} are the same data, so its rows would be counted twice." for n in files.values() if n[1:]
+        Note(f"{_and(n)} are the same data, so its rows would be counted twice.", weight=WRONG)
+        for n in files.values()
+        if n[1:]
     ]
     return notes + same
 
@@ -747,23 +776,30 @@ def _there_already(store: Store, recipe: dict) -> list[str]:
     ]
 
 
-def _doubtful(store: Store, recipe: dict) -> list[str]:
+def _doubtful(store: Store, link: dict) -> list[str]:
     """A code such as -9 or 999 counts as an amount in every average, and nobody can take it out afterwards."""
-    out = []
-    for link in recipe.get("links", [recipe]):
-        columns = [
-            c
-            for c, m in (link.get("measures") or {}).items()
-            if {past_rows.plain(x) for x in m}
-            - {"different", "most_common", LAST, "first", "share", "days_since"}
-        ]
-        if link.get("repeats") != "summary" or not columns:
-            continue
-        for name in link["tables"]:
-            lf, _ = data.scoped_scan(store, name)
-            schema = lf.collect_schema()
-            if text := doubts(lf, [c for c in columns if c in schema and schema[c].is_numeric()]):
-                out.append(f"In {name}, {text} Clean {name} first, or it counts in the averages.")
+    out: list[str] = []
+    columns = [
+        c
+        for c, m in (link.get("measures") or {}).items()
+        if {past_rows.plain(x) for x in m}
+        - {"different", "most_common", LAST, "first", "share", "days_since"}
+    ]
+    if link.get("repeats") != "summary" or not columns:
+        return out
+    for name in link["tables"]:
+        lf, _ = data.scoped_scan(store, name)
+        schema = lf.collect_schema()
+        if text := doubts(lf, [c for c in columns if c in schema and schema[c].is_numeric()]):
+            out.append(
+                Note(
+                    f"In {name}, {text} Clean {name} first, or it counts in the averages.",
+                    f"{name} may hold codes among its amounts",
+                    "They count in the averages.",
+                    LOOK,
+                    "clean",
+                )
+            )
     return out
 
 
@@ -1401,7 +1437,8 @@ class _Table:
         parts: dict[str, str] = {}
 
         def part(wanted: str, at: int, text: str) -> str:
-            name = quoted(_free(wanted if at == 0 else f"{wanted}_{at + 1}", self.known))
+            taken = self.known | {n.strip('"') for n in parts}  # a table can be called "other", too
+            name = quoted(_free(wanted if at == 0 else f"{wanted}_{at + 1}", taken))
             parts[name] = text
             return name
 
@@ -1789,6 +1826,11 @@ class _Link:
             f"{'it' if one else 'them'} out unless {'it is' if one else 'they are'} known by then."
         )
 
+    def in_short(self, ask: str) -> str:
+        """The first words of what `told_by_rows`, `later` and the others say."""
+        ahead = (self.time.facts.get("ahead") if self.time else self.ahead) if ask == "later" else 0
+        return f"{_count(ahead)} get values from after their own time" if ahead else _SHORT.get(ask, "")
+
     def _tells_the_target(self) -> list[str]:
         """Columns that would hand a model the answer, in a match without time. The user knows if they come in time."""
         if not self.targets or not self.recipe["on"] or self.picked:  # `told_by_rows` speaks for all of them
@@ -1824,10 +1866,12 @@ class _Link:
         ).fetchall()[0]
         other = self.other.label
         if 2 * both > matched:
-            return [
+            text = (
                 f"{both:,} of {matched:,} matches have several rows in {self.base} and in {other}. A further column, "
                 "such as a date, may be missing in the match."
-            ]
+            )
+            short = f"{both:,} matches have several rows in both tables"
+            return [Note(text, short, "A further column, such as a date, may be missing.", WRONG, "match")]
         own = [c for c in self.right if c not in {b for _, b in self.recipe["on"]}]
         if not more or 2 * more >= matched or not own:
             return []
@@ -1856,11 +1900,16 @@ class _Link:
         if mixed and apart:
             named = [*apart[:4], f"{len(apart) - 4} more columns"] if len(apart) > 5 else apart
             mixed = (" The new numbers mix them." if summed else "") + f" Not added: {_and(named)}."
-        return [
-            f"{len(rows):,} of {matched:,} values of {key} {'has' if len(rows) == 1 else 'have'} {most} in {other}, with "
+        one, has = len(rows) == 1, "has" if len(rows) == 1 else "have"
+        text = (
+            f"{len(rows):,} of {matched:,} values of {key} {has} {most} in {other}, with "
             f"different {_and(shown)}: {_and(names)}.{mixed} If only one of these rows is right, take the others out of "
             f"{other} first, with a filter step."
-        ]
+        )
+        then = "Their values are mixed into one row." if summed else ""
+        if self.repeated or self.recipe["repeats"] == "each":
+            then = f"Rows of {self.base} are repeated for them."
+        return [Note(text, f"{len(rows):,} {self.each()[not one]} {has} {most}", then, LOOK, "rows")]
 
     def _different(self) -> list[str]:
         """A column that both tables have and that differs in a few rows only."""
@@ -1883,8 +1932,12 @@ class _Link:
             f"SELECT count(*), {differs} FROM {self.table.source} l JOIN {self.from_other()} r ON {same}"
         ).fetchall()[0]
         return [
-            f"{c} differs in {n:,} of {rows:,} matched rows, so the one of {self.other.label} is added as a second column. "
-            "Find out which one is right."
+            Note(
+                f"{c} differs in {n:,} of {rows:,} matched rows, so the one of {self.other.label} is added as a second "
+                "column. Find out which one is right.",
+                f"{c} differs in {_count(n, 'matched row')}",
+                "It is added as a second column.",
+            )
             for c, n in zip(twice, found, strict=True)
             if 0 < 2 * n < rows
         ]
@@ -1951,6 +2004,10 @@ class _Link:
         """The columns of the other table that the result needs."""
         wanted = [c for _, c, _ in self.wanted() if c is not None]
         return list(dict.fromkeys(wanted + [self.fills[c] for c in self.recipe["fill"] or []]))
+
+    def each(self) -> tuple[str, str]:
+        """What one match is about, for one and for several, such as patient and patients."""
+        return one_and_many(self.recipe["on"], self.base, self.facts["left"]["most"] <= 1)
 
     # -- blanks of a column that both tables have
 
@@ -2074,6 +2131,7 @@ class _Link:
             "whenever": self.told_whenever(),
             "linked": bool(self.facts),
             "repeated": self.repeated,
+            "each": self.each() if self.facts else None,
         }
         return out | self.facts | ({"sentence": self.sentence()} if self.facts else {})
 
@@ -2202,39 +2260,47 @@ class _Link:
         key = _and([a for a, _ in recipe["on"]] or ["time"])
         out = []
         if self.repeated:
-            out.append(
+            text = (
                 f"Rows of {self.base} are repeated: one {key} has up to {right['most']:,} rows in {other}. "
                 f"Totals and averages of {self.base} columns would count the same row more than once."
             )
+            then = f"One {self.each()[0]} has up to {right['most']:,} rows here, so totals of {self.base} are too high."
+            out.append(Note(text, f"Rows of {self.base} are repeated", then, WRONG, "rows"))
         for a, b in recipe["on"]:
             if self.left[a] != self.right[b]:
                 compared = {
                     frozenset(("number", "text")): "They are compared as numbers, so 7 and 007 are the same.",
                     frozenset(("date", "text")): "They are compared as dates.",
                 }.get(frozenset((self.left[a], self.right[b])), "They are compared as text.")
-                out.append(
+                text = (
                     f"{a} is {self.left[a]} in {self.base}, and {b} is {self.right[b]} in {other}. {compared}"
                 )
+                out.append(Note(text, weight=KNOW))
         out += self._names_nowhere()
         if facts["would_match"]:
+            more = _count(facts["would_match"], "more row")
+            text = f"{more} would match if capitals and spaces were ignored."
             out.append(
-                f"{_count(facts['would_match'], 'more row')} would match if capitals and spaces were ignored."
+                Note(text, f"{more} would match", "If capitals and spaces were ignored.", LOOK, "loose")
             )
         if codes := [c for c in self.codes if (recipe["measures"] or {}).get(c) in (["most_common"], [LAST])]:
             usual = "last" if self.time else "most common"
-            out.append(
+            text = (
                 f"{_and(codes)} may hold codes, such as 1 = left and 2 = right. So the {usual} value is suggested, "
                 "not the average. If they are amounts, choose the average under the summaries."
             )
+            short = f"{in_time.few(codes)} may hold codes"
+            out.append(Note(text, short, f"So the {usual} value is suggested.", LOOK, "summaries"))
         if self.copies:
-            out.append(
+            text = (
                 f"{_and(self.copies)} {'says' if len(self.copies) == 1 else 'say'} the same in both tables, so "
                 f"{'it is' if len(self.copies) == 1 else 'they are'} not added a second time."
             )
+            out.append(Note(text, weight=KNOW))
         if recipe["fill"]:
-            out += self._fill_words()
+            out += [Note(text, weight=KNOW) for text in self._fill_words()]
         if self.time:
-            return out + self.time.notes()
+            return out + [w if isinstance(w, Note) else Note(w, weight=KNOW) for w in self.time.notes()]
         if left["blank"]:
             out.append(f"{_count(left['blank'])} of {self.base} have no {key}, so they cannot match.")
         return out + self.disagree
@@ -2424,6 +2490,22 @@ class _Link:
         return "SELECT\n    " + ",\n    ".join(lines) + f"\n  FROM {source}\n  GROUP BY {grouped}"
 
 
+# What a link says besides its warnings, and how serious that is.
+_FURTHER = {
+    "told_by_rows": WRONG,
+    "maybe_told": LOOK,
+    "told_whenever": WRONG,
+    "later": WRONG,
+    "lost": LOOK,
+    "twice_summed": LOOK,
+}
+_SHORT = {
+    "told_by_rows": "Its rows depend on what you want to find out",
+    "maybe_told": "It may tell a model the answer",
+    "told_whenever": "It can tell a model the answer",
+}
+
+
 class _Columns:
     """One table, and others that are linked to it or to each other."""
 
@@ -2568,7 +2650,9 @@ class _Columns:
                 f"No column with a similar name and the same values was found in {base} and {other}. "
                 "Choose the columns that hold the same thing, such as a customer number."
             )
-            return found | {"sentence": sentence}
+            then = "Draw a line to the column that holds the same."
+            noted = [(i, Note(sentence, "Not linked yet", then, LOOK, "match")) for i in lost]
+            return found | {"sentence": sentence, "noted": noted}
         rows, own = self._rows(), self.root.links[0].facts["left"]["rows"]
         size = f"{_count(rows)} and {_count(len(self.root.wide), 'column')}"
         if alone:
@@ -2579,26 +2663,37 @@ class _Columns:
             sentence = f"The result has {size}: one row for each row of {base}."
         else:
             sentence = f"The result has {size}. {base} has {_count(own)}."
-        warnings = [w for i in sorted(self.found) for w in self.found[i].warnings()]
-        warnings += [w for i in sorted(self.found) if (w := self.found[i].told_by_rows())]
-        warnings += [w for i in sorted(self.found) if (w := self.found[i].maybe_told())]
-        warnings += [w for i in sorted(self.found) if (w := self.found[i].told_whenever())]
-        warnings += [w for i in sorted(self.found) if (w := self.found[i].later())]
-        warnings += [w for i in sorted(self.found) if (w := self.found[i].lost())]
-        warnings += [w for i in sorted(self.found) if (w := self.found[i].twice_summed())]
+        noted: list[tuple[int | None, str]] = [
+            (i, w) for i in sorted(self.found) for w in self.found[i].warnings()
+        ]
+        for ask, weight in _FURTHER.items():
+            noted += [
+                (
+                    i,
+                    Note(
+                        w, self.found[i].in_short(ask), weight=weight, do="rows" if ask == "later" else None
+                    ),
+                )
+                for i in sorted(self.found)
+                if (w := getattr(self.found[i], ask)())
+            ]
+        warnings = [w for _, w in noted]
         if lost:
             names = _and([self.others[i].label for i in lost])
             one = len(lost) == 1
-            warnings.insert(
-                0,
+            text = (
                 f"{names} {'is' if one else 'are'} not linked to the other tables, so {'it is' if one else 'they are'} "
-                "left out.",
+                "left out."
             )
+            warnings.insert(0, text)
+            then = "So it is left out. Draw a line to the column that holds the same."
+            noted += [(i, Note(text, "Not linked yet", then, LOOK, "match")) for i in lost]
         matched = [x["left"]["matched"] for x in links if x["linked"]]
         return found | {
             "ready": rows > 0 and any(matched),
             "sentence": sentence,
             "warnings": warnings,
+            "noted": noted,
             "rows": rows,
             "largest": max(x[side]["rows"] for x in links if x["linked"] for side in ("left", "right")),
             "came_from": {c: self.root.origin[c] for c in self.root.wide if c in self.root.origin},
@@ -2651,10 +2746,13 @@ class _Columns:
                     f"after {mine} for {n:,} of {_count(of)} (by {column})"
                     for mine, (n, of, column) in sorted(worst.items(), key=lambda w: w[1][0])[:3]
                 ]
-                out.append(
+                text = (
                     f"The summary of {label} also counts rows dated {_and(parts)}. {data.NOT_KNOWN_YET}, and scores look "
                     'too good. Then choose "A summary of the time before" (known_by and dated).'
                 )
+                short = f"It also counts rows dated after {min(worst, key=lambda mine: worst[mine][0])}"
+                then = "A model that answers on that day would learn from the future."
+                out.append(Note(text, short, then, LOOK, "rows"))
         return out
 
     def _link_info(self, i: int) -> dict:

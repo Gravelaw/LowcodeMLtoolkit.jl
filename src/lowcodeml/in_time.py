@@ -12,6 +12,7 @@ import math
 import re
 from typing import TYPE_CHECKING
 
+from .link_notes import LOOK, Note
 from .portable import PipelineError
 from .portable_sources import same_moment
 from .store_files import quoted
@@ -1105,9 +1106,11 @@ class InTime:
         gaps = facts.get("gaps")
         if self.how == "latest" and gaps and facts["older"] and recipe["back"] is None:
             usual, long = gaps["words"]
-            out.append(
+            most = in_words(gaps["suggest"], self.dates)
+            text = (
                 f"Rows of {other} usually come {usual} apart, and 9 of 10 within {long}. {counted(facts['older'])} of "
-                f"{self.link.base} would get one that is older than {in_words(gaps['suggest'], self.dates)}. You can set how "
-                "old a value may be."
+                f"{self.link.base} would get one that is older than {most}. You can set how old a value may be."
             )
+            short = f"{counted(facts['older'])} would get an old value"
+            out.append(Note(text, short, f"It is older than {most}.", LOOK, "old"))
         return out

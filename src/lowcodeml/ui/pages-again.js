@@ -112,7 +112,7 @@ export async function againDialog(app, name, outdated = false) {
       look.file && h("div", { class: "form" }, h("p", { class: "lead" }, look.same_file ? "This is the same file as before, so no number would change." : `${plural(look.rows, "row")}, before ${num(look.before.rows)} from ${look.before.file}.`),
         look.says.length + look.units.length > 0 ? list([...look.says, ...look.units]) : !look.same_file && h("p", null, "The columns are the same.")),
       look.file && look.missing.length > 0 && notice("warn", `${look.missing.join(", ")} ${look.missing.length === 1 ? "is" : "are"} missing in the new file. If something was made from ${look.missing.length === 1 ? "it" : "them"}, nothing is changed and you are told where it stopped.`),
-      nothing ? h("p", null, `Nothing was made from ${name} yet, so only its rows are replaced. Its cleaning steps, types and uses stay.`) : h("div", { class: "form" }, h("h3", null, "What is made again"), made),
+      nothing ? h("p", null, `Nothing was made from ${name} yet, so only its rows are replaced.`) : h("div", { class: "form" }, h("h3", null, "What is made again"), made),
       hangs.test_rows.length > 0 && h("p", null, "New test rows are set aside in the same way, so scores before and after come from different rows."),
       dated.length > 0 && notice("warn", h("p", null, `These look at rows by date: ${dated.map((r) => r.table ?? r.title).join(", ")}. A filter on the last month, week, quarter or year moves along. Other dates stay, also all in SQL, and you are told which.`)),
       stay.length > 0 && fold(`${plural(stay.length, "result")} cannot be made again`, list(stay.map((r) => `${r.title}: ${r.stays}`))),

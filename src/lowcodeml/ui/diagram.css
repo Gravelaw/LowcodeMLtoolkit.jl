@@ -2,14 +2,16 @@
 .sideways-board {
   display: flex;
   flex-direction: column;
+  /* About half the window from the start, however many tables there are. Fewer tables need less. */
   min-height: var(--pane-height, 0);
-  max-height: var(--pane-height, none);
+  max-height: var(--pane-height, max(50vh, 260px));
   padding: var(--space-4) var(--space-2) var(--space-10);
 }
 .board-hint {
   max-width: none;
 }
 .board {
+  --box: 192px;
   position: relative;
   width: max-content;
   min-width: 100%;
@@ -23,6 +25,9 @@
   height: 100%;
   overflow: visible;
   pointer-events: none;
+}
+.lanes {
+  position: relative; /* over the lines, which go behind a note that stands in their way */
 }
 .board path {
   fill: none;
@@ -50,6 +55,13 @@
 .board path.going {
   stroke-dasharray: 6 5;
 }
+.board path.to-note {
+  stroke-dasharray: 0.1 6;
+  stroke-linecap: round;
+}
+.board path.to-note.warn {
+  stroke: var(--warn);
+}
 .lanes {
   display: flex;
   gap: 124px; /* room for the words on the lines */
@@ -59,8 +71,127 @@
   display: grid;
   gap: var(--space-16);
 }
+/* With notes: the first table, and beside it each added table in a row of its own with its note at the end. */
+.board.noted {
+  --box: 176px;
+  width: auto;
+}
+.noted .table-box.start {
+  position: sticky;
+  top: 0;
+  flex: none;
+}
+.board.noted.tight {
+  --box: 120px;
+}
+.noted .lanes {
+  gap: 48px;
+}
+.noted.tight :is(.lanes, .beside-start) {
+  column-gap: var(--space-32);
+}
+.beside-start {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: var(--space-16) 48px;
+  align-items: start;
+}
+.link-note {
+  display: grid;
+  gap: var(--space-6);
+  justify-items: start;
+  width: 100%;
+  min-width: 0;
+  max-width: 640px; /* on a large window the bars and lines stay easy to read */
+  padding: var(--space-10) var(--space-14);
+  background: var(--bg);
+  border: 1px solid var(--control);
+  border-radius: var(--radius-12);
+  font-size: var(--text-table);
+  cursor: pointer;
+}
+.link-note.warn {
+  background: var(--warn-bg);
+  border-color: var(--warn);
+}
+.link-note.on {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.link-note.waiting > * {
+  opacity: 0.45;
+}
+.link-note .title {
+  display: flex;
+  gap: var(--space-6);
+  align-items: baseline;
+  min-height: 24px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--ink);
+  font-weight: 600;
+  text-align: left;
+}
+.link-note.warn .title {
+  color: var(--warn);
+}
+.link-note .title .icon {
+  flex: none;
+  align-self: center;
+}
+.link-note > .row {
+  gap: var(--space-4) var(--space-16);
+}
+.match-bars {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(40px, 1fr) max-content;
+  gap: var(--space-2) var(--space-8);
+  align-items: center;
+  justify-self: stretch;
+  font-size: var(--text-small);
+}
+.match-bars > small {
+  grid-column: 1 / -1;
+}
+.match-bars > p {
+  display: contents;
+}
+.match-bars span {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.match-bars b {
+  font-weight: 600;
+  text-align: right;
+}
+.match-bars p > i {
+  height: 8px;
+  overflow: hidden;
+  background: var(--c-rest);
+  border-radius: var(--radius-4);
+}
+.match-bars i > i {
+  display: block;
+  height: 100%;
+  background: var(--c1);
+}
+.opened {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-14);
+  justify-self: stretch;
+  padding: var(--space-14);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  color: var(--ink);
+  cursor: auto;
+}
 .table-box {
-  width: 192px;
+  width: var(--box);
   font-size: var(--text-table);
   overflow: hidden;
   background: var(--bg);
@@ -141,5 +272,9 @@
 .on-line button {
   min-width: 24px;
   min-height: 24px;
+  padding: 0;
+  text-align: center;
+}
+.noted .on-line {
   padding: 0;
 }

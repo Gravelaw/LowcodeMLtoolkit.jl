@@ -92,6 +92,7 @@ def test_results_are_matched_in_time_by_choices_alone(page, workbench, line):  #
     expect(lead).to_contain_text(
         re.compile("[0-9]+ of the 400 rows of log are not used, because they come after")
     )
+    page.get_by_role("button", name=re.compile("^Details of log")).click()
     expect(page.get_by_text("Not at that time").first).to_be_visible()
     expect(page.get_by_label("How much time before")).to_have_value(re.compile("hours"))
     assert not [p for p in problems if "400" not in p]

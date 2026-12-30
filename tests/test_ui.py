@@ -1451,7 +1451,12 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     expect(page.locator(".lead")).to_contain_text("1 of the 3 rows of players finds a match in track_2023")
     page.get_by_role("button", name="Use it too").click()
     expect(page.locator(".lead")).to_contain_text("2 of the 3 rows of players find a match in track.")
-    expect(page.get_by_role("figure", name="How many rows find a match")).to_be_visible()
+    about = page.get_by_role("group", name="About track")
+    expect(about.get_by_role("group", name="Rows that find a match")).to_contain_text("66%")
+    about.get_by_role("button", name="Details").click()
+    expect(
+        about.get_by_role("figure", name="How many rows of players and track find a match")
+    ).to_be_visible()
     expect(page.get_by_label("Column of players, match 1")).to_have_value("nfl_id")
     page.get_by_label("highest of s", exact=True).check()
     preview = page.get_by_role("region", name="Preview of the result")
@@ -1829,9 +1834,13 @@ def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
     for name in ("plays", "games", "trainers"):
         page.get_by_role("checkbox", name=re.compile(f"^{name}")).check()
     line = page.get_by_role("button", name=re.compile("^Remove the line"))
-    expect(page.get_by_text("trainers is not linked to the other tables, so it is left out.")).to_be_visible()
+    about = page.get_by_role("group", name="About trainers")
+    expect(about).to_contain_text("Not linked yet")
+    about.get_by_role("button", name="Details").click()
+    expect(about).to_contain_text("trainers is not linked to the other tables, so it is left out.")
     expect(line).to_have_count(2)  # plays to players, and games to plays
-    expect(page.get_by_text("66% match")).to_be_visible()
+    expect(page.get_by_role("group", name="About plays")).to_contain_text("66%")
+    expect(page.get_by_role("group", name="About games")).to_contain_text("Linked to plays.")
 
     # With the mouse.
     column("players", "coach").scroll_into_view_if_needed()
@@ -1847,7 +1856,8 @@ def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
 
     # Take a line away, and draw it again with the keyboard.
     page.get_by_role("button", name="Remove the line between nfl_id and nfl_id").click()
-    expect(page.get_by_text("plays and games are not linked")).to_be_visible()
+    for name in ("plays", "games"):
+        expect(page.get_by_role("group", name=f"About {name}")).to_contain_text("Not linked yet")
     column("players", "nfl_id").press("Enter")
     expect(page.get_by_text("Now choose the column of another table")).to_be_visible()
     column("plays", "nfl_id").press("Enter")
@@ -1857,7 +1867,7 @@ def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
     preview = page.get_by_role("region", name="Preview of the result")
     expect(preview.get_by_role("columnheader", name="highest_week")).to_be_visible()
     page.get_by_role(
-        "button", name=re.compile("^trainers")
+        "button", name=re.compile("^trainers 2 rows")
     ).click()  # the settings are those of the chosen table
     expect(page.get_by_role("group", name="Columns to add from trainers")).to_be_visible()
     page.get_by_role("button", name="Save as a new table").click()
@@ -3721,20 +3731,22 @@ def test_a_weak_match_and_a_replaced_table_say_so(page, workbench, tmp_path):
     page.get_by_role("checkbox", name=re.compile("^orders")).check()
     expect(page.get_by_label("average of price")).to_be_checked()
     page.get_by_role("checkbox", name=re.compile("^towns")).check()
-    turns = page.get_by_role("group", name="Added tables")
-    expect(turns).to_contain_text("towns: 1 new column")
-    turns.get_by_role("button", name="New columns of orders").click()
+    towns, orders = (page.get_by_role("group", name=f"About {name}") for name in ("towns", "orders"))
+    expect(towns).to_contain_text("One row per customer")
+    expect(towns).to_contain_text("1 column added.")
+    orders.get_by_role("button", name="Up to 5 rows per customer").click()
     page.get_by_label("total of price").check()
-    expect(turns).to_contain_text("orders: 3 new columns")
+    expect(orders).to_contain_text("3 columns added.")
     page.get_by_label("Column of orders, match 1").select_option("order_id")
-    weak = page.locator(".notice").filter(has_text="The suggested")
-    expect(weak).to_contain_text(
+    expect(orders).to_contain_text("The suggested match finds more rows")
+    orders.get_by_role("button", name=re.compile("^Details")).click()
+    expect(orders).to_contain_text(
         "customer_id = order_id finds a match for 20% of the rows of orders. The suggested customer_id = customer_id "
         "finds one for 100%."
     )
-    page.get_by_role("button", name="Use the suggested match").click()
+    orders.get_by_role("button", name="Use the suggested match").first.click()
     expect(page.get_by_label("Column of orders, match 1")).to_have_value("customer_id")
-    expect(weak).to_have_count(0)
+    expect(orders).not_to_contain_text("The suggested match")
 
     page.get_by_role("button", name="Add data…").first.click()
     dialog = page.get_by_role("dialog")
