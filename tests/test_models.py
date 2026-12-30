@@ -266,7 +266,7 @@ def test_any_mix_can_be_written_in_several_ways():
     text = core.check_model("stack", "regression", {"models": "ridge + svm", "svm.C": 3})
     assert text["models"] == ["ridge", "svm"] and text["svm.C"] == 3 and text["ridge.alpha"] == 1.0
     assert core.check_model("stack", "regression", text) == text
-    assert core.member_params(text, "ridge") == {"alpha": 1.0}
+    assert core.member_params(text, "ridge") == {"alpha": 1.0, "l1_share": 0.0}
     assert core.check_model("stack", "classification", {})["models"] == [
         "logistic",
         "random_forest",

@@ -43,7 +43,7 @@ _STOP = ("this model is not better than", "no clearer than in shuffled data", da
 _KNOW = re.compile(
     r"left out: |was left out\b|^Used the (saved preparation|preparation saved)|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|^Continues |^Its settings were chosen among|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
-    r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
+    r"^The best value lies at the edge|^The penalty dropped (no|\d)|^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
     r"^Forecasts use past values|from the latest part of the history only|^Not used: |^This model does not use |^In this average, |^Left out of the average: |values to learn from lay more than|rows are flagged, more than asked|"
     r"^The answer is yes from a chance|counts? the same\b|"
     r"^Left out, because another|^No two columns say|^Every .+ has the same number of rows|^All weights in|"

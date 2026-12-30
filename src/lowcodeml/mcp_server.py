@@ -4471,6 +4471,9 @@ def _models(app: Server) -> None:
         for name, one in models.items():
             if why := missing_part(name):
                 one["missing"] = why
+        store = app.store(project)
+        split = training.get_split(store) if store.manifest().get("active_split") else None
+        table = training.table_of(store, split) if split else tuning.ANY
         metrics = {k: v for k, v in scores.METRICS.items() if k == task}
         if task == "classification":
             metrics["three or more classes"] = scores.METRICS["multiclass"]
@@ -4481,7 +4484,7 @@ def _models(app: Server) -> None:
             **{"task": task, "models": models, "metrics": metrics, "own_scores": own},
             "settings_that_learn_for_a_metric": suits,
             "search": {
-                "usual_space": tuning.spaces_shown(task),
+                "usual_space": tuning.spaces_shown(task, table),
                 "models_tried_by_auto": tuning.AUTO[task],
                 "trials": f"{tuning.USUAL_TRIALS} for one model, {tuning.USUAL_TRIALS_AUTO} for auto, at most "
                 f"{tuning.MAX_TRIALS}",
@@ -4632,7 +4635,8 @@ def _models(app: Server) -> None:
                 description="Find good settings instead of naming them; learns from each trial. {} for the usual "
                 'search, or limits such as {"trials": 40, "minutes": 10, "trial_seconds": 60}. The model is '
                 "ready after the minutes, except that the first trial and the last training are never cut short; a "
-                'trial that takes longer than trial_seconds is stopped. "space" tries only what it names: '
+                'trial that takes longer than trial_seconds is stopped. "no_better": 30 ends it after 30 trials '
+                'without a better one. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
                 '"models" (a list) and "stack" (true: try the best ones together). {"saved": "wide@2"} uses values '
                 "that are saved for all projects"

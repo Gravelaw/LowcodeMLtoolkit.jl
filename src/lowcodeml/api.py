@@ -427,6 +427,7 @@ def create_app(
                     "auto": tuning.USUAL_TRIALS_AUTO,
                     "most": tuning.MAX_TRIALS,
                     "more": further.MORE,
+                    "without": tuning.FEWEST_WITHOUT,
                 },
             },
             "networks": {"parts": BLOCKS, "missing": installed()},
@@ -526,6 +527,9 @@ def create_app(
             "counted_over": {n: c for n, t in manifest["tables"].items() if (c := data.counted_over(t))},
             "checked": [n for n in manifest["tables"] if data.was_checked(store, n)],
             "split": split,
+            "spaces": tuning.spaces_shown(manifest["task"], training.table_of(store, split))
+            if split and manifest["task"] in tuning.AUTO
+            else None,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
             "pipelines": pipelines.brief(store),

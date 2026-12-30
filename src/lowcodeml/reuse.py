@@ -92,12 +92,12 @@ def search_of_run(store: Store, run_id: str) -> dict:
         spaces = list(hunt["space"].values())
         ways = {k: v for k, v in spaces[0].items() if k.startswith("prep.")}
         search |= {"models": list(hunt["space"])}
-        params, task = {}, run["task"]
+        params, task, table = {}, run["task"], tuning.Table(**hunt.get("table", {}))
         for kind, stays in hunt.get("fixed", {}).items():  # what all kinds aim for is said once
             params |= {k if k in tuning.AIMS else f"{kind}.{k}": v for k, v in stays.items()}
         for kind, space in hunt["space"].items():
-            own = {k: v for k, v in space.items() if k not in ways}
-            usual = {k: tuning.shown(v) for k, v in tuning.usual_space(kind, task).items()}
+            own, stays = {k: v for k, v in space.items() if k not in ways}, hunt.get("fixed", {}).get(kind)
+            usual = {k: tuning.shown(v) for k, v in tuning.usual_space(kind, task, stays, table).items()}
             if own != {k: v for k, v in usual.items() if f"{kind}.{k}" not in params}:
                 ways |= {f"{kind}.{k}": v for k, v in own.items()}
         search |= {"space": ways} if ways else {}
@@ -516,7 +516,8 @@ def _each(task: str, params: dict, search: dict) -> tuple:
 
     plan = tuning.plan("auto", task, params, search, 0)
     stays = {kind: _full(kind, task, plan.own.get(kind, {})) for kind in plan.models}
-    return plan.trials, plan.minutes, plan.trial_seconds, plan.stack, sorted(plan.models), plan.space, stays
+    limits = plan.trials, plan.minutes, plan.trial_seconds, plan.no_better
+    return *limits, plan.stack, sorted(plan.models), plan.space, stays
 
 
 def _full(model: str, task: str, params: dict) -> dict:
