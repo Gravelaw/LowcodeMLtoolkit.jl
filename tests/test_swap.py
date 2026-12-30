@@ -139,6 +139,7 @@ SETUPS = {
         {"params": {"min_split_loss": 0.1, "min_child_weight": 3, "max_leaves": 12, "reg_alpha": 0.1}},
         "random",
     ),
+    "one curve per column": ("numbers", {"params": {"curves": "yes", "pairs": 2, "n_estimators": 60}}, "random"),
     "trees that stop by themselves": ("numbers", {"params": {"n_estimators": "auto", "max_trees": 60}}, "random"),
     "limits, powers and a number of columns": (
         "numbers",

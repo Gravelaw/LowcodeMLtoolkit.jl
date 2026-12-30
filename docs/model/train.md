@@ -49,6 +49,15 @@ A smaller `C`, or a larger `alpha` for `ridge`, drops more. Of two columns that 
 
 **Hold trees back.** If the training score is far better than the validation score, raise `min_split_gain` (LightGBM), `min_split_loss` or `min_child_weight` (XGBoost), or `reg_alpha` (both). `extra_trees=yes` splits a random forest at random places, which is steadier on noisy tables.
 
+**A model you can read.** Boosted trees normally mix columns, so nobody can say what one column does. With **One curve per column** they don't, and the page of the run draws the whole model: what each value of each column adds to the answer.
+
+```
+ithax-ml train lightgbm --param curves=yes --param pairs=3
+ithax-ml curves 1
+```
+
+It works for `lightgbm` and `xgboost`. It is often a little less exact than the same model without it, so compare the two. `pairs` lets up to that many pairs of columns act together, and only those that clearly do; each gets a picture of its own. The preparation can't mix columns then, for example by products or components.
+
 ## A range around a number
 
 A model for numbers also says how far off it usually is: "240, between 205 and 280 (8 in 10)".
