@@ -3,11 +3,14 @@
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import polars as pl
 import pytest
 
 from lowcodeml import PipelineError
+from lowcodeml import portable as core
+from lowcodeml.export import COMPARE
 
 HIDE = """\
 import runpy, sys
@@ -72,6 +75,48 @@ def test_changed_data_or_settings_fail(exported):
     done = execute(exported)
     assert done.returncode == 1
     assert "not the file this run was trained on" in done.stderr
+
+
+NUMBERS = "id,chance,answer\n1000000000001,0.25,yes\n1000000000002,1e-5,no\n"
+
+
+@pytest.mark.parametrize(
+    "now, same",
+    [
+        (NUMBERS, True),
+        (NUMBERS.replace("0.25", "0.25000000000000006").replace("1e-5", "0.000010000000000000003"), True),
+        (NUMBERS.replace("0.25", "0.25000001"), False),
+        (NUMBERS.replace("0.25", ""), False),
+        (NUMBERS.replace("0.25", "NaN"), False),
+        (NUMBERS.replace("0002,", "0003,"), False),  # so close to the other that a share would let it pass
+        (NUMBERS.replace("yes", "no"), False),
+        (NUMBERS.replace("answer", "other"), False),
+        (NUMBERS + "1000000000003,0.5,no\n", False),
+    ],
+)
+def test_only_the_last_digits_may_differ(tmp_path, now, same):
+    original = tmp_path / "expected-predictions.csv"
+    original.write_text(NUMBERS, newline="\n")
+    pipeline = SimpleNamespace(
+        pl=pl,
+        sha256_file=core.sha256_file,
+        write_csv=lambda text, path: path.write_text(text, newline="\n") and core.sha256_file(path),
+    )
+    known = {
+        "pipeline": pipeline,
+        "HERE": tmp_path,
+        "expected": {"predictions_sha256": core.sha256_file(original)},
+    }
+    exec(COMPARE.format(), known)
+    said, found = known["compared"](now)
+    assert found is same
+    assert said.startswith(
+        "identical" if now == NUMBERS else "the same but for the last digits" if same else "NOT"
+    )
+    if now != NUMBERS:  # an original that was changed proves nothing
+        original.write_text(now, newline="\n")
+        known["expected"]["predictions_sha256"] = "0"
+        assert known["compared"](now) == ("NOT identical", False)
 
 
 @pytest.mark.slow

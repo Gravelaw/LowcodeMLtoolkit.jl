@@ -56,6 +56,29 @@ table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["tar
 )
 
 '''
+COMPARE = '''\
+def compared(predictions):
+    """What to say about the predictions beside the original ones, and whether they are the same."""
+    if pipeline.write_csv(predictions, HERE / "predictions.csv") == expected["predictions_sha256"]:
+        return "identical to the original", True
+    original = HERE / "expected-predictions.csv"
+    if not original.is_file() or pipeline.sha256_file(original) != expected["predictions_sha256"]:
+        return "NOT identical", False
+    # The same multiplication can end in another last digit, even twice on one computer. That is no other answer.
+    pl = pipeline.pl
+    ours, theirs = (pl.read_csv(f, infer_schema=False) for f in (HERE / "predictions.csv", original))
+    if ours.columns != theirs.columns or ours.height != theirs.height:
+        return "NOT identical", False
+    for name in ours.columns:
+        both = pl.DataFrame({{"a": ours[name], "b": theirs[name]}}).filter(pl.col("a").ne_missing(pl.col("b")))
+        # Whole numbers and labels must be equal: one of them can name a person.
+        a, b = (both[c].str.extract(r"^(-?\\d+(?:\\.\\d+|(?:\\.\\d+)?e[+-]?\\d+))$").cast(pl.Float64) for c in "ab")
+        if not ((a - b).abs() <= 1e-9 * b.abs().clip(1)).fill_null(False).all():
+            return "NOT identical", False
+    return "the same but for the last digits: every number is within a billionth of the original", True
+
+
+'''
 EACH_ONCE = """\
 if once := spec.get("once"):
     table = table.with_columns(pipeline.once_each(once).alias(spec["weight"]))
@@ -73,7 +96,9 @@ table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
     + EACH_ONCE
     + "\n"
 )
-SCORE_AGAIN = """\
+SCORE_AGAIN = (
+    COMPARE
+    + """\
 if plan["score"]:
     if asked := plan["score"].get("under_way"):  # rows that have been there for a while
         fitted = pipeline.ask_under_way(fitted, asked["since"], asked["ahead"])
@@ -86,16 +111,16 @@ if plan["score"]:
         print(f"not checked: {{left['rule']}}, because {{left['why']}}")
     names = plan["score"]["columns"]
     predictions = predictions.rename(names["rename"]).select(names["order"])
-    checksum = pipeline.write_csv(predictions, HERE / "predictions.csv")
-    same = checksum == expected["predictions_sha256"]
-    print(f"predictions.csv: {{predictions.height}} rows, {{'identical to the original' if same else 'NOT identical'}}")
+    said, same = compared(predictions)
+    print(f"predictions.csv: {{predictions.height}} rows, {{said}}")
     problems += not same
 
 if problems:
-    print("Byte-identical results are promised for the same package versions, operating system and processor type:")
+    print("The same results are promised for the same package versions, operating system and processor type:")
     print(json.dumps(expected["environment"], indent=2))
 sys.exit(1 if problems else 0)
 """
+)
 RUN_SCRIPT = (
     SCRIPT_START
     + SPLIT_AGAIN
@@ -145,7 +170,8 @@ print(f"answers.csv: {{answers.height}} rows")
     + SCORE_AGAIN
 )
 
-FORECAST_SCRIPT = '''\
+FORECAST_SCRIPT = (
+    '''\
 """Reproduce {label} (run {run}) of project "{project}" from the data files.
 
     uv run run.py        or: pip install . && python run.py
@@ -195,20 +221,23 @@ for metric, value in pipeline.summarize(tested["scores"]).items():
     problems += not same
     print(f"{{metric:10}} {{value['mean']:.6f}}  {{'matches the run' if same else f'DIFFERS from {{before:.6f}}'}}")
 
+'''
+    + COMPARE
+    + """\
 # 5. Forecast the periods after the end of the chosen history.
 if plan["score"]:
     source = pipeline.scan(HERE / "data" / plan["score"]["file"], plan["score"]["dialect"])
     predictions, _, _ = forecasting.forecast_rows(fitted, forecasting.prepare_history(source, spec, code))
-    checksum = pipeline.write_csv(predictions, HERE / "predictions.csv")
-    same = checksum == expected["predictions_sha256"]
-    print(f"predictions.csv: {{predictions.height}} rows, {{'identical to the original' if same else 'NOT identical'}}")
+    said, same = compared(predictions)
+    print(f"predictions.csv: {{predictions.height}} rows, {{said}}")
     problems += not same
 
 if problems:
-    print("Byte-identical results are promised for the same package versions, operating system and processor type:")
+    print("The same results are promised for the same package versions, operating system and processor type:")
     print(json.dumps(expected["environment"], indent=2))
 sys.exit(1 if problems else 0)
-'''
+"""
+)
 
 PREDICT_SCRIPT = '''\
 """Predict from new files of the original tables: one CSV (UTF-8) or Parquet file for each.
@@ -273,7 +302,8 @@ Exported from the Ithax-ML project "{project}", run {run}. It does not need Itha
     uv run run.py
 
 The script reads `data/`, repeats the training and its checks, and {what}.
-It ends with exit code 0 only if everything matches the original run.
+It ends with exit code 0 only if everything matches the original run. A number with decimals may be off by a billionth,
+which the script then says.
 
 | File | What it is |
 | --- | --- |
