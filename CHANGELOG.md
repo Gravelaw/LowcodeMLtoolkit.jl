@@ -13,6 +13,7 @@ Update with `uv tool upgrade ithax-ml`, then read **Do again** below: two faults
 - **More sources:** tables from Oracle, InfluxDB 3 and folders with Delta Lake tables, there also as they were at an earlier version.
 - **One SQL query over databases and the project:** tables of several databases beside those of the project. Only the columns and rows it needs are sent, and the page shows what came from where.
 - **CatBoost models** for numbers, classes and forecasts, with search, stack, reasons for an answer, export and live models. They often suit tables with labels, such as towns or products. An optional part: `uv tool install "ithax-ml[catboost]"`.
+- **More ways to find unusual rows:** ECOD, HBOS, Gaussian mixture and MCD, from the library PyOD. "Which method fits?" helps to choose, and a chart shows what stands out in each row, for every method. An optional part: `uv tool install "ithax-ml[pyod]"`.
 - **Columns from earlier rows** of the same patient, shop or machine: the last value, an average of the last few, the change, and how long ago. Only what came before a row counts, for new rows too.
 - **Compare a number within its group,** such as a value with the average of its hospital, and see the change against a base column, as a difference or in percent.
 - **Clean by pointing:** "Choose these rows" beside a picture keeps, removes or fixes the rows you clicked on. "Correct one value…" changes one cell, with your reason in the log.

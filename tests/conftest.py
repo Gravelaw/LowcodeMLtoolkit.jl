@@ -129,3 +129,9 @@ def made_up_weights(tmp_path_factory, monkeypatch, user_folder):
     monkeypatch.setattr(portable_chronos, "PLACES", portable_chronos.PLACES[:1])
     monkeypatch.setattr(portable_chronos, "_read", {})
     return path
+
+
+@pytest.fixture
+def pyod():
+    """PyOD, which only learning some searches for unusual rows needs. It comes with the packages for development."""
+    return pytest.importorskip("pyod")
