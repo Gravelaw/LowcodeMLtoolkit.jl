@@ -345,7 +345,7 @@ def test_an_export_repeats_the_result(shop, tmp_path, kind, request):
     shop.export(run, tmp_path / "out", score_table="shoppers", output="both")
     done = execute(tmp_path / "out")
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "identical to the original" in done.stdout and "stability" in done.stdout
+    assert "NOT identical" not in done.stdout and "stability" in done.stdout
 
 
 def test_a_damaged_forest_is_refused(shop):

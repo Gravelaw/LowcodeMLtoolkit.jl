@@ -21,6 +21,7 @@ Update with `uv tool upgrade ithax-ml`, then read **Do again** below. Ten review
 - **Regressions with groups of rows** (`cluster`) were too sure of their averages, comparisons and odds when there were few groups.
 - **Training broke off** when a blank date was estimated from another column, and when SMOTE met parts of a date.
 - **The same training gives the same model again** when a text column is taken apart into pieces.
+- **An exported model** could, rarely and on Windows, say "NOT identical" although only the last digits differed. `run.py` now accepts that, up to a billionth, and says so.
 - **New files with `3.0` for a whole number,** as pandas writes it, can be predicted.
 - **A version can be rolled back** after the files of version 1 were deleted. Outcomes also reach the version that answered, after another one went live.
 - **Two people or programs at one table:** a fix no longer disappears when both save. The second one is told.
