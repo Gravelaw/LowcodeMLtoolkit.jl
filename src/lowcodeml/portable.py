@@ -9567,12 +9567,9 @@ def _learn_likely(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict 
     """For each class the smallest chance with which it still counts as likely, so that the likely classes hold the real
     one as often as was asked: 9 of 10 rows of each class, and not only on average. `gaps`: how much of the chance did
     not go to the real class, for rows that the model had not seen."""
-    known = np.flatnonzero(np.isfinite(gaps))
-    if len(known) < LEAST_RANGE_ROWS:
-        return (
-            None,
-            f"No likely classes are given: that needs {LEAST_RANGE_ROWS} validation rows, and there are {len(known)}.",
-        )
+    known, fold, why = _range_rows(df, spec, gaps, "No likely classes are given: that needs")
+    if why:
+        return None, why
     share, gaps, some = spec["range"]["share"], gaps[known], df[known]
     real, weight = real_values(some, spec).astype(int), row_weights(some, spec)
 
@@ -9584,13 +9581,13 @@ def _learn_likely(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict 
             out.append(_level_for(gaps[own], share, much(own)) if len(own) >= FEW_OF_A_CLASS else whole)
         return np.array(out)
 
-    level, held = limits(np.arange(len(known))), np.zeros(len(known), dtype=bool)
-    parts = np.random.default_rng([spec["seed"], 26]).permutation(len(known)) % 5
-    for part in range(5):  # judged by limits from other rows
-        here = np.flatnonzero(parts == part)
-        held[here] = gaps[here] <= limits(np.flatnonzero(parts != part))[real[here]]
+    level, fold, held = limits(np.arange(len(known))), fold[known], np.zeros(len(known), dtype=bool)
     out = {**spec["range"], "rows": len(known), "least": (1 - level).tolist()}
-    out["inside"] = _mean(held.astype(np.float64), weight)
+    if len(numbers := np.unique(fold)) > 1:
+        for number in numbers:  # judged by limits from other folds
+            here = fold == number
+            held[here] = gaps[here] <= limits(np.flatnonzero(~here))[real[here]]
+        out["inside"] = _mean(held.astype(np.float64), weight)
     few = [str(c) for i, c in enumerate(spec["classes"]) if (real == i).sum() < FEW_OF_A_CLASS]
     return out | ({"few": few} if few else {}), None
 
@@ -9607,6 +9604,29 @@ def likely_column(spec: dict) -> str:
     return f"{spec['target']}_likely"
 
 
+def _range_rows(
+    df: pl.DataFrame, spec: dict, gaps: np.ndarray, needs: str
+) -> tuple[np.ndarray, np.ndarray, str | None]:
+    """The validation rows that a range is learned from and the fold of each row, or why there are too few."""
+    split, strategy = spec["split"], spec["split"]["strategy"]
+    fold = np.full(df.height, -1)
+    masks = [valid for _, valid in fold_masks(df[FOLD].to_numpy(), split)]
+    for number, valid in enumerate(masks):
+        if strategy != "time" or number >= len(masks) - 2:  # the latest errors say most about those to come
+            fold[valid] = number
+    known, why = np.flatnonzero((fold >= 0) & np.isfinite(gaps)), None
+    if (
+        strategy == "group"
+        and (count := alike(df[known], as_names(split["group"])).n_unique()) < LEAST_RANGE_GROUPS
+    ):
+        why = f"{needs} {LEAST_RANGE_GROUPS} groups in the validation rows, and there are {count}."
+    elif len(known) < LEAST_RANGE_ROWS:
+        why = f"{needs} {LEAST_RANGE_ROWS} validation rows, and there are {len(known)}."
+    if len(known) > RANGE_ROWS:
+        known = np.sort(np.random.default_rng([spec["seed"], 25]).choice(known, RANGE_ROWS, replace=False))
+    return known, fold, why
+
+
 def learn_range(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | None, str | None]:
     """What a fitted model needs to give ranges, or why it cannot. `gaps`: how far each validation row was off, on the
     scale that the model learned on. Rows that a model learned from would make every range too narrow."""
@@ -9621,28 +9641,9 @@ def learn_range(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | 
         )
     if wanted["width"] == LEARNED:
         return {**wanted, "rows": int(np.isfinite(gaps).sum())}, None
-    split, strategy = spec["split"], spec["split"]["strategy"]
-    fold = np.full(df.height, -1)
-    masks = [valid for _, valid in fold_masks(df[FOLD].to_numpy(), split)]
-    for number, valid in enumerate(masks):
-        if strategy != "time" or number >= len(masks) - 2:  # the latest errors say most about those to come
-            fold[valid] = number
-    known = np.flatnonzero((fold >= 0) & np.isfinite(gaps))
-    if (
-        strategy == "group"
-        and (count := alike(df[known], as_names(split["group"])).n_unique()) < LEAST_RANGE_GROUPS
-    ):
-        return (
-            None,
-            f"No range is given: it needs {LEAST_RANGE_GROUPS} groups in the validation rows, and there are {count}.",
-        )
-    if len(known) < LEAST_RANGE_ROWS:
-        return (
-            None,
-            f"No range is given: it needs {LEAST_RANGE_ROWS} validation rows, and there are {len(known)}.",
-        )
-    if len(known) > RANGE_ROWS:
-        known = np.sort(np.random.default_rng([spec["seed"], 25]).choice(known, RANGE_ROWS, replace=False))
+    known, fold, why = _range_rows(df, spec, gaps, "No range is given: it needs")
+    if why:
+        return None, why
     far, fold, some = np.abs(gaps[known]), fold[known], df[known]
     weight = row_weights(some, spec)
     usual = _mean(far, weight)

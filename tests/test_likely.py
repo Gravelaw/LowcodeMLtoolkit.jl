@@ -71,3 +71,14 @@ def test_too_few_rows_are_said(tmp_path):
     p.split("few", folds=2)
     run = p.train("logistic", range=0.9)
     assert run.get("range") is None and any("No likely classes" in n for n in run["notes"])
+
+
+def test_groups_stay_together_and_few_of_them_give_none(tmp_path):
+    p = lc.create(tmp_path / "groups", task="classification")
+    frame = medals(600).with_columns(team=pl.Series([f"T{i % 12}" for i in range(600)]))
+    frame.write_csv(tmp_path / "groups.csv")
+    p.add(tmp_path / "groups.csv", "groups")
+    p.roles("groups", medal="target", id="id", team="group")
+    p.split("groups", strategy="group", test_size=0)
+    run = p.train("logistic", range=0.9)
+    assert run.get("range") is None and any("20 groups" in n for n in run["notes"])
