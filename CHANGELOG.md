@@ -4,19 +4,19 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
-## 0.2.0b4 (soon)
+## 0.2.0b4
 
 Update with `uv tool upgrade ithax-ml`, then read **Do again** below. Ten reviewers tried the whole app and looked for ways to break in, and three more checked what they found. This version repairs what they found.
 
 **New**
 
-- **Text that looks like something else is told at the import:** codes such as `NA` that would become blanks, `1E5` and `3.10` that would become numbers, and dates written in several ways.
+- **The import points out text that looks like something else:** codes such as `NA` that would become blanks, `1E5` and `3.10` that would become numbers, and dates written in several ways.
 - **Large tables with many fixes** are worked out in a program of their own. If the memory ends, the app stays open and says so.
 - **A list of names on a phone** keeps the name in sight when you move sideways, and never takes more than 40% of the width.
 
 **Repaired**
 
-- **Security:** what assistants can reach, how the browser signs in, what a model service answers, and what a project from somebody else can make the app read are checked more strictly. Assistants need your yes in more cases: see [AI assistants](docs/assistants.md#what-it-has-to-ask-you).
+- **Security:** what assistants can reach, how the browser signs in, what a model service answers, and what a project from somebody else can make the app read are checked more strictly. Assistants need your yes in more cases: see [AI assistants](https://gravelaw.github.io/ithax-ml/assistants/#what-it-has-to-ask-you).
 - **Score ranges:** a score of 1, or close to it, had a range without any width and could be called "clearly better" with few rows. It now gets a range that fits its number of rows.
 - **Regressions with groups of rows** (`cluster`) were too sure of their averages, comparisons and odds when there were few groups.
 - **Training broke off** when a blank date was estimated from another column, and when SMOTE met parts of a date.
