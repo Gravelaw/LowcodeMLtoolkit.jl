@@ -3,7 +3,7 @@ import { num, pct, plural, pText, range } from "./core.js";
 import { bars, boxPlot, heatmap, intervals, legendOf, line, lines, scatterPlot, steps, timeline } from "./charts.js";
 import { picture } from "./chart-file.js";
 import { drawChart } from "./pages-charts.js";
-import { axis } from "./pages-forecast.js";
+import { axis, futureFigure } from "./pages-forecast.js";
 
 const TONES = ["--c1", "--c2", "--c3"], REST = "--c-rest";
 export const NOT_YET = "Share not yet happened";
@@ -320,6 +320,7 @@ export async function drawAgain(app, old, answer) {
     [...box.querySelectorAll("*")].find((n) => n.keep)?.keep();
     return kept;
   }
+  if (action === "forecast_view") return asPart(futureFigure(answer, params.plan));
   if (action === "query") return (old.image || old.drawing) && old.columns?.length === 2 ? asPart(queryChart(answer.rows, old.columns[0].label, old.columns[1].label)) : {};
   const drawn = drawAnswer(action, answer, params), one = drawn.figures.find((f) => f.title === old.title);
   if (one && !drawn.plain) return asPart(one);

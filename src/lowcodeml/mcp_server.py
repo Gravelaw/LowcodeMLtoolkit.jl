@@ -41,7 +41,7 @@ from mcp.server.mcpserver import (
 )
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, InputRequiredResult, TextContent, ToolAnnotations
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, WithJsonSchema
 
 from . import (
     __version__,
@@ -102,7 +102,7 @@ from .portable import (
     missing_part,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import ACTOR, Store, check_name, read_json, size_words
+from .project import ACTOR, ASSISTANT, Store, check_name, read_json, size_words
 from .words import listed, plural
 
 WAIT = 45  # seconds one call may take. Some apps give up on a call after a minute.
@@ -271,6 +271,10 @@ _CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series"
 
 def _best_mean(run: dict) -> float:
     return next(t["mean"] for t in run["trials"] if t["trial"] == run["best_trial"])
+
+
+def _all(count: int, word: str) -> str:
+    return f"the only {word}" if count == 1 else f"all {plural(count, word)}"
 
 
 def run_view(run: dict) -> dict:
@@ -808,6 +812,16 @@ class Shape(BaseModel):
     ] = False
 
 
+# The whole description of a recipe is long, and an assistant reads every tool before the first question. So only the
+# tool that tries it has it.
+SameRecipe = Annotated[
+    Recipe, WithJsonSchema({"type": "object", "description": "The recipe, as in try_combine"})
+]
+SameShape = Annotated[
+    Shape, WithJsonSchema({"type": "object", "description": "The shape, as in try_reshape"})
+]
+
+
 class Sample(BaseModel):
     """Which rows a preview shows."""
 
@@ -906,7 +920,7 @@ class Door(MCPServer):
         except PipelineError as error:
             return _error(_words(error))
         CALL.set(call)
-        before = ACTOR.set("an assistant")
+        before = ACTOR.set(ASSISTANT)
         by_place.SEEN.set([])  # what files call their columns, which is told by place
         counted.COUNTS.set([])  # every number of the answer needs a count of the people behind it
         try:
@@ -1074,8 +1088,8 @@ class Server:
         """A tool or an input that does not exist is refused: an answer that ignores a filter would mislead."""
         if tool in self.left_out:
             raise PipelineError(
-                f"{self.left_out[tool]}. {tool} is left out. The user can connect with more tools: see “How to connect” "
-                "under Assistants in the workbench, or run ithax-ml mcp --setup.",
+                f"{self.left_out[tool]}. {tool} is left out. The user can connect with more tools: see “Work with an "
+                "assistant” under Project settings and log in the workbench, or run ithax-ml mcp --setup.",
                 "not_offered",
             )
         if tool not in self.shapes:
@@ -2582,7 +2596,7 @@ def _projects_and_data(app: Server) -> None:
             entry = store.table_entry(table)
             if entry["steps"] and not steps:
                 question = (
-                    f"Take away all {plural(len(entry['steps']), 'cleaning step')} of '{table}'? "
+                    f"Take away {_all(len(entry['steps']), 'cleaning step')} of '{table}'? "
                     + (question[0] if question else ""),
                     f"ithax-ml steps {table} --file steps.json",
                 )
@@ -2907,7 +2921,7 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Find names that nearly match", reads=True)
     async def suggest_names(
         project: Project,
-        recipe: Recipe,
+        recipe: SameRecipe,
         ctx: Context,
         of: Annotated[
             str | None, Field(description="With several added tables: the one that is meant")
@@ -2928,7 +2942,7 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Keep rows without a match as a table", risky=True)
     async def save_unmatched(
         project: Project,
-        recipe: Recipe,
+        recipe: SameRecipe,
         table: Annotated[str, Field(description="Name for the new table")],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_save)],
@@ -2948,7 +2962,7 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Save a combination as a table", risky=True)
     async def save_combine(
         project: Project,
-        recipe: Recipe,
+        recipe: SameRecipe,
         table: Annotated[str, Field(description="Name for the new table")],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_keep)],
@@ -2970,7 +2984,7 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Save a reshaped table", risky=True)
     async def save_reshape(
         project: Project,
-        shape: Shape,
+        shape: SameShape,
         table: Annotated[str, Field(description="Name for the new table")],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_keep)],
@@ -3465,11 +3479,14 @@ def _questions(app: Server) -> None:
             ),
         ] = None,
         power: Annotated[float, Field(description="How often such a difference should be found")] = 0.8,
+        alpha: Annotated[
+            float, Field(description="How often chance alone may look like a difference")
+        ] = 0.05,
     ) -> dict:
         """How many rows per group a test of two groups needs, or what so many rows can show. Never give the difference
         that was found: that only repeats the p-value."""
         options = {"kind": kind, "smallest": smallest, "rows": rows, "spread": spread, "base": base}
-        return app.act(project, "plan_rows", **options, power=power)
+        return app.act(project, "plan_rows", **options, power=power, alpha=alpha)
 
     @app.tool("Test a share")
     def compare_shares(
@@ -3855,6 +3872,7 @@ def _questions(app: Server) -> None:
         happened: Annotated[
             str | None, Field(description="Value of the event column that means it happened")
         ] = None,
+        groups: Annotated[list[str] | None, Field(description="Only these groups")] = None,
         ended_by: EndedBy = None,
         within: Annotated[
             str | list[str] | None,
@@ -3868,7 +3886,14 @@ def _questions(app: Server) -> None:
         first group, alone and adjusted, all with 95% ranges. The figures of survival_curves and survival_factors in
         one table, for a report. It is logged once."""
         options = {"group": group, "moments": moments, "adjust": adjust, "happened": happened}
-        options |= {"ended_by": ended_by, "within": within, "entry": entry, "where": where, "family": family}
+        options |= {
+            "groups": groups,
+            "ended_by": ended_by,
+            "within": within,
+            "entry": entry,
+            "where": where,
+            "family": family,
+        }
         return app.act(project, "survival_table", table=table, time=time, event=event, **options)
 
     @app.tool("List the tests done", reads=True)
@@ -4106,7 +4131,7 @@ def _questions(app: Server) -> None:
         title: Annotated[
             str, Field(description="Stands below the program's own title, marked as yours. Can be left empty")
         ],
-        tool: Literal[tuple(report.REPORTED)],
+        tool: Literal[(*report.REPORTED, *report.PICTURES)],
         arguments: Annotated[
             dict[str, Any], Field(description="The arguments of that tool, without the project")
         ],
@@ -4295,7 +4320,11 @@ def _questions(app: Server) -> None:
         store = app.store(project)
         file = store.path / "exports" / Path(out).name
         if file.exists() and not replace:
-            raise PipelineError(f"{file.name} already exists in the exports folder.", "exists")
+            raise PipelineError(
+                f"{file.name} already exists in the exports folder. Give another name as `out`, or set `replace`: the user is "
+                "asked first.",
+                "exists",
+            )
         file.parent.mkdir(exist_ok=True)
         if title is not None or summary is not None:
             report.save_words(store, title, summary, assistant=True)

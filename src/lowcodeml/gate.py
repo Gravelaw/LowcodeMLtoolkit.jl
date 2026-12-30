@@ -17,6 +17,7 @@ import functools
 import itertools
 import json
 import re
+import shlex
 import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -49,10 +50,10 @@ from . import (
     training,
 )
 from . import portable as core
-from .assistants import settings
+from .assistants import allowed, settings
 from .explore import _key, filtered, period_name, with_parts
 from .portable import ROW, ROW_REMOVING, PipelineError
-from .project import Store
+from .project import ASSISTANT, Store
 from .words import listed
 
 ALLOW = "A person can allow it in the project settings."
@@ -468,6 +469,7 @@ SAVES = {"import_file", "import_together", "refresh_table", "do_again", "copy_da
 ROWS_OF: dict[str, str] = {
     "explain_prediction": "Why one row got its answer shows the values of that row.",
     "largest_errors": "The largest errors are single rows.",
+    "backtest": "What happened in each period are values of single rows. get_run has the average error of each series.",
     "suggest_names": "Names without a match are values of single rows. A person can compare them under Combine tables.",
 }
 # Tools whose answers hold names of files and projects, and nothing from a table.
@@ -610,10 +612,11 @@ class Gate:
         if asks := self._asks(asked, wrong):
             raise PipelineError(counted.question(self.judge.store, asks), "not_sent")
         if wrong:
+            before = [t for t in allowed(self.judge.store) if t not in wrong]  # the command replaces the list
             raise PipelineError(
                 f"{listed(wrong)} was made in a way that does not show how many people are behind a number. "
                 "Only its columns and its number of rows are sent. A person can allow it in the project "
-                f"settings, or with: ithax-ml assistants --allow {' '.join(wrong)}. Say that answers can then show values of one "
+                f"settings, or with: ithax-ml assistants --allow {' '.join(shlex.quote(t) for t in [*before, *wrong])}. Say that answers can then show values of one "
                 "person.",
                 "not_sent",
             )
@@ -1765,7 +1768,8 @@ def _query(gate: Gate, asked: dict, result: dict) -> dict:
     return {
         "columns": result["columns"],
         "rows": said,
-        "next": "Save it with save_query, then use summarize, describe_groups or chart on that table for totals.",
+        "next": "For totals, use summarize, describe_groups or chart on the table itself, with `where` for a part of the "
+        "rows. To join tables use save_combine: a table saved from SQL sends no numbers until the user allows it.",
     }
 
 
@@ -2703,10 +2707,25 @@ def _two_tables(gate: Gate, asked: dict, result: dict) -> dict:
     return out | {"text": " ".join([first, *more])}
 
 
+# Of a logged test: figures of the rows, and chances, which say little about any one of them.
+_FIGURES = {"estimate", "interval", "statistic", "df", "effect", "rows"}
+_CHANCES = {"p", "p_holm", "p_adjusted"}
+
+
 def _tests_of(gate: Gate, asked: dict, result: list) -> list:
-    """The tests of tables whose people can be counted."""
-    kept = [one for one in result if one.get("table") not in gate.judge.unsure]
-    gate.held += len(result) - len(kept)
+    """The tests of tables whose people can be counted. The p-values of a test that an assistant made go along: groups
+    of a few people were left out of it. Its other figures stay here, because nobody counts again who is behind them.
+    `test_again` does."""
+    kept = []
+    for one in result:
+        if one.get("table") in gate.judge.unsure:
+            gate.held += 1
+            continue
+        settings = (one.get("asked") or {}).get("settings") or {}
+        mine = one.get("by") == ASSISTANT and gate._enough_behind({**settings, "table": one["table"]})
+        left = {k: v for k, v in one.items() if k not in _FIGURES and (mine or k not in _CHANCES)}
+        gate.held += any(one.get(k) is not None for k in one.keys() - left.keys())
+        kept.append(left)
     return kept
 
 
@@ -3063,7 +3082,6 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "survival_curves": _halves,
     "survival_table": _halves,
     "time_from_dates": _without("begin", "older"),
-    "backtest": _without("windows", "history", "actual", "points", "values"),
     "forecast": _without("history", "actual"),
     "kept_forecasts": _without("happened"),
     "correct_forecast": _without("happened"),

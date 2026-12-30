@@ -1,0 +1,167 @@
+"""What an assistant met in whole conversations: each answer has to lead on to the next step."""
+
+import datetime as dt
+import json
+import re
+
+import polars as pl
+import pytest
+from conftest import people
+from playwright.sync_api import expect
+from test_mcp import YES, Assistant, connect, load, server
+from test_ui import page, workbench  # noqa: F401
+
+import lowcodeml as lc
+from lowcodeml import assistants, counted, report
+from lowcodeml.cli import main
+from lowcodeml.portable import PipelineError
+
+P = {"project": "demo"}
+T = {**P, "table": "people"}
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def home(tmp_path):
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    people(400).write_csv(tmp_path / "shared" / "people.csv")
+    return tmp_path
+
+
+@pytest.fixture
+def shops(tmp_path):
+    """Two shops with 60 days each, and a model that forecasts them."""
+    days = [dt.date(2024, 1, 1) + dt.timedelta(days=i) for i in range(60)]
+    sold = [
+        {"day": d, "shop": s, "sold": 100.0 * k + i % 7}
+        for k, s in ((1, "North"), (2, "South"))
+        for i, d in enumerate(days)
+    ]
+    pl.DataFrame(sold).write_csv(tmp_path / "sales.csv")
+    p = lc.create(tmp_path / "projects" / "shops", task="forecasting")
+    p.add(tmp_path / "sales.csv", "sales")
+    p.roles("sales", sold="target", day="time", shop="group")
+    p.split("sales", horizon=5, folds=2)
+    p.train("ridge")
+    return p
+
+
+@pytest.mark.anyio
+async def test_a_test_in_the_log_can_be_found_and_run_again(home):
+    """Under "Results only" the log gives the number that test_again asks for, and the chances, but no figure of a group."""
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        p = lc.open(home / "work" / "demo")
+        counted.as_it_looks(p.store)
+        await call("compare_groups", **T, value="income", group="left")
+        p.compare_groups("people", "age", "left")  # by the person
+        mine, theirs = sorted(await call("test_log", **P), key=lambda one: one["number"])
+        assert (mine["number"], theirs["number"]) == (1, 2)
+        assert 0 <= float(mine["p"]) <= 1 and "p" not in theirs
+        assert not {"estimate", "interval", "statistic", "rows"} & (mine.keys() | theirs.keys())
+        assert await call("test_again", **P, number=theirs["number"])
+
+
+@pytest.mark.anyio
+async def test_advice_leads_on(home):
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        p = lc.open(home / "work" / "demo")
+        counted.as_it_looks(p.store)
+        found = await call("query", **P, sql="SELECT city, avg(age) AS age FROM people GROUP BY city")
+        assert "summarize" in found["next"] and "save_combine" in found["next"]
+        for name, column in (("one", "age"), ("two", "income")):
+            await call("save_query", **P, sql=f"SELECT city, {column} FROM people", table=name)
+        p.assistants(allow=["one"])
+        said = await call.refused("summarize", **P, table="two", by=["city"])
+        command = re.search(r"ithax-ml assistants (--allow one two)\.", said)
+        assert command, said
+        # The command that is told takes nothing back.
+        assert main(["assistants", "-p", str(p.store.path), *command[1].split()]) == 0
+        assert set(assistants.allowed(p.store)) == {"one", "two"}
+        assert "get_run" in await call.refused("backtest", **P, run="1")
+
+
+@pytest.mark.anyio
+async def test_a_report_file_that_exists_and_a_recipe_with_a_mistake(home, monkeypatch):
+    monkeypatch.setattr(assistants, "USUAL", "rows")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        chart = {"table": "people", "across": "city", "up": "income", "summary": "mean"}
+        await call("add_to_report", **P, title="", tool="chart", arguments=chart)
+        await call("save_report", **P, out="r.html")
+        said = await call.refused("save_report", **P, out="r.html")
+        assert "`out`" in said and "`replace`" in said
+        said = await call.refused(
+            "add_to_report", **P, title="", tool="chart", arguments={**chart, "colr": "left"}
+        )
+        assert "Closest: colour" in said and "Traceback" not in said
+        # The recipe is told briefly in most tools, and still checked in full.
+        said = await call.refused(
+            "save_combine", **P, table="x", recipe={"how": "sideways", "tables": ["people"]}
+        )
+        assert "must be one of: columns, rows" in said
+
+
+def test_the_tools_are_described_once(home):
+    import anyio
+
+    async def size() -> dict:
+        client, _ = connect(server(home).mcp)
+        async with client:
+            return {t.name: len(json.dumps(t.input_schema)) for t in (await client.list_tools()).tools}
+
+    long = anyio.run(size)
+    assert long["save_combine"] < long["try_combine"] / 2
+    assert long["save_reshape"] < long["try_reshape"] / 2
+
+
+def test_setup_names_a_folder_that_is_missing(home, capsys):
+    assert main(["mcp", str(home / "wrok"), "--setup"]) == 3
+    assert main(["mcp", str(home / "work"), "--root", str(home / "nowhere"), "--setup"]) == 3
+    out = capsys.readouterr()
+    assert "mcpServers" not in out.out and "wrok" in out.err and "nowhere" in out.err
+
+
+def test_an_input_of_a_tool_is_no_column(home):
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "people.csv", "people")
+    p.rename("people", {"city": "name"})
+    calls = [{**P, "name": "churn", "run": "1"}, {**T, "by": ["name"]}]
+    assert [assistants.names_in(p.store, a)["columns"] for a in calls] == [[], ["name"]]
+
+
+def test_charts_and_forecasts_have_titles_and_numbers(shops):
+    shops.add_to_report("", "chart", table="sales", across="day:month", up="sold", summary="mean")
+    shops.add_to_report("", "forecast", table="sales", run="0001", series="North")
+    chart, ahead = report.findings(shops.store)
+    assert chart["title"] == "Average sold by month of day in sales" and len(chart["rows"]) >= 2
+    assert ahead["title"] == "Forecast of sold, North" and ahead["text"] == "The next 5 days."
+    assert [c["label"] for c in ahead["columns"]][:2] == ["Period", "Forecast"] and len(ahead["rows"]) == 5
+    with pytest.raises(PipelineError, match="needs a table"):
+        shops.add_to_report("", "forecast", run="0001")
+    with pytest.raises(PipelineError, match="Name a table"):
+        shops.add_to_report("", "chart", across="shop")
+
+
+def test_the_page_draws_what_an_assistant_added(page, workbench, shops):  # noqa: F811
+    shops.add_to_report("", "chart", table="sales", across="day", up="sold", colour="shop")
+    shops.add_to_report("", "forecast", table="sales", run="0001", series="North")
+    page.goto(workbench)
+    page.wait_for_url(lambda now: "token=" not in now)
+    page.goto(f"{page.url.split('#')[0]}#/shops/report")
+    for title in ("Average sold by week of day and shop in sales", "Forecast of sold, North"):
+        part = page.locator("section").filter(has=page.get_by_role("heading", name=title))
+        expect(part.locator("svg path").first).to_be_attached()
+    expect(page.get_by_text("Undo")).to_have_count(0)

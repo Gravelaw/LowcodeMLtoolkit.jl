@@ -224,6 +224,8 @@ def tried_on(column: str) -> list[tuple[str, dict]]:
         ("compare_groups", {"value": c, "group": "ward"}),
         ("relate_columns", {"first": c, "second": "ward"}),
         ("regression", {"outcome": other, "factors": [c]}),
+        ("chart", {"across": "hours", "up": c}),
+        ("chart", {"across": "ward", "up": c, "kind": "box"}),
     ]
     return [
         ("describe_groups", {**T, "columns": [c], "figures": "both"}),

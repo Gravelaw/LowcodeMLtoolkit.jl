@@ -229,6 +229,8 @@ TESTED = [
         for tool, asked in (
             ("describe_groups", {"columns": ["income", "rare_lab"], "group": "left"}),
             ("summarize", {"by": ["ward"], "value": "rare_flag", "how": "mean"}),
+            ("chart", {"across": "rare_lab"}),
+            ("chart", {"across": "ward", "up": "rare_flag", "summary": "mean"}),
         )
     ),
     ("read_report", P),

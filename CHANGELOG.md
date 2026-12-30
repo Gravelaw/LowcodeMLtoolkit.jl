@@ -13,6 +13,15 @@ A project made with one version opens in every later one. It may not open in an 
 - **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
 - **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
 - **The best value at the edge of its range** is now also named on the command line and to assistants.
+- **Assistants put charts and forecasts into the report.** The page draws them when you open it. In Python: `p.add_to_report("", "forecast", table="sales", run="0003")`.
+- **Assistants can choose the groups** of a survival table and how sure a sample size has to be, and read shorter descriptions of the tools, which leaves more room for your questions.
+
+**Repaired**
+
+- **An assistant finds its tests again:** with "Results only", the list of tests now gives their number and p-values, so that it can run one again.
+- **The command that allows a table** for assistants kept only the new table. It now names those you allowed before as well.
+- **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
+- **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
 
 ## 0.2.0b4
 
