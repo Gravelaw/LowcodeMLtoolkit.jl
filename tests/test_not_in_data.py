@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import codes, insight, not_in_data, scoring, watch
+from lowcodeml import actions, codes, insight, networks, not_in_data, rules, scoring, stats, watch
 from lowcodeml import portable as core
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import ACTOR, read_json
@@ -237,13 +237,10 @@ def test_every_kind_of_model_answers_between_the_neighbours(of, model, target):
 def test_a_drawn_network_and_a_stack_mix_as_well(project):
     needs("custom_network")
     p = project
-    drawn = p.train("custom_network", params={"rounds": 3})
-    stack = (
-        p.stack([train(p, "linear")["id"], train(p, "lightgbm")["id"]])
-        if callable(getattr(p, "stack", None))
-        else None
-    )
-    for run in filter(None, (drawn, stack)):
+    p.save_network("own", networks.template("simple"))
+    drawn = p.train("custom_network", params={"network": "own", "max_epochs": 3})
+    stack = p.train("stack", params={"models": ["ridge", "lightgbm"], "lightgbm.n_estimators": 20})
+    for run in (drawn, stack):
         one, two, three = say(p, run, ask([1, 2, 3]))
         assert two == pytest.approx((one + three) / 2, rel=1e-6)
 
@@ -515,3 +512,136 @@ def test_the_rule_is_tried_on_steps_that_are_known(project, of):
         not_in_data.try_known(p.store, run["id"], "site")
     p = of("kind")
     assert len(not_in_data.try_known(p.store, train(p, "lightgbm")["id"], "grade")["steps"]) == 4
+
+
+# ---- beside the models: checks, charts, tables and tests
+
+
+def test_orders_that_make_one_are_joined_and_others_are_asked_about(tmp_path):
+    def entry(order):
+        names = {c: f"n{c}" for c in order}
+        return {"kind": "steps", "names": names, "order": order, "title": "", "said": True}
+
+    both, _ = codes.joined([entry(["1", "2"]), entry(["2", "3"])])
+    assert both["order"] == ["1", "2", "3"] and not codes.orders_differ(
+        [entry(["1", "2"]), entry(["2", "3"])]
+    )
+    for other in (["2", "1"], ["1", "3"]):  # the other way round, and nobody knows whether 2 or 3 comes first
+        mine = [entry(["1", "2"]), entry(other)]
+        both, twice = codes.joined(mine)
+        assert codes.orders_differ(mine) and not twice
+        assert both["kind"] == "labels" and "order" not in both and "said" not in both
+    p = lc.create(tmp_path / "c", task="analysis")
+    for name, order in (("one", ["low", "mid", "high"]), ("two", ["high", "mid", "low"])):
+        pl.DataFrame({"level": ["low", "high"] * 5, "n": range(10)}).write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv", name)
+        p.names(name, level={"names": {c: c.title() for c in order}, "kind": "steps", "order": order})
+    seen = actions.run_action(p.store, "combine", {"tables": ["one", "two"], "how": "rows"})
+    assert "orders that do not make one" in " ".join(seen["warnings"])
+
+
+def test_a_value_outside_the_list_is_told_and_a_mistake_only_in_a_complete_list(project):
+    p = project
+    counts = {"north": 5, "nroth": 2, "zzz": 1}
+    entry = {"kind": "labels", "names": {"north": "North", "south": "South"}}
+    assert codes.outside(entry, counts) == [
+        {"value": "nroth", "rows": 2, "closest": "north"},
+        {"value": "zzz", "rows": 1, "closest": None},
+    ]
+    assert codes.outside({"kind": "labels", "names": {}}, counts) == []
+    p.names(
+        "y",
+        site={
+            "names": {"north": "North", "south": "South", "west": "West"},
+            "kind": "labels",
+            "expected": {},
+        },
+    )
+
+    def found():
+        every = p.suggest_cleaning("y")["found"]
+        return [f for f in every if f["kind"] == "not in the list"]
+
+    [one] = found()
+    assert one["columns"] == ["site"] and "east" in one["text"] and "may be mistakes" in one["why"]
+    p.names("y", site={"complete": True})
+    assert "so these are mistakes" in found()[0]["why"]
+
+
+def test_a_listed_category_is_no_new_label_for_the_next_file(project):
+    assert "west" in rules.labels(project.store, "y")["site"]
+
+
+def test_charts_and_tables_show_categories_without_rows_only_when_asked(project):
+    p = project
+
+    def drawn(kind, up=None, **options):
+        asked = {"table": "y", "across": "grade", "up": up, "kind": kind, "options": options}
+        asked |= {"colour": "site"} if kind == "beside" else {}
+        return actions.run_action(p.store, "chart", asked)["result"]
+
+    plain = drawn("bars")
+    assert plain["absent"] == {"names": ["None", "Mild", "Severe"], "steps": True}
+    assert [r["grade"] for r in plain["rows"]] == ["Low", "Medium", "High", "Critical"]
+    full = drawn("bars", without_rows=True)
+    assert [r["grade"] for r in full["rows"]] == [*NAMES.values()]
+    assert [r["rows"] for r in full["rows"] if r["grade"] in plain["absent"]["names"]] == [0, 0, 0]
+    assert full["sentence"] == plain["sentence"]
+    for kind, up in (("averages", "x"), ("box", "x"), ("beside", None)):
+        groups = {g["name"]: g for g in drawn(kind, up, without_rows=True)["groups"]}
+        assert [*groups] == [*NAMES.values()]
+        assert groups["Mild"].get("mean") is None and groups["Mild"]["rows"] in (0, [0, 0, 0])
+    lines = p.summarize("y", "grade", value="x", how="mean", without_rows=True)["rows"]
+    assert {r["grade"]: (r["rows"], r["mean of x"]) for r in lines}["Mild"] == (0, None)
+    assert len(p.summarize("y", "grade")["rows"]) == 4
+
+
+def test_a_test_leaves_them_out_and_says_so(project):
+    said = json.dumps(stats.compare_groups(project.store, "y", "x", "grade"))
+    assert "3 of the 7 categories of grade have no rows here, so the test leaves them out." in said
+    said = json.dumps(stats.relate_categories(project.store, "y", "grade", "site"))
+    assert "1 of the 4 categories of site has no rows here, so the test leaves it out." in said
+
+
+def test_before_a_training_the_page_hears_what_is_missing_or_rare(project, monkeypatch):
+    p = project
+    found = {one["column"]: one for one in not_in_data.ahead(p.store, "y")}
+    assert found["grade"]["words"] == "grade: 3 of 7 categories have no training rows."
+    assert [one["name"] for one in found["grade"]["without"]] == ["None", "Mild", "Severe"]
+    monkeypatch.setattr(codes, "FEW_ROWS", 10_000)
+    assert "near" not in not_in_data.ahead(p.store, "y")[0]["few"][0]
+    sizes = codes.rows_of(p.frame("y").lazy(), "grade")
+    monkeypatch.setattr(codes, "FEW_ROWS", max(sizes.values()) - 60)
+    token = ACTOR.set("an assistant")
+    try:
+        assert all("without" not in one and "few" not in one for one in not_in_data.ahead(p.store, "y"))
+    finally:
+        ACTOR.reset(token)
+
+
+@pytest.mark.parametrize("model", ["cox", "lightgbm", "neural_network"])
+def test_a_survival_model_answers_with_the_mean_of_two_curves(tmp_path, model):
+    if model == "neural_network":
+        model = "xgboost"
+        needs(model)
+    df = rows(500).with_columns(
+        time=(pl.Series(np.random.default_rng(2).exponential(size=500)) * 20 / (pl.col("grade") + 1) + 0.1),
+        event=pl.Series(np.random.default_rng(3).random(500) < 0.8).cast(pl.Int8),
+    )
+    df.select("id", "grade", "x", "time", "event").write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "s", task="survival")
+    p.add(tmp_path / "s.csv", "s")
+    p.roles("s", id="id", time="target", event="event")
+    p.names("s", grade=STEPS)
+    p.split("s", folds=3)
+    run = p.train(model)
+    scorer = scoring.Scorer(p.store.path / "runs" / run["id"])
+    asked = pl.DataFrame({"id": [1, 2, 3], "grade": [1, 2, 3], "x": [0.2] * 3})
+    said, notes = scorer.table(scorer.frame(asked.with_row_index(core.ROW).lazy()), "both")
+    assert "between Low and Medium" in " ".join(notes)
+    chances = [c for c in said.columns if c.startswith("event_by_")]
+    assert chances, said.columns
+    for column in chances:
+        low, mid, high = said[column].to_list()
+        assert mid == pytest.approx((low + high) / 2)
+    assert "without" in json.dumps(not_in_data.sentences(run["expected"]))

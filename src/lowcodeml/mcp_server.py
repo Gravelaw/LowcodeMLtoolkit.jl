@@ -3113,11 +3113,14 @@ def _questions(app: Server) -> None:
         how: Literal["rows", "sum", "mean", "median", "min", "max", "unique"] = "rows",
         where: Where = None,
         limit: int = 100,
+        without_rows: Annotated[
+            bool, Field(description="Also the listed categories of a single column that no row has, as 0")
+        ] = False,
     ) -> dict:
         """A pivot table: one line per group, with the number of rows behind every figure."""
-        return rows_view(
-            app.act(project, "summarize", table=table, by=by, value=value, how=how, where=where, limit=limit)
-        )
+        asked = {"by": by, "value": value, "how": how, "where": where, "limit": limit}
+        asked |= {"without_rows": True} if without_rows else {}
+        return rows_view(app.act(project, "summarize", table=table, **asked))
 
     @app.tool("Make a chart", reads=True)
     def chart(
@@ -3144,7 +3147,8 @@ def _questions(app: Server) -> None:
         options: Annotated[
             dict[str, Any] | None,
             Field(
-                description="Settings of a kind: order, groups, smoothing; parts=share for area, "
+                description="Settings of a kind: order, groups, smoothing; without_rows=true also shows listed categories that "
+                "no row has; parts=share for area, "
                 "middle=<answer> for lean, week=sunday for calendar, borders=<name from list_borders> for map"
             ),
         ] = None,

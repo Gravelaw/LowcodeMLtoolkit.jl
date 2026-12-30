@@ -2962,6 +2962,12 @@ dialog {
   color: var(--ink);
   box-shadow: var(--shadow-dialog);
 }
+/* A chart that is drawn only to be put into the report. It has a width, and nobody sees it. */
+.offstage {
+  position: fixed;
+  inset-inline-start: -200vw;
+  width: min(900px, 100vw);
+}
 /* What a column means: the choices beside the values and the picture. */
 dialog:has(.meaning) {
   width: min(1240px, calc(100vw - 24px));

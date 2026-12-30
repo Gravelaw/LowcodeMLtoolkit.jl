@@ -110,6 +110,21 @@ def without_rows(entry: dict | None, values: Iterable) -> list[str]:
     return [c for c in listed(entry) if c not in there]
 
 
+def not_there(entry: dict | None, named: pl.LazyFrame, column: str) -> dict | None:
+    """The listed categories that these rows lack, by name, for a chart or a table that shows them with 0 rows. `named`
+    holds names in the place of codes. `order` is the whole list, as somebody arranged it."""
+    if not entry or entry["kind"] in NUMBERS or not (codes := listed(entry)):
+        return None
+    frame = named.select(pl.col(column).cast(pl.String).unique()).collect(engine="streaming")
+    there = {*frame[column].drop_nulls()}
+    if not entry.get("order"):
+        whole = all(re.fullmatch(r"[+-]?\d+", c) for c in codes)
+        codes = sorted(codes, key=int) if whole else codes
+    order = [name_of(entry, c) for c in codes]
+    away = [name for name in order if name not in there]
+    return {"names": away, "steps": entry["kind"] == "steps", "order": order} if away else None
+
+
 def outside(entry: dict | None, counts: dict[str, int]) -> list[dict]:
     """The values that the list of a column does not have, the most frequent first, each with its rows and the closest
     listed one. Whether they are mistakes only a person can say, with `complete`. Columns that nobody made a list for

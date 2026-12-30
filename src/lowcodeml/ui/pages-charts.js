@@ -21,10 +21,28 @@ const TONES = ["--c1", "--c2", "--c3"];
 function shown(app, name, r, s, title, { more = [], action, numbers = false, ...rest }) {
   if (app.bare) return { title, ...rest }; // one of several panels
   const note = [`${sentence(r.scope.note)}.`, r.blank && `${plural(r.blank, "row")} without a value ${r.blank === 1 ? "is" : "are"} left out.`, ...more, ...(r.notes ?? [])].filter(Boolean).join(" ");
-  const keep = (extra) => app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
+  const absent = r.absent?.steps && s.options?.without_rows == null;
+  // A report shows every step of an order, also one that no row has, so that nobody takes the gap for a mistake.
+  const keep = async (extra) => (absent && !extra.look && (await withEveryStep(app, name, s))) || app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
   const drawn = chart({ title, note, keep, board: app.board && (() => app.board(name, s)), choose: app.choose, notes: s.notes ?? [], onNotes: app.noted && ((notes) => app.noted(s, notes)), ...rest });
   // On a dashboard there is no room for the numbers beside a picture; there they are behind “Table”.
   return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), numbers && !app.choose ? h("div", { class: "with-numbers" }, drawn, table(rest.data.columns.filter((c) => c.key !== "step"), rest.data.rows, { label: `Numbers of ${title}`, few: 100 })) : drawn)];
+}
+/** The same chart with all steps, for the report. Falls back to the one in sight when it cannot be drawn. */
+async function withEveryStep(app, name, s) {
+  try {
+    const drawn = await app.act("chart", { ...Object.fromEntries(Object.entries(s).filter(([k]) => k !== "rules")), table: name, options: { ...s.options, without_rows: true } });
+    const place = h("div", { class: "offstage", "aria-hidden": "true" }, drawChart(app, name, drawn));
+    document.querySelector("main").append(place);
+    try {
+      await place.querySelector(".chart-box").keep();
+      return true;
+    } finally {
+      place.remove();
+    }
+  } catch {
+    return null;
+  }
 }
 const others = (r, column) => r.left_out_count > 0 && `Not drawn: ${plural(r.left_out_rows, "row")} with ${num(r.left_out_count)} other ${r.left_out_count === 1 ? "value" : "values"} of ${column} (${r.left_out.join(", ")}${r.left_out_count > r.left_out.length ? " and more" : ""}).`;
 /** A column, or a part of a date, in words: "weekday of signup", "signup by month". */

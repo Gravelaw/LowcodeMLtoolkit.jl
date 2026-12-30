@@ -347,6 +347,30 @@ def _copied_check(store: Store, table: str, columns: list[str], where: str | Non
     return []
 
 
+def _row_checks(store: Store, table: str, columns: list[str], where: str | None) -> list[dict]:
+    """What the rows of a test say about its columns: some count more than once, or a category has none."""
+    return _repeated_check(store, table, columns, where) + _absent_check(store, table, columns, where)
+
+
+def _absent_check(store: Store, table: str, columns: list[str], where: str | None) -> list[dict]:
+    """Categories that somebody listed and no row has cannot be compared, so a test leaves them out."""
+    known, said = codes.codes_of(store, table), []
+    if not any(codes.listed(known.get(c)) for c in columns):
+        return []
+    lf, _ = filtered(store, table, where)
+    for column in dict.fromkeys(columns):
+        entry = known.get(column)
+        if not entry or entry["kind"] in codes.NUMBERS or column not in lf.collect_schema():
+            continue
+        there = codes.rows_of(lf, column)
+        if away := codes.without_rows(entry, there):
+            some = f"{len(away)} of the {len({*there, *away})} categories of {column}"
+            said.append(
+                f"{some} {'has' if len(away) == 1 else 'have'} no rows here, so the test leaves {'it' if len(away) == 1 else 'them'} out."
+            )
+    return [_check("categories without rows", True, " ".join(said))] if said else []
+
+
 def _repeated_check(
     store: Store, table: str, columns: list[str], where: str | None, *, several: bool = False
 ) -> list[dict]:
@@ -799,7 +823,7 @@ def compare_groups(
         if permutation and not pair and method == "mean":
             shape += verdicts.spread_checks(data)
     if not pair:
-        checks += _repeated_check(store, table, [value, group], where)
+        checks += _row_checks(store, table, [value, group], where)
     sides = _sides(value, group, _as_stored(names, stored))
     if pair:
         sides = (
@@ -1313,7 +1337,7 @@ def relate_categories(
             + _BETWEEN.format(amount, second if amount == first else first),
             "empty",
         ) from error
-    checks += _repeated_check(store, table, [first, second], where)
+    checks += _row_checks(store, table, [first, second], where)
     text = pl.DataFrame({"r": words(df[first]), "c": words(df[second])})
     rows, columns = sorted(text["r"].unique().to_list()), sorted(text["c"].unique().to_list())
     if min(len(rows), len(columns)) < 2:
@@ -1480,7 +1504,7 @@ def relate_numbers(
         store, table, [first, second, *factors], where, factors=factors, crossed=True
     )
     checks += _code_checks(df, factors)
-    checks += _repeated_check(store, table, [first, second, *factors], where)
+    checks += _row_checks(store, table, [first, second, *factors], where)
     a, b = _numeric(df, first), _numeric(df, second)
     if flat(a) or flat(b):
         raise PipelineError("One of the columns never changes, so a correlation is not defined.")
@@ -1744,7 +1768,7 @@ def regression(
     )
     checks += _code_checks(df, factors)
     if not cluster:
-        checks += _repeated_check(store, table, [outcome, *factors], where)
+        checks += _row_checks(store, table, [outcome, *factors], where)
     apart = standalone.leave_out(store, df, factors, references, known, cluster, products)
     df, checks = apart.df, checks + apart.checks
     n |= {"used": df.height, "excluded": n["excluded"] + apart.rows}

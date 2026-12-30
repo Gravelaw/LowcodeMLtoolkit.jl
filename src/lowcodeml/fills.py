@@ -199,9 +199,7 @@ def regression(
                 "too_blank",
             )
     known = codes.codes_of(store, table)
-    checks += stats._code_checks(df, factors) + stats._repeated_check(
-        store, table, [outcome, *factors], where
-    )
+    checks += stats._code_checks(df, factors) + stats._row_checks(store, table, [outcome, *factors], where)
     if df[outcome].dtype == pl.Boolean:
         df = df.with_columns(stats.words(df[outcome]))
     df = df.with_columns(stats.words(df[f]) for f in factors if df[f].dtype == pl.Boolean)

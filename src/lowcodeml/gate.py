@@ -2464,7 +2464,11 @@ def _chart(gate: Gate, asked: dict, result: dict) -> dict:
         {k: v for k, v in chosen.items() if k in ("across", "colour", "panels", "up", "where")},
         table=result["table"],
     )
-    return {**result, "result": _drawn(gate, asked, kind, result["result"])}
+    drawn = {k: v for k, v in result["result"].items() if k != "absent"}
+    if "absent" in result["result"]:  # which categories have no row is a count of 0
+        gate.held += 1
+        drawn["notes"] = [n for n in drawn.get("notes", []) if not n.startswith("Without rows: ")]
+    return {**result, "result": _drawn(gate, asked, kind, drawn)}
 
 
 def _drawn(gate: Gate, asked: dict, kind: str, result: dict) -> dict:

@@ -79,7 +79,7 @@ def relate_within(store: Store, table: str, first: str, second: str, within: str
             "A person can see it on Explore.",
             "not_sent",
         )
-    checks += stats._repeated_check(store, table, [first, second, within], where)
+    checks += stats._row_checks(store, table, [first, second, within], where)
     text = [stats.words(df[c]).alias(name) for c, name in ((first, "r"), (second, "c"), (within, "w"))]
     rows, columns, names = (sorted(t.unique().to_list()) for t in text)
     if len(rows) != 2 or len(columns) != 2:

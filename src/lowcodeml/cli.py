@@ -689,6 +689,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--order", choices=("size", "name"), help="order of the groups (default: size)")
     p.add_argument("--groups", type=int, metavar="N", help="draw at most N groups (default and most: 30)")
     p.add_argument(
+        "--without-rows",
+        action="store_true",
+        default=None,
+        help="also show listed categories that no row has",
+    )
+    p.add_argument(
         "--smoothing", type=float, metavar="N", help="for curves: above 1 smoother, below 1 more detail"
     )
     p.add_argument("--borders", metavar="NAME", help="for the kind map: borders added with `borders --add`")
@@ -4466,7 +4472,10 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
     names = ("across", "up", "also", "colour", "panels", "summary", "kind", "where", "columns")
     chosen = {
         n: getattr(args, n)
-        for n in ("order", "groups", "smoothing", "parts", "middle", "week", "borders", "names_in", "classes")
+        for n in (
+            *("order", "groups", "without_rows", "smoothing", "parts", "middle", "week"),
+            *("borders", "names_in", "classes"),
+        )
     }
     drawn = chartmaker.with_unused(
         chartmaker.chart(
