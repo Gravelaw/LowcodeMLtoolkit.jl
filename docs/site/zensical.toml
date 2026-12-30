@@ -3,7 +3,7 @@
 
 [project]
 site_name = "Ithax-ML"
-site_url = "https://gravelaw.github.io/LowcodeMLtoolkit.jl/"
+site_url = "https://gravelaw.github.io/ithax-ml/"
 site_description = "From a data file to an answer, a tested model or a forecast, on your own computer."
 copyright = "Ithax-ML is free software under the GPL-3.0."
 docs_dir = "pages"
@@ -84,7 +84,7 @@ nav = [
     { "Get help" = "help.md" },
   ] },
   # Not repo_url: with that, the browser of every reader asks GitHub for the number of stars.
-  { "GitHub" = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl" },
+  { "GitHub" = "https://github.com/Gravelaw/ithax-ml" },
 ]
 
 [project.theme]

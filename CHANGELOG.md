@@ -23,7 +23,7 @@ Update with `uv tool upgrade ithax-ml`, then read **Do again** below: some score
 - **Keep the test rows** of a file for its newer version, so that the scores of both can be compared.
 - **Lists and tables with the keyboard:** one stop of the Tab key each, arrow keys inside, letters go to a name.
 - **Reports:** save the pattern for other projects. Tables show the unit in the heading.
-- **Docs:** a [site](https://gravelaw.github.io/LowcodeMLtoolkit.jl/) with one short page for each task.
+- **Docs:** a [site](https://gravelaw.github.io/ithax-ml/) with one short page for each task.
 
 **Repaired**
 
