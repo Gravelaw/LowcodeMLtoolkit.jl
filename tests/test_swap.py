@@ -134,6 +134,11 @@ SETUPS = {
         {"params": {"class_weight": "balanced"}, "calibrate": "yes"},
         "random",
     ),
+    "finer settings of the trees": (
+        "numbers",
+        {"params": {"min_split_loss": 0.1, "min_child_weight": 3, "max_leaves": 12, "reg_alpha": 0.1}},
+        "random",
+    ),
     "trees that stop by themselves": ("numbers", {"params": {"n_estimators": "auto", "max_trees": 60}}, "random"),
     "limits, powers and a number of columns": (
         "numbers",

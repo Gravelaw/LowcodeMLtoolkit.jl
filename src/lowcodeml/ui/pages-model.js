@@ -171,6 +171,7 @@ async function outcomes(app, name, info, box) {
 export const SETTINGS = {
   alpha: "Penalty for large weights", reg_lambda: "Penalty for large weights", C: "Freedom to fit the rows", max_iter: "Steps, at most", n_estimators: "Trees", max_trees: "Trees, at most", max_depth: "Depth, -1 for any", num_leaves: "Leaves per tree", min_child_samples: "Rows per leaf, at least",
   colsample_bynode: "Share of columns per split", colsample_bytree: "Share of columns per tree", subsample: "Share of rows per tree", kernel: "Shape of the border", gamma: "Reach of one row", layers: "Layers", units: "Units per layer",
+  l1_share: "Drop columns, 0 to 1", extra_trees: "Borders at random", reg_alpha: "Penalty that empties leaves", min_split_gain: "Gain of a split, at least", min_split_loss: "Gain of a split, at least", cat_smooth: "Care with rare labels", min_child_weight: "Weight per leaf, at least", max_leaves: "Leaves per tree, 0 for any",
   learning_rate: "Size of a step", max_epochs: "Rounds, at most", device: "Runs on", combine: "Weights", ...TRAINING,
 };
 
@@ -268,7 +269,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       const now = calmer?.[p]?.join(", ") ?? (front ? null : advised?.change[p]) ?? (invents(p) && spec?.model === key && spec.smote ? SMOTE : null) ?? old[front + p] ?? (!front && SETTING[p] && (!choices[p] || choices[p].includes(aimed[p]) || (invents(p) && aimed[p] === SMOTE)) ? aimed[p] : null) ?? standard;
       return [p, choices[p] ? select([...choices[p], ...(invents(p) ? [SMOTE] : [])].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
-    const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box, standard]) => [p, field(SETTINGS[p] ?? p, box, [h("span", { class: "mono" }, p), p === "n_estimators" && standard === "auto" && ": auto stops in time"])]));
+    const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box, standard]) => [p, field(SETTINGS[p] ?? p, box, [h("span", { class: "mono" }, p), HINTS[p], p === "n_estimators" && standard === "auto" && ": auto stops in time"])]));
     const of = Object.fromEntries(boxes), tidy = () => {
       if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd";
       if (fields.second_memory) fields.second_memory.hidden = of.optimizer.value === "sgd";
@@ -291,7 +292,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       tidy,
       boxes: Object.fromEntries(boxes),
       goals: absent ? h("div", { class: "form" }, notice("warn", absent), goalsOf) : goalsOf,
-      nodes: boxes.length ? [h("div", { class: boxes.length > 1 ? "two" : null }, Object.entries(fields).filter(([p]) => !("max_trees" in fields) || !RARE.includes(p)).map(([, one]) => one)),
+      nodes: boxes.length ? [...inTwo(fields, "max_trees" in fields ? RARE : []),
         "max_trees" in fields && fold("When the trees stop", h("small", null, "With auto, some training rows are left out while the trees are added. It stops when the error on them no longer falls, then learns from all rows with that number of trees."), h("div", { class: "two" }, RARE.map((p) => fields[p])))].filter(Boolean) : [h("small", null, "Nothing to set.")],
       add(params, grid) {
         for (const [p, box, standard] of boxes) {
@@ -518,6 +519,14 @@ export function countFits(box, folds, grid, search = () => null) {
 
 /** The settings of a model that exist for this task. */
 const RARE = ["max_trees", "patience"];
+/** Settings that seldom need a change. They stand together below the others. */
+const FINE = ["reg_alpha", "min_split_gain", "min_split_loss", "min_child_weight", "max_leaves", "cat_smooth", "extra_trees"];
+const HINTS = { l1_share: ": 0 keeps all, 1 drops the most", extra_trees: ": faster and calmer, sometimes less exact", cat_smooth: ": higher trusts labels with few rows less" };
+/** The settings of a model below each other, with the fine ones folded. `fields`: by name, `away`: names that stand elsewhere. */
+export function inTwo(fields, away = []) {
+  const shown = Object.entries(fields).filter(([p]) => !away.includes(p)), fine = shown.filter(([p]) => FINE.includes(p));
+  return [h("div", { class: shown.length > 1 ? "two" : null }, shown.filter(([p]) => !FINE.includes(p)).map(([, one]) => one)), fine.length > 0 && fold("Finer settings", h("small", null, "The usual values are right for most tables."), h("div", { class: "two" }, fine.map(([, one]) => one)))].filter(Boolean);
+}
 const paramsOf = (model, task) => Object.fromEntries(Object.entries({ ...model.params, ...model.also?.[task] }).filter(([p]) => !model.not_for?.[task]?.includes(p)));
 /** Whether the chosen model has these settings, such as {objective: "quantile", quantile: 0.9}. */
 const settable = (boxes, aim) => Boolean(boxes) && Object.entries(aim).every(([p, v]) => boxes[p] && (boxes[p].tagName !== "SELECT" || [...boxes[p].options].some((o) => o.value === String(v))));

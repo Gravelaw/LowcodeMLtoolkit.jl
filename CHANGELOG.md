@@ -8,6 +8,11 @@ A project made with one version opens in every later one. It may not open in an 
 
 **New**
 
+- **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
+- **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
+- **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
+- **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
+- **The best value at the edge of its range** is now also named on the command line and to assistants.
 - **A model can answer over HTTPS:** `ithax-ml serve` takes `--certificate` and `--certificate-key`. For other computers it warns when it answers without: see [For other computers](https://gravelaw.github.io/ithax-ml/use/serve/#for-other-computers).
 
 **Repaired**

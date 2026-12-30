@@ -4788,7 +4788,7 @@ MODELS: dict[str, dict] = {
     "ridge": {
         "label": called("scikit-learn", "Ridge regression"),
         "tasks": ["regression"],
-        "params": {"alpha": 1.0},
+        "params": {"alpha": 1.0, "l1_share": 0.0},  # above 0 the penalty drops columns, see `_fit_dropping`
     },
     "glm": {
         "label": called("scikit-learn", "Regression for counts and amounts (Poisson or Tweedie)"),
@@ -4804,7 +4804,7 @@ MODELS: dict[str, dict] = {
     "logistic": {
         "label": called(OWN, "Logistic regression"),
         "tasks": ["classification"],
-        "params": {"C": 1.0, "max_iter": 1000},
+        "params": {"C": 1.0, "max_iter": 1000, "l1_share": 0.0},
         "also": {"classification": _FAIR},
         "choices": {"class_weight": CLASS_WEIGHTS},
     },
@@ -4817,9 +4817,10 @@ MODELS: dict[str, dict] = {
             "min_child_samples": 3,
             "colsample_bynode": 0.4,  # share of the columns that each split may choose from
             "subsample": 0.632,  # share of the rows that each tree sees
+            "extra_trees": "no",  # one border at random per column, and the best of these: calmer and faster
         },
         "also": {"classification": _FAIR},
-        "choices": {"class_weight": CLASS_WEIGHTS},
+        "choices": {"class_weight": CLASS_WEIGHTS, "extra_trees": ["no", "yes"]},
     },
     "svm": {
         "label": called("scikit-learn", "Support vector machine"),
@@ -4887,6 +4888,9 @@ MODELS: dict[str, dict] = {
             "subsample": 1.0,
             "colsample_bytree": 1.0,
             "reg_lambda": 0.0,
+            "reg_alpha": 0.0,
+            "min_split_gain": 0.0,
+            "cat_smooth": 10.0,
         },
         "also": {
             "regression": _GOAL,
@@ -4910,6 +4914,10 @@ MODELS: dict[str, dict] = {
             "subsample": 1.0,
             "colsample_bytree": 1.0,
             "reg_lambda": 1.0,
+            "reg_alpha": 0.0,
+            "min_child_weight": 1.0,
+            "min_split_loss": 0.0,
+            "max_leaves": 0,  # 0: as many as the depth allows
             "device": "cpu",
         },
         "also": {
@@ -4978,11 +4986,21 @@ _TREE_LIMITS = {
     "subsample": (0.01, 1),
     "colsample_bytree": (0.001, 1),
     "reg_lambda": (0, 1e9),
+    "reg_alpha": (0, 1e9),
     "quantile": (0.001, 0.999),
 }
 _WHOLE = {  # settings that count something
     *("warm_up", "rebuild_first", "gaps", "length", "longest", "members", "window"),  # of networks
-    *("n_estimators", "max_iter", "num_leaves", "max_depth", "min_child_samples", "layers", "units"),
+    *(
+        "n_estimators",
+        "max_iter",
+        "num_leaves",
+        "max_leaves",
+        "max_depth",
+        "min_child_samples",
+        "layers",
+        "units",
+    ),
     *(
         "max_trees",
         "max_epochs",
@@ -4997,16 +5015,18 @@ _WHOLE = {  # settings that count something
     ),
 }
 _LIMITS = {  # lowest and highest value for each setting
-    "ridge": {"alpha": (0, 1e12)},
+    "ridge": {"alpha": (0, 1e12), "l1_share": (0, 1)},
     "cox": {"alpha": (0, 1e12)},
     "glm": {"alpha": (0, 1e12)},
     "quantile": {"quantile": (0.001, 0.999), "alpha": (0, 1e12)},
-    "logistic": {"C": (1e-9, 1e9), "max_iter": (1, 1_000_000)},
+    "logistic": {"C": (1e-9, 1e9), "max_iter": (1, 1_000_000), "l1_share": (0, 1)},
     "lightgbm": {
         **_TREE_LIMITS,
         "num_leaves": (2, 131_072),
         "max_depth": (-1, 1000),
         "min_child_samples": (1, 1_000_000),
+        "min_split_gain": (0, 1e9),
+        "cat_smooth": (0, 1e9),
     },
     "step_trees": {
         **_TREE_LIMITS,
@@ -5015,7 +5035,13 @@ _LIMITS = {  # lowest and highest value for each setting
         "max_depth": (-1, 1000),
         "min_child_samples": (1, 1_000_000),
     },
-    "xgboost": {**_TREE_LIMITS, "max_depth": (1, 100)},
+    "xgboost": {
+        **_TREE_LIMITS,
+        "max_depth": (1, 100),
+        "min_child_weight": (0, 1e9),
+        "min_split_loss": (0, 1e9),
+        "max_leaves": (0, 131_072),
+    },
     "catboost": {**_TREE_LIMITS, "max_depth": (1, 16)},  # every tree is full: 65,536 leaves at 16
     "random_forest": {
         "n_estimators": (1, 10_000),
@@ -5127,6 +5153,8 @@ def check_limits(name: str, label: str, params: dict) -> None:
             kind = "whole number" if whole else "number"
             words = ', or "auto" to stop in time' if by_itself else ""
             raise PipelineError(f"{label}: {key} must be a {kind} from {low:,g} to {high:,g}{words}.")
+    if params.get("max_leaves") == 1:
+        raise PipelineError(f"{label}: max_leaves must be at least 2, or 0 for no limit.")
 
 
 def _check_stack(task: str, params: dict) -> dict:
@@ -5561,6 +5589,19 @@ def fit_model(
     if name == "cox":
         with threadpool_limits(1):
             return _fit_cox(params, x.astype(np.float64, copy=False), y)
+    dropping = float(params.get("l1_share", 0)) if name in ("ridge", "logistic") else 0.0
+    if name == "ridge" and dropping and float(params["alpha"]):
+        with threadpool_limits(1):
+            coef, start, settled = _fit_dropping(x, y, float(params["alpha"]), dropping, weight)
+        notes = [] if settled else ["Did not fully converge. Raise alpha."]
+        notes += _about_dropped(coef[None], prep_names(state))
+        return {
+            "kind": "linear",
+            "link": "identity",
+            "coef": coef.tolist(),
+            "intercept": start,
+            "notes": notes,
+        }
     if name in ("linear", "ridge"):
         from sklearn.linear_model import LinearRegression, Ridge
 
@@ -5579,7 +5620,7 @@ def fit_model(
             )
     if name == "logistic":
         weights, starts, settled = _fit_logistic(
-            x, y, max(1, classes), float(params["C"]), int(params["max_iter"]), threads, weight
+            x, y, max(1, classes), float(params["C"]), int(params["max_iter"]), threads, weight, dropping
         )
         many = classes > 1
         return {
@@ -5587,7 +5628,8 @@ def fit_model(
             "link": "softmax" if many else "logit",
             "coef": (weights if many else weights[0]).tolist(),
             "intercept": starts.tolist() if many else float(starts[0]),
-            "notes": [] if settled else ["Did not fully converge. Raise max_iter."],
+            "notes": ([] if settled else ["Did not fully converge. Raise max_iter."])
+            + (_about_dropped(weights, prep_names(state)) if dropping else []),
         }
 
     if name in ("svm", "neural_network"):
@@ -5640,6 +5682,9 @@ def fit_model(
             "subsample_freq": 1 if float(params["subsample"]) < 1 else 0,
             "colsample_bytree": float(params["colsample_bytree"]),
             "reg_lambda": float(params["reg_lambda"]),
+            "reg_alpha": float(params["reg_alpha"]),
+            "min_split_gain": float(params["min_split_gain"]),
+            "cat_smooth": float(params["cat_smooth"]),
             **({"monotone_constraints": ways} if ways else {}),
             "seed": seed,
             "num_threads": threads,
@@ -5949,8 +5994,10 @@ def _fit_logistic(
     max_iter: int,
     threads: int,
     weight: np.ndarray | None = None,
+    dropping: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, bool]:
-    """Weights and start of each class, and whether the search settled.
+    """Weights and start of each class, and whether the search settled. `dropping` is the share of the penalty that
+    counts the size of a weight and not its square, which leaves weights at exactly 0.
 
     The same sum and the same search as `LogisticRegression` of scikit-learn. The difference is how a large table
     is read: in blocks that fit the processor's cache, once for each step and not twice, and without a second
@@ -6006,21 +6053,77 @@ def _fit_logistic(
             slope[:-1] += of_weights
             slope[-1] += of_start
         slope /= rows
-        slope[:-1] += penalty * weights
-        return loss / rows + 0.5 * penalty * float(np.sum(weights * weights)), slope.ravel()
+        squared = penalty * (1 - dropping)
+        slope[:-1] += squared * weights
+        return loss / rows + 0.5 * squared * float(np.sum(weights * weights)), slope.ravel()
+
+    # Each weight is written as what it is above 0 minus what it is below. The size of a weight is then their sum,
+    # which has a slope everywhere, and the search may stop at 0.
+    size, inner = columns * sides, penalty * dropping
+
+    def in_halves(both: np.ndarray) -> tuple[float, np.ndarray]:
+        above, below, start = both[:size], both[size : 2 * size], both[2 * size :]
+        loss, slope = loss_and_slope(np.concatenate([above - below, start]))
+        total = loss + inner * float(above.sum() + below.sum())
+        return total, np.concatenate([slope[:size] + inner, inner - slope[:size], slope[size:]])
 
     options = {"maxiter": max_iter, "maxls": 50, "gtol": 1e-4, "ftol": 64 * np.finfo(float).eps}
     with threadpool_limits(1), ThreadPoolExecutor(threads) as pool:
         spread = pool.map if threads > 1 and rows > group else map
-        flat = np.zeros((columns + 1) * sides)
-        found = minimize(loss_and_slope, flat, method="L-BFGS-B", jac=True, options=options)
-    both = found.x.reshape(columns + 1, sides)
+        if dropping:
+            ends = [(0, None)] * (2 * size) + [(None, None)] * sides
+            options |= {"gtol": min(1e-4, inner / 100)}
+            found = minimize(
+                in_halves,
+                np.zeros(2 * size + sides),
+                method="L-BFGS-B",
+                jac=True,
+                bounds=ends,
+                options=options,
+            )
+            flat = np.concatenate([found.x[:size] - found.x[size : 2 * size], found.x[2 * size :]])
+        else:
+            flat = np.zeros((columns + 1) * sides)
+            found = minimize(loss_and_slope, flat, method="L-BFGS-B", jac=True, options=options)
+            flat = found.x
+    both = flat.reshape(columns + 1, sides)
     weights, start = both[:-1].T, both[-1]
     if sides > 1:
         start = start - start.mean()  # the same number for every class changes nothing
     elif classes == 2:
         weights, start = np.vstack([0 * weights, weights]), np.append(0.0, start)
     return weights, start, found.status == 0
+
+
+def _fit_dropping(
+    x: np.ndarray, y: np.ndarray, alpha: float, dropping: float, weight: np.ndarray | None = None
+) -> tuple[np.ndarray, float, bool]:
+    """A straight line whose penalty drops columns (elastic net; lasso when `dropping` is 1). With 0 it would be the
+    ridge regression with the same alpha. The part that drops columns grows with the spread of the target, so that
+    prices in cents and in euros keep the same columns."""
+    from sklearn.exceptions import ConvergenceWarning
+    from sklearn.linear_model import ElasticNet
+
+    total = float(len(y)) if weight is None else float(weight.sum())
+    spread = math.sqrt(_mean((y - _mean(y, weight)) ** 2, weight)) or 1.0
+    size, square = alpha / total * dropping * spread, alpha / total * (1 - dropping)
+    line = ElasticNet(alpha=size + square, l1_ratio=size / (size + square), max_iter=10_000)
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        line.fit(x.astype(np.float64, copy=False), y.astype(np.float64, copy=False), weight)
+    settled = not any(issubclass(one.category, ConvergenceWarning) for one in said)
+    return line.coef_.astype(float), float(line.intercept_), settled
+
+
+def _about_dropped(weights: np.ndarray, names: list[str]) -> list[str]:
+    """Which columns the penalty left without any weight. `weights` has a row for each class."""
+    gone = [name for name, used in zip(names, (weights != 0).any(axis=0), strict=True) if not used]
+    if not gone:
+        return ["The penalty dropped no column. A stronger one would."]
+    if len(gone) == len(names):
+        return ["The penalty dropped every column, so all rows get the same answer. Use a weaker one."]
+    few = ", ".join(gone[:5]) + (f" and {len(gone) - 5} more" if len(gone) > 5 else "")
+    return [f"The penalty dropped {len(gone)} of {len(names)} columns: {few}."]
 
 
 def _class_weights(estimator: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -6065,6 +6168,7 @@ def _fit_random_forest(
         "cat_l2": 0.0,
         "min_data_per_group": leaf,
         "cat_smooth": 2.0,  # still a little, against labels that a few rows have
+        **({"extra_trees": True} if params["extra_trees"] == "yes" else {}),
         **({"monotone_constraints": ways} if ways else {}),
         "num_threads": 1,
         "deterministic": True,
@@ -6363,6 +6467,10 @@ def _fit_xgboost(
         "subsample": float(params["subsample"]),
         "colsample_bytree": float(params["colsample_bytree"]),
         "lambda": float(params["reg_lambda"]),
+        "alpha": float(params["reg_alpha"]),
+        "min_child_weight": float(params["min_child_weight"]),
+        "gamma": float(params["min_split_loss"]),
+        "max_leaves": int(params["max_leaves"]),
         "tree_method": "hist",
         "device": device,
         "seed": seed,

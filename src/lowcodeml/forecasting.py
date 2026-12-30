@@ -709,6 +709,7 @@ def train(
         _enough,
         _usual_label,
         against,
+        edge_note,
         environment,
         network_of,
         score_words,
@@ -1015,6 +1016,10 @@ def train(
         notes.append("There are too few errors to give a range around the forecast. Use more windows.")
     notes += _not_read(store, split, spec)
 
+    tuned = against(search, best["number"], tests, spec, "horizon") if plan else None
+    if plan and (said := edge_note(tuned, best["number"], log, model)):
+        notes.append(said)
+
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
         (work / "portable.py").write_bytes(engine)
@@ -1062,7 +1067,7 @@ def train(
                 **({"path": path} if plan else {}),
                 **further.linked(link, len(log)),
                 **({"settings_from": settings_from} if settings_from else {}),
-                "tuning": against(search, best["number"], tests, spec, "horizon") if plan else None,
+                "tuning": tuned,
                 "suggested_threshold": None,
                 "explanation": explanation,
                 "curves": _curves(oof, tested, base, panel, settings)

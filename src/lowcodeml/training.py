@@ -1015,6 +1015,31 @@ def feature_choice(
     return chosen, notes + _found_notes([c for c in chosen if c in found])
 
 
+def table_of(store: Store, split: dict, features: list[str] | None = None) -> tuning.Table:
+    """What the usual places of a search follow. Without `features` the columns are counted by their uses."""
+    away = {"id", "ignore", "group", "time", "target", "event", "weight"}
+    if features is None and split["settings"]["strategy"] != "horizon":
+        roles = store.table_entry(split["table"])["roles"]
+        features = [
+            c for c in columns_there(store, split) if c not in (ROW, FOLD) and roles.get(c) not in away
+        ]
+    return tuning.table_of(split, len(set(features or ())) or None)
+
+
+def settled(model: str, task: str, params: dict) -> dict:
+    """The settings of an earlier run with the usual values of those that came to this model since then."""
+    from . import portable_forecast as pf
+
+    try:
+        return (
+            pf.check_forecaster(model, params)
+            if task == "forecasting"
+            else core.check_model(model, task, params)
+        )
+    except PipelineError:  # a kind or a value of another version of the app
+        return params
+
+
 def columns_there(store: Store, split: dict) -> list[str]:
     return list(store_files.schema(tables.split_file(store, split["id"], "dev")))
 
@@ -1532,7 +1557,9 @@ def train(
             raise PipelineError(
                 "Use a grid or a search, not both. A search takes lists of values too.", "usage"
             )
-        plan = tuning.plan(model, task, params, search, split["rows"]["dev"], usual)
+        plan = tuning.plan(
+            model, task, params, search, split["rows"]["dev"], usual, table_of(store, split, features)
+        )
         params, plan.saved = plan.fixed, searched and searched["mark"]
         if searched:  # the values themselves, with the stamp that says where they came from
             request["search"] = {**search, "saved": searched["mark"]}
@@ -1987,6 +2014,14 @@ def train(
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
         notes.append(_no_better(metric, spec, summary, fitted["model"].get("trees")))
 
+    tuned = (
+        against(hunt.search, best["number"], hunt.tests, spec, split["settings"]["strategy"], luck)
+        if plan
+        else None
+    )
+    if plan and (said := edge_note(tuned, best["number"], trials, model)):
+        notes.append(said)
+
     held_range = None
     if best["ends"] is not None:
         much = None if judge.weight is None else judge.weight[used]
@@ -2052,11 +2087,7 @@ def train(
                 **further.linked(link, len(trials)),
                 **({"settings_from": settings_from} if settings_from else {}),
                 "beside": linked,
-                "tuning": against(
-                    hunt.search, best["number"], hunt.tests, spec, split["settings"]["strategy"], luck
-                )
-                if plan
-                else None,
+                "tuning": tuned,
                 "suggested_threshold": suggestion,
                 "threshold_rule": rule,
                 "held_range": held_range,
@@ -3052,6 +3083,13 @@ def against(
     elif found.get("clear") is False:
         said += " A difference of this size can be chance."
     return out | {"against": found, "said": said}
+
+
+def edge_note(tuned: dict, best: int, trials: list[dict], model: str) -> str | None:
+    """Writes into the record of a search which best values lie at the edge of their range, and says so."""
+    found = tuning.at_edges({"tuning": tuned, "best_trial": best, "trials": trials, "model": model})
+    tuned["edges"] = found
+    return tuning.edge_words(found)
 
 
 class _Race:

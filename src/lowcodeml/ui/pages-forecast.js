@@ -1,7 +1,7 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { aged, button, closer, copyText, del, dialog, get, post, put, size, toast, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong, isType, onePeriod, realTime } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { countFits, exportRun, goesOn, howItLearned, insteadOf, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
+import { countFits, exportRun, goesOn, howItLearned, inTwo, insteadOf, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { columnPicker } from "./columns.js";
 import { TRAINING_CHOICE, networkPart, networkSection } from "./pages-network.js";
 import { fillsNote } from "./pages-target.js";
@@ -169,7 +169,7 @@ export function forecastTrainForm(app, now, run, advised) {
     const mix = checks("Models to average", kinds.map((k) => [k, all[k].label]), chosen, "Two or three. One that is worse than the simple guess is left out.");
     const members = kinds.filter((k) => Object.keys(all[k].params).length).map((k) => {
       const rows = settingsOf(k, `${k}.`);
-      return { key: k, rows, box: fold(`Settings: ${all[k].label}`, h("div", { class: "two" }, rows.map(([p, box]) => field(words[p] ?? p, box)))) };
+      return { key: k, rows, box: fold(`Settings: ${all[k].label}`, inTwo(Object.fromEntries(rows.map(([p, box]) => [p, field(words[p] ?? p, box)])))) };
     });
     const update = () => {
       members.forEach((m) => (m.box.hidden = !mix.chosen.includes(m.key)));
@@ -255,12 +255,15 @@ export function forecastTrainForm(app, now, run, advised) {
     aim?.addEventListener("change", level);
     level();
     metric.say();
-    const several = LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination."), own = rows.length ? [h("div", { class: "two" }, rows.map(([p]) => fields[p])), several].filter(Boolean) : [];
+    const several = LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination."), own = rows.length ? [...inTwo(fields), several].filter(Boolean) : [];
     const absent = key === "past_network" ? app.info.networks.missing : all[key].missing;
     if (absent) own.unshift(notice("warn", absent));
     if (!app.info.search.spaces.forecasting[key] || !LEARNERS.has(key)) return holder.replaceChildren(...own);
     const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words, saved: { params: () => plain().params, apply: (params) => fill(boxes, params) } }), spot = h("div", { hidden: true }), plain = read;
-    const ordinary = () => Object.keys(app.info.search.spaces.forecasting[key]).forEach((p) => (fields[p].hidden = false));
+    const ordinary = () => {
+      for (const one of Object.values(fields)) one.hidden = false;
+      level();
+    };
     ordinary();
     const way = select([["own", "Use the values below"], ["search", "Search for good ones"]], "own", () => {
       spot.hidden = way.value === "own";

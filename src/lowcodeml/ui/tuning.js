@@ -25,19 +25,20 @@ export function fill(boxes, params) {
  * `saved` offers values that are kept for all projects: `params()` are the settings that stay, `apply(params)` sets them.
  */
 export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, others = {}, more = false, rest = false, changed = () => {}, saved = null }) {
-  const info = app.info.search, auto = model === "auto", spaces = info.spaces[task];
+  const info = app.info.search, auto = model === "auto", spaces = app.view.spaces ?? info.spaces[task]; // the places follow the table
   const trials = input(rest ? "" : more ? info.trials.more : auto ? info.trials.auto : info.trials.one, { type: "number", min: more ? 1 : 2, max: info.trials.most, ...(rest ? { placeholder: "what was left" } : {}) }), minutes = input(more ? "" : 10, { type: "number", min: 0.1, step: "any" });
-  const forecast = task === "forecasting", each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" });
+  const forecast = task === "forecasting", each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" }), idle = input("", { type: "number", min: info.trials.without, max: info.trials.most, placeholder: "no limit" });
   const limits = [h("div", { class: "two" }, field(more ? "More trials" : "Trials, at most", trials), field(more ? "More minutes, at most" : "Minutes, at most", minutes)),
     h("small", null, forecast ? "It ends at whichever comes first. Leave the minutes empty for no time limit. No new trial starts after that time, and the one that runs is finished."
       : "It ends at whichever comes first. The model is ready when the minutes are over: a trial that still runs is stopped. Only the first trial and the last training on all rows are always finished. Leave the minutes empty for no time limit."),
-    !forecast && !more && fold("A limit for each trial", field("Seconds for one trial, at most", each, "All folds of a trial together. Slower trials are stopped, and the search looks elsewhere."))];
+    fold("More limits", field("End after this many trials without a better one", idle, "30 is a good start. It saves time when the search has found its place, and can miss a late find."),
+      !forecast && !more && field("Seconds for one trial, at most", each, "All folds of a trial together. Slower trials are stopped, and the search looks elsewhere."))];
   const number = (box, words) => {
     const value = Number(box.value);
     if (box.value.trim() === "" || Number.isNaN(value)) throw Object.assign(new Error(`${words}: "${box.value}" is not a number.`), { control: box });
     return value;
   };
-  const limit = () => ({ ...(rest && !trials.value.trim() ? {} : { trials: number(trials, "Trials") }), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}) });
+  const limit = () => ({ ...(rest && !trials.value.trim() ? {} : { trials: number(trials, "Trials") }), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}), ...(idle.value.trim() ? { no_better: number(idle, "Trials without a better one") } : {}) });
   // Values of another project. What this form has no place for, such as preparations to try, is kept and named.
   let from = null, started = "", beside = {};
   const came = h("div", { role: "status" }), stays = (now) => now.fixed ?? saved.params?.() ?? {}, plainly = (read) => JSON.stringify([read(), stays(read())]);
@@ -53,6 +54,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     trials.value = search.trials ?? trials.value;
     minutes.value = search.minutes ?? "";
     each.value = search.trial_seconds ?? "";
+    idle.value = search.no_better ?? "";
   };
   const offer = (read, take) => saved && h("div", { class: "form" }, h("div", { class: "row" }, button("Saved…", () => savedDialog(app, "search", {
     keep: { given: () => {
