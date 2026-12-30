@@ -14,7 +14,23 @@ A project made with one version opens in every later one. It may not open in an 
 - **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
 - **Categories that no row has:** keep the full list of a data dictionary, also the categories that are missing in your table. You choose what a model does when it meets one: answer between its neighbours, like the average, the same as another category, or refuse. Runs, reports, live models, exports, charts and assistants follow the list. See [the guide](https://gravelaw.github.io/ithax-ml/data/columns/#categories-that-no-row-has).
 - **Names from a file or a pasted list** show every difference from the names you have before anything changes.
+- **"Would more rows help?"** on each run, and `ithax-ml more-rows 1`: the model learns again from parts of its rows, and a sentence says whether collecting more is worth it.
+- **A search can begin with the best settings of an earlier run** (`--start-from 12`), also one about another table.
+- **Rules that answers must meet:** say what you know beforehand, such as that nobody under 18 gets a loan. Every run of the table is checked against it, and so is a model before it goes to production. On the page of a run, or `ithax-ml answer-rules 1`.
+- **Two settings in one picture:** where the good trials of a search lie. All trials can be saved as a CSV file.
+- **Comparing many runs:** a difference is only called clear when it holds for all compared runs together. Say how small a difference still matters (`--matters 0.01`), and smaller ones are named as such.
 - **The best value at the edge of its range** is now also named on the command line and to assistants.
+- **A model can answer over HTTPS:** `ithax-ml serve` takes `--certificate` and `--certificate-key`. For other computers it warns when it answers without: see [For other computers](https://gravelaw.github.io/ithax-ml/use/serve/#for-other-computers).
+
+**Repaired**
+
+- **Security:** folders that repeat a report, projects behind links, the project's own Python code, workbooks and the first page in the browser are checked more strictly.
+- **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`. The answer says if there are such texts.
+- **"The table the model gets"** opened with an error for groups and unusual rows if the table had a step in Python.
+
+**Do again**
+
+- **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
 
 ## 0.2.0b4
 

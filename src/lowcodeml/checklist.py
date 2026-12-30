@@ -27,7 +27,8 @@ from .training import Progress, get_run, raw_inputs, silent
 
 MOST = 500  # flagged rows on a list, when nobody says how many
 OTHERS = 0.2  # random rows, as a share of the flagged ones
-KINDS = (".csv", ".xlsx")
+KINDS = (".xlsx", ".csv")  # the first one, if nobody chooses
+_FORMULA = r"^[=+\-@\t\r]"  # what a spreadsheet takes for a formula when it opens a CSV file
 TELLING = 20  # columns that are compared to see that a verdict stands in its own row
 LONGEST_NUMBER = 15  # digits that Excel keeps
 YES = ("yes", "y", "true", "1", "real", "x")
@@ -51,8 +52,9 @@ def make_list(
     `rows` is how many flagged rows go on it, the most unusual first; without it all, at most 500. `others` is the
     number of random rows as a share of that. The order is shuffled, and nothing says which rows were flagged.
 
-    The file is CSV, or Excel with `kind="xlsx"` or a `file` that ends so. An Excel file keeps every id as it is and
-    offers yes and no in each cell of the verdict."""
+    The file is an Excel file, or CSV with `kind="csv"` or a `file` that ends so. An Excel file keeps every text and id
+    as it is and offers yes and no in each cell of the verdict. A CSV file for other programs also keeps them, but a
+    spreadsheet that opens it can run a text such as =1+1 as a formula; the notes say when there is such a text."""
     run = get_run(store, run_id)
     if run["task"] != "anomaly":
         raise PipelineError("A list to check is made from a search for unusual rows.", "usage")
@@ -111,6 +113,7 @@ def make_list(
             pl.all(),
         )
     asked = asked.with_columns(pl.lit(None, dtype=pl.String).alias(verdict))
+    notes += [] if excel else _formulas(asked)
 
     progress("Writing the list")
     # Written out of sight first: a list whose file could not be written would be of no use.
@@ -352,6 +355,21 @@ def _check_ids(ids: pl.Series, column: str) -> None:
             "role id away and search again: the list then carries row numbers.",
             "ids",
         )
+
+
+def _formulas(rows: pl.DataFrame) -> list[str]:
+    """Names and texts that a spreadsheet would run when it opens a CSV file. A number with a sign is only a number."""
+    named = pl.Series(rows.columns, dtype=pl.String).str.contains(_FORMULA)
+    texts = rows.select(pl.col(pl.String, pl.Categorical, pl.Enum).cast(pl.String))
+    risky = pl.all().str.contains(_FORMULA) & pl.all().cast(pl.Float64, strict=False).is_null()
+    found = [c for c in texts.columns if texts.select(risky).get_column(c).any()] if texts.height else []
+    found = list(dict.fromkeys([*(c for c, at in zip(rows.columns, named, strict=True) if at), *found]))
+    if not found:
+        return []
+    return [
+        f"{patterns.listed(found)} {'has' if len(found) == 1 else 'have'} text that begins like a formula. A "
+        "spreadsheet can run it when it opens this CSV file. Make an Excel file for that, where every text stays text."
+    ]
 
 
 def _ids_at_risk(ids: pl.Series, column: str) -> list[str]:

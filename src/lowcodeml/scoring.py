@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import tempfile
 from collections import Counter
@@ -60,7 +61,8 @@ class Scorer:
         self.sha256 = core.sha256_file(self.folder / "model.json")
         code = self.folder / "steps.py"
         self._code = code if code.is_file() and self.needs_code else None
-        self._allow_code = allow_code
+        # Read once: what runs later is what was there when the user said yes to this model.
+        self._read = self._code.read_bytes() if self._code and allow_code else None
         manifest = self.folder / "manifest.json"  # only registered versions have one
         self.manifest = read_json(manifest) if manifest.is_file() else {}
         numbered = self.folder.name if self.folder.name.isdigit() else None
@@ -98,9 +100,16 @@ class Scorer:
         return (read_json(path).get("codes") or {}) if path.is_file() else {}
 
     @property
-    def code(self) -> Path | None:
+    def code(self) -> core.Code | None:
         """The steps.py of this model, when its steps need one and it may run here."""
-        return self._code if self._code is None or self._allow_code else own_code.require(self._code)
+        if self._code is None:
+            return None
+        if self._read is None:
+            return core.Code(self._code, own_code.approved(self._code))
+        kept = self.manifest.get("files", {}).get("steps.py")
+        if kept and hashlib.sha256(self._read).hexdigest() != kept:
+            raise PipelineError("steps.py is not the file that this model came with.", "integrity")
+        return core.Code(self._code, self._read)
 
     @property
     def needs_code(self) -> bool:

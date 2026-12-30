@@ -19,6 +19,7 @@ import polars as pl
 
 from . import (
     against,
+    answer_rules,
     as_shown,
     card,
     forecasting,
@@ -906,6 +907,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         check("adds up to about what came", fits, forecasting.total_words(totals))
     if found := rare.all_the_same(run):
         check("the answers are not nearly all the same", not found[0], found[1])
+    if told := answer_rules.gate(store, run):
+        check(*told)
     if mine is not None:
         # A run from before may have been tested later, against a harder guess than in its validation.
         way = mine.get("simple_guess", {}).get(metric)

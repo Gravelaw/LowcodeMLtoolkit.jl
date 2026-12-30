@@ -962,16 +962,21 @@ def from_upload(
 
 def read_names(path: str | Path) -> dict[str, dict]:
     """The names that a file gives, by column. They are not compared with a table yet."""
+    import fastexcel
+
     path = Path(path)
     if not path.is_file():
         raise PipelineError(f"There is no file {path}.", "file_missing")
     try:
         if path.suffix.lower() in tables.EXCEL_FILES:
-            df = pl.read_excel(path, infer_schema_length=0)
+            raw = path.read_bytes()
+            tables.check_book(raw)
+            tables._check_size(raw, fastexcel.read_excel(raw).sheet_names[0])
+            df = pl.read_excel(raw, infer_schema_length=0)
         else:
             tab = path.suffix.lower() in (".tsv", ".txt")
             df = pl.read_csv(path, infer_schema=False, separator="\t" if tab else ",", encoding="utf8-lossy")
-    except pl.exceptions.PolarsError as error:
+    except (pl.exceptions.PolarsError, fastexcel.FastExcelError) as error:
         raise PipelineError(f"{path.name} cannot be read as a table with names.") from error
     by_place.note(df.columns)
     heads = {c.strip().strip("\ufeff").lower(): c for c in df.columns}

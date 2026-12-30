@@ -16,6 +16,7 @@ import { bendName } from "./network-canvas.js";
 import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
 import { pairPart } from "./pages-pair.js";
+import { answerRules } from "./answer-rules.js";
 import { cardFields } from "./model-card.js";
 import { tryParts } from "./pages-try.js";
 import { fits, noteButton, star, tagsOf, written } from "./run-notes.js";
@@ -566,20 +567,22 @@ async function ranking(app, all, now, chosen) {
   const holds = here.filter((r) => metric in r.summary), now_ = mine[metric]?.id, own = (holds.find((r) => r.own[metric]?.id === now_) ?? holds.at(-1)).own[metric];
   const score = (r) => (r.baseline === true || r.own[metric]?.id === own?.id ? r.summary[metric]?.mean : undefined), cost = (r) => (score(r) == null ? NaN : costOf(metric, r.summary[metric], own)), sign = higher(metric, own) ? -1 : 1;
   const ranked = here.filter((r) => score(r) != null).sort((a, b) => cost(a) - cost(b)), lacking = here.filter((r) => score(r) == null);
-  const against = ranked.find((r) => r.id === app.query.against) ?? ranked[0];
+  const against = ranked.find((r) => r.id === app.query.against) ?? ranked[0], matters = Number(app.query.matters) > 0 ? Number(app.query.matters) : null;
   const current = chosen ?? (await get(`${app.home()}/runs/${ranked[0].id}`));
   const base = ranked[0].baseline[metric]?.mean, others = ranked.filter((r) => r !== against).slice(0, 30);
-  const compared = others.length ? (await app.act("compare", { run_ids: [against.id, ...others.map((r) => r.id)], metric })).runs : [];
+  const compared = others.length ? (await app.act("compare", { run_ids: [against.id, ...others.map((r) => r.id)], metric, ...(matters ? { matters } : {}) })).runs : [];
   const difference = new Map(compared.map((c) => [c.run, c]));
   const ends = compared.filter((c) => c.interval).reduce(([low, high], c) => [Math.min(low, c.interval[0]), Math.max(high, c.interval[1])], [0, 0]);
   const looks = current.split_info.evaluations, tested = new Map(looks.filter((e) => e.scores).map((e) => [e.run, e.scores[metric]]));
   const onTest = (r) => looks.find((e) => e.run === r.id && e.scores)?.scores[r.metric];
   const differ = (r) => (r === against ? "" : whatDiffers(r, against));
   const cuts = byThreshold(app, metric, own) && new Set(ranked.map((r) => r.settings.threshold)).size > 1;
-  const change = (query) => app.go("model", { run: app.query.run, by: app.query.by, against: app.query.against, hidden: app.query.hidden, ...query });
+  const change = (query) => app.go("model", { run: app.query.run, by: app.query.by, against: app.query.against, hidden: app.query.hidden, matters: app.query.matters, ...query });
   const verdict = (c) => {
     if (!c.interval) return "";
+    if (c.small) return "too close to matter";
     if (c.chosen_here) return "it won a search here, may be luck";
+    if (c.many) return `could be chance among ${c.many}`;
     if (!c.clear) return "could be chance";
     return (c.difference > 0) === (sign > 0) ? "clearly worse" : "clearly better";
   };
@@ -608,8 +611,9 @@ async function ranking(app, all, now, chosen) {
   const listed = () => ({ columns: [{ key: "id", label: "Run" }, { key: "label", label: "Model" }, ...metrics.map((key) => ({ key }))], rows: ranked.map((r) => ({ id: r.id, label: r.label, ...Object.fromEntries(Object.entries(r.summary).map(([k, v]) => [k, v.mean])) })) });
   return [
     section("Runs on the same rows", [
-      h("label", null, "Score ", select(metrics.map((m) => [m, m in mine ? `${m} (your own)` : metricName(m)]), metric, (by) => change({ by }), { style: { width: "auto" } })),
+      h("label", null, "Score ", select(metrics.map((m) => [m, m in mine ? `${m} (your own)` : metricName(m)]), metric, (by) => change({ by, matters: null }), { style: { width: "auto" } })),
       ranked.length > 1 && h("label", null, "Compared with ", select([["", `the best (${ranked[0].id})`], ...ranked.map((r) => [r.id, r.id])], app.query.against ?? "", (id) => change({ against: id || null }), { style: { width: "auto" } })),
+      compared.some((c) => c.interval) && h("label", null, "Smallest difference that matters ", input(matters ?? "", { type: "number", min: 0, step: "any", placeholder: "any", style: { width: "6em" }, onchange: (event) => change({ matters: Number(event.target.value) > 0 ? event.target.value : null }) })),
       app.view.task !== "survival" && app.view.split && !app.view.split.stale && button("Make your own score…", () => makeScore(app, (name) => app.go("model", { ...app.query, by: name, choose: name })), "text"),
       Object.keys(mine).length > 0 && button("Your scores…", () => manageScores(app), "text"),
       button("Copy", () => copyTable(listed().columns, listed().rows), "text"),
@@ -619,7 +623,7 @@ async function ranking(app, all, now, chosen) {
     lacking.length > 0 && h("p", null, `${plural(lacking.length, "run")} without this score: ${lacking.map((r) => r.id).join(", ")}. `, button("Work it out", async () => {
       if (await app.run("score_runs", { run_ids: lacking.map((r) => r.id) }, `Work out ${metricName(metric)}`, { always: true })) app.reload();
     }, "text")),
-    h("p", null, h("small", null, `${metricName(metric)}: ${aboutMetric(metric, own)}; ${direction(metric, own)}. Measured on validation ${ahead ? "windows" : "rows"}. When two runs cannot be told apart, prefer the simpler one.`)),
+    h("p", null, h("small", null, `${metricName(metric)}: ${aboutMetric(metric, own)}; ${direction(metric, own)}. Measured on validation ${ahead ? "windows" : "rows"}. ${others.length > 1 ? "A difference is only called clear when it holds for all these runs together. " : ""}When two runs cannot be told apart, prefer the simpler one.`)),
     ranked.length > 1 && !app.query.beside && h("p", null, button("Compare in detail", () => app.go("model", { ...app.query, run: current.id, beside: (ranked.find((r) => r.id !== current.id) ?? ranked[0]).id }), "text"), " What differs between two runs, and whether they go wrong on the same rows.")),
     app.query.beside && all.some((r) => r.id === app.query.beside && r.id !== current.id) ? await pairPart(app, all, current.id, app.query.beside, metric in current.summary ? metric : null, settingWords) : null,
     current.task === "forecasting" ? forecastDetail(app, current, metric) : detail(app, current, metric),
@@ -688,7 +692,7 @@ function detail(app, run) {
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
   const fair = names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups);
-  const found = searchFound(app, run, keep), net = run.network && h("div", { class: "pair" }, networkSection(app, run, keep), howItLearned(app, run, keep));
+  const tried = triedSteps(app, run), found = searchFound(app, run, keep), enough = learned && moreRows(app, run), ruled = ["classification", "regression"].includes(run.task) && learned && app.view.tables[run.table] && answerRules(app, run), net = run.network && h("div", { class: "pair" }, networkSection(app, run, keep), howItLearned(app, run, keep));
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict new rows"),
@@ -701,8 +705,8 @@ function detail(app, run) {
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),
-    jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
-    found, net, figures, fair, triedSteps(app, run),
+    jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["Rules for the answers", ruled], ["Would more rows help?", enough], ["Categories without rows", tried], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
+    found, net, figures, fair, ruled, enough, tried,
     run.model !== "baseline" && h("div", { class: "pair" }, many, measures(app, run)),
     run.model !== "baseline" && h("div", { class: "pair" }, one, column),
     run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from", run.id), { app, run, member: m.model }))),
@@ -858,6 +862,30 @@ async function weakest(app, run, holder, wanted) {
   if (!wanted()) return;
   if (before) show(before);
   else await look(false);
+}
+
+/** Would more rows help? The scores of the run when it learns from parts of its rows. more_rows.py works them out. */
+function moreRows(app, run) {
+  const holder = h("div", { class: "form", "data-does": "more-rows" });
+  const ask = () => h("div", { class: "form" }, h("p", null, "The model learns again from an eighth, a quarter and half of its rows. That takes about twice as long as training it once."), h("div", { class: "tools" }, button("Find out", () => look(false))));
+  const look = async (again) => {
+    try {
+      const found = await app.run("more_rows", { run_id: run.id, again }, `More rows for run ${run.id}`, { always: true });
+      if (found) show(found);
+    } catch (error) {
+      holder.replaceChildren(problem(error), ask());
+    }
+  };
+  const show = (r) => {
+    const title = "Score by number of rows", name = metricName(r.metric), keep = async () => app.keep(await app.act("as_finding", { tool: "would_more_rows_help", arguments: { run: run.id, ...r.asked } }));
+    const points = r.steps.map((s) => ({ label: num(s.rows), value: s.mean, low: s.mean - s.sd, high: s.mean + s.sd, tip: `${name} ${num(s.mean)} ± ${num(s.sd)} between folds` }));
+    holder.replaceChildren(h("p", { class: "lead" }, r.sentence),
+      r.steps.length > 1 && chart({ title, keep, svg: line(title, points, { x: r.kept === "newest" ? "Newest rows it learned from" : "Rows it learned from", y: name }), data: { columns: [{ key: "rows", label: "Rows", num: true }, { key: "mean", label: name, num: true }, { key: "sd", label: "Between folds ±", num: true }], rows: r.steps },
+        note: `${r.higher_is_better ? "Higher" : "Lower"} is better. Each step doubles the rows, and all steps score the same left-out rows. The band is the usual difference between folds. This speaks of more rows of the same kind, not of rows from another place or time.` }));
+  };
+  holder.replaceChildren(ask());
+  app.act("kept_more_rows", { run_id: run.id }).then((before) => before && show(before), () => {});
+  return h("div", { class: "form" }, h("h3", null, "Would more rows help?"), holder);
 }
 
 /** A few scores say enough about a group: the chosen one, one's own, and the best known. */

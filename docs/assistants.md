@@ -11,7 +11,7 @@ uv tool install "ithax-ml[mcp]"
 ithax-ml mcp my-projects --root path/to/data --setup
 ```
 
-`my-projects` is the folder with your projects. The assistant can import files from it and from each `--root`, and from nowhere else.
+`my-projects` is the folder with your projects. The assistant can import files from it and from each `--root`, and from nowhere else. A link to a project in another folder is only opened if you name that folder with `--root`.
 
 | App | What to do with the text that is printed |
 | --- | --- |

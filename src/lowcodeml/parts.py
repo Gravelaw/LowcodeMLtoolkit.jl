@@ -157,6 +157,7 @@ def _sheets(path: Path, progress: Progress) -> list[dict]:
 
     try:
         raw = path.read_bytes()
+        data.check_book(raw)
         book = fastexcel.read_excel(raw)
         if len(book.sheet_names) == 1:  # nothing to choose, so its rows are read only once, by who wants them
             return [{"name": book.sheet_names[0], "rows": None, "columns": None}]

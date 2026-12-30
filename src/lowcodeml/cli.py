@@ -29,8 +29,10 @@ from . import (
     Project,
     __version__,
     alerts,
+    answer_rules,
     card,
     kept,
+    more_rows,
     notes,
     outcomes,
     overview_again,
@@ -120,6 +122,7 @@ def _search(args: argparse.Namespace) -> dict | None:
         "minutes": args.minutes,
         "trial_seconds": args.trial_seconds,
         "no_better": args.no_better,
+        "start_from": args.start_from,
         "models": args.models,
     }
     wanted |= {"space": space or None, "stack": args.stack or None}
@@ -1600,6 +1603,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="end the search after this many trials without a better one, such as 30",
     )
     hunt.add_argument(
+        "--start-from",
+        metavar="RUN",
+        help="try the best settings of an earlier run first, up to 5 for each kind of model",
+    )
+    hunt.add_argument(
         "--range",
         action="append",
         default=[],
@@ -1809,7 +1817,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--file", help="name of a new .csv or .xlsx file in the exports folder")
     p.add_argument(
-        "--kind", choices=("csv", "xlsx"), help="kind of file; csv, if left out. xlsx is for Excel"
+        "--kind",
+        choices=("csv", "xlsx"),
+        help="kind of file; xlsx, if left out. csv is for other programs: a spreadsheet can run its texts as formulas",
     )
     p = command("lists", "Lists that were made to be checked, and what was found on them")
     p.add_argument("run", nargs="?")
@@ -2023,6 +2033,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--detail", action="store_true", help="two runs: what was set otherwise, and errors in common"
     )
+    p.add_argument(
+        "--matters",
+        type=float,
+        help="the smallest difference that is worth something, in the unit of the score",
+    )
     p = command("weak", "Look for groups of rows for which a run could be put right")
     p.add_argument("run")
     p.add_argument("--smallest", type=int, default=50, help="rows a group needs in each half (default: 50)")
@@ -2037,6 +2052,21 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("try-step", "Try the rule for categories without rows on steps that are known")
     p.add_argument("run")
     p.add_argument("column", help="a column with steps in an order")
+    p = command("more-rows", "Would more rows help? Learn again from parts of the rows and compare")
+    p.add_argument("run")
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="start of the random numbers: the same seed gives the same result (default: 42)",
+    )
+    p.add_argument("--again", action="store_true", help="work it out anew, even if it is kept")
+    p = command("answer-rules", "Rules that answers must meet: check a run, or set them for a table")
+    p.add_argument("run", nargs="?", help="the run to check against the rules of its table")
+    p.add_argument("--table", help="with a file: the table whose rules are set")
+    p.add_argument(
+        "--file", help='JSON with all rules, such as [{"when": "age < 18", "answer": "no", "share": 95}]'
+    )
     p = command("slices", "Show the scores of a run for each value of a column")
     p.add_argument("run")
     p.add_argument("column")
@@ -2480,6 +2510,14 @@ def build_parser() -> argparse.ArgumentParser:
         default="127.0.0.1",
         help="address to listen on; 0.0.0.0 lets other computers in and needs ITHAX_ML_API_KEY",
     )
+    p.add_argument(
+        "--certificate",
+        metavar="FILE",
+        help="answer over HTTPS with this certificate (PEM, with those above it)",
+    )
+    p.add_argument(
+        "--certificate-key", metavar="FILE", help="its private key (PEM), if it is not in the same file"
+    )
     p.add_argument("--port", type=int, default=8080, help="port to listen on (default: 8080)")
     p.add_argument(
         "--allow-code",
@@ -2544,7 +2582,8 @@ COPY ${BUNDLE} /model.lcml
 USER app
 EXPOSE 8080
 HEALTHCHECK CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health')"
-# Set ITHAX_ML_API_KEY when starting the container.
+# Set ITHAX_ML_API_KEY when starting the container. It answers over HTTP, so publish the port to a proxy with HTTPS
+# alone, such as with -p 127.0.0.1:8080:8080, or mount a certificate and add --certificate and --certificate-key.
 CMD ["ithax-ml", "serve", "--model", "/model.lcml", "--host", "0.0.0.0"]
 """
 
@@ -2597,7 +2636,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         path, key = _model_path(args.project, args.model, to_serve=True), os.environ.get("ITHAX_ML_API_KEY")
         key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
-        said = f"Serving on http://{args.host}:{args.port}: {_served(path, args.model)}"
+        scheme = "https" if args.certificate else "http"
+        said = f"Serving on {scheme}://{args.host}:{args.port}: {_served(path, args.model)}"
         options = {
             "ready": lambda: print(said, file=sys.stderr, flush=True),
             "allow_code": args.allow_code,
@@ -2605,6 +2645,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             "follow": _follows(path, args.model),
         }
         options |= {"since": args.since, "ahead": args.ahead}
+        options |= {"certificate": args.certificate, "certificate_key": args.certificate_key}
         serve(path, args.host, args.port, api_key=key, **options)
         return None, 0
     if name == "stream":
@@ -3061,12 +3102,24 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             raise PipelineError("--detail is for two runs, or for one beside the best other one.", "usage")
         return project.side_by_side(*args.runs, metric=args.metric), 0
     if name == "compare":
-        return project.compare(*args.runs, metric=args.metric), 0
+        return project.compare(*args.runs, metric=args.metric, matters=args.matters), 0
     if name == "weak":
         asked = {k: getattr(args, k) for k in ("smallest", "columns", "seed", "again")}
         return project.weak_spots(args.run, **asked), 0
     if name == "try-step":
         return project.try_known_step(args.run, args.column), 0
+    if name == "answer-rules":
+        rules = json.loads(Path(args.file).read_text(encoding="utf-8")) if args.file else None
+        if args.table:
+            if args.run or not args.file:
+                raise PipelineError("Use --table together with --file, and without a run.", "usage")
+            return project.answer_rules(args.table, rules), 0
+        if not args.run:
+            raise PipelineError("Name a run to check, or --table and --file to set rules.", "usage")
+        found = project.check_answers(args.run, rules)
+        return found, 3 if any(r["state"] != "met" for r in found["rules"]) else 0
+    if name == "more-rows":
+        return project.more_rows(args.run, seed=args.seed, again=args.again), 0
     if name == "slices":
         return project.slices(args.run, args.column), 0
     if name == "errors":
@@ -5028,6 +5081,12 @@ def show(result: Any) -> str:
     if "words" in result and "left_out" in result:
         lines = [result["words"], *result.get("notes", [])]
         return "\n".join(lines + ([result["beside"]["words"]] if "beside" in result else []))
+    if "steps" in result and "verdict" in result and "metric" in result:
+        return "\n".join(more_rows.lines(result))
+    if "met" in result and "given" in result:
+        return "\n".join(answer_rules.lines(result))
+    if "answer_rules" in result and "words" in result:
+        return "\n".join(result["words"]) or "No rules are set for the answers of this table."
     if "groups_tried" in result:
         return "\n".join(weak.lines(result))
     if "groups" in result and "all" in result:
@@ -5046,6 +5105,8 @@ def show(result: Any) -> str:
             )
             if "clear" in r:
                 extra += ", clear" if r["clear"] else ", within noise" if "chosen_here" not in r else ""
+                extra += f", among {r['many']} comparisons" if "many" in r and "chosen_here" not in r else ""
+                extra += ", too small to matter" if r.get("small") else ""
                 extra += ", but one of them won a search on these rows" if "chosen_here" in r else ""
             lines.append(f"{r['run']}  {r['label']:36} {result['metric']} {score}{extra}")
         return "\n".join(lines)

@@ -2351,7 +2351,7 @@ def apply_steps(
     steps: list[dict],
     *,
     scoring: bool = False,
-    code: Path | None = None,
+    code: Path | Code | None = None,
     from_rows: bool = True,
     refuse_unread: bool = False,
     first: int = 1,
@@ -2458,11 +2458,22 @@ def apply_steps(
     return df, log
 
 
-def _python_step(df: pl.DataFrame, step: dict, code: Path | None) -> pl.DataFrame:
-    if code is None or not Path(code).is_file():
+read_code: Callable[[Path], bytes] = Path.read_bytes  # the app sets one that refuses code nobody allowed
+
+
+class Code(NamedTuple):
+    """A Python file as it was read once, so that what runs is what was checked."""
+
+    file: Path
+    source: bytes
+
+
+def _python_step(df: pl.DataFrame, step: dict, code: Path | Code | None) -> pl.DataFrame:
+    if code is None or not (isinstance(code, Code) or Path(code).is_file()):
         raise PipelineError("this step needs steps.py in the project folder.")
     try:
-        module = _load_module("project_steps", Path(code), Path(code).read_bytes())
+        file, source = code if isinstance(code, Code) else (Path(code), read_code(Path(code)))
+        module = _load_module("project_steps", file, source)
         function = getattr(module, step["function"], None)
         if function is None:
             raise PipelineError(f"steps.py has no function '{step['function']}'.")
@@ -10283,7 +10294,7 @@ def _load_scores(code: Path | None, sha256: str) -> Any:
     """The user's metrics.py as a module. It must be the very file that the settings speak of."""
     if code is None or not Path(code).is_file():
         raise PipelineError("The Python score needs metrics.py, which is not there.", "not_found")
-    source = Path(code).read_bytes()
+    source = read_code(Path(code))
     if hashlib.sha256(source).hexdigest() != sha256:
         raise PipelineError("metrics.py is not the file that this score was made with.", "integrity")
     return _load_module("project_metrics", Path(code), source)
@@ -10828,7 +10839,7 @@ def typed_inputs(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
 def prepare_for_scoring(
     lf: pl.LazyFrame,
     spec: dict,
-    code: Path | None = None,
+    code: Path | Code | None = None,
     from_rows: bool = True,
     refuse_unread: bool = True,
 ) -> pl.DataFrame:
@@ -10875,7 +10886,7 @@ def training_table(
     types: dict,
     steps: list,
     target: str | None,
-    code: Path | None = None,
+    code: Path | Code | None = None,
     event: str | None = None,
     outcomes: dict[str, str] | None = None,
 ):

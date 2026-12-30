@@ -22,6 +22,7 @@ import tempfile
 import time
 import uuid
 import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
@@ -873,8 +874,6 @@ class _Before:
         if steps := self.entry["steps"]:
             code = steps_file(self.store)
             try:
-                if any(s.get("op") == "python" for s in steps) and code.is_file():
-                    own_code.require(code)
                 rows = core.apply_steps(rows.collect(), steps, code=code)[0].lazy()
             except PipelineError:  # it is said when the steps run on the table itself
                 return []
@@ -1037,7 +1036,16 @@ def _name_table(
     if old:
         entry["types"] = {c: t for c, t in types_like(store, old, meta["types"]).items() if c not in own}
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
-        for kept in ("prep", "known_before", "independent", "rules", "outcomes", "once", "endings"):
+        for kept in (
+            "prep",
+            "known_before",
+            "independent",
+            "rules",
+            "answer_rules",
+            "outcomes",
+            "once",
+            "endings",
+        ):
             if old.get(kept):
                 entry[kept] = old[kept]
         # The types from before may have changed, so names stay only with columns that are still there.
@@ -2036,6 +2044,7 @@ def _copy_excel(
     progress("Reading the sheet")
     data = raw.read_bytes()
     raw.unlink()
+    check_book(data)
     try:
         book = fastexcel.read_excel(data)
         sheet = options["sheet"] or book.sheet_names[0]
@@ -2161,6 +2170,9 @@ _OTHER_EXCEL = (
 _MERGED = re.compile(rb'<mergeCell ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"')
 _ROW = re.compile(rb"<(?:\w+:)?row\s[^>]*?\br=\"(\d+)\"")
 _COLUMN = re.compile(rb"<(?:\w+:)?c\s[^>]*?\br=\"([A-Z]{1,3})\d")
+MOST_LISTING = (
+    20 << 20
+)  # bytes of the part that lists the sheets; a thousand sheets need a few hundred thousand
 CELL_BYTES = 64  # that the reader needs for each cell of the area, also for an empty one
 MOST_EMPTY = 20_000_000  # cells of an area with hardly anything in it
 
@@ -2187,6 +2199,36 @@ def _cells_of(data: bytes, sheet: str) -> Iterator[IO[bytes]]:
             yield handle
 
 
+def check_book(data: bytes) -> None:
+    """Refuse a workbook whose other parts than its sheets are too large, before anything reads them as a whole. A packed
+    part can be a thousand times larger than it looks, so it is unpacked piece by piece and counted."""
+    try:
+        book = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:  # an older kind, which is not packed
+        return
+    total, most = 0, free_memory()
+    with book:
+        for part in book.infolist():
+            name, size = part.filename.lower(), 0
+            if name.startswith(("xl/worksheets/", "xl/media/")) and not name.endswith(".rels"):
+                continue  # `_check_size` looks at a sheet before it is read, and pictures are not read
+            listing = name.endswith(".rels") or name.startswith("xl/workbook.")
+            try:
+                with book.open(part) as handle:
+                    while chunk := handle.read(CHUNK):
+                        size, total = size + len(chunk), total + len(chunk)
+                        if total > most or (listing and size > MOST_LISTING):
+                            raise PipelineError(
+                                f"This workbook holds more than {size_words(size)} in {part.filename}, which is too "
+                                "much to read. Save the sheet as a CSV file.",
+                                "too_large",
+                            )
+            except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as error:
+                raise PipelineError(
+                    f"The Excel file is damaged: {part.filename} cannot be unpacked.", "unreadable"
+                ) from error
+
+
 def _check_size(data: bytes, sheet: str) -> None:
     """Refuse a sheet that the reader could not hold. It makes room for all cells from the first to the last one, so a
     single cell in the last corner of a sheet would need hundreds of gigabytes and end the app."""
@@ -2208,7 +2250,12 @@ def _check_size(data: bytes, sheet: str) -> None:
                 filled += len(found)
                 last = max(last, max(map(int, _ROW.findall(text, 0, cut)), default=0))
                 rest = text[cut:]
-    except _OTHER_EXCEL:
+    except _OTHER_EXCEL as error:
+        if isinstance(error, zipfile.BadZipFile) and zipfile.is_zipfile(io.BytesIO(data)):
+            # Its size is not the one that is written down, so nobody knows how large it is.
+            raise PipelineError(
+                f"The Excel file is damaged: the sheet '{sheet}' cannot be unpacked.", "unreadable"
+            ) from error
         return
     wide = max((_column_number(c) for c in letters), default=0)
     area, end = last * wide, f"{max(letters, key=_column_number, default=b'A').decode()}{last}"
@@ -5029,8 +5076,10 @@ def _view(store: Store, table: str, steps: list[dict]) -> Path:
         ):  # damaged, such as by a power cut. It only holds what is worked out below
             place.with_suffix(".json").unlink()
             kept.unlink()
-    if steps and any(s.get("op") == "python" for s in steps) and code.is_file():
-        own_code.require(code)
+    if any(s.get("op") == "python" for s in steps) and code.is_file():
+        code = core.Code(code, own_code.approved(code))
+        if _view_name(types, steps, hashlib.sha256(code.source).hexdigest()) != place.name:
+            raise PipelineError("steps.py changed just now. Try again.", "stale")
     if APART and (table_meta(store, table).get("rows") or 0) * len(types) > MANY_CELLS:
         from . import apart
 
