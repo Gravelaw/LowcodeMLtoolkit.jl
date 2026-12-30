@@ -143,9 +143,21 @@ def test_visits_after_the_admission_give_nothing_away(tmp_path):
 
 
 def test_the_last_value_needs_a_moment(tmp_path):
-    p = project(tmp_path, **dict(zip(("first", "visits"), patients(20), strict=True)))
+    first, visits = patients(20)
+    recipe = {"on": "patient", "repeats": "summary", "measures": {"lab": ["last"]}, "save": "t"}
+    p = project(tmp_path / "dated", first=first, visits=visits)
+    p.combine("first", "visits", **recipe)
+    [dates] = [c for c in visits if c not in ("patient", "lab")]
+    newest = {}
+    for who, at, lab in zip(visits["patient"], visits[dates], visits["lab"], strict=True):
+        newest[who] = max(newest.get(who, (at, lab)), (at, lab))
+    rows = p.frame("t").select("patient", "last_lab").rows()
+    assert rows == [(who, newest[who][1] if who in newest else None) for who in first["patient"]]
+    assert f"in the order of {dates}" in data.table_meta(p.store, "t")["options"]["rules"]["last_lab"]
+    del visits[dates]
+    p = project(tmp_path / "undated", first=first, visits=visits)
     with pytest.raises(PipelineError, match="known_by and dated"):
-        p.combine("first", "visits", on="patient", repeats="summary", measures={"lab": ["last"]})
+        p.combine("first", "visits", **recipe)
 
 
 def test_a_table_remembers_where_its_columns_came_from(tmp_path):
