@@ -13,6 +13,7 @@ from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
 from lowcodeml import assistants, counted, report
+from lowcodeml.actions import run_action
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -134,6 +135,40 @@ async def test_the_log_says_no_label_of_a_few(home, wards):
     few, control, rows = (one["variables"] for one in await the_log(home))
     assert few["groups"] in (["North"], ["(not sent)", "North"]) and control["control"] == "(not sent)"
     assert few["value"] == "pay" and few["group"] == "ward" and '"R"' not in rows["where"]
+
+
+@pytest.mark.anyio
+async def test_what_a_person_wrote_into_a_rule_stays_here(home):
+    """A limit or a label in a rule can be that of one person, wherever the rule is told."""
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "people.csv", "people")
+    p.roles("people", left="target", id="id", day="ignore", branch="ignore")
+    counted.as_it_looks(p.store)
+    p.split("people")
+    p.register(p.train("logistic"), "churn")
+    run_action(
+        p.store,
+        "rules",
+        {"table": "people", "rules": [{"column": "age", "max": 99, "when": "income > 34567.25"}]},
+    )
+    run_action(
+        p.store,
+        "answer_rules",
+        {"table": "people", "rules": [{"when": "income > 34567.25", "answer": "yes"}]},
+    )
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        for tool, more in (
+            ("describe_project", {}),
+            ("check_model", {"name": "churn", "version": 1}),
+            ("promote_model", {"name": "churn", "version": 1, "reason": "to try it"}),
+        ):
+            result = await client.call_tool(tool, {**P, **more})
+            text = result.content[0].text
+            assert "income > …" in text and "34567" not in text, (tool, text)
+        # What the assistant says itself is no news to it.
+        rule = {"when": "income > 45678.5", "answer": "yes"}
+        assert "45678.5" in json.dumps(await Assistant(client, asked)("set_answer_rules", **T, rules=[rule]))
 
 
 @pytest.mark.anyio

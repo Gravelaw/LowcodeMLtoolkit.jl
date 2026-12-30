@@ -142,6 +142,11 @@ def follow(entry: dict, steps: list[dict], columns: list[str]) -> dict:
         out["near"] = kept | {k: name(kept[k]) for k in ("id", "name")}
     if entry.get("rules"):
         out["rules"] = [core.rename_rule(r, new) for r in entry["rules"]]
+    if entry.get("answer_rules"):
+        out["answer_rules"] = [
+            r | {"when": core.rename_in_formula(r["when"], new)} if r.get("when") else r
+            for r in entry["answer_rules"]
+        ]
     if kept := entry.get("outcomes"):
         out["outcomes"] = kept | {"target": name(kept["target"])}
     if entry.get("aside"):
@@ -372,6 +377,9 @@ def _uses(store: Store, table: str, columns: set[str]) -> dict:
     if count := sum(bool(core.rule_columns(r) & columns) for r in entry.get("rules", [])):
         follows.append(f"{count} {'rule uses' if count == 1 else 'rules use'} it")
     own = entry.get("prep", {}).get("columns", {})
+    about = [core.formula_columns(r["when"]) for r in entry.get("answer_rules", []) if r.get("when")]
+    if count := sum(bool(names & columns) for names in about):
+        follows.append(f"{count} {'rule' if count == 1 else 'rules'} for answers")
     if {*own, *(s["against"] for s in own.values() if s.get("against"))} & columns:
         follows.append("its settings in the preparation")
     if set(entry.get("codes", {})) & columns:

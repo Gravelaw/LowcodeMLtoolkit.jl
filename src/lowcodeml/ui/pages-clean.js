@@ -35,7 +35,7 @@ const TEST_KEYS = { number: ["=", "!=", ">", ">=", "<", "<=", "blank", "filled"]
 const valueBox = (kind, label) => (kind === "yes/no" ? select(["yes", "no"], "yes", null, { "aria-label": label }) : input("", { "aria-label": label, placeholder: { number: "a number", date: "2024-02-01", text: "text" }[kind] }));
 
 /** Lines such as "age | is more than | 30". `formula()` joins them. */
-function conditions({ app, kinds, columns }, first) {
+export function conditions({ app, kinds, columns }, first) {
   const lines = [], box = h("div", { class: "form" });
   const join = select([["and", "All of these are true"], ["or", "At least one is true"]], "and");
   const joined = field("When there are more", join);

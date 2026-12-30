@@ -404,9 +404,10 @@ _OWN_ANSWER = {
     ),
     *("survival_curves", "survival_table", "survival_factors"),
 }
-_WRITTEN = {"formula", "where", "filter", "code", "sql", "only_where"}
+_WRITTEN = {"formula", "where", "filter", "code", "sql", "only_where", "when"}  # `when` of a rule
 _TYPED = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
 _FILTERED = re.compile(r"(?<= rows, where ).*?(?=; groups of fewer than |$)", re.S)
+_RULED = re.compile(r"(?<= of the rows where ).*?(?= get (?:the answer|at (?:least|most)|-?\d))", re.S)
 _GONE_NOTE = re.compile(r"The note “.*?” stands at .*?, which is not in this chart\.", re.S)
 _READING_STEPS = {"filter", "dedupe", "drop_missing", "rename"}
 _GROUPING = ("by", "split", "group", "segments", "series", "within", "colour")
@@ -470,6 +471,7 @@ ROWS_OF: dict[str, str] = {
     "explain_prediction": "Why one row got its answer shows the values of that row.",
     "largest_errors": "The largest errors are single rows.",
     "backtest": "What happened in each period are values of single rows. get_run has the average error of each series.",
+    "check_answer_rules": "Such a rule can be about a single person. A person can look on the Model page.",
     "suggest_names": "Names without a match are values of single rows. A person can compare them under Combine tables.",
 }
 # Tools whose answers hold names of files and projects, and nothing from a table.
@@ -1146,7 +1148,7 @@ class Gate:
         if isinstance(node, str) and (
             key in _WRITTEN or (tool == "column_origin" and key in ("sentence", "words"))
         ):
-            text = self._masked(node)
+            text = node if _MOMENT.fullmatch(node) else self._masked(node)
             if text != node:
                 self.held += 1
                 self._typed[node] = text
@@ -1160,6 +1162,8 @@ class Gate:
             return _GONE_NOTE.sub("The place of a note is not in this chart.", node)
         if isinstance(node, str) and " rows, where " in node:  # the note of a chart says its filter
             return _FILTERED.sub(lambda found: self._masked(found[0]), node)
+        if isinstance(node, str) and " of the rows where " in node:  # a rule that answers must meet
+            return _RULED.sub(lambda found: self._masked(found[0]), node)
         return node
 
     def _note(self, _note: Any) -> dict:
@@ -1262,6 +1266,7 @@ class Gate:
         )  # the engine may name a value
         # A day that the assistant did not name can be that of one row, such as the latest in a table.
         text = _DAY.sub(lambda d: d[0] if set(d[0].split("-")) <= self.said else "YYYY-MM-DD", text)
+        text = _RULED.sub(lambda found: self._masked(found[0]), text)
         said = self._caught(self._sentences(_OF_ONE_ROW.sub("", self._without_twins(text))))
         return (
             said or f"This did not work. The reason names a value from a table, and it is not sent. {ALLOW}"

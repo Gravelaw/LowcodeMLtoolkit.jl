@@ -590,6 +590,14 @@ Rules = Annotated[
         "that may break it)"
     ),
 ]
+AnswerRules = Annotated[
+    list[dict[str, Any]],
+    Field(
+        description='Such as {"when":"age < 18","answer":"no","share":95}: at least 95 percent of these rows get that '
+        'answer. "when" is a formula, and left out it means all rows. For a predicted number "min" and "max" instead '
+        'of "answer". "share" is 100 if left out'
+    ),
+]
 Prep = Annotated[
     dict[str, Any] | str | None,
     Field(
@@ -4665,7 +4673,7 @@ def _models(app: Server) -> None:
                 'search, or limits such as {"trials": 40, "minutes": 10, "trial_seconds": 60}. The model is '
                 "ready after the minutes, except that the first trial and the last training are never cut short; a "
                 'trial that takes longer than trial_seconds is stopped. "no_better": 30 ends it after 30 trials '
-                'without a better one. "space" tries only what it names: '
+                'without a better one. "start_from": "3" tries the best settings of run 3 first. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
                 '"models" (a list) and "stack" (true: try the best ones together). {"saved": "wide@2"} uses values '
                 "that are saved for all projects"
@@ -4863,8 +4871,13 @@ def _models(app: Server) -> None:
         detail: Annotated[
             bool, Field(description="For two runs: which settings differ, and errors in common")
         ] = False,
+        matters: Annotated[
+            float | None,
+            Field(gt=0, description="Smallest difference worth something, in the unit of the score"),
+        ] = None,
     ) -> dict:
-        """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise."""
+        """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise. With several
+        runs, `clear` holds for all together. `small`: the whole range is below `matters`."""
         if detail:
             if not 1 <= len(runs) <= 2:
                 raise ToolError("The detail is for two runs, or for one beside the best other one.")
@@ -4872,7 +4885,7 @@ def _models(app: Server) -> None:
                 project, "side_by_side", first=runs[0], second=(runs[1:] or [None])[0], metric=metric
             )
             return {**found, "settings": [s for s in found["settings"] if not s["same"]]}
-        return app.act(project, "compare", run_ids=runs, metric=metric)
+        return app.act(project, "compare", run_ids=runs, metric=metric, matters=matters)
 
     @app.tool("Score per group", reads=True)
     def score_by_group(project: Project, run: RunId, column: str) -> dict:
@@ -4892,6 +4905,13 @@ def _models(app: Server) -> None:
         rows that did not pick them. `harder` groups prove neither a mistake nor unfairness, and finding none does not
         mean that there is none."""
         return await app.job(ctx, project, "weak_spots", run_id=run, smallest=smallest, columns=columns)
+
+    @app.tool("Find out whether more rows would help", reads=False)
+    async def would_more_rows_help(ctx: Context, project: Project, run: RunId) -> dict:
+        """Learn again from an eighth, a quarter and half of the rows and score the same left-out rows. `verdict` is
+        helps, may, hardly, unclear, few (too few rows to tell) or older_hurt. It takes about twice as long as one
+        training with the settings of the run, and speaks only of more rows of the same kind."""
+        return await app.job(ctx, project, "more_rows", run_id=run)
 
     @app.tool("See the table a model gets")
     async def prepared_table(
@@ -5689,9 +5709,24 @@ def _operations(app: Server) -> None:
         checked; with them, others are tried and nothing is saved. A blank in a compared column breaks no rule."""
         return await app.job(ctx, project, "check_rules", table=table, rules=rules)
 
+    @app.tool("Check the rules that answers must meet", reads=True)
+    def check_answer_rules(project: Project, run: RunId, rules: AnswerRules | None = None) -> dict:
+        """Whether the answers of a run for left-out rows meet the rules that people set for its table, with the first
+        rows that do not. Without `rules` the saved ones are checked; with them, others are tried and nothing is saved.
+        `given` are the rules as they are written."""
+        return app.act(project, "check_answer_rules", run_id=run, rules=rules)
+
+    @app.tool("Set the rules that answers must meet")
+    def set_answer_rules(project: Project, table: Table, rules: AnswerRules) -> dict:
+        """Replace all rules that answers must meet, for every run of a table; include those that should stay
+        (describe_project shows them; where … stands in one, ask the user for the value first). They change no answer. A version whose run breaks one needs a
+        reason to go to production. Set only what the user knows about the field."""
+        return app.act(project, "answer_rules", table=table, rules=rules)
+
     @app.tool("Set the rules of a table")
     def set_table_rules(project: Project, table: Table, rules: Rules) -> dict:
-        """Replace all rules of a table. describe_project shows the current ones; include those that should stay. Rules
+        """Replace all rules of a table. describe_project shows the current ones; include those that should stay, and
+        where … stands in one, ask the user for the value first. Rules
         change no rows. New models take them along: a row that breaks a "stop" rule then gets no prediction."""
         return app.act(project, "rules", table=table, rules=rules)
 
