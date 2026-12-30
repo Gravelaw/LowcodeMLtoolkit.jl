@@ -32,7 +32,7 @@ from . import (
 )
 from . import portable as core
 from .portable import PipelineError
-from .project import EXACT_FORMAT, Store, now, read_json, write_atomic, write_json
+from .project import EXACT_FORMAT, Store, check_name, is_link, now, read_json, write_atomic, write_json
 from .training import Progress, silent
 from .words import listed, plural
 
@@ -364,6 +364,7 @@ def repeat(
         raise PipelineError(
             "A newer version of Ithax-ML made this folder. Update the program first.", "newer"
         )
+    _check_form(content, folder)
     _check_files(content, files)
     own = Path(keep) if keep else None
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
@@ -397,6 +398,33 @@ def repeat(
     }
 
 
+def _check_form(content: dict, folder: Path) -> None:
+    """Refuse a folder that names a place outside of what it may read and write, before a table is read or anything is
+    made. It comes from somebody else. Files are named without a folder, runs have a number, and nothing in it is a
+    link. Links among the data files are the reader's own and are followed."""
+    try:
+        names = [
+            name for t in content["tables"] for name in (*t["files"], t.get("pattern")) if name is not None
+        ]
+        fits = (
+            all(isinstance(n, str) and n not in ("", "..") and Path(n).name == n for n in names)
+            and all(re.fullmatch(r"[0-9]{1,9}", key) for key in content["runs"])
+            and all(t["inputs"] or (t["files"] and "catalog" not in t["options"]) for t in content["tables"])
+        )
+        for table in content["tables"]:
+            check_name(table["name"], "table name")
+    except (KeyError, TypeError, AttributeError) as error:
+        raise PipelineError(f"{FILE} is not complete.", "integrity") from error
+    inside = [folder / name for name in (FILE, *own_code.FILES, "networks")]
+    inside += (folder / "networks").rglob("*")
+    if not fits or any(is_link(path) for path in inside):
+        raise PipelineError(
+            f"{folder} names files or runs that lie outside of the folders for them, so it could reach other places on "
+            "this computer. Nothing was made from it. Ask whoever sent it to make the folder again.",
+            "integrity",
+        )
+
+
 def _check_files(content: dict, files: Path) -> None:
     missing, other = [], []
     for table in content["tables"]:
@@ -425,7 +453,17 @@ def _project(content: dict, folder: Path, files: Path, place: Path, progress: Pr
     more = {
         k: v
         for k, v in about.items()
-        if k not in ("format_version", "name", "created", "locks", "active_split", "released")
+        if k
+        not in (
+            "format_version",
+            "revision",
+            "name",
+            "created",
+            "tables",
+            "locks",
+            "active_split",
+            "released",
+        )
     }
     store.update(lambda m: m.update(more))
     for name in own_code.FILES:
@@ -448,7 +486,8 @@ def _project(content: dict, folder: Path, files: Path, place: Path, progress: Pr
             sql.save_query(store, options["sql"], name)
 
         def settle(manifest: dict, name: str = name, settings: dict = table["settings"]) -> None:
-            manifest["tables"][name] = {"snapshot": manifest["tables"][name]["snapshot"], **settings}
+            made = {k: v for k, v in manifest["tables"][name].items() if k in ("snapshot", "place")}
+            manifest["tables"][name] = {k: v for k, v in settings.items() if k != "place"} | made
 
         store.update(settle)
     for split in content["splits"]:

@@ -18,7 +18,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 
 - Send every column that `/v1/schema` lists, the id too.
 - Without a key, it only answers programs on your own computer that ask for `localhost` or `127.0.0.1`.
-- To listen beyond your own computer, set `ITHAX_ML_API_KEY` and add `--host 0.0.0.0`. Callers send `Authorization: Bearer <key>`.
+- To listen beyond your own computer, see [for other computers](#for-other-computers).
 - One bad row refuses the request. With `"on_error": "skip"`, the good rows get their answers, and `errors` names the others.
 - Each error has a sentence (`message`), a `code`, the type that was `expected`, and more problems of the same row under `others`.
 - `"strict": true` also refuses unknown columns, new labels and numbers far outside the training rows.
@@ -33,6 +33,28 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 | `rule_broken` | the row breaks a [rule](../data/columns.md#rules) that stops |
 | `new_label` | training never had this label: with `strict`, or where the preparation says `new_labels: refuse` |
 | `far_outside`, `unused_column` | only with `strict` |
+
+## For other computers
+
+```
+ITHAX_ML_API_KEY=... ithax-ml serve --model titanic@production --host 0.0.0.0 \
+  --certificate fullchain.pem --certificate-key privkey.pem
+curl https://models.example.com:8080/v1/schema -H "Authorization: Bearer $ITHAX_ML_API_KEY"
+```
+
+- Callers send the key as `Authorization: Bearer <key>`. Without a key, the service doesn't start on such an address.
+- The certificate has to be made out to the name that callers use, and its key may not have a password. After you renew it, start the service again.
+- **Without a certificate the service answers over HTTP, and warns you.** Whoever is on the way can then read the key, the rows and the answers.
+
+If a proxy such as Caddy, nginx or a cloud load balancer already has the certificate, let only the proxy reach the service. On the same computer, leave `--host` out and keep the key. With Caddy, this is the whole `Caddyfile`:
+
+```
+models.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+With Docker, publish the port to the proxy alone: `docker run -p 127.0.0.1:8080:8080 …`.
 
 ## On another computer
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hmac
 import os
+import platform
 import secrets
 import shutil
 import socket
@@ -174,9 +175,27 @@ class Workspace:
                 name += " (2)"
             self.roots[name] = root
 
+    def folders(self) -> list[Path]:
+        """The folders that can be a project: this one and those in it. A link counts when it stays in an approved
+        folder."""
+        return [self.folder, *(p for p in self._inside() if self._approved(p))]
+
+    def left_out(self) -> list[Path]:
+        """Links to projects outside of the approved folders."""
+        return [p for p in self._inside() if not self._approved(p) and (p / "project.toml").is_file()]
+
+    def _inside(self) -> list[Path]:
+        return sorted(p for p in self.folder.iterdir() if p.is_dir())
+
+    def _approved(self, folder: Path) -> bool:
+        try:
+            real = folder.resolve()
+        except (OSError, RuntimeError):  # a link that leads to itself
+            return False
+        return any(real.is_relative_to(root) for root in self.roots.values())
+
     def stores(self) -> dict[str, Path]:
-        folders = [self.folder, *sorted(p for p in self.folder.iterdir() if p.is_dir())]
-        return {p.name: p for p in folders if (p / "project.toml").is_file()}
+        return {p.name: p for p in self.folders() if (p / "project.toml").is_file()}
 
     def store(self, name: str) -> Store:
         folder = self.stores().get(name)
@@ -305,9 +324,8 @@ def create_app(
     )
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
-    for path in [workspace.folder, *workspace.folder.iterdir()]:
-        if path.is_dir():
-            removal.finish(path, keep_folder=path == workspace.folder)
+    for path in workspace.folders():
+        removal.finish(path, keep_folder=path == workspace.folder)
     for path in workspace.stores().values():
         # One project that cannot be read must not keep the others closed. Its own page says what is wrong with it.
         for look_after in (space.tidy, lambda p: runner.recover(Store(p)), lambda p: forget_old(Store(p))):
@@ -344,11 +362,15 @@ def create_app(
     # ---- the app itself
 
     @app.post("/api/start")
-    def first_page(word: str = Body("", embed=True)) -> dict:
+    def first_page(request: Request, word: str = Body("", embed=True)) -> dict:
         """The browser is started with this word instead of the key, because every account of the computer can read
         how a program was started. A word that was used once opens nothing any more."""
-        if word in unused:
-            unused.clear()
+        if first and hmac.compare_digest(word.encode(), first.encode()) and not _is_ours(request):
+            text = "Another account of this computer asked for the key of this app, and did not get it."
+            print(text, file=sys.stderr, flush=True)
+            raise PipelineError("Open the full address that 'ithax-ml ui' printed.", "unauthorized")
+        with contextlib.suppress(KeyError):
+            unused.remove(word)  # in one go, so that two calls at the same moment cannot both have it
             return {"token": token}
         if first and hmac.compare_digest(word.encode(), first.encode()):
             print(
@@ -1153,6 +1175,23 @@ def outside_projects(folder: Path) -> None:
         raise PipelineError("Files inside a project cannot be imported, except from exports.", "forbidden")
 
 
+def _is_ours(request: Request, table: Path = Path("/proc/net/tcp")) -> bool:
+    """Whether the program that asks runs under the same account as this app. Only Linux shows every account how a
+    program was started, and there the system also tells who has a connection. The administrator may do everything anyway,
+    and the Windows browser of WSL arrives under that account, or in a way that the list does not show."""
+    if not sys.platform.startswith("linux") or request.client is None:
+        return True
+    try:
+        lines = [line.split() for line in table.read_text().splitlines()[1:]]
+    except OSError:
+        return False
+    port, here = f":{request.client.port:04X}", f":{request.url.port or 80:04X}"
+    owners = {int(line[7]) for line in lines if line[1].endswith(port) and line[2].endswith(here)}
+    if not owners:
+        return "microsoft" in platform.release().lower()
+    return owners <= {os.getuid(), 0}
+
+
 def free_port(wanted: int) -> int:
     for port in (wanted, 0):
         with socket.socket() as probe:
@@ -1185,6 +1224,12 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
             await super().startup(sockets)
             # Only now can a browser connect.
             print(f"Workbench: {address}\nProjects in: {workspace.folder}\nStop with Ctrl+C.", flush=True)
+            for link in workspace.left_out():
+                print(
+                    f"Not shown: {link.name} is a link to a project in {link.resolve().parent}. To open it here, start "
+                    "with --root and that folder.",
+                    flush=True,
+                )
             if slow_drive(workspace.folder):
                 print(
                     "This folder is on a Windows drive, which is slow to read from Linux. Projects in a folder of "
