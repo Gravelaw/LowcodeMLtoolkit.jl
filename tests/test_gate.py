@@ -483,6 +483,7 @@ async def test_no_answer_holds_a_planted_text(answers):
             "read_check_list",
             "explain_prediction",
             "largest_errors",
+            "check_answer_rules",
             "try_row",
             "score_by_group",
             "chart",

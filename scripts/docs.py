@@ -33,7 +33,7 @@ COMMANDS = {
     "fills change compare-tables near split-column profile check contract",
     "Explore": "overview about stands-out chart borders dashboard describe test clustermap groups unusual "
     "unusual-side-by-side make-list lists read-list name-groups pattern watched survival",
-    "Train and compare": "outcomes split prepare prepared target train metric network models compare weak more-rows slices "
+    "Train and compare": "outcomes split prepare prepared target train metric network models compare weak more-rows answer-rules slices "
     "errors note evaluate limit gpu",
     "Explain and report": "explain importance effect try summary report repeat backtest corrections",
     "Use a model": "score stream model serve export drift live lineage",
