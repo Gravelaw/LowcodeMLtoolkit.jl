@@ -121,6 +121,7 @@ def _search(args: argparse.Namespace) -> dict | None:
         "minutes": args.minutes,
         "trial_seconds": args.trial_seconds,
         "no_better": args.no_better,
+        "start_from": args.start_from,
         "models": args.models,
     }
     wanted |= {"space": space or None, "stack": args.stack or None}
@@ -1572,6 +1573,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         metavar="TRIALS",
         help="end the search after this many trials without a better one, such as 30",
+    )
+    hunt.add_argument(
+        "--start-from",
+        metavar="RUN",
+        help="try the best settings of an earlier run first, up to 5 for each kind of model",
     )
     hunt.add_argument(
         "--range",

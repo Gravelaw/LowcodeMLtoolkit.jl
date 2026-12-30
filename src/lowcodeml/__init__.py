@@ -1148,6 +1148,7 @@ class Project:
         minutes: float | None = None,
         trial_seconds: float | None = None,
         no_better: int | None = None,
+        start_from: dict | str | int | None = None,
         space: dict[str, Any] | None = None,
         models: list[str] | None = None,
         stack: bool = False,
@@ -1158,7 +1159,7 @@ class Project:
         Without a grid, a search picks the values and learns from each trial. `trials` and `minutes` limit it, and
         a trial whose folds together take longer than `trial_seconds` is stopped. After `minutes` the model is ready;
         only the first trial and the last training are never cut short. `no_better=30` ends the search after 30 trials
-        without a better one.
+        without a better one. `start_from=12` tries the best settings of run 12 first, which can be about another table.
         `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
         The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
         `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
@@ -1173,6 +1174,7 @@ class Project:
             "minutes": minutes,
             "trial_seconds": trial_seconds,
             "no_better": no_better,
+            "start_from": None if start_from is None else _run_id(start_from),
             "space": space,
             "models": models,
             "stack": stack or None,

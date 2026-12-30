@@ -1028,11 +1028,10 @@ def table_of(store: Store, split: dict, features: list[str] | None = None) -> tu
 
 def settled(model: str, task: str, params: dict) -> dict:
     """The settings of an earlier run with the usual values of those that came to this model since then."""
-    from . import portable_forecast as pf
 
     try:
         return (
-            pf.check_forecaster(model, params)
+            forecasting.pf.check_forecaster(model, params)
             if task == "forecasting"
             else core.check_model(model, task, params)
         )
@@ -1560,6 +1559,19 @@ def train(
         plan = tuning.plan(
             model, task, params, search, split["rows"]["dev"], usual, table_of(store, split, features)
         )
+        if isinstance(search, dict) and (first := search.get("start_from")) is not None:
+            known = (
+                forecasting.pf.check_forecaster
+                if task == "forecasting"
+                else lambda m, p: core.check_model(m, task, p)
+            )
+            usually = {m: known(m, plan.fixed_of(m)) for m in plan.models}
+            if graphs:
+                usually[model] |= networks.drawn_settings(graphs, plan.space[model])
+            plan.starts = tuning.starts_of(
+                first if isinstance(first, dict) else get_model_run(store, first), plan, usually
+            )
+            search = request["search"] = {**search, "start_from": plan.starts}
         params, plan.saved = plan.fixed, searched and searched["mark"]
         if searched:  # the values themselves, with the stamp that says where they came from
             request["search"] = {**search, "saved": searched["mark"]}
@@ -2735,6 +2747,7 @@ class _Hunt:
         self.entries: dict[int, dict] = {}
         self.tests: dict[int, list[dict]] = {}  # fold scores of each finished trial, by its number from 1
         self.notes: list[str] = [f"Not tried: {one['why']}" for one in plan.unfit]
+        self.notes += [tuning.starts_words(plan.starts)] if plan.starts else []
         if earlier:
             self.search, self.waiting = further.take_up(new, earlier, self._made, spec["metric"], spec, seed)
         else:

@@ -4636,7 +4636,7 @@ def _models(app: Server) -> None:
                 'search, or limits such as {"trials": 40, "minutes": 10, "trial_seconds": 60}. The model is '
                 "ready after the minutes, except that the first trial and the last training are never cut short; a "
                 'trial that takes longer than trial_seconds is stopped. "no_better": 30 ends it after 30 trials '
-                'without a better one. "space" tries only what it names: '
+                'without a better one. "start_from": "3" tries the best settings of run 3 first. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
                 '"models" (a list) and "stack" (true: try the best ones together). {"saved": "wide@2"} uses values '
                 "that are saved for all projects"

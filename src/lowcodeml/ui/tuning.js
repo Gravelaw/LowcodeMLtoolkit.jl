@@ -28,17 +28,20 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
   const info = app.info.search, auto = model === "auto", spaces = app.view.spaces ?? info.spaces[task]; // the places follow the table
   const trials = input(rest ? "" : more ? info.trials.more : auto ? info.trials.auto : info.trials.one, { type: "number", min: more ? 1 : 2, max: info.trials.most, ...(rest ? { placeholder: "what was left" } : {}) }), minutes = input(more ? "" : 10, { type: "number", min: 0.1, step: "any" });
   const forecast = task === "forecasting", each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" }), idle = input("", { type: "number", min: info.trials.without, max: info.trials.most, placeholder: "no limit" });
+  // Runs of the same kind of model, the newest first. They can be about other tables of this project.
+  const earlier = more ? [] : app.view.runs.filter((r) => r.model !== "baseline" && (auto || r.model === model)).toReversed().slice(0, 50), begin = select([["", "No other run"], ...earlier.map((r) => [r.id, `Run ${r.id}, ${r.label}`])], "");
   const limits = [h("div", { class: "two" }, field(more ? "More trials" : "Trials, at most", trials), field(more ? "More minutes, at most" : "Minutes, at most", minutes)),
     h("small", null, forecast ? "It ends at whichever comes first. Leave the minutes empty for no time limit. No new trial starts after that time, and the one that runs is finished."
       : "It ends at whichever comes first. The model is ready when the minutes are over: a trial that still runs is stopped. Only the first trial and the last training on all rows are always finished. Leave the minutes empty for no time limit."),
     fold("More limits", field("End after this many trials without a better one", idle, "30 is a good start. It saves time when the search has found its place, and can miss a late find."),
+      earlier.length > 0 && field("After the usual settings, try the best of", begin, "Its five best settings are tried first. The run can be about another table."),
       !forecast && !more && field("Seconds for one trial, at most", each, "All folds of a trial together. Slower trials are stopped, and the search looks elsewhere."))];
   const number = (box, words) => {
     const value = Number(box.value);
     if (box.value.trim() === "" || Number.isNaN(value)) throw Object.assign(new Error(`${words}: "${box.value}" is not a number.`), { control: box });
     return value;
   };
-  const limit = () => ({ ...(rest && !trials.value.trim() ? {} : { trials: number(trials, "Trials") }), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}), ...(idle.value.trim() ? { no_better: number(idle, "Trials without a better one") } : {}) });
+  const limit = () => ({ ...(rest && !trials.value.trim() ? {} : { trials: number(trials, "Trials") }), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}), ...(idle.value.trim() ? { no_better: number(idle, "Trials without a better one") } : {}), ...(begin.value ? { start_from: begin.value } : {}) });
   // Values of another project. What this form has no place for, such as preparations to try, is kept and named.
   let from = null, started = "", beside = {};
   const came = h("div", { role: "status" }), stays = (now) => now.fixed ?? saved.params?.() ?? {}, plainly = (read) => JSON.stringify([read(), stays(read())]);
@@ -51,6 +54,8 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     return { ...now, ...(from ? { saved: { ...from, ...(plainly(read) === started ? {} : { changed: true }) } } : {}) };
   };
   const limitsOf = (search) => {
+    const first = search.start_from?.run ?? search.start_from ?? "";
+    begin.value = earlier.some((r) => r.id === first) ? first : "";
     trials.value = search.trials ?? trials.value;
     minutes.value = search.minutes ?? "";
     each.value = search.trial_seconds ?? "";
