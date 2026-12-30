@@ -129,10 +129,17 @@ def usual_space(model: str, task: str, params: dict | None = None, table: Table 
     if model != "stack":
         counted = model in (*core.BOOSTED, "step_trees") and task in ("survival", "forecasting")
         space = {**(_NUMBER_OF_TREES if counted else {}), **SPACES.get(model, {})}
+        if not (task in ("regression", "forecasting") and params.get("objective") in (None, *AS_ROWS)):
+            space.pop("min_child_weight", None)
         return _fitting(model, space, params, table)
     names = params.get("models") or []
     own = {n: {k.partition(".")[2]: v for k, v in params.items() if k.startswith(f"{n}.")} for n in names}
     return {f"{n}.{k}": v for n in names for k, v in usual_space(n, task, own[n], table).items()}
+
+
+# With these goals each row weighs the same. With others, such as yes or no, rows with a clear answer weigh next to
+# nothing: a limit on the weight then stops good splits, and trying it made the found models worse.
+AS_ROWS = ("squared", "absolute", "quantile")
 
 
 def _fitting(model: str, space: dict, params: dict, table: Table) -> dict:

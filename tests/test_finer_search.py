@@ -189,7 +189,12 @@ def test_the_places_follow_the_table():
     assert (place("svm", "C", 1999)[1], place("svm", "C", 2000)[1]) == (1000, 100)
     assert place("svm", "gamma") == (0.0005, 10.0, "log")
     assert place("svm", "gamma", kernel="linear") is None
-    assert place("xgboost", "min_child_weight") == (1.0, 30.0, "log")
+    # Measured: for yes or no, trying it made the found models worse.
+    assert place("xgboost", "min_child_weight") is None
+    for goal, tried in {"squared": True, "absolute": True, "poisson": False}.items():
+        assert (
+            "min_child_weight" in tuning.usual_space("xgboost", "regression", {"objective": goal})
+        ) is tried
 
 
 def test_the_members_of_a_stack_follow_the_table_too():
