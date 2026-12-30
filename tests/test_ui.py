@@ -3271,15 +3271,21 @@ def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp
     # Another table is removed from the menu: the change can still be saved, as soon as the question is gone.
     use.select_option("ignore")
     # From here on the page is slow to load again.
-    page.evaluate("""() => { const quick = window.fetch; window.fetch = async (at, how) => {
-        if (!how?.method || how.method === "GET") await new Promise((go) => setTimeout(go, 800));
-        return quick(at, how); }; }""")
+    page.evaluate("""() => { const quick = window.fetch; let open = 0, last = 0; window.fetch = async (at, how) => {
+        open += 1;
+        try {
+            if (!how?.method || how.method === "GET") await new Promise((go) => setTimeout(go, 800));
+            return await quick(at, how);
+        } finally { open -= 1; last = performance.now(); } };
+        window.at_rest = () => !open && performance.now() - last > 300; }""")
     page.get_by_role("button", name="Remove the table two").click(force=True)
     page.get_by_role("button", name="Remove table", exact=True).click()
     expect(page.get_by_role("dialog")).to_have_count(0)
     save.click()
     expect(page.locator(".savebar")).to_have_count(0)
     assert p.store.table_entry("one")["roles"] == {"a": "ignore"}
+    # The removal and the save both load the page again. A late one would read what the other window does next.
+    until(lambda: page.evaluate("() => window.at_rest()"))
 
     # Another window changes the project: the change stays on the page and can be saved after a look.
     # Save works as soon as the message is there.
