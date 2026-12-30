@@ -194,7 +194,7 @@ function makeList(app, run) {
       ...(made.notes.length ? [list(made.notes)] : []), facts([["On this computer", h("code", null, made.path)]]),
       h("div", { class: "row" }, button("Download", async () => save(await blob(`${app.home()}/exports/${encodeURIComponent(made.file)}`), made.file), "main"), button("Copy the path", () => copyText(made.path)), button("Close", () => close())));
   }, h("p", null, "A file with an empty column for the verdict. It does not say which rows were flagged, so that nobody is swayed."),
-  field("Flagged rows", few, `The most unusual first, of ${num(most)}.`), field("Random other rows, per 100 flagged ones", others, "They show how many cases the search missed."), field("Kind of file", kind, "In Excel, each cell of the verdict offers yes and no."));
+  field("Flagged rows", few, `The most unusual first, of ${num(most)}.`), field("Random other rows, per 100 flagged ones", others, "They show how many cases the search missed."), field("Kind of file", kind, "In Excel, each cell of the verdict offers yes and no, and every text stays text. A spreadsheet can run texts in a CSV as formulas."));
   const { close } = dialog("Make a list to check", body, [closer("Cancel")]);
 }
 

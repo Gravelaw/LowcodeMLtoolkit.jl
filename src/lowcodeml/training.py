@@ -1875,7 +1875,7 @@ def train(
         )
     own = scores.scorers(store, spec)
     pick = chooser(rule, metric, spec, own)
-    code = own_code.require(store.path / "steps.py").read_bytes() if split["code_sha256"] else None
+    code = own_code.approved(store.path / "steps.py") if split["code_sha256"] else None
     score_code = scores.code_bytes(store, spec)
     progress("Loading rows", None)
     # Models that split their training rows again also need the column that puts rows in order of time.

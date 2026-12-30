@@ -986,7 +986,7 @@ def test_a_checked_list_trains_every_model(tmp_path):
     p = lc.create(tmp_path / "project")
     p.add(tmp_path / "visitors.csv")
     p.roles("visitors", id="id")
-    made = p.make_list(p.find_unusual("visitors", handle="60/1000"))
+    made = p.make_list(p.find_unusual("visitors", handle="60/1000"), kind="csv")
     sheet = pl.read_csv(made["path"])
     sheet.with_columns(verdict=pl.Series(["yes" if real[i] else "no" for i in sheet["id"]])).write_csv(
         tmp_path / "back.csv"

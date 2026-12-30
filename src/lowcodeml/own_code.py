@@ -7,6 +7,7 @@ user's home folder, not in the project. Any change to a file asks again.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -48,8 +49,16 @@ def _project_of(file: Path) -> Path | None:
 
 
 def require(file: Path) -> Path:
-    """The file, when it may run here. The refusal names it, so that the workbench can show it and ask."""
-    sha256 = sha256_file(file)
+    """The file, when it may run here. To run it, take what `approved` read: the file can change after this."""
+    approved(file)
+    return file
+
+
+def approved(file: Path) -> bytes:
+    """What stands in the file, read once, when exactly that may run here. The refusal names the file, so that the
+    workbench can show it and ask. All code of steps.py and metrics.py that the app runs is read here."""
+    source = file.read_bytes()
+    sha256 = hashlib.sha256(source).hexdigest()
     if sha256 not in allowed():
         home = _project_of(file.absolute().parent / "x")
         inside = f' -p "{home}"' if home else ""  # after the file: Python 3.11 refuses it in between
@@ -59,7 +68,7 @@ def require(file: Path) -> Path:
             "code",
             [{"file": str(file), "sha256": sha256}],
         )
-    return file
+    return source
 
 
 def _find(store: Store, file: str | Path) -> Path:
@@ -84,8 +93,8 @@ def visible(text: str) -> str:
 def show_file(store: Store, file: str) -> dict:
     """The text of the file, and whether it may run here. Reading it runs nothing."""
     path = _find(store, file)
-    sha256 = sha256_file(path)
-    text = path.read_text(encoding="utf-8", errors="replace")
+    source = path.read_bytes()
+    sha256, text = hashlib.sha256(source).hexdigest(), source.decode("utf-8", errors="replace")
     return {"path": str(path), "sha256": sha256, "allowed": sha256 in allowed(), "text": text}
 
 

@@ -71,7 +71,6 @@ def _rows(store: Store, run: dict, spec: dict) -> pl.DataFrame:
         from .training import raw_inputs
 
         rows, code = learned_rows(store, run)[ROW], store.path / "runs" / run["id"] / "steps.py"
-        code = code.read_bytes() if code.is_file() else None
         return core.apply_steps(
             raw_inputs(store, run, run["types"], rows), run["steps"], scoring=True, code=code
         )[0]

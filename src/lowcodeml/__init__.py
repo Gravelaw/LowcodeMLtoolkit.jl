@@ -15,7 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import extras, portable, store_files
+from . import extras, own_code, portable, store_files
 from .portable import PipelineError
 from .project import Store
 
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 __version__ = version("ithax-ml")
 portable.how_to_install = extras.how_to_install
+portable.read_code = own_code.approved  # here, so that it holds in every process that runs a step
 __all__ = ["PipelineError", "Project", "create", "databases", "open", "practice"]
 
 
@@ -1030,7 +1031,7 @@ class Project:
 
     def make_list(self, run: dict | str | int, rows: int | None = None, **options: Any) -> dict:
         """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file, and
-        kind: csv, or xlsx for Excel."""
+        kind: xlsx for Excel, the usual one, or csv for other programs."""
         from .checklist import make_list
 
         return make_list(self.store, _run_id(run), rows, **options)
