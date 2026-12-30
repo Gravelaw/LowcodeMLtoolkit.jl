@@ -1539,7 +1539,9 @@ class Project:
         from .report import finding_of, keep_finding
 
         found = finding_of(self.store, tool, arguments)
-        return keep_finding(self.store, None, {**found, "title": title or found["title"], "comment": comment})
+        return keep_finding(
+            self.store, None, {**found, "title": title or found.get("title", ""), "comment": comment}
+        )
 
     def report(
         self,
