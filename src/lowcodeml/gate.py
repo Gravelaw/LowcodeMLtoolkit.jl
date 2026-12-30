@@ -468,6 +468,7 @@ SAVES = {"import_file", "import_together", "refresh_table", "do_again", "copy_da
 ROWS_OF: dict[str, str] = {
     "explain_prediction": "Why one row got its answer shows the values of that row.",
     "largest_errors": "The largest errors are single rows.",
+    "check_answer_rules": "Such a rule can be about a single person. A person can look on the Model page.",
     "suggest_names": "Names without a match are values of single rows. A person can compare them under Combine tables.",
 }
 # Tools whose answers hold names of files and projects, and nothing from a table.
@@ -3008,6 +3009,16 @@ def _filter(gate: Gate, table: str, one: dict) -> str | None:
     return dashboards.condition(data.scoped_scan(store, table)[0], one, codes.codes_of(store, table))
 
 
+def _curves(gate: Gate, asked: dict, result: dict) -> dict:
+    """The curves of a model without the columns that name people. `insight._places` left out what few people have."""
+    hidden = set().union(*(gate.judge.about(t)["hidden"] for t in gate._tables(asked)))
+    return result | {
+        "curves": [c for c in result["curves"] if c["column"] not in hidden],
+        "other_columns": result["other_columns"]
+        + [c["column"] for c in result["curves"] if c["column"] in hidden],
+    }
+
+
 SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "query": _query,
     "profile_table": _profile,
@@ -3041,6 +3052,7 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "save_reshape": _count,
     "save_unmatched": _count,
     "rows_to_handle": _handled,
+    "model_curves": _curves,
     "test_log": _tests_of,
     "check_lists": _verdicts,
     "read_check_list": _verdicts,

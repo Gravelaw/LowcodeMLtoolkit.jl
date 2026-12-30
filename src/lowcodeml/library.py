@@ -260,6 +260,7 @@ def _check_search(content: dict) -> dict:
     params = content.get("params") or {}
     if not isinstance(params, dict) or "saved" in search:
         raise PipelineError("Saved values to try hold the settings themselves, as names with values.")
+    search = {k: v for k, v in search.items() if k != "start_from"}  # a run belongs to one project
     out = {"model": model, "task": task, "params": params, "search": search}
     if model == "custom_network":
         if not isinstance(content.get("drawing"), str):

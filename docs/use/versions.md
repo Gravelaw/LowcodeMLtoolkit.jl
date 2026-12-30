@@ -9,7 +9,12 @@ ithax-ml model check titanic@1
 ithax-ml model promote titanic@1 --by you --reason "first release"
 ```
 
-In the browser, the same is on **Deploy**. A name stands for one question; a run that predicts something else needs a new name.
+In the browser:
+
+1. On **Model**, open the run, press **Score test rows…** and then **Register…**. Give it a name, and say what it is for and whom to ask.
+2. On **Deploy**, **Versions**, read what is checked, and promote the version.
+
+A name stands for one question; a run that predicts something else needs a new name.
 
 ## What is checked
 
@@ -53,7 +58,7 @@ Package it there with `ithax-ml model package titanic@production --out titanic.l
 ithax-ml model add titanic.lcml
 ```
 
-It becomes the next version and does not go live by itself. Its test rows and training rows stay behind, so `check` says "not known" for what needs them, and you decide with `--waive`. It also can't be compared with your other versions, because nobody can tell which rows it learned from.
+It becomes the next version and does not go live by itself. Its test rows and training rows stay behind, so `check` says "not known" for what needs them, and you decide with `--waive`. It also can't be compared with your other versions.
 
 A model with its own Python code comes in on the command line only, with `--allow-code`. Read its `steps.py` first.
 

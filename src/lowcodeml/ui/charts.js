@@ -112,7 +112,7 @@ export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot("Bar 
 
 /** points: [{x, y, tone, tip}]. The chart can be given other points later, such as all rows of the part shown. `trend` = [{x, y, low, high}] is a line through them, with a band if it has a range. */
 /** `levels` are lines across the picture, each with the range in which it may lie. */
-export function scatterPlot(title, points, labels, { diagonal, zero, logX, trend, levels = [] } = {}) {
+export function scatterPlot(title, points, labels, { diagonal, zero, logX, logY, trend, levels = [] } = {}) {
   const spread = (key) => padded(key === "y" ? [...points.map((p) => p.y), ...(zero ? [0] : []), ...levels.flatMap((v) => [v.y, v.low, v.high])] : points.map((p) => p[key]));
   const both = diagonal ? padded(points.flatMap((p) => [p.x, p.y])) : null, xs = both ?? spread("x"), ys = both ?? spread("y");
   const least = { x: labels.dates ? 0 : smallest(points.map((p) => p.x)), y: smallest(points.map((p) => p.y)) };
@@ -133,7 +133,7 @@ export function scatterPlot(title, points, labels, { diagonal, zero, logX, trend
         trend && [trend[0].low != null && s("path", { d: `${trend.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.high)}`).join("")}${trend.toReversed().map((p) => `L${x(p.x)},${y(p.low)}`).join("")}z`, style: color("--c2"), "fill-opacity": 0.22 }),
           s("path", { d: trend.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join(""), fill: "none", style: { stroke: ink("--c2") }, "stroke-width": 2.5 * size, "stroke-linejoin": "round" })])],
     };
-  }, logX ? { logX } : {});
+  }, { ...(logX ? { logX } : {}), ...(logY ? { logY } : {}) });
 }
 
 const hollow = (cx, cy, r, tone) => s("circle", { cx, cy, r, style: { fill: "var(--bg)", stroke: ink(tone) }, "stroke-width": 2 });

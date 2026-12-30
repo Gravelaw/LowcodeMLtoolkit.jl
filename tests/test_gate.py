@@ -245,6 +245,9 @@ RIGHT = [
     ("export_run", {**P, "run": "3"}),
     ("register_model", {**P, "run": "3", "name": "churn"}),
     ("find_weak_spots", {**P, "run": "3"}),
+    ("would_more_rows_help", {**P, "run": "3"}),
+    ("check_answer_rules", {**P, "run": "3", "rules": [{"when": "id == 40", "answer": "no"}]}),
+    ("set_answer_rules", {**T, "rules": [{"when": "id > 40", "answer": "no", "share": 5}]}),
     ("model_card", {**P, "model": "churn@1"}),
     ("origin_of_predictions", P),
     ("origin_of_predictions", {**P, "file": "s.csv"}),
@@ -329,6 +332,7 @@ WRONG = [
     ("split_data", {**T, "strategy": "stratfied"}),
     ("split_data", {**T, "folds": "many"}),
     ("train_model", {**P, "model": "xgbost"}),
+    ("model_curves", {**P, "run": "3"}),
     ("train_model", {**P, "model": "logistic", "params": {"c": 1}}),
     ("check_network", {**P, "graph": {"nodes": [{"id": "a", "kind": "relu"}], "edges": []}}),
     ("save_network", {**P, "name": "n", "graph": {"nodes": [{"id": "a", "kind": "relu"}], "edges": []}}),
@@ -491,6 +495,7 @@ async def test_no_answer_holds_a_planted_text(answers):
             "read_check_list",
             "explain_prediction",
             "largest_errors",
+            "check_answer_rules",
             "try_row",
             "score_by_group",
             "chart",
@@ -1966,6 +1971,23 @@ async def test_the_same_tools_answer_for_every_kind_of_model(p, tmp_path, kind):
     [(_, error, text)] = await ask(server(tmp_path), [("largest_errors", run)])
     assert error
     assert ALLOW in text
+
+
+async def test_a_model_of_curves_is_read_without_its_people(p, tmp_path):
+    """The columns that move the answer come with what their values add, and no value of a few people."""
+    p.split("staff")
+    params = {"curves": "yes", "n_estimators": 30}
+    calls = [
+        ("train_model", {**P, "model": "lightgbm", "params": params}),
+        ("model_curves", {**P, "run": "1"}),
+    ]
+    said = await ask(server(tmp_path), calls)
+    assert not any(error for _, error, _ in said), said
+    assert not PLANTED.search(said[1][2])
+    found = json.loads(said[1][2])
+    age = next(c for c in found["curves"] if c["column"] == "age")
+    assert len(age["values"]) == len(age["adds"]) == 9 and age["adds"][0] < 0 < age["adds"][-1]
+    assert not {"id", "patient"} & {c["column"] for c in found["curves"]}
 
 
 async def test_two_tables_are_compared_without_their_rows(p, tmp_path):

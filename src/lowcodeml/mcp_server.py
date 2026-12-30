@@ -369,6 +369,35 @@ _IMPORT_CUT = (
     "compared.labels",
     "compared.misfits",
 )
+
+
+def _curves_view(r: dict) -> dict:
+    """At most nine places of each curve, and columns that add nothing as names only.
+
+    Numbers are written as amounts such as 47.0: they are places along a range, not a group of rows with that value."""
+    told = [c for c in r["curves"] if c["points"] and c["size"]][:30]
+    curves = []
+    for one in told:
+        points = one["points"]
+        if one["kind"] == "label":
+            points = sorted(points, key=lambda p: -abs(p["adds"]))[:12]
+        elif (last := len(points) - 1) > 8:
+            points = [points[round(i * last / 8)] for i in range(9)]
+        values = [p.get("label", p["value"]) for p in points]
+        if one["kind"] == "number":
+            values = [float(v) for v in values]
+        curves.append(
+            {k: one[k] for k in ("column", "kind", "size", "missing")}
+            | {"values": values, "adds": [p["adds"] for p in points]}
+        )
+    names = {c["column"] for c in told}
+    return r | {
+        "curves": curves,
+        "other_columns": [c["column"] for c in r["curves"] if c["column"] not in names],
+        "pairs": [{"columns": p["columns"], "size": p["size"]} for p in r["pairs"]],
+    }
+
+
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
     "copy_table": lambda r: prune(r, *_IMPORT_CUT),
@@ -437,6 +466,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "preview_prep": lambda r: {
         k: r[k] for k in ("model", "rows", "columns", "matrix_columns", "notes", "suggested")
     },
+    "model_curves": _curves_view,
     "train": run_view,
     "find_groups": run_view,
     "find_unusual": run_view,
@@ -593,6 +623,14 @@ Rules = Annotated[
         '{"column":"code","pattern":"[A-Z]{2}[0-9]+"} (the whole text), {"unique":["patient","visit"]}. Each may '
         'have "when" (a formula: only these rows), "level" ("warn", or "stop") and "share" (percent of rows '
         "that may break it)"
+    ),
+]
+AnswerRules = Annotated[
+    list[dict[str, Any]],
+    Field(
+        description='Such as {"when":"age < 18","answer":"no","share":95}: at least 95 percent of these rows get that '
+        'answer. "when" is a formula, and left out it means all rows. For a predicted number "min" and "max" instead '
+        'of "answer". "share" is 100 if left out'
     ),
 ]
 Prep = Annotated[
@@ -4759,7 +4797,7 @@ def _models(app: Server) -> None:
                 'search, or limits such as {"trials": 40, "minutes": 10, "trial_seconds": 60}. The model is '
                 "ready after the minutes, except that the first trial and the last training are never cut short; a "
                 'trial that takes longer than trial_seconds is stopped. "no_better": 30 ends it after 30 trials '
-                'without a better one. "space" tries only what it names: '
+                'without a better one. "start_from": "3" tries the best settings of run 3 first. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
                 '"models" (a list) and "stack" (true: try the best ones together). {"saved": "wide@2"} uses values '
                 "that are saved for all projects"
@@ -4957,8 +4995,13 @@ def _models(app: Server) -> None:
         detail: Annotated[
             bool, Field(description="For two runs: which settings differ, and errors in common")
         ] = False,
+        matters: Annotated[
+            float | None,
+            Field(gt=0, description="Smallest difference worth something, in the unit of the score"),
+        ] = None,
     ) -> dict:
-        """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise."""
+        """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise. With several
+        runs, `clear` holds for all together. `small`: the whole range is below `matters`."""
         if detail:
             if not 1 <= len(runs) <= 2:
                 raise ToolError("The detail is for two runs, or for one beside the best other one.")
@@ -4966,7 +5009,7 @@ def _models(app: Server) -> None:
                 project, "side_by_side", first=runs[0], second=(runs[1:] or [None])[0], metric=metric
             )
             return {**found, "settings": [s for s in found["settings"] if not s["same"]]}
-        return app.act(project, "compare", run_ids=runs, metric=metric)
+        return app.act(project, "compare", run_ids=runs, metric=metric, matters=matters)
 
     @app.tool("Score per group", reads=True)
     def score_by_group(project: Project, run: RunId, column: str) -> dict:
@@ -4986,6 +5029,13 @@ def _models(app: Server) -> None:
         rows that did not pick them. `harder` groups prove neither a mistake nor unfairness, and finding none does not
         mean that there is none."""
         return await app.job(ctx, project, "weak_spots", run_id=run, smallest=smallest, columns=columns)
+
+    @app.tool("Find out whether more rows would help", reads=False)
+    async def would_more_rows_help(ctx: Context, project: Project, run: RunId) -> dict:
+        """Learn again from an eighth, a quarter and half of the rows and score the same left-out rows. `verdict` is
+        helps, may, hardly, unclear, few (too few rows to tell) or older_hurt. It takes about twice as long as one
+        training with the settings of the run, and speaks only of more rows of the same kind."""
+        return await app.job(ctx, project, "more_rows", run_id=run)
 
     @app.tool("See the table a model gets")
     async def prepared_table(
@@ -5054,6 +5104,15 @@ def _models(app: Server) -> None:
     def column_effect(project: Project, run: Run, column: str, outcome: Outcome = None) -> dict:
         """The average prediction as one column changes and the others stay the same (partial dependence)."""
         return app.act(project, "partial_dependence", run_id=run, column=column, outcome=outcome)
+
+    @app.tool("Read a model with one curve per column", reads=True)
+    def model_curves(project: Project, run: Run, outcome: Outcome = None) -> dict:
+        """The whole model, for LightGBM or XGBoost trained with the setting curves=yes: what the `values` of each
+        column add to the answer (`adds`). `start` and one value of every curve make up an answer, on the scale that
+        `scale` names. `size` is how far a column moves the answer on average; `pairs` are columns that act together,
+        `other_columns` add nothing, or too few people are behind them. Any other model: column_effect, one column at a
+        time."""
+        return app.act(project, "model_curves", run_id=run, outcome=outcome)
 
     @app.tool("Show what a limit would find", reads=True)
     def rows_to_handle(
@@ -5782,6 +5841,20 @@ def _operations(app: Server) -> None:
         """How many rows break each rule of a table, with the first of them. Without `rules` the saved ones are
         checked; with them, others are tried and nothing is saved. A blank in a compared column breaks no rule."""
         return await app.job(ctx, project, "check_rules", table=table, rules=rules)
+
+    @app.tool("Check the rules that answers must meet", reads=True)
+    def check_answer_rules(project: Project, run: RunId, rules: AnswerRules | None = None) -> dict:
+        """Whether the answers of a run for left-out rows meet the rules that people set for its table, with the first
+        rows that do not. Without `rules` the saved ones are checked; with them, others are tried and nothing is saved.
+        `given` are the rules as they are written."""
+        return app.act(project, "check_answer_rules", run_id=run, rules=rules)
+
+    @app.tool("Set the rules that answers must meet")
+    def set_answer_rules(project: Project, table: Table, rules: AnswerRules) -> dict:
+        """Replace all rules that answers must meet, for every run of a table; include those that should stay
+        (check_answer_rules shows them as `given`). They change no answer. A version whose run breaks one needs a
+        reason to go to production. Set only what the user knows about the field."""
+        return app.act(project, "answer_rules", table=table, rules=rules)
 
     @app.tool("Set the rules of a table")
     def set_table_rules(project: Project, table: Table, rules: Rules) -> dict:

@@ -52,6 +52,7 @@ OTHERWISE = {
     },
     "it is about single rows, so it is refused, which tests/test_gate.py checks": {
         *("explain_prediction", "largest_errors", "rows_to_handle", "suggest_names"),
+        *("check_answer_rules", "set_answer_rules"),
     },
     "it needs a forecast of one series": {
         *("backtest", "forecast", "keep_forecast", "kept_forecasts", "correct_forecast", "compare_forecast"),
@@ -404,6 +405,7 @@ def whole(part: str) -> list[tuple[str, dict]]:
         ("prepared_table", {**P, "run": "1"}),
         ("get_run", {**P, "run": "1"}),
         ("explain_model", {**P, "run": "1"}),
+        ("would_more_rows_help", {**P, "run": "1"}),
         ("compare_runs", {**P, "runs": ["1", "2"]}),
         ("find_groups", {**T, "features": ["pay", "hours", "kids"]}),
         ("get_run", {**P, "run": "3"}),
@@ -423,6 +425,8 @@ def whole(part: str) -> list[tuple[str, dict]]:
         ("check_model", {**P, "name": "leaver", "version": 1}),
         ("compare_versions", {**P, "first": "leaver@1", "second": "leaver@2", "source": "old"}),
         ("check_drift", {**P, "model": "leaver@1", "table": "old"}),
+        ("train_model", {**P, "model": "lightgbm", "params": {"curves": "yes", "n_estimators": 30}}),
+        ("model_curves", {**P, "run": "6"}),
     ]
 
 

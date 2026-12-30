@@ -971,8 +971,11 @@ def test_one_unreadable_project_does_not_keep_the_others_closed(tmp_path):
     mcp_server.Server(space)
 
 
-def test_the_browser_is_started_without_the_key(tmp_path, capsys):
+def test_the_browser_is_started_without_the_key(tmp_path, capsys, monkeypatch):
     from lowcodeml import api
+
+    ours = [False]
+    monkeypatch.setattr(api, "_is_ours", lambda _: ours[0])  # there is no connection behind a test client
 
     (tmp_path / "work").mkdir()
     space = api.Workspace(tmp_path / "work", [])
@@ -984,6 +987,9 @@ def test_the_browser_is_started_without_the_key(tmp_path, capsys):
     assert client.post("/api/start", json={"word": "other"}).status_code == 401
     foreign = client.post("/api/start", json={"word": "once"}, headers={"Origin": "http://evil.example"})
     assert foreign.status_code == 403
+    assert client.post("/api/start", json={"word": "once"}).status_code == 401
+    assert "Another account" in capsys.readouterr().err  # and the word is still good for the right one
+    ours[0] = True
     assert client.post("/api/start", json={"word": "once"}).json() == {"token": "key"}
     assert not capsys.readouterr().err
     assert client.post("/api/start", json={"word": "once"}).status_code == 401

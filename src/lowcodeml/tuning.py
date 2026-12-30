@@ -161,6 +161,9 @@ def _fitting(model: str, space: dict, params: dict, table: Table) -> dict:
             to("num_leaves", min(space["num_leaves"][1], 2 ** int(depth)))
             if depth <= 2:  # nearly nothing to choose
                 del space["num_leaves"]
+    if params.get("curves") == "yes":  # a tree of one column needs few leaves
+        to("num_leaves", min(space["num_leaves"][1], 16) if "num_leaves" in space else 16)
+        to("max_depth", 4)
     if model == "random_forest" and columns and columns > WIDE:
         space["colsample_bynode"] = (0.03, *space["colsample_bynode"][1:])
     if model == "svm":
@@ -221,6 +224,9 @@ class Plan:
     no_better: int | None = None  # end after this many trials without a better one
     table: Table = ANY
     saved: dict | None = None  # the saved values to try that this came from: name, version, checksum
+    starts: dict | None = (
+        None  # good settings of an earlier run, tried first: {"run", "trials": {model: [values]}}
+    )
 
     def fixed_of(self, model: str) -> dict:
         return self.own.get(model, self.fixed)
@@ -231,13 +237,69 @@ class Plan:
         return [k.removeprefix("prep.") for k in self.space[self.models[0]] if k.startswith("prep.")]
 
 
+STARTS = 5  # settings of an earlier run that are tried first, for each kind of model
+
+
+def starts_of(run: dict, plan: Plan, standards: dict[str, dict]) -> dict:
+    """The best settings of an earlier run, as far as this search tries them, for `plan.starts`. A setting that the
+    earlier run did not have stays as usual. A value outside of a range moves to its end. `run` can also be what this
+    gave before, for a search that goes on or is repeated."""
+    if "trials" in run and isinstance(run["trials"], dict):
+        found = {m: [v for v in some if isinstance(v, dict)] for m, some in run["trials"].items()}
+        name = run["run"]
+    else:
+        done = [t for t in run["trials"] if t.get("mean") is not None]
+        up, name = core.higher_is_better(run["metric"], run["spec"]), run["id"]
+        found = {}
+        for trial in sorted(done, key=lambda t: -t["mean"] if up else abs(t["mean"])):
+            had = {**trial["params"], **{f"prep.{k}": v for k, v in (trial.get("prep") or {}).items()}}
+            found.setdefault(trial.get("model", run["model"]), []).append(had)
+    out: dict[str, list[dict]] = {}
+    for model in plan.models:
+        some: list[dict] = []
+        for had in found.get(model, []):
+            values = _inside(plan.space[model], {**standards[model], **had})
+            if values and values not in some and len(some) < STARTS:
+                some.append(values)
+        if some:
+            out[model] = some
+    if not out:
+        raise PipelineError(
+            f"Run {name} has no settings that this search tries. Start from a run with the same kind of model.",
+            "usage",
+        )
+    return {"run": name, "trials": out}
+
+
+def _inside(space: dict[str, Any], had: dict) -> dict:
+    """These settings as values that the search can try."""
+    values = {}
+    for name, place in space.items():
+        value = had.get(name)
+        if isinstance(place, list):
+            if same := [v for v in place if _alike(v) == _alike(value)]:
+                values[name] = same[0]
+        elif _number(value):
+            values[name] = type(place[0])(min(max(value, place[0]), place[1]))
+    return values
+
+
+def starts_words(starts: dict) -> str:
+    """For the notes of a run."""
+    many = sum(len(v) for v in starts["trials"].values())
+    return (
+        f"The search began with the best settings of run {starts['run']}: {many} trial{'' if many == 1 else 's'} after the "
+        "usual ones."
+    )
+
+
 FEWEST_WITHOUT = 5  # trials without a better one that a search has to bear
 
 
 def check_limits(search: dict, task: str, auto: bool) -> tuple[int, float | None, float | None, int | None]:
     """How long a search may go on: trials, minutes, seconds for one trial, and trials without a better one. Refuses
     settings it does not know."""
-    known = {"trials", "minutes", "trial_seconds", "no_better", "space", "models", "stack"}
+    known = {"trials", "minutes", "trial_seconds", "no_better", "space", "models", "stack", "start_from"}
     if unknown := set(search) - known:
         raise PipelineError(
             f"A search has no setting {', '.join(sorted(unknown))}. Use: {', '.join(sorted(known))}.", "usage"
@@ -495,6 +557,9 @@ class _Kind:
     seen: set[str] = field(default_factory=set)
     empty: bool = False  # nothing new is left to try
     left_after: int | None = None  # how many trials it had when others were ahead
+    starts: list[dict] = field(
+        default_factory=list
+    )  # good settings of an earlier run that are still to be tried
 
     @property
     def best(self) -> Trial | None:
@@ -531,7 +596,8 @@ class Search:
             space = plan.space[model]
             places = {name: _distribution(name, place) for name, place in space.items()}
             study = optuna.create_study(sampler=sampler, direction="minimize")
-            self.kinds.append(_Kind(model, space, study, places))
+            starts = list(((plan.starts or {}).get("trials") or {}).get(model, []))
+            self.kinds.append(_Kind(model, space, study, places, starts=starts))
 
     # ---- asking
 
@@ -650,7 +716,10 @@ class Search:
     def _ask(self, kind: _Kind) -> Trial | None:
         import optuna
 
-        for _ in range(50):
+        for _ in range(50 + len(kind.starts)):
+            if kind.starts:
+                first = kind.starts.pop(0)
+                kind.study.enqueue_trial({k: _place_of(v, kind.space[k]) for k, v in first.items()})
             asked = kind.study.ask(kind.places)
             if (trial := self._take(kind, asked)) is not None:
                 return trial
@@ -783,6 +852,7 @@ class Search:
 
         self.exact, self.count = False, number
         kind = next(k for k in self.kinds if k.model == model)
+        kind.starts = []  # they were tried in the search that this one goes on from
         if values is None:
             trial = self._standard(kind)
             self.tell(trial, loss, **ended)
@@ -925,6 +995,7 @@ class Search:
                 "trial_seconds": self.plan.trial_seconds,
                 "stack": self.plan.stack,
                 **({"no_better": self.plan.no_better} if self.plan.no_better else {}),
+                **({"start_from": self.plan.starts["run"]} if self.plan.starts else {}),
             },
             "table": {k: v for k, v in vars(self.plan.table).items() if v is not None},
             "stays": {k: v for k, v in self.plan.fixed.items() if k != "network"},

@@ -16,17 +16,14 @@ Close the app first, and name your other extras again, such as `[mcp,networks]`.
 
 On **Model**, press **Build a neural network**.
 
-1. Begin with a ready-made network. One is recommended for your table, mostly **Eight at once**: on six real tables it had 3% to 15% less error than **Simple** on five and the same on the sixth, and took several times as long.
+1. Begin with a ready-made network. One is recommended for your table, mostly **Eight at once**. It often has less error than **Simple**, and takes several times as long.
 2. Click a block at the left to add it, or drag it onto the canvas. On an arrow, it goes in between.
 3. Click a block to change its settings at the right. The usual values are good ones.
-4. If something can't work, the page says why, and mostly has a button that repairs it.
+4. Read what the page says about your network and your table. Most notes have a button that repairs the fault.
 5. Press **Train it**.
 
-It works without a mouse too; the list **Keys** names the keys, and **As a list** shows the network line by line. To keep several blocks as one, choose them with Shift and press **Make one block…**. You can then use it in all projects.
-
-## Prepare the table
-
-Networks mind extreme values, very different scales and rare labels. The page looks at your table and offers what to change.
+- **Keys** lists the keys for working without a mouse. **As a list** shows the network line by line.
+- To keep several blocks as one for all projects, choose them with Shift and press **Make one block…**.
 
 ## Choose the loss
 
@@ -45,15 +42,11 @@ The loss is what the network makes small while it learns. It is a setting of the
 
 The [score](scores.md) that compares runs is a separate choice.
 
-With `range`, the network learns both ends itself, and they replace [the usual range](train.md#a-range-around-a-number). **Share of the rows it should hold** is 80% unless you change it. The run says how many rows it really held. Count on that number.
+With `range`, the network learns both ends itself, and they replace [the usual range](train.md#a-range-around-a-number). The run says how many rows it really held. Count on that number.
 
 ## Read the training
 
 Under **How the network learned**, one sentence says how it went, and a button copies the run with the setting that should help. If the training curve falls while the other one rises, the network learns rows by heart: use fewer units, more dropout or a larger penalty.
-
-The run also marks blocks whose units gave 0 for every row, and shows for **Attention** which line looks at which. That is what the network looked at, not a proof of what matters.
-
-A run that you train from the button of an advice keeps the reason. In code: `--advice-from 3`, or `advice_from=3`.
 
 Under **Compare with**, a boosted tree learns from the same rows. The run then says **Clearly better**, **Clearly worse** or **No clear difference**.
 
@@ -108,7 +101,7 @@ ithax-ml export 3 --as onnx
 ```
 
 - **PyTorch**: the network, its weights, `answers.py` for a file of new rows, and `learn.py`, which goes on learning from more rows. For a forecast, only the network and its weights.
-- **ONNX**: the network alone, for other languages. `network.json` says how to prepare the columns and what to do with the answers. Writing it needs the extra `networks`.
+- **ONNX**: the network alone, for other languages. `network.json` says how to prepare the columns and what to do with the answers.
 
 Both are checked against the run. They hold no rows, but what was learned from them, such as averages and labels.
 

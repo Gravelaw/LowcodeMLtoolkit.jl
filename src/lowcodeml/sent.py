@@ -222,10 +222,17 @@ SENT: dict[str, dict[str, str]] = {
         ALL: "rows relative groups_tried findable.** findable_words",
         SETTING: "asked.**",
     },
+    "would_more_rows_help": {
+        ALL: "steps.** verdict sentence gain apart.** simple",
+        SETTING: "asked.** metric higher_is_better kept",
+    },
+    "check_answer_rules": {},  # a rule can be about the rows of one person
+    "set_answer_rules": {SETTING: "answer_rules.** words.**"},
     "explain_model": {ALL: "**"},
     "explain_prediction": {},
     "try_row": {ALL: "**"},
     "column_effect": {GROUPS: "**"},
+    "model_curves": {GATE: "**"},
     "rows_to_handle": {GATE: "**"},
     "largest_errors": {},
     "backtest": {ALL: "**"},

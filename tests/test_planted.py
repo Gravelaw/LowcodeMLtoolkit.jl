@@ -86,7 +86,8 @@ def patients() -> pl.DataFrame:
 
 
 REFUSED = re.compile(
-    r"No group here has at least|too few to test|only one value|values for fewer than|hold fewer than 5 people"
+    r"No group here has at least|too few to test|only one value|values for fewer than|hold fewer than 5 people|"
+    r"can be about a single person"
 )
 P = {"project": "demo"}
 T = {**P, "table": "staff"}
@@ -256,7 +257,12 @@ MODELS = [
     *(("column_effect", {**P, "run": "4", "column": c}) for c in ("rare_lab", "rare_flag", "income", "ward")),
     *(("score_by_group", {**P, "run": "4", "column": c}) for c in ("ward", "arm", "age")),
     ("find_weak_spots", {**P, "run": "4", "smallest": 10}),
+    ("would_more_rows_help", {**P, "run": "4"}),
+    ("check_answer_rules", {**P, "run": "4", "rules": [{"when": "age == 40", "answer": "no"}]}),
+    ("set_answer_rules", {**T, "rules": [{"when": "age > 40", "answer": "no", "share": 5}]}),
     ("find_weak_spots", {**P, "run": "4", "smallest": 10, "columns": ["ward", "arm", "day", "rare_flag"]}),
+    ("train_model", {**P, "model": "lightgbm", "params": {"curves": "yes", "n_estimators": 30}}),
+    ("model_curves", {**P, "run": "6"}),
     ("score_table", {**T, "run": "4", "out": "scores.csv"}),
     ("register_model", {**P, "run": "4", "name": "leaver"}),
     ("register_model", {**P, "run": "5", "name": "leaver"}),

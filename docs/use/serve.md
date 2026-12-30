@@ -18,7 +18,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 
 - Send every column that `/v1/schema` lists, the id too.
 - Without a key, it only answers programs on your own computer that ask for `localhost` or `127.0.0.1`.
-- To listen beyond your own computer, set `ITHAX_ML_API_KEY` and add `--host 0.0.0.0`. Callers send `Authorization: Bearer <key>`.
+- To listen beyond your own computer, see [for other computers](#for-other-computers).
 - One bad row refuses the request. With `"on_error": "skip"`, the good rows get their answers, and `errors` names the others.
 - Each error has a sentence (`message`), a `code`, the type that was `expected`, and more problems of the same row under `others`.
 - `"strict": true` also refuses unknown columns, new labels and numbers far outside the training rows.
@@ -34,6 +34,28 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 | `new_label` | training never had this label: with `strict`, or where the preparation says `new_labels: refuse` |
 | `far_outside`, `unused_column` | only with `strict` |
 
+## For other computers
+
+```
+ITHAX_ML_API_KEY=... ithax-ml serve --model titanic@production --host 0.0.0.0 \
+  --certificate fullchain.pem --certificate-key privkey.pem
+curl https://models.example.com:8080/v1/schema -H "Authorization: Bearer $ITHAX_ML_API_KEY"
+```
+
+- Callers send the key as `Authorization: Bearer <key>`. Without a key, the service doesn't start on such an address.
+- The certificate has to be made out to the name that callers use, and its key may not have a password. After you renew it, start the service again.
+- **Without a certificate the service answers over HTTP, and warns you.** Whoever is on the way can then read the key, the rows and the answers.
+
+If a proxy such as Caddy, nginx or a cloud load balancer already has the certificate, let only the proxy reach the service. On the same computer, leave `--host` out and keep the key. With Caddy, this is the whole `Caddyfile`:
+
+```
+models.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+With Docker, publish the port to the proxy alone: `docker run -p 127.0.0.1:8080:8080 …`.
+
 ## On another computer
 
 ```
@@ -45,7 +67,7 @@ ithax-ml model dockerfile > Dockerfile
 
 To take the file into another project instead, see [versions](versions.md#bring-in-a-model-from-another-project).
 
-`verify` checks every file and 20 rows with known answers. These rows are mixed from real values, so the file can hold single real ids. Open models only from people you trust. A model with its own Python code runs only with `--allow-code`.
+`verify` checks every file and 20 rows with known answers. They are mixed from real values, so the file can hold single real ids. Open models only from people you trust. A model with its own Python code runs only with `--allow-code`.
 
 ## Keep it running
 
@@ -56,13 +78,12 @@ ithax-ml model autostart titanic
 ithax-ml model autostart titanic --stream --in "events-*.jsonl" --out scored.jsonl
 ```
 
-It is made for Linux (systemd), as a scheduled task for Windows, or as a Windows service with WinSW (`--system`). Ithax-ML only writes the text, because installing needs an administrator. Make it on the computer that runs the model, and for WSL inside WSL, because it holds the paths of that computer.
+The text fits your system. `--system` chooses another: `systemd` for Linux, `task` for the Windows Task Scheduler, or `winsw` for a Windows service. Ithax-ML only writes the text; installing it needs an administrator. Make it on the computer that runs the model, and for WSL inside WSL.
 
 **The Windows task** needs no password and also runs when nobody is signed in.
 
-- It asks for a password only if files are on another computer or encrypted, or if it runs as another user.
-- A PIN is not that password. A computer where you only sign in with a PIN, your face or a fingerprint may refuse even the right one. Sign in with the password once and try again, or move the project to a normal folder.
-- While the model runs, "Last Result" can be 2147946720 (0x800710E0). That is no fault: Windows looks every five minutes and doesn't start the model twice.
+- It asks for one only if files are on another computer or encrypted, or if it runs as another user. A PIN is not that password. If the right one is refused, sign in to Windows with it once and try again.
+- While the model runs, "Last Result" can be 2147946720 (0x800710E0). That is no fault.
 
 ## As a Python project
 
@@ -84,7 +105,7 @@ ithax-ml stream --model titanic --in events.jsonl --out scored.jsonl
 
 - It waits for more records. `--once` stops at the end of the file.
 - After a crash, the last batch may appear twice. Drop duplicates by `source` and `offset`. From standard input, nothing can be repeated.
-- For a new file every day, give a pattern in quotes: `--in "events-*.jsonl"`. The files are read in the order of their names, and `events-9` comes before `events-10`. A file is finished when a later one exists. Rows written to it after that are not read, and neither is a new file with an earlier name; a warning names the file. Put them in a file with a later name. Don't rename files that were read, or they are scored again.
+- For a new file every day, give a pattern in quotes: `--in "events-*.jsonl"`. The files are read in the order of their names, and a file is finished when a later one exists. Don't add to or rename finished files.
 - `--out` has to be a new file or one that `stream` wrote before. Others are refused, so nothing of yours is cut off.
 - Records that can't be scored go to `scored.jsonl.rejects.jsonl`, with the reason and its `code`.
 - Blanks aren't filled from the record before, because the answer would depend on where a batch ends. If the records are a history in order, add `--fill-from-batch`.

@@ -139,6 +139,7 @@ SETUPS = {
         {"params": {"min_split_loss": 0.1, "min_child_weight": 3, "max_leaves": 12, "reg_alpha": 0.1}},
         "random",
     ),
+    "one curve per column": ("numbers", {"params": {"curves": "yes", "pairs": 2, "n_estimators": 60}}, "random"),
     "trees that stop by themselves": ("numbers", {"params": {"n_estimators": "auto", "max_trees": 60}}, "random"),
     "limits, powers and a number of columns": (
         "numbers",
@@ -977,7 +978,7 @@ def test_a_checked_list_trains_every_model(tmp_path):
     p = lc.create(tmp_path / "project")
     p.add(tmp_path / "visitors.csv")
     p.roles("visitors", id="id")
-    made = p.make_list(p.find_unusual("visitors", handle="60/1000"))
+    made = p.make_list(p.find_unusual("visitors", handle="60/1000"), kind="csv")
     sheet = pl.read_csv(made["path"])
     sheet.with_columns(verdict=pl.Series(["yes" if real[i] else "no" for i in sheet["id"]])).write_csv(
         tmp_path / "back.csv"

@@ -33,9 +33,9 @@ COMMANDS = {
     "fills change compare-tables near split-column profile check contract",
     "Explore": "overview about stands-out chart borders dashboard describe test clustermap groups unusual "
     "unusual-side-by-side make-list lists read-list name-groups pattern watched survival",
-    "Train and compare": "outcomes split prepare prepared target train metric network models compare weak slices "
+    "Train and compare": "outcomes split prepare prepared target train metric network models compare weak more-rows answer-rules slices "
     "errors note evaluate limit gpu",
-    "Explain and report": "explain importance effect try summary report repeat backtest corrections",
+    "Explain and report": "explain importance effect curves try summary report repeat backtest corrections",
     "Use a model": "score stream model serve export drift live lineage",
     "AI assistants": "mcp assistants",
 }
@@ -58,8 +58,8 @@ METHODS = {
     "look_at_target",
     "Train and tune": "train tune find_values network networks save_network check_network network_code metrics "
     "add_metric remove_metric allow_code",
-    "Compare and check": "runs log note compare weak_spots slices largest_errors out_of_fold limit final_evaluation",
-    "Explain": "explain_row explain_rows shap_values importance partial_dependence try_row",
+    "Compare and check": "runs log note compare weak_spots more_rows check_answers answer_rules slices largest_errors out_of_fold limit final_evaluation",
+    "Explain": "explain_row explain_rows shap_values importance partial_dependence curves try_row",
     "Forecasts": "forecast backtest last_periods keep_forecast kept_forecast kept_forecasts correct_forecast "
     "write_forecast compare_forecast delete_forecast",
     "Time until something happens": "watched survival_curves survival_factors survival_table",

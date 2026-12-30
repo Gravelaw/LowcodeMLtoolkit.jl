@@ -1,6 +1,8 @@
 # Find good settings
 
-On **Model**, choose **Find the best model**, or one model and **Search for good ones**. The usual settings are tried first, and each round learns from the ones before.
+1. On **Model**, choose **Find the best model**. Or choose one model and, under **Settings**, **Search for good ones**.
+2. Press **Train**. The usual settings are tried first, and each round learns from the ones before.
+3. Read how much of the best score is [luck](#how-much-of-the-best-score-is-luck).
 
 ```
 ithax-ml train auto --minutes 10                                      # which kind of model?
@@ -33,6 +35,12 @@ To try more later, press **Continue this search…**, or:
 
 ```
 ithax-ml train --continue 12 --trials 20
+```
+
+A new search can begin where an earlier run was good, also with another table of the same project. The five best settings of that run come right after the usual ones:
+
+```
+ithax-ml train lightgbm --search --start-from 12
 ```
 
 If a trial is nearly as good and much faster, take that one: **Train trial 7**, or `ithax-ml train --from-trial 12:7`.

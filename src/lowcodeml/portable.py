@@ -2348,7 +2348,7 @@ def apply_steps(
     steps: list[dict],
     *,
     scoring: bool = False,
-    code: Path | None = None,
+    code: Path | Code | None = None,
     from_rows: bool = True,
     refuse_unread: bool = False,
     first: int = 1,
@@ -2455,11 +2455,22 @@ def apply_steps(
     return df, log
 
 
-def _python_step(df: pl.DataFrame, step: dict, code: Path | None) -> pl.DataFrame:
-    if code is None or not Path(code).is_file():
+read_code: Callable[[Path], bytes] = Path.read_bytes  # the app sets one that refuses code nobody allowed
+
+
+class Code(NamedTuple):
+    """A Python file as it was read once, so that what runs is what was checked."""
+
+    file: Path
+    source: bytes
+
+
+def _python_step(df: pl.DataFrame, step: dict, code: Path | Code | None) -> pl.DataFrame:
+    if code is None or not (isinstance(code, Code) or Path(code).is_file()):
         raise PipelineError("this step needs steps.py in the project folder.")
     try:
-        module = _load_module("project_steps", Path(code), Path(code).read_bytes())
+        file, source = code if isinstance(code, Code) else (Path(code), read_code(Path(code)))
+        module = _load_module("project_steps", file, source)
         function = getattr(module, step["function"], None)
         if function is None:
             raise PipelineError(f"steps.py has no function '{step['function']}'.")
@@ -4762,6 +4773,9 @@ USUAL_TREES = 200
 # "auto": trees are added until the error on left-out training rows has not fallen for `patience` rounds.
 _GROW = {"n_estimators": "auto", "max_trees": 2000, "patience": 50}
 CLASS_WEIGHTS = ["none", "balanced", "costs"]
+# With "yes" no tree looks at two columns, so the answer is a sum of one curve per column, which can be read. `pairs`
+# says how many pairs of columns may act together all the same.
+_CURVES: dict[str, Any] = {"curves": "no", "pairs": 0}
 MODELS: dict[str, dict] = {
     "baseline": {
         "label": "Baseline (always predicts the average)",
@@ -4880,6 +4894,7 @@ MODELS: dict[str, dict] = {
             "reg_alpha": 0.0,
             "min_split_gain": 0.0,
             "cat_smooth": 10.0,
+            **_CURVES,
         },
         "also": {
             "regression": _GOAL,
@@ -4891,7 +4906,9 @@ MODELS: dict[str, dict] = {
             },  # rows that were not watched to the end say less
         },
         "not_for": {"survival": ["max_trees", "patience"]},
-        "choices": {"objective": OBJECTIVES, "class_weight": CLASS_WEIGHTS},
+        "choices": {"objective": OBJECTIVES, "class_weight": CLASS_WEIGHTS, "curves": ["no", "yes"]},
+        # A tree that sees one column bends its curve too finely with many leaves: worse on 6 of 6 tables.
+        "usual": {"num_leaves": {"curves": {"yes": 4}}},
     },
     "xgboost": {
         "label": called("XGBoost", "Gradient-boosted trees (can use an NVIDIA GPU)"),
@@ -4908,6 +4925,7 @@ MODELS: dict[str, dict] = {
             "min_split_loss": 0.0,
             "max_leaves": 0,  # 0: as many as the depth allows
             "device": "cpu",
+            **_CURVES,
         },
         "also": {
             "regression": _GOAL,
@@ -4923,7 +4941,9 @@ MODELS: dict[str, dict] = {
             "device": ["cpu", "auto", "cuda"],
             "objective": OBJECTIVES,
             "class_weight": CLASS_WEIGHTS,
+            "curves": ["no", "yes"],
         },
+        "usual": {"max_depth": {"curves": {"yes": 2}}},  # as for LightGBM
     },
     "catboost": {
         "label": called("CatBoost", "Gradient-boosted trees"),
@@ -5016,6 +5036,7 @@ _LIMITS = {  # lowest and highest value for each setting
         "min_child_samples": (1, 1_000_000),
         "min_split_gain": (0, 1e9),
         "cat_smooth": (0, 1e9),
+        "pairs": (0, 20),
     },
     "step_trees": {
         **_TREE_LIMITS,
@@ -5030,6 +5051,7 @@ _LIMITS = {  # lowest and highest value for each setting
         "min_child_weight": (0, 1e9),
         "min_split_loss": (0, 1e9),
         "max_leaves": (0, 131_072),
+        "pairs": (0, 20),
     },
     "catboost": {**_TREE_LIMITS, "max_depth": (1, 16)},  # every tree is full: 65,536 leaves at 16
     "random_forest": {
@@ -5142,6 +5164,8 @@ def check_limits(name: str, label: str, params: dict) -> None:
             kind = "whole number" if whole else "number"
             words = ', or "auto" to stop in time' if by_itself else ""
             raise PipelineError(f"{label}: {key} must be a {kind} from {low:,g} to {high:,g}{words}.")
+    if params.get("pairs") and params.get("curves") != "yes":
+        raise PipelineError(f"{label}: pairs only works together with curves=yes.")
     if params.get("max_leaves") == 1:
         raise PipelineError(f"{label}: max_leaves must be at least 2, or 0 for no limit.")
 
@@ -5345,6 +5369,158 @@ def sample_weights(
 def uneven(spec: dict) -> bool:
     """Whether a model learns from other shares of the outcomes than there are, by weights or by made-up rows."""
     return spec["params"].get("class_weight", "none") != "none" or bool(spec.get("smote"))
+
+
+# ---- one curve per column
+
+_BORDERS = 8  # parts of a column in which two columns are looked at together
+_PAIR_ROWS = 50_000
+_FIELD_ROWS = 10
+_PAIR_COLUMNS = 30  # those that matter most by themselves
+
+
+def _own_columns(state: list[dict]) -> dict[str, list[int]]:
+    """The matrix columns that each input became. Refused when one of them is made from several inputs."""
+    out: dict[str, list[int]] = {}
+    place = 0
+    for s in state:
+        width = len(prep_names([s]))
+        if s["kind"] in ("product", "component", "group", "unusual", "squeezed", "against"):
+            how = {
+                "product": "multiplies columns",
+                "component": "mixes columns into components",
+                "group": "adds the group of a row",
+                "unusual": "adds how unusual a row is",
+                "squeezed": "squeezes columns into a few numbers",
+                "against": f"compares {s['of'][0]} with others of its group",
+            }[s["kind"]]
+            raise PipelineError(
+                f"With one curve per column, no column can be made from several, and the preparation {how}. Leave that "
+                "out, or set curves to no."
+            )
+        if width:
+            out.setdefault((s.get("of") or [s["name"]])[0], []).extend(range(place, place + width))
+        place += width
+    return out
+
+
+def _by_borders(x: np.ndarray) -> np.ndarray:
+    """The matrix columns of one input as a few parts, numbered from 0. Blanks are a part of their own."""
+    column = x[:, 0]
+    if x.shape[1] > 1 and np.isin(x, (0, 1)).all():  # a column of its own for each label
+        column = np.where(x.any(axis=1), x.argmax(axis=1), -1.0)
+    blank = np.isnan(column)
+    there = column[~blank]
+    if not len(there):
+        return np.zeros(len(column), dtype=np.int64)
+    values = np.unique(there)
+    if len(values) > _BORDERS:
+        values = np.unique(np.quantile(there, np.arange(1, _BORDERS) / _BORDERS))
+        part = np.searchsorted(values, column, side="right")
+    else:
+        part = np.searchsorted(values, column)
+    return np.where(blank, _BORDERS, part).astype(np.int64)
+
+
+def _about_pairs(pairs: list, asked: int) -> list[str]:
+    if not asked:
+        return []
+    if not pairs:
+        return ["No two columns clearly act together, so every column has only its own curve."]
+    named = ", ".join(f"{a} and {b}" for a, b in pairs)
+    return [f"Besides the curve of each column, these pairs act together: {named}."]
+
+
+def _pairs_of(
+    x: np.ndarray,
+    y: np.ndarray,
+    state: list[dict],
+    own: dict[str, list[int]],
+    most: int,
+    goal: str,
+    classes: int,
+    classify: bool,
+    seed: int,
+    threads: int,
+) -> list[list[str]]:
+    """The pairs of inputs that act together, see `_acting_together`. What single curves get wrong is measured on rows
+    that they did not learn from, because a model hides its own errors. Small, calm trees are enough for that."""
+    calm = {"n_estimators": 150, "learning_rate": 0.1, "num_leaves": 4, "curves": "yes"}
+    calm["min_child_samples"] = max(20, len(x) // 200)
+    some = np.sort(some_rows(len(x), _PAIR_ROWS, seed))
+    x, y = x[some], y[some]
+    if not classify:
+        calm["objective"] = goal if goal in LOG_OBJECTIVES else "squared"
+    part = np.random.default_rng([seed, 15]).permutation(len(x)) % 3
+    said = np.zeros((len(x), classes) if classes > 1 else len(x))
+    gain = np.zeros(x.shape[1])
+    for k in range(3):
+        learn = part != k
+        if classify and len(np.unique(y[learn])) < max(2, classes):
+            return []
+        task = "classification" if classify else "regression"
+        first = fit_model("lightgbm", task, calm, x[learn], y[learn], state, seed, threads, classes)
+        said[~learn] = predict_model({**first, "seen": [*range(classes)]}, x[~learn])
+        gain += first["gain"]
+    left = (np.eye(classes)[y.astype(int)] if classes > 1 else y) - said
+    if classify:
+        heavy = np.maximum(said * (1 - said), 0.01)
+    elif goal in LOG_OBJECTIVES:  # the curves add up on a logarithm, and larger answers vary more
+        power = 1 if goal == "poisson" else TWEEDIE_POWER
+        said = np.maximum(said, 1e-9)
+        heavy = np.mean(left**2 / said**power) * said ** (2 - power)
+        left = left * said ** (1 - power)
+    else:
+        heavy = np.full(len(x), left.var())
+    return _acting_together(x, left, heavy, own, gain.tolist(), most)
+
+
+def _acting_together(
+    x: np.ndarray,
+    left: np.ndarray,
+    heavy: np.ndarray,
+    own: dict[str, list[int]],
+    gain: list,
+    most: int,
+) -> list[list[str]]:
+    """Up to `most` pairs of inputs that say more together than each by itself, the strongest first.
+
+    `left` is what a model with one curve per column gets wrong, and `heavy` how much that varies by chance in each row.
+    Both inputs are cut into parts, and the errors in each field of that grid are compared
+    with what a row and a column of the grid explain. Only pairs count that would hardly come by chance among as many as
+    were tried."""
+    from scipy.stats import chi2
+
+    left, heavy = left.reshape(len(x), -1), heavy.reshape(len(x), -1)
+    names = sorted(own, key=lambda n: -sum(gain[i] for i in own[n]))[:_PAIR_COLUMNS]
+    parts = {n: _by_borders(x[:, own[n]]) for n in names}
+    size, found = _BORDERS + 1, []
+    tried = max(1, len(names) * (len(names) - 1) // 2 * left.shape[1])
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            field = parts[a] * size + parts[b]
+            rows = np.bincount(field, minlength=size * size).reshape(size, size)
+            full = rows >= _FIELD_ROWS  # one odd row would speak for its whole field
+            free = full.sum() - full.any(axis=0).sum() - full.any(axis=1).sum() + 1
+            if free < 1:
+                continue
+            best = 0.0
+            for k in range(left.shape[1]):
+                weight = np.bincount(field, heavy[:, k], size * size).reshape(size, size) * full
+                total = np.bincount(field, left[:, k], size * size).reshape(size, size)
+                there = weight > 0
+                mean = np.divide(total, weight, out=np.zeros_like(total), where=there)
+                for _ in range(10):  # take away what each of the two explains alone
+                    for axis in (0, 1):
+                        many = weight.sum(axis=axis, keepdims=True)
+                        wrong = (mean * weight).sum(axis=axis, keepdims=True)
+                        mean = mean - np.divide(wrong, many, out=np.zeros_like(many), where=many > 0)
+                strength = float((weight * mean**2).sum())
+                if chi2.sf(strength, free) * tried < 0.01:
+                    best = max(best, strength - free)
+            if best:
+                found.append((-best, *sorted((a, b), key=list(own).index)))
+    return [[a, b] for _, a, b in sorted(found)[:most]]
 
 
 # ---- one direction per column
@@ -5643,6 +5819,18 @@ def fit_model(
     if goal == "percentage":  # absolute errors, each divided by the real value
         weight = 1 / np.abs(y) if weight is None else weight / np.abs(y)
         weight /= weight.mean()
+    together: list[list[int]] | None = None
+    curved: dict[str, Any] = {}
+    if params.get("curves") == "yes":
+        own = _own_columns(state)
+        pairs = []
+        if params["pairs"]:
+            if survival:
+                raise PipelineError("For the time until something happens, pairs must be 0.")
+            goal = "squared" if classify else params["objective"]
+            pairs = _pairs_of(x, y, state, own, int(params["pairs"]), goal, classes, classify, seed, threads)
+        together = [*own.values(), *(own[a] + own[b] for a, b in pairs)]
+        curved = {"pairs": pairs, "notes": _about_pairs(pairs, int(params["pairs"]))}
     if name == "lightgbm":
         lgb = lightgbm()
 
@@ -5675,6 +5863,7 @@ def fit_model(
             "min_split_gain": float(params["min_split_gain"]),
             "cat_smooth": float(params["cat_smooth"]),
             **({"monotone_constraints": ways} if ways else {}),
+            **({"interaction_constraints": together} if together else {}),
             "seed": seed,
             "num_threads": threads,
             "deterministic": True,
@@ -5718,7 +5907,7 @@ def fit_model(
         text, booster = _train_booster(settings, table(), trees)
         _keep_boosters(((text,), x.shape[1], classes, "lightgbm"), [booster])
         gain = booster.feature_importance("gain").astype(float).tolist()
-        return {"kind": "lightgbm", "text": text, "gain": gain, "notes": [], **grown}
+        return {"kind": "lightgbm", "text": text, "gain": gain, "notes": [], **grown, **curved}
     if name == "catboost":
         return _fit_catboost(
             params, task, goal, x, y, categorical, seed, threads, classes, weight, inner, rows, odds, ways
@@ -5731,12 +5920,16 @@ def fit_model(
         if goal in LEVEL_GOALS and not xgboost_keeps_levels():
             raise PipelineError(_no_direction(f"XGBoost {xgboost().__version__}"))
         settings["monotone_constraints"] = f"({','.join(map(str, ways))})"
+    if together:
+        settings["interaction_constraints"] = json.dumps(together)
     if survival:  # it learns from our own slopes, so that both kinds of trees learn for the same goal
         settings["base_score"] = 0.0
-        return _fit_xgboost(params, settings, x, y[:, 0], categorical, seed, threads, goal=_cox_goal(y))
-    return _fit_xgboost(
+        made = _fit_xgboost(params, settings, x, y[:, 0], categorical, seed, threads, goal=_cox_goal(y))
+        return made | curved | {"notes": made["notes"] + curved.get("notes", [])}
+    made = _fit_xgboost(
         params, settings, x, y, categorical, seed, threads, weight, None, inner, classify, rows, odds
     )
+    return made | curved | {"notes": made["notes"] + curved.get("notes", [])}
 
 
 MOST_SEEDS = 20
@@ -5798,6 +5991,8 @@ def _fit_seeds(count: int, trees: list | None, *settings: Any, inner: Any = None
         "notes": list(dict.fromkeys(n for m in models for n in m["notes"])),
         "models": [{"text": m["text"]} for m in models],
     }
+    if "pairs" in models[0]:
+        whole["pairs"] = list(map(list, dict.fromkeys(tuple(p) for m in models for p in m["pairs"])))
     if "learning" in whole:
         whole["learning"] = {**whole["learning"], "first_of": count}
     if all("trees" in m for m in models):
@@ -9988,7 +10183,7 @@ def _load_scores(code: Path | None, sha256: str) -> Any:
     """The user's metrics.py as a module. It must be the very file that the settings speak of."""
     if code is None or not Path(code).is_file():
         raise PipelineError("The Python score needs metrics.py, which is not there.", "not_found")
-    source = Path(code).read_bytes()
+    source = read_code(Path(code))
     if hashlib.sha256(source).hexdigest() != sha256:
         raise PipelineError("metrics.py is not the file that this score was made with.", "integrity")
     return _load_module("project_metrics", Path(code), source)
@@ -10533,7 +10728,7 @@ def typed_inputs(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
 def prepare_for_scoring(
     lf: pl.LazyFrame,
     spec: dict,
-    code: Path | None = None,
+    code: Path | Code | None = None,
     from_rows: bool = True,
     refuse_unread: bool = True,
 ) -> pl.DataFrame:
@@ -10580,7 +10775,7 @@ def training_table(
     types: dict,
     steps: list,
     target: str | None,
-    code: Path | None = None,
+    code: Path | Code | None = None,
     event: str | None = None,
     outcomes: dict[str, str] | None = None,
 ):

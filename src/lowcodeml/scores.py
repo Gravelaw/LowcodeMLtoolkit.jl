@@ -572,7 +572,12 @@ def scorers(store: Store, spec: dict, run: str | None = None) -> dict[str, Calla
 def code_bytes(store: Store, spec: dict) -> bytes | None:
     """The metrics.py that a new run keeps next to its settings, when one of its scores needs it."""
     used = {m["sha256"] for m in spec["metrics"].values() if m["kind"] == "python"}
-    return _allowed_code(store, used.pop()).read_bytes() if used else None
+    if not used:
+        return None
+    source = own_code.approved(_allowed_code(store, sha256 := used.pop()))
+    if core.hashlib.sha256(source).hexdigest() != sha256:
+        raise PipelineError("metrics.py changed just now. Try again.", "stale")
+    return source
 
 
 def check_code(store: Store, spec: dict, run: str) -> None:
