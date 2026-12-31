@@ -5,6 +5,7 @@ written into a project."""
 from __future__ import annotations
 
 import codecs
+import contextlib
 import io
 import shutil
 import tempfile
@@ -253,6 +254,30 @@ def columns_of(path: Path, settings: dict) -> list[str]:
             return [c for c in core.scan(source, meta["dialect"]).collect_schema() if c != ROW]
         except (PipelineError, pl.exceptions.PolarsError):
             return []
+
+
+def names_inside(path: Path, sheet: str | None, chosen: dict) -> set[str]:
+    """Every name that a file may have for its columns: those it has when it is read in the usual way, and what stands
+    in the rows down to the one that was `chosen` for the names. With a query, the names in all tables of a database."""
+    found: set[str] = set()
+    part = {"sheet": sheet} if sheet else {}
+    with tempfile.TemporaryDirectory(prefix="look-", ignore_cleanup_errors=True) as place:
+        if chosen.get("sql"):
+            with contextlib.suppress(PipelineError):
+                tables = contents(path, Path(place), silent)
+                return found.union(*(columns_of(path, {"sheet": t["name"]}) for t in tables))
+            return found
+        with contextlib.suppress(PipelineError):
+            found |= {c["name"] for c in look(path, folder=place, **part)["columns"]}
+        last = max(chosen.get("header_row") or 1, 1) + (chosen.get("name_rows") == 2)
+        start, _ = _part_of(path, Path(place))
+        work = Path(place) / "above"
+        work.mkdir()
+        with contextlib.suppress(PipelineError, pl.exceptions.PolarsError):
+            source, meta = data.read_file(start, work, {**part, "header_row": 0, "rows": MOST_ROWS})
+            rows = core.scan(source, meta["dialect"]).drop(ROW, strict=False).head(last).collect()
+            found |= {str(v) for row in rows.iter_rows() for v in row if v is not None}
+    return found
 
 
 # ---- a part of a large text file

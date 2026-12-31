@@ -957,7 +957,7 @@ class Gate:
         self._unnamed: set[str] = set()
         if tool == "draft_contract":  # as a whole, because a line less makes another contract
             result = _contract(self, asked["table"], result)
-        elif self.judge.closed:
+        elif self._shut():
             result = self._without_closed(result)
         if not self.on:
             return result
@@ -1322,7 +1322,7 @@ class Gate:
     def words(self, text: str) -> str:
         """A message, such as an error, without the sentences that name a value."""
         self._keep_up()
-        for column in self.judge.closed:
+        for column in self._shut():
             text = "\n".join(
                 s for s in text.split("\n") if not re.search(rf"(?<!\w){re.escape(column)}(?!\w)", s)
             )
@@ -1342,8 +1342,15 @@ class Gate:
             said or f"This did not work. The reason names a value from a table, and it is not sent. {ALLOW}"
         )
 
+    def _shut(self) -> set[str]:
+        """The closed columns, also as a file spells them that was read for this answer and is in no project yet."""
+        if not (shut := self.judge.closed):
+            return shut
+        return shut | counted.spelled((n for names in by_place.SEEN.get() or () for n in names), shut)
+
     def _without_closed(self, node: Any) -> Any:
-        closed = re.compile("|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in self.judge.closed))
+        shut = self._shut()
+        closed = re.compile("|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in shut))
         gone = object()
         self._unnamed = {
             c for c in self.judge.of_labels if any(_says(text, c) for text in _strings(node))
@@ -1355,10 +1362,7 @@ class Gate:
 
         def walk(node: Any) -> Any:
             if isinstance(node, dict):
-                if any(
-                    isinstance(node.get(k), str) and node[k] in self.judge.closed
-                    for k in (*LABELS, "feature", "key")
-                ):
+                if any(isinstance(node.get(k), str) and node[k] in shut for k in (*LABELS, "feature", "key")):
                     return gone
                 kept = {k: walk(v) for k, v in node.items() if not closed.search(str(k))}
                 return {k: v for k, v in kept.items() if v is not gone}

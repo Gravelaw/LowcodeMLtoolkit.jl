@@ -268,7 +268,7 @@ def likely_answer(error: PipelineError) -> dict | None:
         return {k: asked[k] for k in ("header_row", "name_rows") if k in asked}
     if error.code == "names_or_data":
         return {"header_row": 0}
-    if error.code in ("separator", "encoding"):
+    if error.code in ("separator", "encoding") and error.code in asked:
         return {error.code: asked[error.code]}
     if error.code in ("short_lines", "long_lines"):
         return {error.code: "leave_out"}

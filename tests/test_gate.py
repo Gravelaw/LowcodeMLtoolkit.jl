@@ -5,10 +5,12 @@ import json
 import random
 import re
 import sqlite3
+import zipfile
 
 import numpy as np
 import polars as pl
 import pytest
+import xlsxwriter
 from test_mcp import NO, YES, connect, server
 from test_swap import TREE
 
@@ -2495,6 +2497,94 @@ async def test_a_closed_column_stays_closed_in_databases_and_several_files(p, tm
     found = await ask(server(tmp_path), calls)
     assert [error for _, error, _ in found] == [True, False, True, False], found
     assert all("closed to assistants" in found[i][2] for i in (0, 2))
+
+
+async def test_a_closed_column_of_a_new_file_is_found_under_its_name(p, tmp_path):
+    """Files that no project knows: they are read in the usual way too, and both have to agree about a closed column."""
+    p.assistants(never=["income"], send="rows")
+    shared = tmp_path / "shared"
+    rows = staff().rename({"income": "Income"})
+    rows.write_excel(shared / "fresh.xlsx")
+    rows.write_csv(shared / "fresh.csv")
+    with zipfile.ZipFile(shared / "fresh.zip", "w") as pack:
+        pack.write(shared / "fresh.csv", "inside.csv")
+    with xlsxwriter.Workbook(shared / "titled.xlsx") as book:
+        sheet = book.add_worksheet("pay")
+        sheet.write_row(0, 0, ["Pay of the firm"])
+        for n, row in enumerate([rows.columns, *rows.rows()], 2):
+            sheet.write_row(n, 0, [str(v) for v in row])
+    with sqlite3.connect(shared / "fresh.sqlite") as db:
+        db.execute("CREATE TABLE pay (person TEXT, Income REAL)")
+        db.executemany("INSERT INTO pay VALUES (?, ?)", [(f"n{i}", 9345677.5) for i in range(30)])
+    other = pl.DataFrame({"place": ["Oslo", "Rome", "Bern"], "n": [1, 2, 3]})
+    other.write_excel(shared / "other.xlsx")
+    file = {**P, "folder": "shared"}
+    hidden = [
+        ("look_at_file", {**file, "file": "fresh.xlsx", "header_row": 3}),
+        ("import_file", {**file, "file": "fresh.xlsx", "table": "a", "header_row": 3}),
+        ("import_file", {**file, "file": "fresh.xlsx", "table": "b", "header_row": 0}),
+        ("import_file", {**file, "file": "fresh.zip", "table": "c", "header_row": 0}),
+        ("import_file", {**file, "file": "fresh.csv", "table": "d", "separator": "|"}),
+        ("import_file", {**file, "file": "titled.xlsx", "table": "e", "header_row": 1}),
+        ("import_file", {**file, "file": "titled.xlsx", "table": "f", "header_row": 4}),
+        (
+            "import_file",
+            {
+                **file,
+                "file": "fresh.sqlite",
+                "table": "g",
+                "sql": "WITH a(n, x) AS (SELECT * FROM pay) SELECT * FROM a",
+            },
+        ),
+    ]
+    fine = [
+        ("look_at_file", {**file, "file": "fresh.xlsx"}),
+        ("look_at_file", {**file, "file": "titled.xlsx", "header_row": 3}),
+        ("import_file", {**file, "file": "titled.xlsx", "table": "h", "header_row": 3}),
+        ("import_file", {**file, "file": "fresh.xlsx", "table": "i"}),
+        ("query", {**P, "sql": "SELECT * FROM h LIMIT 60"}),
+        ("query", {**P, "sql": "SELECT * FROM i LIMIT 60"}),
+        ("import_file", {**file, "file": "other.xlsx", "table": "j", "header_row": 0}),
+        ("import_file", {**file, "file": "other.xlsx", "table": "k", "header_row": 2}),
+    ]
+    found = await ask(server(tmp_path), hidden + fine)
+    for (tool, error, text), (_, asked) in zip(found, hidden + fine, strict=True):
+        assert error == ((tool, asked) in hidden), (tool, asked, text)
+        assert "9345677" not in text and "income" not in text.lower(), (tool, asked, text)
+        assert not error or "closed to assistants" in text, (tool, asked, text)
+
+
+async def test_a_wrong_encoding_is_told_in_words(p, tmp_path):
+    (tmp_path / "shared" / "west.csv").write_bytes("name,n\nJosé,1\nZoë,2\n".encode("cp1252"))
+    asked = {**P, "folder": "shared", "file": "west.csv", "encoding": "utf-8"}
+    [(_, error, text)] = await ask(server(tmp_path), [("look_at_file", asked)])
+    assert error and "not valid utf-8" in text and "Unexpected" not in text, text
+
+
+async def test_a_closed_column_in_another_spelling(p, tmp_path):
+    p.assistants(never=["income"], send="rows")
+    shared = tmp_path / "shared"
+    (shared / "parts").mkdir()
+    for n, name in enumerate((" Income ", "INCOME")):
+        staff().rename({"income": name}).write_csv(shared / "parts" / f"m{n}.csv")
+    twice = staff().with_columns(pl.col("income").alias("Income"))
+    text = twice.write_csv().replace("Income", "income", 1)
+    (shared / "twice.csv").write_text(text)
+    file = {**P, "folder": "shared"}
+    together = {**file, "path": "parts"}
+    calls = [
+        ("import_together", {**together, "table": "c", "same": {"Income": "z", "INCOME": "z"}}),
+        ("look_at_file", {**file, "file": "parts/m0.csv"}),
+        ("import_file", {**file, "file": "parts/m0.csv", "table": "a"}),
+        ("query", {**P, "sql": "SELECT * FROM a LIMIT 60"}),
+        ("import_file", {**file, "file": "twice.csv", "table": "b"}),
+        ("query", {**P, "sql": "SELECT * FROM b LIMIT 60"}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert [error for _, error, _ in found] == [True] + [False] * 5, found
+    assert "closed to assistants" in found[0][2]
+    for tool, _, text in found:
+        assert "9345677" not in text and "income" not in text.lower(), (tool, text)
 
 
 @pytest.mark.parametrize("kind", [TREE, "linear"])
