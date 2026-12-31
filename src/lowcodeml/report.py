@@ -794,6 +794,9 @@ REPORTED = {
     "origin_of_predictions": "lineage",
     "compare_versions": "compare_versions",
 }
+_PARTS = ("hour", "day", "weekday", "week", "month", "quarter", "year")
+# Pictures that the report page draws from the answer, when somebody opens it.
+PICTURES = {"chart": "chart", "forecast": "forecast_view"}
 
 
 def relate(store: Store, table: str, first: str, second: str, **options: Any) -> dict:
@@ -816,9 +819,22 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
     """Work a result out again, in the form the report shows. `request` says what was asked."""
     from .actions import run_action
 
-    if tool not in REPORTED:
-        raise PipelineError(f"The report can take: {', '.join(REPORTED)}. Not '{tool}'.")
+    if tool not in (*REPORTED, *PICTURES):
+        raise PipelineError(f"The report can take: {', '.join([*REPORTED, *PICTURES])}. Not '{tool}'.")
     arguments = {k: v for k, v in arguments.items() if v is not None}
+    if tool in PICTURES:
+        from .advice import near
+
+        make = _chart if tool == "chart" else _forecast
+        inputs = [name for name in inspect.signature(make).parameters if name != "store"]
+        if unknown := [k for k in arguments if k not in inputs]:
+            raise PipelineError(
+                f"{tool} has no input {listed(unknown)}.{near(unknown, inputs)} Inputs: {', '.join(inputs)}.",
+                "usage",
+            )
+        if tool == "forecast" and "table" not in arguments:
+            raise PipelineError("A forecast needs a table with the history, and a run or a model.", "usage")
+        return make(store, **arguments)
     if tool == "summary":
         from .summary import summary
 
@@ -946,6 +962,128 @@ def title_of(tool: str, asked: dict, found: dict) -> str:
             f"What run {found['run']} relies on" if tool == "importance" else f"Groups of run {found['run']}"
         )
     return f"{tool[0].upper()}{tool[1:].replace('_', ' ')}{of if asked.get('table') else ''}"
+
+
+def _chart(
+    store: Store,
+    table: str | None = None,
+    across: str | None = None,
+    up: str | None = None,
+    colour: str | None = None,
+    summary: str | None = None,
+    kind: str | None = None,
+    also: str | None = None,
+    panels: str | None = None,
+    options: dict | None = None,
+    notes: list | None = None,
+    where: str | None = None,
+    saved: str | None = None,
+) -> dict:
+    """A chart, or a saved one. Its numbers are there at once, and the page makes the picture."""
+    from .actions import run_action
+    from .chartmaker import open_chart
+
+    asked: dict = {
+        "across": across,
+        "up": up,
+        "colour": colour,
+        "summary": summary,
+        "kind": kind,
+        "also": also,
+    }
+    asked |= {"panels": panels, "options": options, "notes": notes, "where": where}
+    if saved:
+        if table or any(v is not None for v in asked.values()):
+            raise PipelineError(
+                "A saved chart has its own settings, so give no others beside saved.", "usage"
+            )
+        found = open_chart(store, saved)
+        asked = {k: v for k, v in found["settings"].items() if k != "rules"}
+    else:
+        if not table:
+            raise PipelineError("Name a table, or a saved chart.", "usage")
+        found = run_action(store, "chart", {"table": table, **asked})
+    result, settings = found["result"], found["settings"]
+    scope = result.get("scope")
+    out = {
+        "title": saved or _chart_title(found),
+        "table": found["table"],
+        "text": result.get("sentence") or "",
+        "scope": scope["note"] if isinstance(scope, dict) else None,
+        "notes": [result["doubt"]] if result.get("doubt") else [],
+        "chart": settings,
+        "drawing": found,
+        "request": {
+            "action": "chart",
+            "params": {"table": found["table"], **{k: v for k, v in asked.items() if v is not None}},
+        },
+    }
+    if "measure" in result and result.get("rows") and isinstance(result["columns"][0], str):
+        out |= _numbers(result["columns"], result["rows"])
+        out.pop("draw", None)
+    return {k: v for k, v in out.items() if v not in (None, [])}
+
+
+def _chart_title(found: dict) -> str:
+    settings, result = found["settings"], found["result"]
+    names = [_part_words(c) for c in (settings.get("across"), settings.get("colour")) if c]
+    if "measure" in result:
+        asked = {
+            "how": settings.get("summary") or "rows",
+            "value": settings.get("up"),
+            "table": found["table"],
+        }
+        return title_of("summarize", {**asked, "by": names}, {})
+    up = settings.get("up")
+    return f"{up + ' by ' if up else ''}{listed(names) or found['title']} in {found['table']}"
+
+
+def _part_words(column: str) -> str:
+    """A part of a date in words: "month of signup"."""
+    name, _, part = column.rpartition(":")
+    return f"{part} of {name}" if name and part in _PARTS else column
+
+
+def _forecast(
+    store: Store,
+    table: str,
+    run: str | int | None = None,
+    model: str | None = None,
+    series: str | None = None,
+    plan: dict | None = None,
+) -> dict:
+    """The periods after the end of a table, as the Deploy page keeps them."""
+    from .forecasting import forecast_view, real_time
+
+    asked = {"source": table, "run": run, "model": model, "series": series, "plan": plan}
+    found = forecast_view(store, table, run=run, model=model, series=series, plan=plan)
+    rows = [{**r, **({"other": o} if plan else {})} for r, o in _beside(found)]
+    heads = {
+        "time": "Period",
+        "predicted": "Forecast",
+        "low": "Low",
+        "high": "High",
+        "other": "With the other plan",
+    }
+    whose = f", {found['series']}" if found["names"] else ""
+    of = training.get_run(store, run) if run is not None else None  # what was found out about it goes along
+    return {
+        "title": f"Forecast of {found['target']}{whose}",
+        "table": table,
+        "text": f"The next {real_time(len(rows), found['every'])}.",
+        "notes": list(dict.fromkeys([*((of or {}).get("notes") or []), *found["notes"]])),
+        "method": f"Forecast by run {of['id']}" if of else f"Forecast by {model}",
+        "columns": [{"key": k, "label": v, "num": k != "time"} for k, v in heads.items() if k in rows[0]],
+        "rows": rows,
+        "drawing": found,
+        "request": {"action": "forecast_view", "params": {k: v for k, v in asked.items() if v is not None}},
+    }
+
+
+def _beside(found: dict) -> list[tuple[dict, Any]]:
+    """Each period of a forecast with what another plan says of it."""
+    rows = found["forecast"]
+    return list(zip(rows, found.get("other") or [None] * len(rows), strict=True))
 
 
 def _bars(label: str, value: str, what: str) -> dict:

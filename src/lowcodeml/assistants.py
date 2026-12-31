@@ -64,7 +64,7 @@ def settings(store: Store) -> dict:
         "people": [f"{t}.{c}" for t in store.manifest()["tables"] for c in sorted(counted.persons(store, t))],
         "keep_days": found.get("keep_days", KEEP),
         "smallest": holds.settings_of(report.words(store))["smallest"],
-        "allowed": [t for t in counted.unsure(store) if not counted.is_unsure(store, t)],
+        "allowed": allowed(store),
     }
 
 
@@ -289,6 +289,11 @@ def connection(
     }
 
 
+def allowed(store: Store) -> list[str]:
+    """The tables without a column of people whose numbers a person allows to be sent."""
+    return [t for t in counted.unsure(store) if not counted.is_unsure(store, t)]
+
+
 def how_to_connect(
     folder: str | Path,
     roots: Iterable[str | Path] = (),
@@ -296,6 +301,12 @@ def how_to_connect(
     tools: Iterable[str] | None = None,
 ) -> str:
     """The steps of the page as text, for `ithax-ml mcp --setup`."""
+    for place in (folder, *roots):
+        if not Path(place).is_dir():  # the app would only say that the server does not start
+            raise PipelineError(
+                f"There is no folder {Path(place).absolute()}. Make it, or name the right one, and run this again.",
+                "not_found",
+            )
     how, lines = connection(folder, roots, read_only, tools), []
     if how["install"]:
         lines += [how["install"], ""]
@@ -409,7 +420,10 @@ def names_in(store: Store, asked: Any) -> dict[str, list[str]]:
             for v in node:
                 look(v)
 
-    look(asked)
+    for value in (
+        asked.values() if isinstance(asked, dict) else [asked]
+    ):  # its keys are inputs of the tool, such as `name`
+        look(value)
     runs = {p.name for p in (store.path / "runs").iterdir()} if (store.path / "runs").is_dir() else set()
     words = list(dict.fromkeys(words))
     return {
