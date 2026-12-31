@@ -3257,7 +3257,10 @@ def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp
     use.select_option("ignore")
     # From here on the page is slow to load again.
     page.evaluate("""() => { const quick = window.fetch; window.fetch = async (at, how) => {
-        if (!how?.method || how.method === "GET") await new Promise((go) => setTimeout(go, 800));
+        if (!how?.method || how.method === "GET") {
+            await new Promise((go) => setTimeout(go, 800));
+            while (window.held) await new Promise((go) => setTimeout(go, 20));
+        }
         return quick(at, how); }; }""")
     page.get_by_role("button", name="Remove the table two").click(force=True)
     page.get_by_role("button", name="Remove table", exact=True).click()
@@ -3269,8 +3272,11 @@ def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp
     # Another window changes the project: the change stays on the page and can be saved after a look.
     # Save works as soon as the message is there.
     use.select_option("id")
+    page.evaluate("window.held = true")  # a page that loads again just now would know of the change already
     p.roles("one", b="ignore")
-    save.click()
+    with page.expect_response(lambda answer: answer.request.method == "POST"):
+        save.click()
+    page.evaluate("window.held = false")
     expect(page.locator("#toasts")).to_contain_text("Your changes are still here")
     expect(use).to_have_value("id")
     save.click()
