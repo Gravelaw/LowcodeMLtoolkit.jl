@@ -78,7 +78,7 @@ export function summaryList(app, { info, now, timed, change, suggest: anew, give
       e.target.checked ? ticked.add(c) : ticked.delete(c);
       some();
     } })), h("th", { scope: "row" }, c), h("td", { class: "what" }, [WHAT[what] ?? "", c === by() && (order || timed || info.from === c) ? "gives the order" : ""].filter(Boolean).join(", ")),
-    h("td", null, h("div", { class: "chosen" }, !list.length && !mine.length && h("small", null, "left out"),
+    h("td", null, h("div", { class: "chosen-ways" }, !list.length && !mine.length && h("small", null, "left out"),
       list.map((m) => chip(summaryWords(m, right[c], per()), `${summaryWords(m, right[c], per())} of ${c}`, () => (put(c, m, false), send()))),
       mine.map((o) => chip(o.name, `your summary ${o.name}`, () => (own = own.filter((x) => x !== o), send()), () => open([c], add, o))), add)));
   }
@@ -108,7 +108,7 @@ export function summaryList(app, { info, now, timed, change, suggest: anew, give
   const near = () => opener?.isConnected && beneath(menu, opener);
   menu.addEventListener("toggle", (e) => {
     for (const what of ["scroll", "resize"]) (e.newState === "open" ? addEventListener : removeEventListener)(what, near, true);
-    if (e.newState === "closed") (opener?.isConnected ? opener : rows.querySelector(`tr[data-column="${CSS.escape(opener?.closest("tr")?.dataset.column ?? "")}"] .chosen > button`))?.focus({ preventScroll: true });
+    if (e.newState === "closed") (opener?.isConnected ? opener : rows.querySelector(`tr[data-column="${CSS.escape(opener?.closest("tr")?.dataset.column ?? "")}"] .chosen-ways > button`))?.focus({ preventScroll: true });
   });
   function open(on, from, writing = null) {
     opener = from;

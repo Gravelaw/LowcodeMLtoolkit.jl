@@ -30,6 +30,6 @@ export function equationDialog(app, { columns, kinds, all, at = all.length, text
 
 /** The equations of the result as chips, and what is wrong with one that does not work any more. */
 export function equationList(equations, { change, remove }) {
-  return equations.length > 0 && h("div", { class: "form" }, h("div", { class: "chosen", role: "group", "aria-label": "New columns from equations" }, equations.map((e, i) => h("span", { class: "chip" }, button(`${e.name} = ${e.formula}`, () => change(i), "text", { "aria-label": `Change ${e.name}` }), button("×", () => remove(i), "text", { "aria-label": `Remove ${e.name}` })))),
+  return equations.length > 0 && h("div", { class: "form" }, h("div", { class: "chosen-ways", role: "group", "aria-label": "New columns from equations" }, equations.map((e, i) => h("span", { class: "chip" }, button(`${e.name} = ${e.formula}`, () => change(i), "text", { "aria-label": `Change ${e.name}` }), button("×", () => remove(i), "text", { "aria-label": `Remove ${e.name}` })))),
     equations.map((e, i) => (e.wrong ? notice("bad", `${e.name}: ${e.wrong}`, button("Change it", () => change(i), "text"), button("Leave it out", () => remove(i), "text")) : e.blank > 0 && h("small", null, `${e.name} is blank in ${e.blank} of these ${e.looked_at} rows, because a part of it is blank there or it would divide by zero.`))));
 }

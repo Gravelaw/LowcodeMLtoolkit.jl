@@ -54,6 +54,10 @@ def shown(page, workbench, clinic):  # noqa: F811
     page.get_by_label("Start from").select_option("patients")
     page.get_by_role("checkbox", name=re.compile("^visits")).check()
     expect(lines(page)).to_have_count(5)
+    # The list must not restyle the panel on the left: a step that is open shows its heading alone, in one line.
+    heading = page.get_by_role("heading", name="What do you want?")
+    expect(heading.locator("xpath=following-sibling::small")).to_be_hidden()
+    assert heading.bounding_box()["height"] < 60
     yield page
     assert not [p for p in problems if "status of 4" not in p]
 

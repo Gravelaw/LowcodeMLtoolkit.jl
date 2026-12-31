@@ -311,16 +311,16 @@
   color: var(--soft);
   white-space: nowrap;
 }
-.chosen {
+.chosen-ways {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-6);
   align-items: center;
 }
-.chosen .chip {
+.chosen-ways .chip {
   padding-block: 0;
 }
-.chosen .chip button.text {
+.chosen-ways .chip button.text {
   min-height: 24px;
 }
 .find-summaries {
