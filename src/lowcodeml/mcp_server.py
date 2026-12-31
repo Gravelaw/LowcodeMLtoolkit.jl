@@ -16,7 +16,6 @@ Results go to the assistant, and so to the company that runs it. Say so wherever
 import contextlib
 import contextvars
 import functools
-import getpass
 import hashlib
 import inspect
 import json
@@ -73,6 +72,7 @@ from . import (
     registry,
     remote,
     renames,
+    renaming,
     renewal,
     report,
     report_page,
@@ -92,6 +92,7 @@ from .actions import run_action, set_task
 from .api import Workspace, _import_source, _import_sources, _table
 from .gate import Gate, named_in, roughly, told
 from .jobs import FINISHED, JobRunner, get_job, job_folder
+from .keep_running import user
 from .portable import (
     AUTO_PREP,
     COLUMN_PREP,
@@ -548,18 +549,11 @@ def view(action: str, result: Any) -> Any:
 # ---- asking the user
 
 
-def _user() -> str:
-    try:
-        return getpass.getuser()
-    except (OSError, KeyError, ImportError):
-        return ""
-
-
 class Approval(BaseModel):
     """The form the user sees. Nothing is required, so an empty answer means no."""
 
     approve: bool = Field(default=False, title="Yes, go ahead")
-    name: str = Field(default=_user(), title="Your name, for the record of the project")
+    name: str = Field(default=user(), title="Your name, for the record of the project")
 
 
 Answered = ElicitationResult[Approval]
@@ -599,7 +593,7 @@ def lost_too(
 def approved(answer: Any) -> str:
     """The name of the person who said yes. Everything else stops the tool."""
     if isinstance(answer, AcceptedElicitation) and answer.data.approve:
-        return f"{answer.data.name.strip() or _user() or 'the user'} (asked by an assistant)"
+        return f"{answer.data.name.strip() or user() or 'the user'} (asked by an assistant)"
     _outcome("declined")
     if isinstance(answer, AcceptedElicitation | DeclinedElicitation):
         raise ToolError("The user said no. Nothing was changed. Do not ask again unless they bring it up.")
@@ -1358,6 +1352,16 @@ class Server:
     def store(self, project: str) -> Store:
         return self.workspace.store(project)
 
+    def renamed(self, before: str, name: str, store: Store) -> None:
+        """What is kept by project goes along, so a new project of the old name begins without it. The record of this
+        call goes on in the new folder."""
+        for kept in (self.shown, self.said, self.known):
+            kept.pop(name, None)
+            if before in kept:
+                kept[name] = kept.pop(before)
+        if (call := CALL.get()) and call.gate:
+            call.gate.judge.store.path = store.path
+
     def act(self, project: str, action: str, **params: Any) -> Any:
         """Run a quick action. Settings left at None keep the default of the engine."""
         chosen = {k: v for k, v in params.items() if v is not None}
@@ -1736,6 +1740,37 @@ def _projects_and_data(app: Server) -> None:
         there is one. Runs are kept."""
         approved(answer)
         return set_task(app.store(project), task)
+
+    def may_rename_project(project: str, new_name: str, ctx: Context) -> Approval | Elicit[Approval]:
+        try:
+            found = renaming.before_renaming(workspace.to_rename(project))
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        if found["in_the_way"] or not found["loses"]:  # the first is refused below, with what to stop
+            return ALREADY
+        question = f"Rename the project '{project}' to '{one_line(new_name, 80)}'? {' '.join(found['loses'])}"
+        return ask(
+            ctx,
+            question,
+            f'run: ithax-ml rename "{one_line(new_name, 80)}" -p "{found["folder"]}" --accept-losses',
+        )
+
+    @app.tool("Rename a project")
+    def rename_project(
+        project: Project, new_name: str, answer: Annotated[Answered, Resolve(may_rename_project)]
+    ) -> dict:
+        """Give a project another name. Its folder gets the name too, and everything in it stays. The user is asked
+        first if something outside the project needs the old name. Use the new name in every later call, and tell the
+        user what `schedules` lists: those daily updates have to be made again."""
+        by, store = approved(answer), workspace.to_rename(project)
+        done = renaming.rename_project(store, new_name, accept_losses=True, by=by)
+        app.renamed(project, done["name"], store)
+        return {
+            "project": done["name"],
+            "before": project,
+            "folder": done["folder"],
+            "schedules": done["schedules"],
+        }
 
     @app.tool("Describe a project", reads=True)
     def describe_project(project: Project) -> dict:

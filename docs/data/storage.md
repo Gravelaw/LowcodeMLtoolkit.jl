@@ -16,6 +16,18 @@ Your original file is never touched. To bring rows back, import the same file an
 
 To remove a table, press the bin beside its name in the menu. You see what uses it before you confirm.
 
+## Rename a project
+
+Press the project's name at the top left, then **Rename this project…**. Or:
+
+```
+ithax-ml rename "shop 2025" -p shop
+```
+
+The folder gets the new name too, and everything in it stays. If something outside the project uses the old name, such as a live model or a daily update, you see it first; the command then needs `--accept-losses`. A daily update ends, and you get the command that makes it again; add `--on-alert` if it had one.
+
+Cancel running work first, and close Ithax-ML or an assistant that was started in the project's own folder. If you already renamed the folder by hand, run the command with that same name, and the project follows.
+
 ## Delete a project
 
 Press the project's name at the top left, then **Project settings and log**, then **Delete this project**. Or:

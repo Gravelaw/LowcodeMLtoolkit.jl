@@ -67,6 +67,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `storage.py` | the choice between Parquet and DuckDB files, moving a project from one to the other, saving all tables as files |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `removal.py` | deleting a whole project: the files and folders that the app makes, what stays, and going on after a crash. Name every new place in a project there |
+| `renaming.py` | another name for a project and its folder: what would notice, the move, and what follows the new folder |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
 | `near.py` | rows that are nearly the same: which pairs are compared, how alike they are, the answers of a person |
 | `texts.py` | one column of text as several: the usual mark, how many parts rows have, the formulas |

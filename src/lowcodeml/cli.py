@@ -1267,6 +1267,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--safe", action="store_true", help="delete everything that can be made again")
     p.add_argument("--accept-losses", action="store_true", help="also delete rows that runs still need")
 
+    p = command("rename", "Give a project and its folder another name. Everything in it stays")
+    p.add_argument("name", help="the new name")
+    p.add_argument(
+        "--accept-losses", action="store_true", help="also while a model is live or a schedule runs"
+    )
+
     p = command("delete", "Delete a whole project for good, after showing what goes and asking for its name")
     p.add_argument("--keep-exports", action="store_true", help="leave the exports folder where it is")
     p.add_argument(
@@ -3067,6 +3073,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return storage.set_storage(store, args.form) if args.form else storage.storage(store), 0
     if name == "save-all":
         return storage.save_tables(store, args.kind), 0
+    if name == "rename":
+        from . import renaming
+
+        renaming.no_link(Path(args.project))
+        done = renaming.rename_project(store, args.name, accept_losses=args.accept_losses)
+        return done if args.json else show_renamed(done), 0
     if name == "delete":
         return _run_delete(store, args), 0
     if name == "space":
@@ -4482,6 +4494,15 @@ def show_deletion(found: dict, keep_exports: bool) -> str:
     if found["loses"]:
         lines += ["Still in use (needs --accept-losses):", *(f"  {line}" for line in found["loses"])]
     return "\n".join([*lines, "This cannot be undone. Your original files are not touched."])
+
+
+def show_renamed(done: dict) -> str:
+    lines = [f"{done['before']} is now {done['name']}, in {done['folder']}."]
+    for one in done["schedules"]:
+        if not one["removed"]:
+            lines += [f"The old schedule of {one['pipeline']} is still there. Take it away with:", one["off"]]
+        lines += [f"{one['pipeline']} is no longer updated every day. To go on with that, run:", one["again"]]
+    return "\n".join(lines)
 
 
 def show_deleted(done: dict) -> str:
