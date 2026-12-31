@@ -1752,13 +1752,15 @@ class Project:
         options: dict | None = None,
         save: str | None = None,
         by: str = "",
+        asked_on: str | None = None,
     ) -> dict:
         """Train a registered model again with the rows whose outcome is known by now, and register the next version. It
-        does not go live. `source` is a table or a file with the ids and the inputs. The outcomes come from the record of
-        use, or from the column `actual` of the source."""
+        does not go live. `source` is a table or a file with the ids and the inputs. An outcome comes from the
+        column `actual` of the source, or from the record of use. When the same id was asked about on several days,
+        `asked_on` is the column with the day of each row, or one day for all, such as "2025-01-31"."""
         from .collected import train_again
 
-        return train_again(self.store, model, str(source), key, actual, options, save, by)
+        return train_again(self.store, model, str(source), key, actual, options, save, by, asked_on=asked_on)
 
     def again(self, table: str, file: str | Path | None = None, **asked: Any) -> dict:
         """Put a new file in the place of the one of a table, and make everything again that was made from it: tables,
@@ -1853,7 +1855,8 @@ class Project:
         return live_use(self.store, model, **options)
 
     def add_outcomes(self, model: str, source: str | Path, **options: Any) -> dict:
-        """What really happened to rows a watched model answered. Options: key, actual, time, options. For
+        """What really happened to rows a watched model answered. Options: key, actual, time, options, and
+        asked_on: the day of the question, or the column with it, for ids that were asked about on several days. For
         the time until something happens, `actual` is the event column and `time` the one with how long it took."""
         from .watch import add_outcomes
 

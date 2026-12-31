@@ -96,11 +96,11 @@ function verdicts(r) {
   const drift = r.drift && { ok: "The newest rows look like the training rows.", warning: "Some columns of the newest rows changed.", alert: "The newest rows clearly differ from the training rows. Check before you trust the answers." }[r.drift.status];
   const most = r.drift && r.drift.status !== "ok" && r.columns.filter((c) => c.psi != null).sort((a, b) => b.psi - a.psi)[0];
   const right = r.accuracy && !r.chances && { ok: r.expected == null ? "Outcomes are known." : "Where outcomes are known, the model is about as good as in validation.", warning: "The newest answers with a known outcome were worse than in validation.", alert: "The model has been worse than in validation for two periods in a row. Train again on newer rows." }[r.accuracy.status];
-  const waits = [!r.drift && r.task !== "forecasting" && `No verdict on drift yet: that takes ${num(r.limits.rows)} rows in one ${r.every}.`, r.waiting?.words, r.counted_same].filter(Boolean);
+  const waits = [!r.drift && r.task !== "forecasting" && `No verdict on drift yet: that takes ${num(r.limits.rows)} rows in one ${r.every}.`, r.waiting?.words, r.expected_note, r.counted_same].filter(Boolean);
   const held = r.periods.findLast((p) => p.inside != null), narrow = held && !held.why && held.inside < held.promised - 2 * Math.sqrt(held.promised * (1 - held.promised) / held.known);
   const ranges = held && h("p", { class: narrow ? "warn" : "" }, `${pct(held.inside, 0)} of the newest known outcomes lay inside the range of their answer. ${pct(held.promised, 0)} were promised${narrow ? ", so the ranges are too narrow now. Train again on newer rows" : ""}.`);
   const off = r.chances?.words && [h("p", { class: `lead ${TONE[r.chances.verdict] ?? ""}` }, { ok: "The chances were right, as far as this many outcomes can tell. ", warning: "The chances were off. ", alert: "The chances were clearly off. Train again on newer rows. " }[r.chances.verdict], r.chances.words)];
-  return [r.unit && notice("warn", r.unit), off, right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), ranges, r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" ")), notLearned(r.expected_categories)];
+  return [r.unit && notice("warn", r.unit), r.asked_again && notice("warn", r.asked_again), off, right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), ranges, r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" ")), notLearned(r.expected_categories)];
 }
 
 /** For the time until something happens: what was said beside what happened, in three groups by risk. */
@@ -155,39 +155,58 @@ function columnMap(r, names, keep) {
     note: all.length > shown.length ? `The ${shown.length} columns that shifted most, of ${all.length}.` : null });
 }
 
+const SAME_DAY = "\n"; // no column has this name
+
+/** Which question the rows of a table belong to, when the same id was asked about again. */
+function dayOfQuestion(types, hint) {
+  const dates = Object.keys(types).filter((c) => types[c].startsWith("date")), same = input("", { type: "date" }), sameDay = field("That day", same);
+  const day = select([["", "Each id was asked about on one day only"], [SAME_DAY, "The same day for all rows"], ...dates.map((c) => [c, c])], "", () => show());
+  const show = () => { sameDay.hidden = same.disabled = day.value !== SAME_DAY; same.required = !same.disabled; };
+  show();
+  return { fields: [field("Day of the question", day, hint), sameDay], said: () => (day.value ? { asked_on: day.value === SAME_DAY ? same.value : day.value } : {}) };
+}
+
 function outcomeForm(app, model, r, redraw) {
   const tables = Object.keys(app.view.tables), forecast = r.task === "forecasting", holder = h("div", { class: "form" }), lasts = Boolean(r.outcome.time);
   const until = input(r.arrival?.complete ?? "", { type: "date" }), unit = select([["", "Choose…"], ...UNITS], "");
-  let key, actual, time;
+  let key, actual, time, day;
   const show = (name) => {
     const columns = Object.keys(app.view.tables[name].types);
     key = select(columns, columns.includes(r.outcome.key) ? r.outcome.key : columns.includes("prediction_id") ? "prediction_id" : columns[0]);
     actual = select(columns, columns.includes(r.outcome.actual) ? r.outcome.actual : columns.at(-1));
     time = select(columns, columns.includes(r.outcome.time) ? r.outcome.time : columns[0]);
-    holder.replaceChildren(...(forecast ? [] : [field("Column with the id", key, r.outcome.key ? `Holds the same ids as ${r.outcome.key} in the scored rows.` : "The prediction id that came with each answer over HTTP or on a stream."), field("Column with what happened", actual), lasts && field("Column with how long it took", time, `In the unit of ${r.outcome.time}, from the start of each row. Rows where nothing happened yet can be left out.`), lasts && field("Complete until", until, HINT_DAY), lasts && !r.chances?.unit && field("The time is counted in", unit)].filter(Boolean)));
+    day = dayOfQuestion(app.view.tables[name].types, "Needed when the same id was asked about again, such as every month. The outcome then goes to the last question up to that day.");
+    holder.replaceChildren(...(forecast ? [] : [field("Column with the id", key, r.outcome.key ? `Holds the same ids as ${r.outcome.key} in the scored rows.` : "The prediction id that came with each answer over HTTP or on a stream."), field("Column with what happened", actual), ...(lasts ? [] : day.fields), lasts && field("Column with how long it took", time, `In the unit of ${r.outcome.time}, from the start of each row. Rows where nothing happened yet can be left out.`), lasts && field("Complete until", until, HINT_DAY), lasts && !r.chances?.unit && field("The time is counted in", unit)].filter(Boolean)));
   };
   const rows = select(tables, tables.at(-1), show);
   show(rows.value);
   const nameless = !forecast && !r.outcome.key && h("p", null, "This model has no column that names each row. So outcomes can only be added for rows that were asked over HTTP or on a stream, where every answer comes with a prediction id. Rows predicted from a table are counted, but cannot be matched. To match them, use a column as Identifier on the Data page and train again.");
   return fold("Add what really happened", nameless || null, form("Add outcomes", async (say) => {
-    const done = await app.run("add_outcomes", { model, source: rows.value, ...(forecast ? {} : { key: key.value, actual: actual.value, ...(lasts ? { time: time.value } : {}) }) }, `Add outcomes for ${model}`, { say });
+    const done = await app.run("add_outcomes", { model, source: rows.value, ...(forecast ? {} : { key: key.value, actual: actual.value, ...(lasts ? { time: time.value } : day.said()) }) }, `Add outcomes for ${model}`, { say });
     if (!done) return;
     if (until.value || unit.value) await app.act("outcomes_arrive", { model, ...(until.value ? { complete: until.value } : {}), ...(unit.value ? { unit: unit.value } : {}) });
     toast(`${num(done.added)} matched${done.not_answered ? `, ${num(done.not_answered)} ${done.not_answered === 1 ? "belongs" : "belong"} to no answer` : ""}.${done.note ? ` ${done.note}` : ""}`, Boolean(done.note));
     redraw();
-  }, field(forecast ? "The history with the new periods" : "Table with the outcomes", rows, "Import the file on the Data page first. Sending a row again replaces its outcome."), holder));
+  }, field(forecast ? "The history with the new periods" : "Table with the outcomes", rows, "Import the file on the Data page first. Telling the outcome of a question again replaces it."), holder));
 }
 
 /** The live model learns again with the rows whose outcome is known. The new version waits for a comparison. */
 function againForm(app, model, r) {
   const tables = Object.keys(app.view.tables), key = r.outcome.key, fits = tables.filter((t) => key in app.view.tables[t].types && t !== app.view.split?.table);
-  const rows = select([...(fits.length ? [] : [["", `No other table has the column ${key}`]]), ...fits], fits.at(-1) ?? ""), result = h("div", { class: "form" });
+  const holder = h("div", { class: "form" }), result = h("div", { class: "form" });
+  let day;
+  const show = (name) => {
+    day = dayOfQuestion(name ? app.view.tables[name].types : {}, "Needed when the same id was asked about again, such as every month: the day on which these rows were asked about.");
+    holder.replaceChildren(...day.fields);
+  };
+  const rows = select([...(fits.length ? [] : [["", `No other table has the column ${key}`]]), ...fits], fits.at(-1) ?? "", show);
   rows.required = true;
+  show(rows.value);
   return fold(`Train again with ${plural(r.collected, "collected outcome")}`, form("Train again", async (say) => {
-    const made = await app.run("train_again", { model, source: rows.value, by: localStorage.getItem("person") ?? "" }, `Train ${model.split("@")[0]} again`, { say });
+    const made = await app.run("train_again", { model, source: rows.value, ...day.said(), by: localStorage.getItem("person") ?? "" }, `Train ${model.split("@")[0]} again`, { say });
     if (!made) return;
     result.replaceChildren(h("p", { class: "lead" }, made.words), ...made.notes.map((n) => notice("warn", n)), h("p", null, h("a", { href: app.address("deploy", { tab: "versions" }) }, "Compare it with the live version")));
-  }, field("Table with these rows", rows, `The record keeps no values, only what was answered and what happened. So choose the table with the rows that were asked about: the column ${key} tells which outcome belongs to which row.`),
+  }, field("Table with these rows", rows, `The record keeps no values, only what was answered and what happened. So choose the table with the rows that were asked about: the column ${key} tells which outcome belongs to which row.`), holder,
   h("p", null, "The new rows go under those that the live version learned from, in a table of their own. The settings stay the same, and other test rows are set aside. The new version is not in production.")), result);
 }
 

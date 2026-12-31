@@ -41,6 +41,12 @@ A project made with one version opens in every later one. It may not open in an 
 
 **Repaired**
 
+- **Outcomes of rows that were asked about again,** such as every customer each month, went to the newest answer instead of the one they belong to. So the accuracy under Watch was wrong, and "Train again" could learn wrong outcomes. An outcome now counts only for an answer from before it, and `--asked-on` says which day is meant: see [Say what really happened](https://gravelaw.github.io/ithax-ml/use/watch/#say-what-really-happened).
+- **Customers who come back** with other values can be learned from again. All rows of one id then stay on one side of the split.
+- **Fewer false alerts:** a model whose validation was lucky no longer counts as worse in use.
+- **Watch stays fast** when outcomes arrive one by one over HTTP.
+- **Prediction ids** of a stream no longer come again after a new start.
+- **`ithax-ml steps` can add** (`--add`) instead of replacing all steps, and names the steps that a replacement takes away.
 - **Security:** folders that repeat a report, projects behind links, the project's own Python code, workbooks and the first page in the browser are checked more strictly.
 - **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`. The answer says if there are such texts.
 - **"The table the model gets"** opened with an error for groups and unusual rows if the table had a step in Python.
@@ -52,15 +58,13 @@ A project made with one version opens in every later one. It may not open in an 
 - **A run of several models** is read by assistants in half the space, so that more room is left for your questions.
 - **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
 - **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
+- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
+- **Replacing a table by its file** says so in fewer words.
 
 **Do again**
 
+- **You add outcomes for a model that is asked about the same ids again and again:** the accuracy is right as soon as you open Watch. Add the outcomes that it names as not used once more, with `--asked-on`. If you trained such a model with "Train again" or `model renew`, train it again from the last version before that.
 - **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
-
-**Repaired**
-
-- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
-- **Replacing a table by its file** says so in fewer words.
 
 ## 0.2.0b4
 

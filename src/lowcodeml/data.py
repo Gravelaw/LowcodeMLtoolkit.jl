@@ -348,6 +348,8 @@ def add_table(
                 )
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
+            if ACTOR.get() and not {"inputs", "copied", "files"} & meta["source"].keys():
+                counted.check_closed(store, meta["source"], columns, options, (place or {}).get("path"))
             types = by_place.meant(types, columns)
             own_types, accept_blanks = (by_place.meant(one, columns) for one in (own_types, accept_blanks))
             if source.suffix == ".csv":  # often not the bytes of the given file, such as an Excel file

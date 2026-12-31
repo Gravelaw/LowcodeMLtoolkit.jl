@@ -14,7 +14,7 @@ import json
 import re
 import shlex
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ import polars as pl
 
 from . import by_place as by_place_
 from . import data
+from . import portable as core
 from .portable import NUMERIC_TYPES, ROW, PipelineError, names_after
 from .project import ACTOR, Store
 from .words import listed
@@ -1316,6 +1317,64 @@ def renamed(manifest: dict, old: dict[str, str], new: dict[str, str]) -> None:
     more = [new[c] for c, name in old.items() if name in never and new.get(c, name) not in never]
     if more:
         manifest["assistants"]["never"] = [*never, *dict.fromkeys(more)]
+
+
+def check_closed(
+    store: Store, source: dict, columns: Collection[str], options: dict, path: str | Path | None = None
+) -> None:
+    """Refuse to read a file for an assistant in a way that hides a closed column: with other names for the columns, or
+    with a query, its values would be there under a name that nobody closed. `source` says the `name` of the file and its
+    `sha256`, which is only worked out from `path` where it is needed."""
+    path = Path(path).resolve() if path else None
+    for file in sorted([*store.path.parent.glob("*/project.toml"), store.path.parent / "project.toml"]):
+        try:
+            if not file.is_file():
+                continue
+            other = Store(file.parent)
+            tables = other.manifest()["tables"]
+            if not (shut := closed(other)):
+                continue
+            for name, entry in tables.items():
+                was = data.table_meta(other, name)
+                now = names_after(entry["steps"], was["types"])
+                mine = {c for c in was["types"] if {c, now.get(c, c)} & shut}
+                if not mine - {*columns}:
+                    continue
+                if "sha256" not in source and path:
+                    source = {**source, "sha256": core.sha256_file(path)}
+                place = (entry.get("place") or {}).get("path")
+                files = was["source"].get("files") or []  # a table can come from several
+                same = source.get("sha256") in {was["source"].get("sha256"), *(f["sha256"] for f in files)}
+                names = {was["source"].get("name"), *(f.get("file", f["name"]) for f in files)}
+                named = source.get("name") in names or (
+                    path is not None and place is not None and Path(place) == path
+                )
+                if not (same or named):
+                    continue
+                if not options.get("sql"):
+                    parts = [
+                        m.get("source", {}).get("part") or m.get("options", {}).get("sheet")
+                        for m in (was, {"source": source, "options": options})
+                    ]
+                    if all(parts) and parts[0] != parts[1]:  # another sheet of the workbook
+                        continue
+                    if not same and {*was["types"]} & {
+                        *columns
+                    }:  # a newer file that no longer has the column
+                        continue
+                raise _Closed(
+                    f"{source.get('name') or 'This file'} has a column that is closed to assistants, and it would not be "
+                    "found under its name. Read the file as it was read before. A person can import it in another way.",
+                    "closed",
+                )
+        except _Closed:
+            raise
+        except (PipelineError, OSError, KeyError, ValueError):  # a project that cannot be read
+            continue
+
+
+class _Closed(PipelineError):
+    """Told apart from the faults of other projects, which are passed over."""
 
 
 def take_over(store: Store, table: str) -> list[str]:

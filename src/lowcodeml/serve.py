@@ -13,6 +13,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,7 +32,7 @@ from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError, read_inputs
 from .scoring import EXPECTED, FAR, NO_ANSWER, NOT_KNOWN, OUTSIDE
-from .watch import Answered, no_outcomes, outcomes_of, strange_words, write_outcomes
+from .watch import ASKED_AGAIN, Answered, Told, no_outcomes, outcomes_of, strange_words, told_by_service
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
@@ -89,6 +90,11 @@ class Outcome(BaseModel):
         ge=0,
         description="For a model of the time until something happens: how long it took, in the unit of its time.",
     )
+    asked_on: date | None = Field(
+        None,
+        description="The day of the question that this is the answer to, such as 2025-01-31. Needed when the same id was "
+        "asked about on several days. Then it goes to the last question up to that day.",
+    )
 
 
 class OutcomesRequest(BaseModel):
@@ -113,7 +119,7 @@ def create_app(
     follower = Follower(path, follow=follow, allow_code=allow_code, watch=watch, since=since, ahead=ahead)
     name, first, lock = follower.now.names["name"], follower.now.scorer, threading.Lock()
     counts: Counter = Counter()
-    answered, reading = Answered(), threading.Lock()
+    answered, told, reading = Answered(), Told(), threading.Lock()
 
     @asynccontextmanager
     async def life(_: FastAPI):
@@ -254,7 +260,9 @@ def create_app(
     def outcomes(body: OutcomesRequest) -> dict:
         """What really happened to rows that were answered before, for the accuracy over time.
 
-        `matched` counts the outcomes that belong to a recorded answer, `unknown` those that belong to none."""
+        `matched` counts the outcomes that belong to a recorded answer, `unknown` those that belong to none.
+        `asked_again` counts those that were not used, because their id was asked about on several days and no `asked_on`
+        says which day is meant."""
         if not watch:
             raise PipelineError(
                 "This service keeps no record of its answers. Start it with --watch.", "usage"
@@ -272,30 +280,33 @@ def create_app(
                 "id": pl.Series([str(o.id) for o in body.outcomes], dtype=pl.String),
                 "actual": pl.Series([str(o.actual) for o in body.outcomes], dtype=pl.String),
                 "after": pl.Series([o.after for o in body.outcomes], dtype=pl.Float64),
+                "asked_on": pl.Series([o.asked_on for o in body.outcomes], dtype=pl.Date),
             }
         )
+        day = "asked_on" if sent["asked_on"].count() else None
         with follower.use(
             to_answer=False
         ) as live:  # what really happened is worth knowing for a model that was stopped
-            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {}, "after")
-            lines = record_keys.under_each(live.recorder.folder, lines)
-            write_outcomes(live.recorder.folder, lines)
+            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {}, "after", day)
+            home = live.recorder.folder
+            folders = [(home, record_keys.under_each(home, lines))]
             live.recorder.flush()  # an outcome can follow its answer at once
-            keys = set(lines["row"])
-            with reading:
-                found = answered.rows(live.recorder.folder, lines)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
-                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {}, "after")
-                earlier = record_keys.under_each(folder, earlier)
-                write_outcomes(folder, earlier)
-                with reading:
-                    found |= answered.rows(folder, earlier)
+                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {}, "after", day)
+                folders.append((folder, record_keys.under_each(folder, earlier)))
+        with reading:
+            found, unclear = told_by_service(folders, answered, told, not core.is_survival(first.spec))
+        keys = set(folders[0][1]["row"])
+        warnings = [strange_words(strange, first.spec)] if strange else []
+        if unclear:
+            warnings.append(f"{len(unclear):,} of the outcomes were not used: {ASKED_AGAIN}.")
         return {
-            "received": len(keys),
+            "received": len(keys | found),
             "matched": len(found),
-            "unknown": len(keys - found),
-            **({"warnings": [strange_words(strange, first.spec)]} if strange else {}),
+            "unknown": len(keys - found - unclear),
+            **({"asked_again": len(unclear)} if unclear else {}),
+            **({"warnings": warnings} if warnings else {}),
         }
 
     @app.post("/v1/explain")
