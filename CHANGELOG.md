@@ -38,17 +38,17 @@ A project made with one version opens in every later one. It may not open in an 
 
 **Repaired**
 
+- **Security:** folders that repeat a report, projects behind links, the project's own Python code, workbooks and the first page in the browser are checked more strictly.
+- **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`. The answer says if there are such texts.
+- **"The table the model gets"** opened with an error for groups and unusual rows if the table had a step in Python.
+- **An assistant finds its tests again:** with "Results only", the list of tests now gives their number, so that it can run one again, and the p-values of its own tests where the rules of the project allow it.
+- **The command that allows a table** for assistants kept only the new table. It now names those you allowed before as well.
 - **Assistants combining tables** hear when a setting has a name that does not exist, instead of an answer without it, and get the names of the new columns, which an equation needs. You are no longer asked about a summary or an equation that can't work.
 - **Assistants adding a category that no row has** keep the names of the others, and hear at once when a rule can't work. In a table or a chart with such categories they hear only how many there are.
 - **"Answer like another category"** needs one with rows. Before, the usual rule took its place without a word.
 - **A table that was removed and imported again,** or replaced by a newer file, has its old test rows locked. Setting test rows aside anew now says how many of the old ones models learn from after that, also on the command line, in Python and to assistants. With the same file and settings they stay the same rows.
 - **Names of columns that the app makes from a label,** such as `ever_<label>_drug`, follow the same rules for assistants as the label itself. Give such a column another name, and an assistant can use it.
 - **Your own summary under Combine tables** is no longer said to calculate with a column that only chooses its rows. The page also says when a summary is left out because the added table has one row for each match.
-- **Security:** folders that repeat a report, projects behind links, the project's own Python code, workbooks and the first page in the browser are checked more strictly.
-- **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`. The answer says if there are such texts.
-- **"The table the model gets"** opened with an error for groups and unusual rows if the table had a step in Python.
-- **An assistant finds its tests again:** with "Results only", the list of tests now gives their number, so that it can run one again, and the p-values of its own tests where the rules of the project allow it.
-- **The command that allows a table** for assistants kept only the new table. It now names those you allowed before as well.
 - **Rules of a table** are told to assistants without the values you typed, unless the project sends rows.
 - **A data contract drafted by an assistant** is complete enough to use: long ones are no longer cut off, and a rule or a list that can't be sent is left out as a whole. The contract says how many are missing. `ithax-ml contract TABLE` gives you all of it.
 - **An assistant that writes predictions to a file** now hears the names of all its columns, also those with the chance, the place in a list and the reasons.
