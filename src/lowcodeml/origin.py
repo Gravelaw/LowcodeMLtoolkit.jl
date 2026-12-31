@@ -70,6 +70,8 @@ class _Trail:
     unknown: list[str] = field(default_factory=list)  # why the trail ends
     made: str | None = None  # the last thing that gave it its values, if it did not come out of a file
     rule: str | None = None  # how "Combine tables" made it
+    step: dict | None = None  # the step of time that this date names by its start, such as an hour
+    by_step: bool = False  # whether it was worked out from such a date
 
     def copy(self) -> _Trail:
         return replace(
@@ -211,6 +213,10 @@ class Origins:
                         trail.told |= trail.computed
                     if link.get("dated"):
                         self._dated(trail, table, link, recipe.get("named") or {}, made.get(column))
+            if recipe.get("how") == "groups":
+                for column, by in zip(made, recipe["by"], strict=False):  # the groupings come first
+                    if column in out and by.get("way") == "every":
+                        out[column].step = {"unit": by["unit"], "number": by["number"]}
             for link, by in zip(links, chose, strict=True):
                 if link["keep"] == "matching":  # which rows are left, the other table has decided
                     for trail in out.values():
@@ -245,6 +251,9 @@ class Origins:
             if column in out and not (made or "inputs" in source):
                 out[column] = _Trail(made=words)
                 out[column].then(table, words, "found")
+        for column, step in source.get("steps", {}).items():
+            if column in out and not out[column].step:  # the table that says so can be gone
+                out[column].step = step
         said_before = self.said_before(table) if there else None
         for column, said in (said_before or {}).get("columns", {}).items():
             if column in out:
@@ -319,6 +328,10 @@ class Origins:
             one, uses = (rows or {}).get(column, (None, []))
             behind_it = [one] if one in known else [(n, c) for n, c, _ in uses if (n, c) in known]
             trail.kept = {x for b in behind_it for x in known[b].reads | known[b].kept}
+            trail.step = known[one].step if one in known else None
+            if not trail.step:
+                asked = behind_it if column in (rows or {}) else known
+                trail.by_step = any(known[b].step or known[b].by_step for b in asked)
             if column not in (rows or {}):
                 trail.kept = {*trail.computed}  # it can hold any of them
             for used in [known[u] for u in {(n, c) for n, c, _ in uses} if u in known] or [
@@ -440,6 +453,8 @@ class Origins:
                         now.get(column) or now.get("*") or _Trail(unknown=[f"{column} is not in {table}"])
                     )
                 trail.sources |= trail.reads - {(table, step["name"])}
+                read = core.formula_columns(step["formula"]) & now.keys()
+                trail.by_step = any(now[c].step or now[c].by_step for c in read)
                 trail.then(table, step_told(step, self.store), "fix")
                 now[step["name"]] = trail
             else:
@@ -584,6 +599,27 @@ class Origins:
             if column in known and known[column].made is None
             for source in known[column].earlier
         }
+
+
+def steps_of(store: Store, names: list[str], meta: dict | None = None) -> dict[str, dict[str, dict | None]]:
+    """Per table its dates that name a step of time by its start, such as the hours of "Summarize one table", and None
+    for those that were worked out from such a date. The values beside them are only known at the end of the step.
+    With `meta`, the one table is being made, and its columns are those before the first fix."""
+    metas = [tables.table_meta(store, t) for t in store.manifest()["tables"]]
+    if not any(
+        m["source"].get("steps") or any(k.get("way") == "every" for k in (m["options"].get("combine") or {}).get("by", []))
+        for m in metas
+    ):  # fmt: skip
+        return {}
+    all_ = Origins(store)
+    return {
+        name: {
+            c: t.step
+            for c, t in (all_.raw(name, meta) if meta else all_.of(name)).items()
+            if t.step or t.by_step
+        }
+        for name in names
+    }
 
 
 def made_from(meta: dict) -> set[str]:

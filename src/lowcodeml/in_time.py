@@ -43,6 +43,7 @@ _END = re.compile(
 )
 _SPAN = re.compile(r"\s*(\d+(?:\.\d+)?)\s*(second|minute|hour|day|week)s?\s*", re.I)
 _SECONDS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800}
+_STEPS = _SECONDS | {"month": 2629746, "quarter": 7889238, "year": 31556952}  # to compare them only
 _ROUND = [n * _SECONDS[u] for u, steps in (
     ("second", (1, 2, 5, 10, 15, 30)), ("minute", (1, 2, 5, 10, 15, 30)), ("hour", (1, 2, 4, 8, 12)),
     ("day", (1, 2, 3)), ("week", (1, 2, 4, 8, 13, 26, 52)),
@@ -51,6 +52,18 @@ _ROUND = [n * _SECONDS[u] for u, steps in (
 
 def listed(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def longest_steps(steps: dict[str, dict], made: dict[str, dict]) -> dict[str, dict | None]:
+    """The dates of a table that name a step of time by its start, or None if they were worked out from one. With tables
+    under each other, the longest step counts."""
+    out: dict[str, dict | None] = {}
+    for column, behind in made.items():
+        found = [steps[t][c] for t, c in behind["from"] if c in steps.get(t, {})]
+        if found:
+            real = [s for s in found if s]
+            out[column] = max(real, key=lambda s: s["number"] * _STEPS[s["unit"]]) if real else None
+    return out
 
 
 def few(names: list[str]) -> str:
@@ -290,12 +303,22 @@ class InTime:
         self.dates = kinds == {"date"}
         self.zoned = all(c in side.zoned for side, c in columns)
         self.day_here, self.day_there = (self.dates and side.only_days(c) for side, c in columns[:2])
+        # A period says itself when it starts and ends.
+        self.step = link.other.steps.get(recipe["dated"]) if self.dates and self.how != "period" else None
+        short = bool(self.step) and self.step["unit"] in ("minute", "hour")
+        self.day_there = self.day_there and not short  # such a step has a time, also if all began at midnight
         self.by_day = (
             self.day_here
             or self.day_there
             or (self.dates and self.how == "period" and link.other.only_days(recipe["until"]))
         )
+        if (
+            self.how == "nearest" and short
+        ):  # a date stands for its first moment, or the hours after it would be near
+            self.by_day = False
         if self.how in ("nearest", "period") or (self.how == "latest" and not self.by_day):
+            recipe["same_day"] = False
+        if self.step and not short:  # nobody knows a day before it is over
             recipe["same_day"] = False
         self.almost: dict[
             str, tuple[str, float]
@@ -355,7 +378,7 @@ class InTime:
         """Those of these columns that say what the target says at the same moment, whatever they are called. Those that
         almost do are kept in `almost`."""
         self.almost = {}
-        if self.delay:
+        if self.delay or (self.step and not self.by_day):
             return set()
         found, self.almost = like_a_target(
             self.link, columns, self._now("l"), self._known(f"l.{quoted(self.recipe['dated'])}")
@@ -379,7 +402,9 @@ class InTime:
     @property
     def strict(self) -> bool:
         """Whether moments are compared and the same one does not count."""
-        return self.how == "summary" and not (self.by_day or self.recipe["same_day"] or self.delay)
+        return self.how == "summary" and not (
+            self.by_day or self.recipe["same_day"] or self.delay or self.step
+        )
 
     def _whole(self) -> bool:
         """Whether the row that lies exactly `back` away counts, because the one of the same moment does not."""
@@ -395,7 +420,9 @@ class InTime:
         """Whether no row can find one of its own moment."""
         if self.how not in ("latest", "summary"):
             return False
-        return self.delay >= 86400 or (not self.recipe["same_day"] if self.by_day else self.delay > 0)
+        if self.by_day:
+            return self.delay >= 86400 or not self.recipe["same_day"]
+        return self.delay > 0 or bool(self.step)  # a step has ended before the moment from which it counts
 
     @staticmethod
     def moments(link: _Link) -> tuple[list[str], list[str]]:
@@ -423,6 +450,21 @@ class InTime:
         """The moment of a row of the other table, still in a form of which `_then` can tell the day."""
         return value if self.recipe["dated"] in self.link.other.zoned else self._clock(value)
 
+    def _ended(self, value: str) -> str:
+        """A date that names a step of time by its start stands for the end of it: before that, nobody knew the values.
+        Where days are compared, that is the last moment in it, so a day counts like its last row. The nearest one has no
+        rule on the day itself, so there a whole day is dated by the day on which it was known, the next one."""
+        if not self.step:
+            return value
+        number, unit = self.step["number"], self.step["unit"]
+        span = f"INTERVAL '{number} {unit}s'"
+        if unit == "hour" and number > 1 and self.recipe["dated"] in self.link.other.zoned:
+            # These steps go by the clock, so one has an hour more in the night when the clocks go back.
+            end = f"CAST(CAST({value} AS TIMESTAMP) + {span} AS TIMESTAMPTZ)"
+        else:
+            end = f"({value} + {span})"
+        return f"({end} - INTERVAL 1 MICROSECOND)" if self.by_day and self.how != "nearest" else end
+
     def _span(self, seconds: float) -> str:
         return f"to_microseconds({round(seconds * 1e6)})" if self.dates else repr(seconds)
 
@@ -434,9 +476,14 @@ class InTime:
 
     def _then(self, value: str) -> str:
         """The moment of the other table, as a day if days are compared."""
+        value = self._ended(value)
         if not self.by_day:
             return self._moment(value)
-        return self._clock(value) if self.day_there else f"date_trunc('day', {self._clock(value)})"
+        return (
+            self._clock(value)
+            if self.day_there and not self.step
+            else f"date_trunc('day', {self._clock(value)})"
+        )
 
     def _known(self, value: str) -> str:
         """The moment from which a row of the other table counts."""
@@ -444,12 +491,12 @@ class InTime:
             return self._then(value)
         later = f" + {self._span(self.delay)}" if self.delay else ""
         if not self.by_day:
-            return self._moment(value) + later
-        known = self._clock(value) + later
+            return self._moment(self._ended(value)) + later
+        known = self._clock(self._ended(value)) + later
         if (
             self.delay % 86400 and not self.day_there
         ):  # hours pass while the clock is changed, and days are counted
-            known = self._clock(f"{self._in_order(value)}{later}")
+            known = self._clock(f"{self._ended(self._in_order(value))}{later}")
         return f"date_trunc('day', {known})" + ("" if self.recipe["same_day"] else " + INTERVAL 1 DAY")
 
     def candidates(self, source: str) -> str:
@@ -965,8 +1012,10 @@ class InTime:
         )
         if self.by_day and self.how in ("latest", "summary"):
             after += f", {'also on' if recipe['same_day'] else 'not on'} the day itself"
-        elif self.how == "summary" and not self.delay:
+        elif self.how == "summary" and not self.delay and not self.step:
             after += f", {'also at' if recipe['same_day'] else 'not at'} the moment itself"
+        if self.step:
+            after = f", each from the end of its {self._step_said()}{after}"
         return {
             "latest": f"the last one by {recipe['dated']} that was known at {known_by}{after}",
             "nearest": f"the one whose {recipe['dated']} is nearest to {known_by}",
@@ -978,6 +1027,23 @@ class InTime:
             f", at most {back} {'away' if self.how == 'nearest' else 'old'}"
             if back and self.how != "summary"
             else ""
+        )
+
+    def _step_said(self) -> str:
+        number, unit = self.step["number"], self.step["unit"]
+        return unit if number == 1 else f"{number} {unit}s"
+
+    def _counts_from_the_end(self) -> str:
+        """What to know about a table whose dates name steps of time, such as the average of each hour."""
+        dated, said = self.recipe["dated"], self._step_said()
+        such = {
+            "hour": "The row of 09:00 counts from 10:00",
+            "day": "The row of a day counts from the next day",
+        }
+        return (
+            f"{dated} names the start of {'an' if said == 'hour' else 'each' if self.step['number'] > 1 else 'a'} {said}, and the "
+            f"values were known at its end. So a row of {self.link.other.label} counts from there. "
+            f"{such.get(said, 'It counts as soon as the next one begins')}."
         )
 
     def _same(self) -> str:
@@ -1039,6 +1105,15 @@ class InTime:
         told = bool(_REPORTED.search(dated))  # the name says that the value was there by then
         if self.link.other.again:
             pass  # its rows count from their own date
+        elif self.step:
+            text = self._counts_from_the_end()
+            short = f"Its rows count from the end of their {self._step_said()}"
+            out.append(Note(text, short, text.rpartition(". ")[2], LOOK))
+        elif dated in self.link.other.steps and self.how != "period":
+            out.append(
+                f"{dated} was worked out from a date that names the start of a step of time. A row of {other} counts from "
+                f"{dated}, so make sure that its values were known then, or say how much later."
+            )
         elif self.how in ("latest", "summary") and others and not told:
             out.append(
                 f"A row of {other} counts from {dated}. It also has {few(others)}. Choose the date on which the value was "

@@ -11,7 +11,7 @@ from typing import Any
 
 import duckdb
 
-from . import combine, data, sql
+from . import combine, data, origin, sql
 from .portable import PipelineError
 from .project import Progress, Store, silent
 from .similar import partners
@@ -160,9 +160,12 @@ def _linked(
     """One link of a combination, worked out."""
     if recipe.get("how") == "rows":
         raise PipelineError("Tables under each other match no rows. Add columns instead.")
+    if recipe.get("how") == "groups":
+        raise PipelineError("One table that is summarized matches no other rows. Add columns instead.")
     given = {k: recipe.pop(k) for k in ("base", "how", "alike", "links") if k in recipe}
     recipe.pop("sample", None)
     recipe.pop("equations", None)
+    recipe.pop("by", None)
     named = recipe.pop("named", None)
     own = combine._link(store, **recipe)
     asked = combine._by_new_names(
@@ -176,7 +179,12 @@ def _linked(
     ):
         if not given.get("links") and not given.get("alike"):
             asked = combine._apart(connection, asked)
-        plan = combine._Columns(connection, asked, set(store.manifest()["tables"]))
+        plan = combine._Columns(
+            connection,
+            asked,
+            set(store.manifest()["tables"]),
+            steps=origin.steps_of(store, combine._names(asked)),
+        )
         plan.look(progress)
         links = plan.found
         if of is not None:

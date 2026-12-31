@@ -1,5 +1,7 @@
 """What the workbench finds to clean, the fixes that need no formula, and the preparation kept with a table."""
 
+import json
+
 import openpyxl
 import polars as pl
 import pytest
@@ -477,3 +479,22 @@ def test_a_total_beside_dates_lets_them_be_dates_afterwards(tmp_path):
     day = next(f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "dates")
     p.steps("t", [*total, *day["steps"]])
     assert p.frame("t")["Sales day_as_date"].dtype == pl.Date and p.frame("t").height == 40
+
+
+def test_steps_are_added_from_the_command_line(messy, tmp_path, capsys):
+    """The advice about similar spellings must not take the other steps away."""
+    from lowcodeml.cli import main
+
+    at, file = ["-p", str(messy.store.path)], tmp_path / "more.json"
+    column = next(iter(data.table_meta(messy.store, "t")["types"]))
+    messy.steps("t", [{"op": "blank", "columns": [column], "values": [1]}])
+    first = messy.store.table_entry("t")["steps"]
+    file.write_text(json.dumps([{"op": "blank", "columns": [column], "values": [2]}]))
+    assert main(["steps", "t", str(file), "--add", *at]) == 0
+    assert "gone" not in capsys.readouterr().err
+    both = messy.store.table_entry("t")["steps"]
+    assert both[:1] == first and len(both) == 2
+    assert main(["steps", "t", str(file), *at]) == 0
+    assert "1 step that t had is gone" in capsys.readouterr().err
+    assert messy.store.table_entry("t")["steps"] == both[1:]
+    assert main(["steps", "t", "--add", *at]) == 2

@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import random
 import re
+import sqlite3
 
 import numpy as np
 import polars as pl
@@ -33,6 +34,12 @@ OWN = {
     "repeats": "summary",
     "own": [{"name": "swing", "sql": "max(score) - min(score)"}],
     "equations": [{"name": "half", "formula": "swing / 2"}],
+}
+GROUPED = {
+    "how": "groups",
+    "base": "staff",
+    "by": [{"column": "city"}, {"column": "age", "way": "width", "size": 10}],
+    "measures": {"income": ["average", "highest"]},
 }
 RULES = [
     {"column": "income", "max": 900_000},
@@ -135,6 +142,9 @@ RIGHT = [
     ("try_combine", {**P, "recipe": OWN}),
     ("try_own_summary", {**P, "recipe": OWN, "sql": "max(score) - min(score)"}),
     ("save_combine", {**P, "recipe": OWN, "table": "summed"}),
+    ("try_combine", {**P, "recipe": GROUPED}),
+    ("save_combine", {**P, "recipe": GROUPED, "table": "by_city"}),
+    ("profile_table", {**P, "table": "by_city"}),
     ("save_combine", {**P, "recipe": {"how": "rows", "tables": ["staff", "most"]}, "table": "both"}),
     ("suggest_names", {**P, "recipe": {"base": "staff", "tables": ["most"], "on": [["email", "email"]]}}),
     (
@@ -2433,6 +2443,58 @@ async def test_databases_and_pipelines_tell_nothing_about_one_person(tmp_path, m
         remote.close_all()
         connections.remove("shop")
         shop.close()
+
+
+async def test_a_closed_column_cannot_be_read_under_another_name(p, tmp_path):
+    """The names of the columns can be read from another row, or not at all."""
+    p.assistants(never=["income"], send="rows")
+    lc.create(tmp_path / "work" / "beside")
+    base = {"project": "beside", "folder": "shared", "file": "staff.csv"}
+    here = {**base, "project": "demo"}
+    calls = [
+        ("import_file", {**here, "table": "a", "header_row": 0, "skip_below": 1}),
+        ("import_file", {**here, "table": "b", "separator": "|"}),
+        ("import_file", {**base, "table": "c", "header_row": 3}),
+        ("look_at_file", {**here, "header_row": 41}),
+        ("look_at_file", {**base, "separator": "|"}),
+        ("import_file", {**here, "table": "d"}),
+        ("import_file", {**here, "file": "other.csv", "table": "e"}),
+        ("query", {"project": "demo", "sql": "SELECT * FROM d LIMIT 60"}),
+    ]
+    pl.DataFrame({"place": ["Oslo", "Rome"], "n": [1, 2]}).write_csv(tmp_path / "shared" / "other.csv")
+    found = await ask(server(tmp_path), calls)
+    for tool, error, text in found[:5]:
+        assert error and "closed to assistants" in text and "A person can import it" in text, (tool, text)
+        assert "9345677" not in text and "income" not in text
+    for tool, error, text in found[5:]:
+        assert not error and "9345677" not in text and "income" not in text, (tool, text)
+    assert p.add(tmp_path / "shared" / "staff.csv", "by_hand", separator="|")["rows"]  # a person can
+
+
+async def test_a_closed_column_stays_closed_in_databases_and_several_files(p, tmp_path):
+    shared = tmp_path / "shared"
+    with sqlite3.connect(shared / "firm.sqlite") as db:
+        db.execute("CREATE TABLE pay (person TEXT, wage REAL)")
+        db.executemany("INSERT INTO pay VALUES (?, ?)", [(f"n{i}", 9345000.5 + i) for i in range(30)])
+        db.execute("CREATE TABLE town (name TEXT, size REAL)")
+        db.executemany("INSERT INTO town VALUES (?, ?)", [(f"t{i}", i) for i in range(30)])
+    (shared / "parts").mkdir()
+    for n in (1, 2):
+        rows = {"who": [f"n{n * i}" for i in range(30)], "fee": [9345000.5 + i for i in range(30)]}
+        pl.DataFrame(rows).write_csv(shared / "parts" / f"m{n}.csv")
+    p.add(shared / "firm.sqlite", "pay", sheet="pay")
+    p.add(shared / "parts" / "m1.csv", "m1")
+    p.assistants(never=["wage", "fee"], send="rows")
+    file = {**P, "folder": "shared", "file": "firm.sqlite"}
+    calls = [
+        ("import_file", {**file, "table": "a", "sql": "WITH a(n, x) AS (SELECT * FROM pay) SELECT * FROM a"}),
+        ("import_file", {**file, "table": "town", "sheet": "town"}),
+        ("import_together", {**P, "folder": "shared", "path": "parts", "table": "b", "header_row": 0}),
+        ("import_together", {**P, "folder": "shared", "path": "parts", "table": "c"}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert [error for _, error, _ in found] == [True, False, True, False], found
+    assert all("closed to assistants" in found[i][2] for i in (0, 2))
 
 
 @pytest.mark.parametrize("kind", [TREE, "linear"])

@@ -348,6 +348,8 @@ def add_table(
                 )
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
+            if ACTOR.get() and not {"inputs", "copied", "files"} & meta["source"].keys():
+                counted.check_closed(store, meta["source"], columns, options, (place or {}).get("path"))
             types = by_place.meant(types, columns)
             own_types, accept_blanks = (by_place.meant(one, columns) for one in (own_types, accept_blanks))
             if source.suffix == ".csv":  # often not the bytes of the given file, such as an Excel file
@@ -431,6 +433,8 @@ def add_table(
             meta["source"]["sides"] = sides
         if behind := locked.behind(store, meta, name):
             meta["source"]["behind"] = behind
+        if steps := locked.steps(store, meta, name):
+            meta["source"]["steps"] = steps
         held = _held(store, name, meta, lf, progress)
         missing_test = _lost(store, name, meta["id"], held)
         if keep_test_rows and missing_test:

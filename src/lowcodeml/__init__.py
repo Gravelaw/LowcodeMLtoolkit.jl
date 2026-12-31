@@ -263,14 +263,24 @@ class Project:
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
     def try_summary(
-        self, base: str, tables: str | list[str], sql: str, on: Any = None, groups: int = 5, **options: Any
+        self,
+        base: str,
+        tables: str | list[str] | None,
+        sql: str,
+        on: Any = None,
+        groups: int = 5,
+        **options: Any,
     ) -> dict:
         """What a summary of your own gives for a few groups, beside the rows that went in, or `wrong` with what to change:
         p.try_summary("patients", "visits", "max(hb) - min(hb)", on="patient"). Nothing is saved. With several
-        `tables`, `of` names the one that is meant."""
-        from . import combine, try_summary
+        `tables`, `of` names the one that is meant. For one table that is summarized, say by what:
+        p.try_summary("log", None, "max(speed) - min(speed)", by={"time": "hour"})."""
+        from . import combine, grouping, try_summary
 
-        others = [tables] if isinstance(tables, str) else tables
+        if by := options.pop("by", None):
+            recipe = {"how": "groups", "base": base, "by": grouping.written(by), **options}
+            return try_summary.check(self.store, sql, groups=groups, **recipe)
+        others = [tables] if isinstance(tables, str) else tables or []
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return try_summary.check(self.store, sql, groups=groups, **recipe)
 
@@ -312,6 +322,34 @@ class Project:
         from . import combine
 
         recipe = {"how": "rows", "tables": tables, **options}
+        return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
+
+    def group_by(
+        self, table: str, by: Any = None, save: str | None = None, like: str | None = None, **options: Any
+    ) -> dict:
+        """One row for each group of the rows of `table`. Shows the result, or keeps it with `save`.
+
+        `by` is a column, a list, or {column: how}: p.group_by("log", {"machine": "each", "time": "15 minutes",
+        "temperature": [20, 40, 60]}, measures={"speed": ["average", "last"]}). A length of time such as "hour" or
+        "2 weeks" makes steps, a list of numbers is limits, and "weekday" or "hour of the day" are those. With more to say, give
+        a dictionary, see `grouping.py`: {"way": "width", "size": 10}, {"way": "equal", "parts": 4},
+        {"unit": "hour", "empty": True} (steps without rows, too), {"together": {"south": ["a", "b"]}}, {"blanks": False}.
+
+        measures, order, own, equations and sample are those of `combine`. `like` takes everything from a saved summary, for a new table of
+        the same kind."""
+        from . import combine, grouping
+
+        if like:
+            if by is not None or options.keys() - {"sample"}:
+                raise PipelineError(
+                    "With like, the settings come from the saved table. Leave out the others."
+                )
+            recipe = combine.again(self.store, like, table, []) | options
+        else:
+            for key, text in (("own", "sql"), ("equations", "formula")):
+                if isinstance(options.get(key), dict):
+                    options[key] = [{"name": n, text: t} for n, t in options[key].items()]
+            recipe = {"how": "groups", "base": table, "by": grouping.written(by), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
     def reshape(self, table: str, save: str | None = None, **options: Any) -> dict:
@@ -1714,13 +1752,15 @@ class Project:
         options: dict | None = None,
         save: str | None = None,
         by: str = "",
+        asked_on: str | None = None,
     ) -> dict:
         """Train a registered model again with the rows whose outcome is known by now, and register the next version. It
-        does not go live. `source` is a table or a file with the ids and the inputs. The outcomes come from the record of
-        use, or from the column `actual` of the source."""
+        does not go live. `source` is a table or a file with the ids and the inputs. An outcome comes from the
+        column `actual` of the source, or from the record of use. When the same id was asked about on several days,
+        `asked_on` is the column with the day of each row, or one day for all, such as "2025-01-31"."""
         from .collected import train_again
 
-        return train_again(self.store, model, str(source), key, actual, options, save, by)
+        return train_again(self.store, model, str(source), key, actual, options, save, by, asked_on=asked_on)
 
     def again(self, table: str, file: str | Path | None = None, **asked: Any) -> dict:
         """Put a new file in the place of the one of a table, and make everything again that was made from it: tables,
@@ -1815,7 +1855,8 @@ class Project:
         return live_use(self.store, model, **options)
 
     def add_outcomes(self, model: str, source: str | Path, **options: Any) -> dict:
-        """What really happened to rows a watched model answered. Options: key, actual, time, options. For
+        """What really happened to rows a watched model answered. Options: key, actual, time, options, and
+        asked_on: the day of the question, or the column with it, for ids that were asked about on several days. For
         the time until something happens, `actual` is the event column and `time` the one with how long it took."""
         from .watch import add_outcomes
 

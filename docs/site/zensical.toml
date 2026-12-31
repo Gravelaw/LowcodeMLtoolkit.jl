@@ -38,6 +38,7 @@ nav = [
     { "Put it together" = [
       "data/combine.md",
       "data/repeated-rows.md",
+      "data/summarize.md",
       "data/reshape.md",
       "data/match-by-time.md",
       "data/earlier-rows.md",

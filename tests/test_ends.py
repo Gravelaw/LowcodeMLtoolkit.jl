@@ -381,6 +381,13 @@ def whole(part: str) -> list[tuple[str, dict]]:
             ("try_combine", {**P, "recipe": {**SUMMED, "own": [FAILS]}}),
             ("save_combine", {**P, "recipe": {**SUMMED, "own": [FAILS]}, "table": "summed"}),
             ("save_combine", {**P, "recipe": SUMMED, "table": "summed"}),
+            ("try_combine", {**P, "recipe": GROUPED}),
+            (
+                "try_combine",
+                {**P, "recipe": {**GROUPED, "by": [{"column": "pay", "way": "equal", "parts": 3}]}},
+            ),
+            ("save_combine", {**P, "recipe": GROUPED, "table": "by_ward"}),
+            ("profile_table", {**P, "table": "by_ward"}),
             ("profile_table", {**P, "table": "summed"}),
             ("save_combine", {**P, "recipe": {"how": "rows", "tables": ["staff", "old"]}, "table": "both"}),
             ("profile_table", {**P, "table": "both"}),
@@ -476,6 +483,12 @@ SUMMED = {
     "measures": {"pay": ["highest", "last", "range", "percentile=99"], "ward": ["last"], "hired": ["lowest"]},
     "own": [{"name": "peak", "sql": "max(pay)"}, {"name": "since", "sql": "min(hired)"}],
     "equations": [{"name": "twice", "formula": "peak * 2"}],
+}
+GROUPED = {
+    "how": "groups",
+    "base": "staff",
+    "by": [{"column": "ward"}, {"column": "hired", "way": "every", "unit": "year", "empty": True}],
+    "measures": {"pay": ["highest", "last", "range"], "hired": ["lowest"]},
 }
 FAILS = {"name": "number", "sql": "max(CAST(nurse AS INTEGER))"}
 SHOP = {"connection": "shop", "source": "shop.staff", "columns": list(COLUMNS)}

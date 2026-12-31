@@ -12,6 +12,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **Summaries in one line per column:** Combine tables suggests what fits each column, and a menu has the others. New are percentiles, the middle half, range, share above or below a limit, ever and never, days between, and how many values there are. First, last, change and trend now also work without matching by time.
 - **Your own summary in SQL,** checked while you type and tried on a few groups before you use it. You can save it for all projects.
 - **A new column from an equation** on the combined table, such as `last_weight / height ** 2`. Updates, pipelines and predictions work it out again.
+- **Summarize one table:** one row for each value, range of a number or step of time, or several of them together, such as each machine and 15 minutes. With the same summaries. Under Combine tables, or `ithax-ml group-by`, `p.group_by`, and for assistants: see [Summarize one table](https://gravelaw.github.io/ithax-ml/data/summarize/).
 - **Assistants can propose both.** A person sees the text and says yes before anything is saved.
 - **The picture of Combine tables keeps its height** when you add tables, and scrolls to the new one.
 - **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
@@ -38,6 +39,12 @@ A project made with one version opens in every later one. It may not open in an 
 
 **Repaired**
 
+- **Outcomes of rows that were asked about again,** such as every customer each month, went to the newest answer instead of the one they belong to. So the accuracy under Watch was wrong, and "Train again" could learn wrong outcomes. An outcome now counts only for an answer from before it, and `--asked-on` says which day is meant: see [Say what really happened](https://gravelaw.github.io/ithax-ml/use/watch/#say-what-really-happened).
+- **Customers who come back** with other values can be learned from again. All rows of one id then stay on one side of the split.
+- **Fewer false alerts:** a model whose validation was lucky no longer counts as worse in use.
+- **Watch stays fast** when outcomes arrive one by one over HTTP.
+- **Prediction ids** of a stream no longer come again after a new start.
+- **`ithax-ml steps` can add** (`--add`) instead of replacing all steps, and names the steps that a replacement takes away.
 - **Security:** folders that repeat a report, projects behind links, the project's own Python code, workbooks and the first page in the browser are checked more strictly.
 - **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`. The answer says if there are such texts.
 - **"The table the model gets"** opened with an error for groups and unusual rows if the table had a step in Python.
@@ -55,15 +62,13 @@ A project made with one version opens in every later one. It may not open in an 
 - **A run of several models** is read by assistants in half the space, so that more room is left for your questions.
 - **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
 - **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
+- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
+- **Replacing a table by its file** says so in fewer words.
 
 **Do again**
 
+- **You add outcomes for a model that is asked about the same ids again and again:** the accuracy is right as soon as you open Watch. Add the outcomes that it names as not used once more, with `--asked-on`. If you trained such a model with "Train again" or `model renew`, train it again from the last version before that.
 - **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
-
-**Repaired**
-
-- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
-- **Replacing a table by its file** says so in fewer words.
 
 ## 0.2.0b4
 
