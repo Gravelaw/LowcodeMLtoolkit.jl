@@ -899,7 +899,9 @@ class Gate:
         own = tool in _OWN_ANSWER  # a test that is done again can be that of a person
         tool, asked = self._meant(tool, asked)
         self._look_again()  # the call may have changed the tables
-        if self.judge.closed:
+        if tool == "draft_contract":  # as a whole, because a line less makes another contract
+            result = _contract(self, asked["table"], result)
+        elif self.judge.closed:
             result = self._without_closed(result)
         if not self.on:
             return result
@@ -2204,18 +2206,79 @@ def _handled(gate: Gate, asked: dict, result: dict) -> dict:
     return {"run": result.get("run"), **out}
 
 
-def _contract(gate: Gate, asked: dict, result: dict) -> dict:
-    """A contract without the values of people. A list that lacks a label would refuse a good file, so it goes whole."""
+def _rule_told(gate: Gate, rule: dict) -> dict:
+    """A rule without the values that a person typed into its formula or its condition."""
+    return {k: gate._masked(v) if k in ("formula", "when") and v else v for k, v in rule.items()}
+
+
+def _contract(gate: Gate, table: str, result: dict) -> dict:
+    """A contract without closed columns and, in "Results only", without the values of people. It has to stay a
+    contract: a list that lacks a label would refuse a good file, and a rule without its condition would hold for every
+    row. So each goes whole, and the contract says so."""
     head, whole = result["contract"].split("[table]", 1)[0], tomllib.loads(result["contract"])
-    people, shared = gate._people[asked["table"]], gate.judge.about(asked["table"])["shared"]
-    now = data.names_now(gate.judge.store, asked["table"])
+    closed, now = gate.judge.closed, data.names_now(gate.judge.store, table)
+    people = gate._people[table] if gate.on else set()
+    shared = gate.judge.about(table)["shared"] if gate.on else set()
+
+    def is_told(labels: Iterable) -> bool:
+        return not gate.on or all(
+            not isinstance(v, str) or v in shared or {*_words(v)} <= gate.said for v in labels
+        )
+
+    def may_go(rule: dict, names: dict[str, str]) -> bool:
+        if closed & {names.get(c, c) for c in core.rule_columns(rule)}:
+            return False
+        column = rule.get("column")
+        return not gate.on or (
+            names.get(column, column) not in people
+            and is_told(rule.get("allowed", ()))
+            and _rule_told(gate, rule) == rule
+            and gate._known(rule.get("pattern", ""))
+        )
+
+    shut = [c for c in whole["columns"] if now.get(c, c) in closed]
+    for column in shut:
+        del whole["columns"][column]
+    if key := [c for c in whole["table"].pop("key", []) if c not in shut]:
+        whole["table"]["key"] = key
+    given = whole.pop("rules", [])
+    if kept := [r for r in given if may_go(r, now)]:
+        whole["rules"] = kept
+    gone, without = len(given) - len(kept), []
     for column, given in whole["columns"].items():
-        keep = ("type", "max_missing_pct", "optional") if now.get(column, column) in people else tuple(given)
-        if not {*given.get("labels", ())} <= shared:
-            keep = tuple(k for k in keep if k != "labels")
-        gate.held += len(given) - len(keep)
-        whole["columns"][column] = {k: given[k] for k in keep if k in given}
-    return {**result, "contract": head + tomli_w.dumps(whole)}
+        keep = {"type", "max_missing_pct", "optional"} if now.get(column, column) in people else {*given}
+        keep -= {k for k in ("labels", "allowed") if not is_told(given.get(k, ()))}
+        if gate.on and not gate._known(given.get("pattern", "")):
+            keep -= {"pattern"}
+        gone += bool({"min", "max", "allowed", "pattern"} & ({*given} - keep))
+        if "labels" in {*given} - keep:
+            without.append(column)
+        whole["columns"][column] = {k: v for k, v in given.items() if k in keep}
+    lines, saved = [], rules.of(gate.judge.store, table)
+    for line in head.splitlines():  # rules that only the project can check stand there in words
+        if any(line == _as_comment(r) and not may_go(r, {}) for r in saved):
+            gone += 1
+        else:
+            lines.append(line)
+    if not any(line.startswith("#   ") for line in lines):
+        lines = lines[:1]  # nothing is left of that list
+    if shut:
+        lines.append(f"# Columns left out, because they are closed to assistants: {len(shut)}")
+    if gone:
+        lines.append(f"# Rules left out, because they hold values that are not sent: {gone}")
+    if without:
+        lines.append(
+            f"# Columns whose list of labels is left out, because it is not sent: {', '.join(without)}"
+        )
+    if shut or gone or without:
+        lines.append(f"# A person gets the whole contract with: ithax-ml contract {shlex.quote(table)}")
+    gate.held += gone + len(without)
+    return {**result, "contract": "\n".join([*lines, tomli_w.dumps(whole)])}
+
+
+def _as_comment(rule: dict) -> str:
+    """How a contract names a rule that a file cannot be checked with."""
+    return f"#   {' '.join(core.rule_words(rule).split())}"
 
 
 def _checked(gate: Gate, asked: dict, result: dict) -> dict:
@@ -2504,23 +2567,36 @@ def _rules(gate: Gate, asked: dict, result: dict) -> dict:
     schema, size = lf.collect_schema(), gate.judge.size(asked["table"])
     given = asked.get("rules") or rules.of(gate.judge.store, asked["table"])
 
-    def people(rule: dict) -> int:
-        """How many people have a row that breaks it."""
+    def people(rule: dict, which: int = 0) -> int:
+        """How many people have a row that breaks it, or, with 1, that it looks at."""
         try:
-            broken = lf.filter(core.rule_tests(rule, schema)[0])
+            broken = lf.filter(core.rule_tests(rule, schema)[which])
             return broken.select(size).collect(engine="streaming").item()
         except (PipelineError, pl.exceptions.PolarsError):
             return 0
 
     def line(one: dict, rule: dict) -> dict:
+        if rule.get("when") and isinstance(one.get("of"), int) and people(rule, 1) < least:
+            one = {**one, "of": f"fewer than {least}"}
+            gate.held += 1
         few = isinstance(one.get("rows"), int) and (one["rows"] < least or people(rule) < least)
         gate.held += few
         left = {k: v for k, v in one.items() if k not in ("broken", "examples")}
         return {**left, "rows": f"fewer than {least}"} if few else one
 
+    def typed(one: dict, rule: dict) -> dict:
+        """The rule in words, and why it cannot be checked, without what a person typed."""
+        safe = _rule_told(gate, rule)
+        if safe == rule:
+            return one
+        gate.held += 1
+        why = {"not_checked": gate._masked(one["not_checked"])} if "not_checked" in one else {}
+        return {**one, "rule": core.rule_words(safe), **why}
+
     held = gate.held
     checked = [line(one, rule) for one, rule in zip(result["rules"], given, strict=True)]
-    return {k: v for k, v in result.items() if k != "status" or gate.held == held} | {"rules": checked}
+    out = {k: v for k, v in result.items() if k != "status" or gate.held == held}
+    return out | {"rules": [typed(one, rule) for one, rule in zip(checked, given, strict=True)]}
 
 
 def _few_counts(gate: Gate, asked: dict, result: Any) -> Any:
@@ -3141,7 +3217,6 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "add_saved_file": _to_save,
     "split_data": _few_classes,
     "check_file": _checked,
-    "draft_contract": _contract,
     "try_combine": _matched,
     "save_reshape": _count,
     "save_unmatched": _count,
