@@ -5,7 +5,6 @@ written into a project."""
 from __future__ import annotations
 
 import codecs
-import contextlib
 import io
 import shutil
 import tempfile
@@ -36,6 +35,7 @@ def look(
     before: Callable[[dict[str, str]], dict[str, str]] | None = None,
     folder: str | Path | None = None,
     progress: Progress = silent,
+    top: list | None = None,
     **options,
 ) -> dict:
     """What a file holds, read with the settings of `data.import_table`. `types` are types chosen for some columns.
@@ -45,7 +45,7 @@ def look(
     `rows_in_file` is a number or, unless `exact`, an estimate. `questions` have the `setting` that answers each of them and its likely answer, with which the rows are shown. Only a question
     about `types` leaves the file as it is until somebody answers. `settings` say
     for each one if it was found or chosen. `before` says which types a known table brings along, by the types found.
-    `folder` is where a working copy may lie for a moment.
+    `folder` is where a working copy may lie for a moment. `top` takes the first rows as they stand in the file.
     """
     path, given = Path(path), {k: v for k, v in options.items() if v is not None}
     if unknown := given.keys() - set(reading.SETTINGS):
@@ -63,7 +63,7 @@ def look(
             work = Path(place) / f"try-{len(questions)}"
             work.mkdir()
             try:
-                seen = _shown(path, part, pieces, work, given, types or {}, before, questions, progress)
+                seen = _shown(path, part, pieces, work, given, types or {}, before, questions, progress, top)
                 part_known = next((p for p in inside if p["name"] == given["sheet"]), {})
                 if seen["rows_in_file"] is None:
                     seen["rows_in_file"] = part_known.get("rows")
@@ -90,11 +90,14 @@ def _shown(
     before: Callable[[dict[str, str]], dict[str, str]] | None,
     questions: list[dict],
     progress: Progress,
+    top: list | None,
 ) -> dict:
     settings = dict(given)
     for question in questions:
         settings |= question["setting"]
     source, meta = data.read_file(part, work, {**settings, "rows": MOST_ROWS}, progress)
+    if top is not None:
+        top += meta.get("top", ())
     progress("Working out the types")
     lf = core.scan(source, meta["dialect"])
     names = [c for c in lf.collect_schema() if c != ROW]
@@ -256,28 +259,19 @@ def columns_of(path: Path, settings: dict) -> list[str]:
             return []
 
 
-def names_inside(path: Path, sheet: str | None, chosen: dict) -> set[str]:
-    """Every name that a file may have for its columns: those it has when it is read in the usual way, and what stands
-    in the rows down to the one that was `chosen` for the names. With a query, the names in all tables of a database."""
-    found: set[str] = set()
-    part = {"sheet": sheet} if sheet else {}
+def names_inside(path: Path, sheet: str | None, sql: bool) -> tuple[set[str], list] | None:
+    """The names of the columns and the first rows of a file that is read in the usual way, or of all tables of a
+    database for a query. None: it cannot be read so."""
     with tempfile.TemporaryDirectory(prefix="look-", ignore_cleanup_errors=True) as place:
-        if chosen.get("sql"):
-            with contextlib.suppress(PipelineError):
+        try:
+            if sql:
                 tables = contents(path, Path(place), silent)
-                return found.union(*(columns_of(path, {"sheet": t["name"]}) for t in tables))
-            return found
-        with contextlib.suppress(PipelineError):
-            found |= {c["name"] for c in look(path, folder=place, **part)["columns"]}
-        last = max(chosen.get("header_row") or 1, 1) + (chosen.get("name_rows") == 2)
-        start, _ = _part_of(path, Path(place))
-        work = Path(place) / "above"
-        work.mkdir()
-        with contextlib.suppress(PipelineError, pl.exceptions.PolarsError):
-            source, meta = data.read_file(start, work, {**part, "header_row": 0, "rows": MOST_ROWS})
-            rows = core.scan(source, meta["dialect"]).drop(ROW, strict=False).head(last).collect()
-            found |= {str(v) for row in rows.iter_rows() for v in row if v is not None}
-    return found
+                return set().union(*(columns_of(path, {"sheet": t["name"]}) for t in tables)), []
+            top: list = []
+            seen = look(path, folder=place, top=top, **({"sheet": sheet} if sheet else {}))
+            return {c["name"] for c in seen["columns"]}, top
+        except PipelineError:
+            return None
 
 
 # ---- a part of a large text file

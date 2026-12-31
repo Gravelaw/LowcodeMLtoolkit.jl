@@ -2554,6 +2554,54 @@ async def test_a_closed_column_of_a_new_file_is_found_under_its_name(p, tmp_path
         assert not error or "closed to assistants" in text, (tool, asked, text)
 
 
+async def test_no_rows_of_a_file_are_told_before_its_names_are_certain(p, tmp_path):
+    """A title above the names, two rows of names, lines that do not fit: the answer never shows what stands there."""
+    p.assistants(never=["income"], send="rows")
+    shared = tmp_path / "shared"
+    rows = [(i, 9345677.25 + i, "x") for i in range(30)]
+    lines = [",".join(map(str, r)) for r in rows]
+    (shared / "titled.csv").write_text("\n".join(["Pay", "of the firm", "id,income,city", *lines]))
+    (shared / "double.csv").write_text("\n".join(["pay,pay,x", "id,income,city", *lines]))
+    (shared / "uneven.csv").write_text(
+        "\n".join(["id,income,city", *lines[:20], *(n + ",y" for n in lines[20:24])])
+    )
+    (shared / "short.csv").write_text("\n".join(["id,income,city", *lines[:20], "77,9345677"]))
+    (shared / "fine.csv").write_text("\n".join(["about,about,x", "id,age,city", "1,2,a", "2,3,b", "3,4,c"]))
+    for name, top in (("titled", [["Pay"], [], []]), ("double", [["pay", "pay", "x"]])):
+        with xlsxwriter.Workbook(shared / f"{name}.xlsx") as book:
+            sheet = book.add_worksheet()
+            for n, row in enumerate([*top, ["id", "income", "city"], *rows]):
+                sheet.write_row(n, 0, row)
+    files = [f"{n}.{end}" for n in ("titled", "double") for end in ("csv", "xlsx")] + [
+        "uneven.csv",
+        "short.csv",
+    ]
+    ways = [{}, *({"header_row": n} for n in range(6)), {"header_row": 1, "name_rows": 2}, {"skip_below": 1}]
+    ways += [{"separator": ";"}, {"encoding": "utf-16"}, {"long_lines": "leave_out"}, {"short_lines": "keep"}]
+    calls = []
+    for i, file in enumerate(files):
+        for j, way in enumerate(ways):
+            asked = {**P, "folder": "shared", "file": file, **way}
+            if not way.keys() & {"long_lines", "short_lines", "skip_below"}:
+                calls.append(("look_at_file", asked))
+            calls.append(("import_file", {**asked, "table": f"t{i}_{j}"}))
+            calls.append(("query", {**P, "sql": f"SELECT * FROM t{i}_{j}"}))
+    calls.append(
+        ("import_file", {**P, "folder": "shared", "file": "fine.csv", "table": "fine", "header_row": 2})
+    )
+    found = await ask(server(tmp_path), calls)
+    for (tool, _, text), (_, asked) in zip(found, calls, strict=True):
+        assert "93456" not in text, (tool, asked, text)
+    told = {
+        (a["file"], a.get("header_row")): e
+        for (_, e, _), (t, a) in zip(found, calls, strict=True)
+        if t[0] == "i"
+    }
+    right = [("titled.csv", 3), ("titled.xlsx", 4), ("fine.csv", 2)]
+    assert not any(told[one] for one in right), [told[one] for one in right]
+    assert told["double.csv", 0] and told["double.xlsx", 0]
+
+
 async def test_a_wrong_encoding_is_told_in_words(p, tmp_path):
     p.assistants(send="rows")
     (tmp_path / "shared" / "west.csv").write_bytes("name,n\nJosé,1\nZoë,2\n".encode("cp1252"))

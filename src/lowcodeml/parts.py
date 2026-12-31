@@ -362,7 +362,9 @@ def import_together(
             read = _read_all(parts, Path(place), settings, progress)
             for r in read if ACTOR.get() else ():
                 how = {**settings, **(r.part.settings or {}), "sheet": r.part.name, "same": same}
-                counted.check_closed(store, r.meta["source"], list(r.types), how, r.part.path)
+                counted.check_closed(
+                    store, r.meta["source"], list(r.types), how, r.part.path, r.meta.get("top", ())
+                )
             file, meta, answered = _under_each_other(
                 read,
                 work,

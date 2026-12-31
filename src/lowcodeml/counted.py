@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import itertools
 import json
 import re
 import shlex
@@ -21,7 +22,7 @@ from typing import Any
 import polars as pl
 
 from . import by_place as by_place_
-from . import data
+from . import data, reading
 from . import portable as core
 from .portable import NUMERIC_TYPES, ROW, PipelineError, names_after
 from .project import ACTOR, Store
@@ -1336,17 +1337,19 @@ def renamed(manifest: dict, old: dict[str, str], new: dict[str, str]) -> None:
 
 
 def check_closed(
-    store: Store, source: dict, columns: Collection[str], options: dict, path: str | Path | None = None
+    store: Store,
+    source: dict,
+    columns: Collection[str],
+    options: dict,
+    path: str | Path | None = None,
+    top: Iterable = (),
 ) -> None:
     """Refuse to read a file for an assistant in a way that hides a closed column: with other names for the columns, or
     with a query, its values would be there under a name that nobody closed. `source` says the `name` of the file and its
-    `sha256`, which is only worked out from `path` where it is needed."""
+    `sha256`, which is only worked out from `path` where it is needed. `top` has the first rows as they stand in the file."""
     path = Path(path).resolve() if path else None
-    if never := closed(store):
-        inside = _names_inside(path, options) if path else set()
-        given = {a for a, b in (options.get("same") or {}).items() if not spelled([b], never)}
-        if spelled(inside, never) - spelled(inside, columns) or spelled(given, never):
-            raise _hides(source)
+    if (never := closed(store)) and _is_hidden(path, columns, options, top, never):
+        raise _hides(source)
     for file in sorted([*store.path.parent.glob("*/project.toml"), store.path.parent / "project.toml"]):
         try:
             if not file.is_file():
@@ -1403,18 +1406,35 @@ def _hides(source: dict) -> _Closed:
     )
 
 
-def _names_inside(path: Path, options: dict) -> set[str]:
-    """What a file that nobody imported yet may call its columns, where an assistant says itself how to read it."""
+def _may_be_names(rows: Iterable[Sequence]) -> set[str]:
+    """What the first rows of a file could call its columns: each cell, and two rows that make the names together."""
+    rows = [list(row) for row in rows]
+    found = {str(v) for row in rows for v in row if v is not None}
+    return found.union(*(reading.joined_names(two) for two in itertools.pairwise(rows)))
+
+
+def _is_hidden(
+    path: Path | None, columns: Collection[str], options: dict, top: Iterable, never: set[str]
+) -> bool:
+    """Whether a file has a closed name somewhere that its columns, as they were read, do not have. The rule for every
+    file: an assistant gets it only if the names it has can be told with certainty."""
     from . import look
 
-    chosen = {k: options[k] for k in _WAYS if options.get(k) is not None}
-    if not chosen:
-        return set()
-    token = by_place_.SEEN.set(None)  # these names are not those of the answer
-    try:
-        return look.names_inside(path, options.get("sheet"), chosen)
-    finally:
-        by_place_.SEEN.reset(token)
+    if spelled((a for a, b in (options.get("same") or {}).items() if not spelled([b], never)), never):
+        return True
+    inside = _may_be_names(top)
+    if path and any(options.get(k) is not None for k in _WAYS):
+        token = by_place_.SEEN.set(None)  # these names are not those of the answer
+        try:
+            usual = look.names_inside(path, options.get("sheet"), bool(options.get("sql")))
+        finally:
+            by_place_.SEEN.reset(token)
+        if usual is None and options.get("encoding"):  # then the rows above can be unreadable, too
+            return True
+        names, rows = usual or ((), ())
+        inside |= {*names} | _may_be_names(rows)
+    known = {_alike(c) for c in columns}
+    return any(_alike(n) not in known for n in spelled(inside, never))
 
 
 # Settings with which the names can come from another place than usual.

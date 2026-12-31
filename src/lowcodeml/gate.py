@@ -921,7 +921,7 @@ class Gate:
                 "Data, Pipelines.",
                 error.code,
             )
-        if not self.on or error.code not in _OF_FILE:
+        if error.code not in _OF_FILE or not (self.on or self._before_names(error)):
             return error
         if error.code == "parts_differ" and not self._places().keys().isdisjoint(named_in(error.details)):
             text = _DIFFER.sub(_parts_in_numbers(error.details), text)
@@ -958,6 +958,8 @@ class Gate:
         if tool == "draft_contract":  # as a whole, because a line less makes another contract
             result = _contract(self, asked["table"], result)
         elif self._shut():
+            if tool == "look_at_file" and not self.on:
+                result = {**result, "questions": [self._plain_question(q) for q in result["questions"]]}
             result = self._without_closed(result)
         if not self.on:
             return result
@@ -1304,9 +1306,14 @@ class Gate:
             ]
         return out
 
+    def _before_names(self, error: PipelineError) -> bool:
+        """Whether a file was refused before anybody could tell under which names its values stand. Where a column is
+        closed, its rows are not shown then."""
+        return bool(self.judge.closed) and error.code in _UNNAMED
+
     def details(self, error: PipelineError) -> list:
         """What an error lists, without the rows and the values that it shows to a person."""
-        if not self.on:
+        if not self.on and not self._before_names(error):
             return error.details
         out = []
         for one in error.details:
@@ -1341,6 +1348,10 @@ class Gate:
         return (
             said or f"This did not work. The reason names a value from a table, and it is not sent. {ALLOW}"
         )
+
+    def _plain_question(self, one: dict) -> dict:
+        error = self.plainly(PipelineError(one["text"], one["code"], one.get("details", [])))
+        return {**one, "text": str(error), "details": self.details(error)}
 
     def _shut(self) -> set[str]:
         """The closed columns, also as a file spells them that was read for this answer and is in no project yet."""
@@ -2034,6 +2045,9 @@ _OF_FILE: dict[str, list[tuple[re.Pattern, str]]] = {
     },
     **{key: [] for key in ("title_rows", "parts_differ", "decimal_mark", "two_ways")},
 }
+
+
+_UNNAMED = {*_OF_FILE} - {"misfits", "decimal_mark", "two_ways"}  # these are about a column with its name
 
 
 _DIFFER = re.compile(r"(?<=The parts are not alike\. ).*?(?= Put them together all the same)", re.S)
