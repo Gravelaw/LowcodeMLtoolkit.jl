@@ -2657,6 +2657,10 @@ dialog section,
 .notice table {
   color: var(--ink);
 }
+.notice .scroll {
+  background: var(--bg); /* as its heads, which cover what scrolls below them */
+  border-radius: var(--radius-8);
+}
 .holds-savebar {
   display: contents; /* so that the bar sticks to the window, not to a box of its own height */
 }
