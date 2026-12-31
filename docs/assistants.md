@@ -109,7 +109,7 @@ ithax-ml assistants --send rows          # allow rows; --send results ends it
 
 `--allow` takes the place of the earlier list, so name all tables again.
 
-A closed column also closes those with its name in theirs: `income` closes `net income` and `income (EUR)`. In a file without column names nothing shows which column is closed, so import such files yourself.
+A closed column also closes those with its name in theirs: `income` closes `net income` and `income (EUR)`. In a file without column names nothing shows which column is closed, so import such files yourself. A table that you saved from your own SQL with `income as z` still shows those values: close `z` too.
 
 ### What stays possible
 

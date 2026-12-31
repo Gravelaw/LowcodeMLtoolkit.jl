@@ -183,6 +183,40 @@ class Judge:
                 return False
         return bool(source)
 
+    def without_labels(self, shut: set[str]) -> Callable[[str], str]:
+        """Takes the labels of open columns that have a closed name in them out of a text: `Low income` is none."""
+        has = "|".join(rf"\b{re.escape(c)}\b" for c in sorted(shut) if re.fullmatch(r"\w.*\w|\w", c, re.S))
+        state = json.dumps([self.tables, self.rules, sorted(shut)], sort_keys=True, default=str)
+        labels: set[str] = set()
+        for table in self.tables if has else ():
+            if (key := ("with_closed", table, state)) not in self._before:
+                self._before[key] = self._labels_with(table, has, shut)
+            labels |= self._before[key]
+        labels -= shut
+        if not labels:
+            return lambda text: text
+        every = "|".join(map(re.escape, sorted(labels, key=len, reverse=True)))
+        found = re.compile(rf"(?<!\w)(?:{every})(?!\w)")
+        return lambda text: found.sub(" ", text)
+
+    def _labels_with(self, table: str, has: str, shut: set[str]) -> set[str]:
+        lf, _ = data.scoped_scan(self.store, table)
+        schema = lf.collect_schema()
+        out: set[str] = set()
+        for column, said in codes.codes_of(self.store, table).items():
+            if column not in shut:
+                out.update(t for t in _strings(said) if re.search(has, t))
+        for column in schema:
+            if (
+                column in shut
+                or column == ROW
+                or not isinstance(schema[column], pl.String | pl.Categorical | pl.Enum)
+            ):
+                continue
+            values = lf.select(pl.col(column).cast(pl.String)).filter(pl.col(column).str.contains(has))
+            out.update(values.unique().head(MANY).collect(engine="streaming").to_series().to_list())
+        return out
+
     def people(self, table: str) -> list[str]:
         """The columns that people are counted by."""
         schema = data.scoped_scan(self.store, table)[0].collect_schema()
@@ -432,6 +466,21 @@ SHAPE_ONLY = {
     *("list_pipelines", "make_pipeline", "refresh_pipeline"),
 }
 
+# Under these keys stands what the numbers beside them are about.
+_NAMED_BY = (
+    "name",
+    "value",
+    "group",
+    "label",
+    "term",
+    "place",
+    "segment",
+    "first",
+    "second",
+    "column",
+    "feature",
+)
+_NAMED_BY += ("key", "measure", "measured", "item", "title", "what", "x", "y")
 LABELS = ("name", "value", "group", "label", "term", "place", "segment", "first", "second", "column")
 COUNTS = ("rows", "n", "count", "total")
 _OF_ONE = ("value", "column", "outcome", "first", "second", "time", "event")  # settings that hold one column
@@ -891,7 +940,9 @@ class Gate:
         """A closed column does not exist for an assistant."""
         if not self.judge.closed:
             return
+        plain = self.judge.without_labels(self.judge.closed)
         for text in _strings(asked):
+            text = text if text in self.judge.closed else plain(text)
             for column in self.judge.closed:
                 if re.search(rf"(?<!\w){re.escape(column)}(?!\w)", text):
                     raise PipelineError(f"No column named '{column}'.", "closed")
@@ -960,7 +1011,7 @@ class Gate:
         elif self._shut():
             if tool == "look_at_file" and not self.on:
                 result = {**result, "questions": [self._plain_question(q) for q in result["questions"]]}
-            result = self._without_closed(result)
+            result = self._without_closed(result, tool)
         if not self.on:
             return result
         self.held += sum(one["left_out"] for one in counted.COUNTS.get() or ())
@@ -1329,10 +1380,10 @@ class Gate:
     def words(self, text: str) -> str:
         """A message, such as an error, without the sentences that name a value."""
         self._keep_up()
-        for column in self._shut():
-            text = "\n".join(
-                s for s in text.split("\n") if not re.search(rf"(?<!\w){re.escape(column)}(?!\w)", s)
-            )
+        if shut := self._shut():
+            plain = self.judge.without_labels(shut)
+            closed = re.compile("|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in shut))
+            text = "\n".join(s for s in text.split("\n") if not closed.search(plain(s)))
         if not self.on:
             return text
         text = re.sub(
@@ -1359,7 +1410,7 @@ class Gate:
             return shut
         return shut | counted.spelled((n for names in by_place.SEEN.get() or () for n in names), shut)
 
-    def _without_closed(self, node: Any) -> Any:
+    def _without_closed(self, node: Any, tool: str = "") -> Any:
         shut = self._shut()
         closed = re.compile("|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in shut))
         gone = object()
@@ -1371,20 +1422,41 @@ class Gate:
             for c in (*data.table_types(self.judge.store, t), *data.derived_columns(self.judge.store, t))
         }
 
-        def walk(node: Any) -> Any:
+        plain = self.judge.without_labels(shut)
+
+        def names(text: str) -> bool:
+            """Whether it says a closed column. A label of an open one can have the same word in it."""
+            return text in shut or bool(closed.search(text) and closed.search(plain(text)))
+
+        def each(node: list | tuple, in_row: bool) -> list:
+            rows = bool(node) and all(isinstance(v, list | tuple) for v in node)
+            out = [walk(v, rows, True) for v in node]
+            # A row stays as long as its columns.
+            return ["(left out)" if v is gone else v for v in out] if in_row else out
+
+        def walk(node: Any, in_row: bool = False, listed: bool = False) -> Any:
             if isinstance(node, dict):
-                if any(isinstance(node.get(k), str) and node[k] in shut for k in (*LABELS, "feature", "key")):
+                said = [node[k] for k in _NAMED_BY if isinstance(node.get(k), str)]
+                if any(
+                    names(v) if listed else v in shut for v in said
+                ):  # its numbers are those of the column
                     return gone
-                kept = {k: walk(v) for k, v in node.items() if not closed.search(str(k))}
+                kept = {k: v for k, v in node.items() if not names(str(k))}
+                lists = {k: each(v, False) for k, v in kept.items() if isinstance(v, list | tuple)}
+                lists = _left_out_beside(kept, lists, gone)
+                kept = {k: lists[k] if k in lists else walk(v) for k, v in kept.items()}
                 return {k: v for k, v in kept.items() if v is not gone}
             if isinstance(node, list | tuple):
-                return [v for v in map(walk, node) if v is not gone]
-            if isinstance(node, str) and closed.search(node):
-                left = [s for s in _cut(node) if not closed.search(s)]
-                return " ".join(left) if left else gone
+                return [v for v in each(node, in_row) if v is not gone]
+            if isinstance(node, str) and names(node):
+                left = [s for s in _cut(node) if not names(s)]
+                return " ".join(left) if left and not in_row else gone
             return node
 
-        found = walk(node)
+        rows = node.get("rows") if tool == "query" and isinstance(node, dict) else None
+        found = walk({k: v for k, v in node.items() if k != "rows"} if rows is not None else node)
+        if rows is not None:  # cells of open columns, whatever words they have
+            found["rows"] = [["(left out)" if v in shut else v for v in row] for row in rows]
         return {} if found is gone else found
 
     def _lines(self, tool: str, asked: dict, node: Any) -> Any:
@@ -1806,6 +1878,30 @@ def _without_highest(node: Any) -> Any:
         ]
         return [_without_highest(v) for v in kept]
     return _HIGHEST.sub("", node) if isinstance(node, str) else node
+
+
+def _left_out_beside(node: dict, lists: dict[str, list], gone: object) -> dict[str, list]:
+    """Lists that belong together, such as names and their numbers or `columns` and `rows`, without the same places."""
+    for key, names in lists.items():
+        out = {i for i, v in enumerate(names) if v is gone}
+        if not out or not (key == "columns" or all(isinstance(v, str) for v in node[key])):
+            continue
+
+        def less(values: list, out: set[int] = out) -> list:
+            return [v for i, v in enumerate(values) if i not in out]
+
+        for other, values in lists.items():
+            if other == key or not values:
+                continue
+            if all(isinstance(v, list) and len(v) == len(names) for v in values):
+                lists[other] = values = [less(v) for v in values]
+                if other == "rows":
+                    continue
+            if len(values) == len(names) and all(
+                v is None or isinstance(v, int | float | list) for v in values
+            ):
+                lists[other] = less(values)
+    return {k: [v for v in values if v is not gone] for k, values in lists.items()}
 
 
 def _cut(text: str) -> list[str]:

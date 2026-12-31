@@ -495,6 +495,25 @@ async def test_old_test_rows_of_a_removed_table_are_told_when_models_learn_from_
         assert any(old in w for w in p.split("people")["warnings"])  # the same settings, but another order
 
 
+@pytest.mark.parametrize("shuffled", [False, True])
+def test_old_test_rows_are_told_after_a_newer_file_replaced_the_table(home, shuffled):
+    p = lc.create(home / "work" / "demo", task="classification")
+    rows = people(400)
+    rows.write_csv(home / "people.csv")
+    p.add(home / "people.csv", "staff")
+    p.roles("staff", left="target", id="id")
+    first = p.split("staff")
+    newer = pl.concat([rows, rows.head(40).with_columns(pl.col("id") + 100_000)])
+    newer = newer.sample(fraction=1, shuffle=True, seed=3) if shuffled else newer
+    newer.write_csv(home / "people.csv")
+    p.add(home / "people.csv", "staff")
+    made = p.split("staff", seed=9)
+    told = [w for w in made["warnings"] if "are now among the rows to learn from" in w]
+    assert len(told) == 1 and f"of the {first['rows']['test']} test rows set aside in staff" in told[0], made[
+        "warnings"
+    ]
+
+
 @pytest.mark.anyio
 async def test_a_category_that_no_row_has_is_added_beside_the_others(home):
     """The names from before went without a word, and a rule that cannot hold was kept or ended in an unclear error."""
