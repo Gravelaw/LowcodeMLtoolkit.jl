@@ -974,8 +974,9 @@ def dosed(tmp_path):
     measures = {"drug": ["ever=Quillmab", "never=Quillmab", "share=Quillmab", "ever=Basal"]}
     p.combine("people", "doses", save="staff", on="badge", measures=measures)
     p.save_query("SELECT * FROM staff", "again")
+    p.group_by("doses", "badge", save="grouped", measures=measures)
     p.roles("staff", left="target")
-    p.assistants(people=[f"{t}.badge" for t in ("people", "old", "doses", "staff", "again")])
+    p.assistants(people=[f"{t}.badge" for t in ("people", "old", "doses", "staff", "again", "grouped")])
     return p
 
 
@@ -983,7 +984,14 @@ def dosed(tmp_path):
 @pytest.mark.parametrize("part", PARTS)
 async def test_a_rare_label_in_the_name_of_a_column_never_leaves(dosed, tmp_path, part):
     asked = [*calls(part, ("pay", "ward")), ("query", {**P, "sql": "SELECT * FROM again"})]
-    asked += [("profile_table", {**P, "table": "again"}), ("describe_project", P)]
+    recipe = {
+        "how": "groups",
+        "base": "doses",
+        "by": [{"column": "badge"}],
+        "measures": {"drug": ["ever=Basal"]},
+    }
+    asked += [("try_combine", {**P, "recipe": recipe}), ("query", {**P, "sql": "SELECT * FROM grouped"})]
+    asked += [("profile_table", {**P, "table": t}) for t in ("again", "grouped")] + [("describe_project", P)]
     found = await ask(server(tmp_path), asked)
     leaks = [(tool, text[max(m.start() - 90, 0) : m.end() + 40]) for tool, _, text in found for m in [re.search("quillmab", text, re.I)] if m]  # fmt: skip
     assert leaks == []
