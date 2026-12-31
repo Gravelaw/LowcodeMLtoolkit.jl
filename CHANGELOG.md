@@ -39,6 +39,7 @@ A project made with one version opens in every later one. It may not open in an 
 **Repaired**
 
 - **Assistants combining tables** hear when a setting has a name that does not exist, instead of an answer without it, and get the names of the new columns, which an equation needs. You are no longer asked about a summary or an equation that can't work.
+- **Names of columns that the app makes from a label,** such as `ever_<label>_drug`, follow the same rules for assistants as the label itself. Give such a column another name, and an assistant can use it.
 - **Your own summary under Combine tables** is no longer said to calculate with a column that only chooses its rows. The page also says when a summary is left out because the added table has one row for each match.
 - **Security:** folders that repeat a report, projects behind links, the project's own Python code, workbooks and the first page in the browser are checked more strictly.
 - **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`. The answer says if there are such texts.

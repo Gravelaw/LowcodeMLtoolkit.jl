@@ -41,6 +41,7 @@ from . import (
     holds,
     library,
     net,
+    past_rows,
     registry,
     reuse,
     rules,
@@ -127,6 +128,60 @@ class Judge:
         self.places = counted.by_place(store)
         self.unsure = {t for t in self.tables if counted.is_unsure(store, t)}
         self._kept: dict[str, dict] = {}
+        self.of_labels: set[str] = set()  # names that the app made out of a label that is not sent
+        if self.rules["send"] != "rows":
+            self.of_labels = self._named_by_labels()
+            self.closed = self.closed | self.of_labels
+
+    def _named_by_labels(self) -> set[str]:
+        """The names of columns, in any table and before or after a step, that say a label which may not be sent, such as
+        ever_Quillmab_drug. A name that a person wrote stays, whatever it says."""
+        said: set[str] = set()  # the part with the label
+        found: set[str] = set()
+        named: set[str] = set()
+        for table, entry in self.tables.items():
+            meta, steps = data.table_meta(self.store, table), entry["steps"]
+            now = {*data.table_types(self.store, table), *data.derived_columns(self.store, table)}
+            named |= now
+            for number in range(len(steps) + 1):
+                named.update(core.names_after(steps[:number], meta["types"]).values())
+            source = meta["source"]
+            inputs, made = source.get("inputs") or {}, source.get("made") or {}
+            if ((meta.get("options") or {}).get("reshape") or {}).get("way") in ("columns", "swap"):
+                before = set().union(*(data.table_types(self.store, t) for t in inputs if t in self.tables))
+                found |= now - self.columns(table) - before
+            elif not made and any(
+                t not in self.tables for t in inputs
+            ):  # nobody can look the labels up any more
+                found |= {c for c in now if _OF_A_LABEL.match(c)}
+            for column, one in made.items():
+                for how in one["how"]:
+                    measure, _, label = str(how).partition("=")
+                    if measure not in _BY_LABEL or not label:
+                        continue
+                    part = past_rows.name_of("", how, {}).strip("_")
+                    if _has_part(one.get("called", column), part) and not self._may_say(one["from"], label):
+                        said.add(part)
+        return found | {c for c in named if any(_has_part(c, part) for part in {*said, *found})}
+
+    def _may_say(self, source: list, label: str) -> bool:
+        """Whether enough people share a label of a column that a summary was made from."""
+        for table, column in source:
+            if table not in self.tables or column not in data.table_types(self.store, table):
+                return False
+            about = self.about(table)
+            if column in about["hidden"]:
+                return False
+            if label in about["shared"] or label.lower() in about["shared"] & {"yes", "no", "true", "false"}:
+                continue
+            lf, _ = data.scoped_scan(self.store, table)
+            schema = lf.collect_schema()
+            if column not in schema or not schema[column].is_numeric() or not _PLAIN_NUMBER.fullmatch(label):
+                return False
+            rows = lf.filter(pl.col(column) == float(label))
+            if rows.select(self.size(table)).collect(engine="streaming").item() < self.smallest:
+                return False
+        return bool(source)
 
     def people(self, table: str) -> list[str]:
         """The columns that people are counted by."""
@@ -899,6 +954,7 @@ class Gate:
         own = tool in _OWN_ANSWER  # a test that is done again can be that of a person
         tool, asked = self._meant(tool, asked)
         self._look_again()  # the call may have changed the tables
+        self._unnamed: set[str] = set()
         if tool == "draft_contract":  # as a whole, because a line less makes another contract
             result = _contract(self, asked["table"], result)
         elif self.judge.closed:
@@ -918,7 +974,9 @@ class Gate:
         shape = SHAPES.get(tool)
         if tool in SAVES and (asks := self._asks(asked)):
             saved = {"saved": True, "ask_the_user": counted.question(self.judge.store, asks)}
-            return self._caught(self._said(self.by_place(self._shape_only(result)))) | saved
+            return (
+                self._caught(self._said(self.by_place(self._shape_only(result)))) | saved | self._names_kept()
+            )
         result = self._without_people(tool, result)
         if tool in SHAPE_ONLY and self.judge.unsure.intersection(_strings(asked)):
             result, shape = self._shape_only(result), _count
@@ -933,7 +991,17 @@ class Gate:
                 "Some of this answer is left out: rows, names, rare labels or groups with fewer than "
                 f"{self.judge.smallest}. {ALLOW}"
             )
-        return out
+        return out | self._names_kept() if isinstance(out, dict) else out
+
+    def _names_kept(self) -> dict:
+        """What to know about columns that are left out because of their name."""
+        if not (n := len(self._unnamed)):
+            return {}
+        many = "1 column is" if n == 1 else f"{n} columns are"
+        return {
+            "names_not_sent": f"{many} left out, because the name holds a label that is not sent. The user can rename "
+            f"{'it' if n == 1 else 'them'} in the workbench, and then you can use {'it' if n == 1 else 'them'}."
+        }
 
     def _without_twins(self, node: Any) -> Any:
         """An answer without the number of test rows that are the same as a row to learn from, wherever it is said:
@@ -1277,6 +1345,13 @@ class Gate:
     def _without_closed(self, node: Any) -> Any:
         closed = re.compile("|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in self.judge.closed))
         gone = object()
+        self._unnamed = {
+            c for c in self.judge.of_labels if any(_says(text, c) for text in _strings(node))
+        } & {
+            c
+            for t in self.judge.tables
+            for c in (*data.table_types(self.judge.store, t), *data.derived_columns(self.judge.store, t))
+        }
 
         def walk(node: Any) -> Any:
             if isinstance(node, dict):
@@ -2784,6 +2859,15 @@ def _moved(gate: Gate, asked: dict, result: dict) -> dict:
         out["sentences"] = [t for t in result["sentences"] if not any(_says(t, label) for label in gone)]
         out.pop("chart", None)
     return out
+
+
+_PLAIN_NUMBER = re.compile(r"-?\d+(\.\d+)?")
+_BY_LABEL = ("ever", "never", "share")  # summaries with a label in their name
+_OF_A_LABEL = re.compile(r"(?:ever|never|share(?!_(?:above|below|blank)_))_.+_.+")
+
+
+def _has_part(name: str, part: str) -> bool:
+    return bool(re.search(rf"(?<![^\W_]){re.escape(part)}(?![^\W_])", name))
 
 
 def _says(text: str, label: str) -> bool:

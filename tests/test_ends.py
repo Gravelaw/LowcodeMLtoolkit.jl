@@ -936,3 +936,63 @@ async def test_a_file_that_came_back_without_names_is_not_read(tmp_path):
         for _, error, text in await ask(server(tmp_path), [*both, ("describe_project", P)]):
             assert not PLANTED.search(text), text
             assert not error or "that row can be one of data" in text, text
+
+
+@pytest.fixture
+def dosed(tmp_path):
+    """The table staff is a combination, and the names of three of its columns hold a drug that one person got."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    made = staff(19)
+    made.write_csv(tmp_path / "people.csv")
+    made.write_csv(tmp_path / "old.csv")
+    made.write_csv(tmp_path / "shared" / "next.csv")
+    badges = made["badge"].unique(maintain_order=True)
+    drugs = [
+        "Quillmab" if i == 3 and k else ("Basal", "Rapid")[(i + k) % 2] for i in range(19) for k in (0, 1)
+    ]
+    doses = pl.DataFrame(
+        {"badge": [b for b in badges for _ in (0, 1)], "drug": drugs, "mg": [5] * len(drugs)}
+    )
+    doses.write_csv(tmp_path / "doses.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    for name in ("people", "old", "doses"):
+        p.add(tmp_path / f"{name}.csv", name)
+    measures = {"drug": ["ever=Quillmab", "never=Quillmab", "share=Quillmab", "ever=Basal"]}
+    p.combine("people", "doses", save="staff", on="badge", measures=measures)
+    p.save_query("SELECT * FROM staff", "again")
+    p.roles("staff", left="target")
+    p.assistants(people=[f"{t}.badge" for t in ("people", "old", "doses", "staff", "again")])
+    return p
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("part", PARTS)
+async def test_a_rare_label_in_the_name_of_a_column_never_leaves(dosed, tmp_path, part):
+    asked = [*calls(part, ("pay", "ward")), ("query", {**P, "sql": "SELECT * FROM again"})]
+    asked += [("profile_table", {**P, "table": "again"}), ("describe_project", P)]
+    found = await ask(server(tmp_path), asked)
+    leaks = [(tool, text[max(m.start() - 90, 0) : m.end() + 40]) for tool, _, text in found for m in [re.search("quillmab", text, re.I)] if m]  # fmt: skip
+    assert leaks == []
+    told = json.loads(found[-1][2])
+    assert told["names_not_sent"].startswith("3 columns are left out")
+    for table in ("staff", "again"):
+        assert "ever_Basal_drug" in told["tables"][table]["types"]  # enough people share it
+
+
+@pytest.mark.anyio
+async def test_a_person_can_give_such_a_column_another_name(dosed, tmp_path):
+    names = {"ever_Quillmab_drug": "treated", "never_Quillmab_drug": "Quillmab_free"}
+    dosed.rename("staff", names)
+    dosed.save_query("SELECT * FROM staff", "third")
+    dosed.reshape("doses", save="wide", way="columns", row=["badge"], names="drug", values=["mg"])
+
+    dosed.assistants(people=["staff.badge", "third.badge", "wide.badge"])
+    [(_, wrong, text)] = await ask(server(tmp_path), [("describe_project", P)])
+    told = json.loads(text)
+    assert not wrong and {"treated", "Quillmab_free"} <= told["tables"]["staff"]["types"].keys()
+    assert (
+        "treated" in told["tables"]["third"]["types"]
+    )  # what a person wrote is told, also with the label in it
+    assert "mg_Basal" in told["tables"]["wide"]["types"]
+    assert not re.search("(ever|never|share|mg)_Quillmab", text)
