@@ -2557,9 +2557,14 @@ async def test_a_closed_column_of_a_new_file_is_found_under_its_name(p, tmp_path
 async def test_a_wrong_encoding_is_told_in_words(p, tmp_path):
     p.assistants(send="rows")
     (tmp_path / "shared" / "west.csv").write_bytes("name,n\nJosé,1\nZoë,2\n".encode("cp1252"))
-    asked = {**P, "folder": "shared", "file": "west.csv", "encoding": "utf-8"}
-    [(_, error, text)] = await ask(server(tmp_path), [("look_at_file", asked)])
-    assert error and "not valid utf-8" in text and "Unexpected" not in text, text
+    asked = {**P, "folder": "shared", "file": "west.csv"}
+    calls = [
+        ("look_at_file", {**asked, "encoding": "utf-8"}),
+        ("import_file", {**asked, "encoding": "utf-8", "table": "a"}),
+        ("look_at_file", {**asked, "encoding": "cp932"}),
+    ]
+    for _, error, text in await ask(server(tmp_path), calls):
+        assert error and "Choose another encoding" in text and "Unexpected" not in text, text
 
 
 async def test_a_closed_column_in_another_spelling(p, tmp_path):

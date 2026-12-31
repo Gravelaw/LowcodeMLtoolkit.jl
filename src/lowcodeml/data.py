@@ -1553,7 +1553,7 @@ def _copy_text(
         raw = target.read_bytes() if size <= CHUNK else _some_letters(target)
         if (likely := reading.likely_letters(raw)) != encoding:
             raise reading.ask_letters(raw, likely)
-    if encoding != "utf-8" or damaged:
+    if encoding != "utf-8" or damaged or options["encoding"]:  # what somebody chose may not fit the file
         _transcode(target, encoding, damaged=bool(damaged))
         if damaged:
             notes.append(
