@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import sys
 import threading
 import time
@@ -41,7 +42,8 @@ class Record(NamedTuple):
 
 
 class Source(Protocol):
-    """Implement these two methods to connect another system, such as a Kafka consumer."""
+    """Implement these two methods to connect another system, such as a Kafka consumer. `mark`, where there is one, goes
+    into the prediction ids: another file can have the same name later, and its rows need ids of their own."""
 
     name: str
 
@@ -58,6 +60,7 @@ class FileSource:
         self.path, self.checkpoint = Path(path), Path(checkpoint)
         self.name = self.path.name
         self.position = 0
+        self.mark = _new_mark()
         self.whole = (
             False  # nothing more is written to it, so a last line without its line end is a row as well
         )
@@ -71,6 +74,7 @@ class FileSource:
             if saved["first_line"] and saved["first_line"] != self._first:
                 raise self._replaced("since the last run")
             self.position = saved["position"]
+            self.mark = saved.get("mark", "")  # a stream from before there were marks keeps its ids
 
     def _replaced(self, when: str) -> PipelineError:
         return PipelineError(f"{self.name} was replaced {when}. {self.advice}")
@@ -141,7 +145,13 @@ class FileSource:
 
     def commit(self, position: int, **about: Any) -> None:
         self._first = self._first or self._fingerprint()[0]
-        write_json(self.checkpoint, {"position": position, "first_line": self._first, **about})
+        write_json(
+            self.checkpoint, {"position": position, "first_line": self._first, "mark": self.mark, **about}
+        )
+
+
+def _new_mark() -> str:
+    return f"{secrets.token_hex(4)}:"
 
 
 def _in_order(name: str) -> tuple:
@@ -195,6 +205,10 @@ class FolderSource:
     def name(self) -> str:
         """The file that the last rows came from."""
         return self._file.name
+
+    @property
+    def mark(self) -> str:
+        return self._file.mark
 
     @property
     def unfinished(self) -> int:
@@ -293,6 +307,7 @@ class StdinSource:
 
     def __init__(self, stop: threading.Event | None = None) -> None:
         self.ended, self._count = False, 0
+        self.mark = _new_mark()  # the count begins again with each start
         self._stop = stop or threading.Event()
         self._lines: queue.Queue[bytes] = queue.Queue(maxsize=10_000)
         self._reader: threading.Thread | None = None
@@ -375,6 +390,7 @@ def score_batch(
     unseen: Counter | None = None,
     recorder: Recorder | None = None,
     from_rows: bool = False,
+    mark: str = "",
 ) -> tuple[list[dict], list[dict]]:
     """Predictions for the good records, and rejected records with the reason and the original bytes.
 
@@ -402,7 +418,7 @@ def score_batch(
 
     if not good:
         return [], rejected
-    keys = [f"{source}:{record.offset}" for record, _ in good]
+    keys = [f"{source}:{mark}{record.offset}" for record, _ in good]
     seen = recorder and (lambda frame, result, at: recorder.add(frame, result, [keys[i] for i in at]))
     done = scorer.each_record(
         [row for _, row in good], unseen_total=unseen, seen=seen, from_rows=from_rows, any_error=True
@@ -462,7 +478,9 @@ def run_stream(
             continue
         if follower:
             scorer, recorder = follower.now.scorer, follower.now.recorder
-        good, bad = score_batch(scorer, source.name, batch, unseen, recorder, from_rows)
+        good, bad = score_batch(
+            scorer, source.name, batch, unseen, recorder, from_rows, getattr(source, "mark", "")
+        )
         out.write(good)
         rejects.write(bad)
         source.commit(batch[-1].next)

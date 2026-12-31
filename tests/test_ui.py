@@ -2459,6 +2459,12 @@ def test_a_model_in_use(page, tmp_path, workbench, csv):
     expect(page.get_by_role("figure", name="Rows in use")).to_be_visible()
     expect(page.get_by_text("No verdict on accuracy yet")).to_be_visible()
     page.get_by_text("Add what really happened").click()
+    day = page.get_by_role("combobox", name="Day of the question")
+    expect(page.get_by_label("That day")).to_be_hidden()
+    day.select_option("The same day for all rows")
+    page.get_by_label("That day").fill("2100-01-31")
+    if folder := os.environ.get("LOWCODEML_SCREENSHOTS"):
+        page.screenshot(path=f"{folder}/day-of-the-question.png", full_page=True)
     page.get_by_role("button", name="Add outcomes").click()
     expect(page.get_by_text("400 matched.")).to_be_visible(timeout=60_000)
     expect(page.get_by_text("Where outcomes are known")).to_be_visible()

@@ -164,6 +164,7 @@ def register(
             **({"weights": _weights(run, evaluation)} if "weights" in run else {}),
             "metric": run["metric"],
             "validation": {m: v["mean"] for m, v in run["summary"].items()},
+            "validation_error": errors(run["summary"], len(run["folds"])),
             "test": evaluation and evaluation["scores"],
             "lineage": {
                 "source": {
@@ -314,10 +315,18 @@ def _unweighted_lines(manifest: dict, line: Callable) -> list[str]:
     return [line(f"{name}, every row counted the same", scores) for name, scores in found.items() if scores]
 
 
+def errors(summary: dict, folds: int) -> dict:
+    """How far each average over the folds can be off by chance: its standard error, and the number of folds."""
+    if folds < 2:
+        return {}
+    return {m: {"error": v["sd"] / folds**0.5, "folds": folds} for m, v in summary.items()}
+
+
 def _weights(run: dict, evaluation: dict | None) -> dict:
     """The column with the weights, how many equal rows would tell as much, and the scores without them."""
     about = {k: v for k, v in run["weights"].items() if k != "summary"}
     about["validation_unweighted"] = {m: v["mean"] for m, v in run["weights"]["summary"].items()}
+    about["validation_unweighted_error"] = errors(run["weights"]["summary"], len(run["folds"]))
     return {**about, "test_unweighted": (evaluation or {}).get("unweighted")}
 
 
