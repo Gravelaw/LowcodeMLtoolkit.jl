@@ -1574,11 +1574,14 @@ class Project:
 
     def add_to_report(self, title: str, tool: str, comment: str = "", **arguments: Any) -> dict:
         """Work a result out and keep it for the report. `tool` is one of `lowcodeml.report.REPORTED`, for example:
-        add_to_report("Who leaves", "compare_groups", table="people", value="income", group="left")."""
+        add_to_report("Who leaves", "compare_groups", table="people", value="income", group="left"), or `chart` or
+        `forecast`, which the report page draws. An empty title leaves the one that says what was asked."""
         from .report import finding_of, keep_finding
 
         found = finding_of(self.store, tool, arguments)
-        return keep_finding(self.store, None, {**found, "title": title, "comment": comment})
+        return keep_finding(
+            self.store, None, {**found, "title": title or found.get("title", ""), "comment": comment}
+        )
 
     def report(
         self,

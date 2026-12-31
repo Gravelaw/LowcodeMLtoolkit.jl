@@ -412,24 +412,31 @@ function backtestChart(run, r, draw, keep) {
 
 // ---- Deploy: the next periods, and whether the accuracy held
 
+/** The picture and the numbers of a forecast, made of its answer: on Deploy, and in the report. */
+export function futureFigure(r, plan = null) {
+  const title = `Forecast of ${r.target}${r.names.length ? `, ${r.series}` : ""}`, ranged = r.forecast.some((p) => p.low != null);
+  const [times, at] = axis(r.history, r.not_shown, r.forecast), end = r.history.findLast((p) => p.value != null);
+  // The forecast starts at the last known value, so the eye can follow the line.
+  const joined = end && at(end) === at(r.forecast[0]) - 1 ? [[at(end), end.value]] : [];
+  const other = r.other?.map((v, i) => [at(r.forecast[i]), v]);
+  const said = Object.entries(plan ?? {}).map(([c, v]) => `${c} = ${v || "blank"}`).join(", ");
+  const svg = timeline(title, { times, lines: [...(other ? [{ name: `with ${said}`, tone: "--c2", points: other }] : []), { name: "forecast", tone: "--c1", points: [...joined, ...r.forecast.map((p) => [at(p), p.predicted])] }, { name: "known", tone: "--ink", points: r.history.map((p) => [at(p), p.value]) }], bands: [{ points: [...(ranged ? joined : []).map(([i, v]) => [i, v, v]), ...r.forecast.map((p) => [at(p), p.low, p.high])] }] }, { x: eachIs(r.every), y: r.target });
+  const columns = [{ key: "time", label: "Period" }, T("predicted", "Forecast"), ...(ranged ? [T("low", "Low"), T("high", "High")] : []), ...(other ? [T("other", `With ${said}`)] : [])];
+  return { title, said, svg, legend: legendOf([["Known", "--ink"], [ranged ? `Forecast, with the range for ${pct(r.level, 0)} of the values` : "Forecast", "--c1"], ...(other ? [[`With ${said}`, "--c2"]] : [])]), data: { columns, rows: r.forecast.map((p, i) => (other ? { ...p, other: r.other[i] } : p)) }, note: ranged && `About ${pct(r.level, 0)} of the real values should fall in the shaded range, if the future behaves like the past.` };
+}
+
 /** `about` is {run} or {model}; `source` a table of the project. */
 export async function futureChart(app, about, source, series = null, holder = h("div", { class: "form" }), plan = null) {
-  const r = await app.act("forecast_view", { source, ...about, series, plan }), title = `Forecast of ${r.target}${r.names.length ? `, ${r.series}` : ""}`;
-  const [times, at] = axis(r.history, r.not_shown, r.forecast), end = r.history.findLast((p) => p.value != null);
-  const ranged = r.forecast.some((p) => p.low != null), first = r.forecast[0];
+  const r = await app.act("forecast_view", { source, ...about, series, plan }), { title, said, ...figure } = futureFigure(r, plan);
+  const first = r.forecast[0];
   const text = r.forecast.length === 1 ? `${axis([first])[0][0]}: ${num(first.predicted)}${first.low == null ? "" : `, with a range from ${num(first.low)} to ${num(first.high)}`}.` : `The next ${realTime(r.forecast.length, r.every)}.`;
   // What was found out about the model when it was trained goes along when the forecast is kept.
   const [name, version] = (about.model ?? "").split("@"), versions = app.view.models.find((m) => m.name === name)?.versions ?? [];
   const known = app.view.runs.find((one) => one.id === (about.run ?? versions.find((v) => (Number(version) ? v.version === Number(version) : v.production))?.run))?.notes ?? [];
-  // The forecast starts at the last known value, so the eye can follow the line.
-  const joined = end && at(end) === at(r.forecast[0]) - 1 ? [[at(end), end.value]] : [];
-  const other = r.other?.map((v, i) => [at(r.forecast[i]), v]), sum = (values) => values.reduce((a, b) => a + (b ?? 0), 0), said = Object.entries(plan ?? {}).map(([c, v]) => `${c} = ${v || "blank"}`).join(", ");
-  const svg = timeline(title, { times, lines: [...(other ? [{ name: `with ${said}`, tone: "--c2", points: other }] : []), { name: "forecast", tone: "--c1", points: [...joined, ...r.forecast.map((p) => [at(p), p.predicted])] }, { name: "known", tone: "--ink", points: r.history.map((p) => [at(p), p.value]) }], bands: [{ points: [...(ranged ? joined : []).map(([i, v]) => [i, v, v]), ...r.forecast.map((p) => [at(p), p.low, p.high])] }] }, { x: eachIs(r.every), y: r.target });
-  const columns = [{ key: "time", label: "Period" }, T("predicted", "Forecast"), ...(ranged ? [T("low", "Low"), T("high", "High")] : []), ...(other ? [T("other", `With ${said}`)] : [])];
+  const sum = (values) => values.reduce((a, b) => a + (b ?? 0), 0);
   holder.replaceChildren(...[picker(r, (one) => futureChart(app, about, source, one, holder, plan)), r.notes.length > 0 && notice("warn", "Read before you use it:", list(r.notes)),
-    chart({ title, svg, legend: legendOf([["Known", "--ink"], [ranged ? `Forecast, with the range for ${pct(r.level, 0)} of the values` : "Forecast", "--c1"], ...(other ? [[`With ${said}`, "--c2"]] : [])]), data: { columns, rows: r.forecast.map((p, i) => (other ? { ...p, other: r.other[i] } : p)) }, keep: (extra) => app.keep({ from: r, title, table: source, text, notes: [...new Set([...known, ...r.notes])], method: `Forecast by ${about.model ?? `run ${about.run}`}`, ...extra }),
-      note: ranged && `About ${pct(r.level, 0)} of the real values should fall in the shaded range, if the future behaves like the past.` }),
-    other && h("p", null, `With ${said} the forecast adds up to ${num(sum(r.other))}, and with your plan to ${num(sum(r.forecast.map((p) => p.predicted)))}.`),
+    chart({ title, ...figure, keep: (extra) => app.keep({ from: r, title, table: source, text, notes: [...new Set([...known, ...r.notes])], method: `Forecast by ${about.model ?? `run ${about.run}`}`, ...extra }) }),
+    r.other && h("p", null, `With ${said} the forecast adds up to ${num(sum(r.other))}, and with your plan to ${num(sum(r.forecast.map((p) => p.predicted)))}.`),
     Object.keys(r.ahead).length > 0 && planForm(r, plan, (next) => futureChart(app, about, source, series ?? r.series, holder, next))].filter(Boolean));
   return holder;
 }

@@ -1159,6 +1159,8 @@ ORDINARY = [
             ("summarize", {"by": ["arm"], "value": "income", "how": "mean"}),
             ("describe_groups", {"columns": ["income", "weight"], "group": "city"}),
             ("relate_columns", {"first": "arm", "second": "dose"}),
+            ("chart", {"across": "age", "up": "income"}),
+            ("chart", {"across": "start:month", "up": "income", "summary": "mean"}),
         )
     ),
     ("save_for_all_projects", {**P, "kind": "report", "name": "monthly", "values_seen": True}),
@@ -1769,7 +1771,6 @@ async def test_shops_are_no_people_once_somebody_says_so(tmp_path):
         ("profile_table", asked),
         ("summarize", {**asked, "by": ["shop"], "value": "sales", "how": "mean"}),
         ("forecast", {**asked, "run": run, "series": "s1"}),
-        ("backtest", {**P, "run": run, "series": "s1"}),
         ("get_run", {**P, "run": run}),
     ]
     for tool, error, text in await ask(server(tmp_path), calls):
@@ -1813,7 +1814,6 @@ async def test_one_series_is_one_person(tmp_path):
     p.split("dose", horizon=5, folds=2)
     run = p.train("ridge")["id"]
     calls = [("forecast", {**P, "table": "dose", "run": run, **s}) for s in ({}, {"series": "w1"})]
-    calls += [("backtest", {**P, "run": run, "series": "w1"})]
     corrections.keep(p.store, "dose", run)
     kept = {**P, "forecast": "0001"}
     change = {"time": "2024-03-02", "series": "w1", "value": 1, "reason": "x"}

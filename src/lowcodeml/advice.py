@@ -103,7 +103,7 @@ def _mistake(error: dict) -> str:
     if kind in ("literal_error", "enum"):
         options = re.findall(r"'([^']*)'", context["expected"]) or [context["expected"]]
         nearest = closest(error["input"], options) if isinstance(error["input"], str) else None
-        many = ", ".join(options) if len(options) <= 25 else f"{', '.join(options[:25])} and others"
+        many = ", ".join(options) if len(options) <= 30 else f"{', '.join(options[:30])} and others"
         return f"must be one of: {many}" + (f". Closest: {nearest}" if nearest else "")
     if kind == "missing":
         return "is missing"
