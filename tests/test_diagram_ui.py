@@ -27,7 +27,9 @@ def trial(tmp_path):
 
 def opened(page, workbench, wide=1366, high=900):  # noqa: F811
     page.set_viewport_size({"width": wide, "height": high})
-    page.goto(workbench)
+    # A second time in the same tab reloads the page, and that can overtake the next address.
+    if page.url == "about:blank":
+        page.goto(workbench)
     page.goto(f"{workbench.split('#')[0]}#/trial/data?view=combine&table=patients")
 
 
