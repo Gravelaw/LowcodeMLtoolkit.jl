@@ -360,6 +360,42 @@
   }
 }
 
+/* What one row of a summary stands for: a line per column, with its choices beside it. */
+.groupings :is(th, td) {
+  height: auto;
+  padding-block: var(--space-8);
+  border-bottom: 0;
+}
+.groupings td:last-child {
+  max-width: none;
+  overflow: visible;
+  white-space: normal;
+}
+.groupings td small {
+  display: block;
+  margin-top: var(--space-6);
+}
+.grouping-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-14);
+  align-items: center;
+}
+.grouping-ways :is(select, input:not([type="number"], [type="checkbox"])) {
+  width: auto;
+}
+.groupings input[type="number"] {
+  width: 80px;
+}
+@container page (width < 640px) {
+  .groupings tr {
+    grid-template-columns: 1fr auto;
+  }
+  .groupings td:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
 /* The menu that adds a summary, with the box for one's own. */
 .summary-menu {
   width: 440px;

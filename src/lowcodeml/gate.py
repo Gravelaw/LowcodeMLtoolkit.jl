@@ -2355,6 +2355,14 @@ def _count(gate: Gate, asked: dict, result: Any) -> Any:
     return walk(result)
 
 
+def _kept(gate: Gate, asked: dict, result: Any) -> Any:
+    """A combination that was saved. The exact number of groups could tell whether anybody is in a narrow range."""
+    if (asked.get("recipe") or {}).get("how") == "groups" and _whole(rows := result.get("rows")):
+        gate.held += 1
+        result = {**result, "rows": roughly(rows) if rows >= 10 else "fewer than 10"}
+    return _count(gate, asked, result)
+
+
 _PROFILE = {
     *("name", "type", "count", "missing", "missing_pct", "unique", "kind", "mean", "sd", "skew", "zeros"),
     *("quantiles", "top", "other", "unfit_target", "warning", "warnings", "suspect", "note", "notes", "role"),
@@ -3252,7 +3260,7 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "model_card": _card,
     "compare_unusual": _unusual_beside,
     "save_query": _count,
-    "save_combine": _count,
+    "save_combine": _kept,
     "save_result": _count,
     "describe_project": _described,
     "set_table_steps": _steps_log,

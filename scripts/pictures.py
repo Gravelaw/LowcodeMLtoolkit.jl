@@ -121,6 +121,13 @@ def tasks(page: Page, place: str, take: Callable[[str], None]) -> None:
     main.get_by_text("Rows of customers without a match").first.wait_for()
     take("combine")
 
+    page.goto(place + "data?table=orders&view=combine&how=groups")
+    for label, column in (("Group by this column", "product"), ("Group by another column", "day")):
+        main.get_by_label(label, exact=True).select_option(column)
+        main.locator("p.lead").first.wait_for()
+        page.wait_for_load_state("networkidle")
+    take("summarize")
+
     page.goto(place + "project")
     main.get_by_role("heading", name="What an assistant may receive").evaluate("one => one.scrollIntoView()")
     page.mouse.wheel(0, -24)

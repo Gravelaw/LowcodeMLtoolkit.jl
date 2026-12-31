@@ -9,6 +9,7 @@ import polars as pl
 import pytest
 from test_known_by_then import project, read
 
+import lowcodeml as lc
 from lowcodeml import combine, own_summary, summaries, try_summary
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
@@ -327,6 +328,21 @@ def test_the_log_says_who_wrote_a_summary_without_its_labels(two):
     [event] = [e for e in two.log() if e["event"] == "tables combined"]
     assert event["summaries"] == ["share of mood"] and event["duckdb"] == duckdb.__version__
     assert event["own"] == [{"name": "bad days", "sql": "count(*) FILTER (WHERE mood = '…')", "by": "person"}]
+
+
+def test_a_missing_value_is_not_blamed_on_the_one_row(tmp_path):
+    """The highest minus the lowest of one row is 0, so only the missing value explains the blank."""
+    p = lc.create(tmp_path / "p")
+    pl.DataFrame({"id": ["a", "b", "c"]}).write_csv(tmp_path / "people.csv")
+    pl.DataFrame({"id": ["a", "a", "b", "c"], "pulse": [50, 60, 70, None]}).write_csv(tmp_path / "visits.csv")
+    for name in ("people", "visits"):
+        p.add(tmp_path / f"{name}.csv")
+    own = [{"name": "swing", "sql": "max(pulse) - min(pulse)"}, {"name": "sd", "sql": "stddev(pulse)"}]
+    said = p.combine("people", "visits", on="id", repeats="summary", measures={}, own=own)["warnings"]
+    swing, sd = (next(w for w in said if f"blank in {n}" in w) for n in ("swing", "sd"))
+    assert "gets a blank in swing, because a value is missing" in swing and "one row" not in swing
+    assert "2 of 3" in sd and "1 of them because of one row alone" in sd
+    assert "because a value is missing" in tried(p, "max(pulse) - min(pulse)", groups=3)["note"]
 
 
 # ---- tried while it is written

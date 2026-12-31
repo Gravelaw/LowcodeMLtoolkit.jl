@@ -1475,6 +1475,16 @@ def behind(store: Store, meta: dict, table: str) -> dict[str, list[str]]:
     return Origins(store, dated=False).behind(table, meta)
 
 
+def steps(store: Store, meta: dict, table: str) -> dict[str, dict]:
+    """The dates of a table made from others that name a step of time by its start. Kept for the same reason."""
+    from .origin import steps_of
+
+    source = meta["source"]
+    if "steps" in source or not source.keys() & {"inputs", "copied", "of_run"}:
+        return source.get("steps", {})
+    return {c: step for c, step in steps_of(store, [table], meta).get(table, {}).items() if step}
+
+
 def _targets(store: Store, split: dict) -> set[str]:
     """Every name under which a table can hold the target of a split, or what it is worked out from."""
     return set().union(*(v.targets for v in _variants(store, split, True)))

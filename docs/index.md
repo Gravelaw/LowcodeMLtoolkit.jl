@@ -19,6 +19,7 @@ This is a beta. It is tested on Windows and Linux, but screens and commands may 
 | --- | --- |
 | get a messy file in order | [Add files](data/import.md), then [clean a table](data/clean.md) |
 | put two tables together | [Combine tables](data/combine.md), or [match them by time](data/match-by-time.md) |
+| turn a long log into one row per hour | [Summarize one table](data/summarize.md) |
 | keep a table up to date | [Pipelines](data/pipelines.md), also from a [database](data/databases.md) |
 | know what is in a table, or why a number changed | [Ask a question](explore/questions.md) |
 | know whether a difference is real | [Statistical tests](explore/tests.md) |

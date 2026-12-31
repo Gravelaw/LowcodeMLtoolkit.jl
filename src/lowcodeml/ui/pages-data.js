@@ -11,6 +11,7 @@ import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, p
 import { mayName, meaningOf, namesOf, openNames, openNamesFile, reasonsOf, saidOf, titleOf } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
 import { nearPage } from "./pages-near.js";
+import { groupsPage } from "./pages-groups.js";
 import { earlierPage, fromEarlier } from "./pages-earlier.js";
 import { address as pipelineAt, ago, keepUpdated, pipelinesPage } from "./pages-pipelines.js";
 import { reshapePage } from "./pages-reshape.js";
@@ -35,6 +36,7 @@ export async function dataPage(app) {
   const combine = to({ view: "combine", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("join"), "Combine tables"]), sql = to({ view: "sql", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("sql"), "Query with SQL"]);
   if (app.query.view === "combine" && (app.query.how === "reshape" || app.view.tables[app.query.from]?.options.reshape)) return { title: "Combine tables", about: "Turn numbered columns into rows, or rows into columns. Nothing is saved until you say so.", actions: sql, body: reshapePage(app) };
   if (app.query.view === "combine" && (app.query.how === "earlier" || fromEarlier(app.view.tables[app.query.from]))) return { title: "Combine tables", about: "Give each row what was known from the rows before it. Nothing is saved until you say so.", actions: sql, body: earlierPage(app) };
+  if (app.query.view === "combine" && (app.query.how === "groups" || app.view.tables[app.query.from]?.options.combine?.how === "groups")) return { title: "Combine tables", about: "Summarize one table: one row for each group of its rows. Nothing is saved until you say so.", actions: sql, body: groupsPage(app) };
   if (app.query.view === "combine") return { title: "Combine tables", about: "Put columns or rows of several tables together. Nothing is saved until you say so.", actions: sql, body: combinePage(app) };
   if (app.query.view === "sql") return { title: "Query with SQL", about: "Ask your tables anything. A query only reads, so it cannot change them.", actions: combine, body: sqlPage(app) };
   if (app.query.view === "clean") return cleanPage(app, name);
@@ -134,7 +136,7 @@ function made(app, name, info, things, inShort) {
   const updated = app.view.pipelines.filter((p) => p.tables.includes(name)), ends = updated.some((p) => p.table === name);
   const kept = [updated.map((p) => h("a", { href: pipelineAt(app, p.name) }, `Kept up to date by ${p.name}${p.last_good ? `, ${ago(p.last_good)}` : ""}`)), !ends && info.refreshable && button("Keep this table up to date…", () => keepUpdated(app, name), "text")];
   const steps = [
-    { title: shape ? "Reshaped table" : said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : from.remote ? "Database" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : differs.length ? `${plural(differs.length, "difference")} from ${info.compared.with}` : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
+    { title: shape ? "Reshaped table" : said ? (said.how === "groups" ? "Summarized table" : "Combined tables") : from.inputs ? "SQL query" : from.copied ? "Copy" : from.remote ? "Database" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : differs.length ? `${plural(differs.length, "difference")} from ${info.compared.with}` : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
       !info.place && h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
       info.options.in_time && h("p", null, info.options.in_time),
       differs.length > 0 && h("div", { class: "form", style: { flex: "1 0 100%" } }, h("h3", null, `Compared with ${info.compared.with}`), list(differs.slice(0, 3)), differs.length > 3 && fold(`${differs.length - 3} more`, list(differs.slice(3))),
@@ -142,7 +144,7 @@ function made(app, name, info, things, inShort) {
       (from.remote || from.live) && !updated.length && button("Get the rows of now", () => updateCopy(app, name)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update), button("Update everything…", () => againDialog(app, info.outdated.find((t) => app.view.tables[t]) ?? name, true), said ? "text" : "", { title: "Also the other tables, charts, results and, if you like, models that hold the old rows" })),
-      from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), kept, ...fromWhere(app, name, info, [!from.inputs && !from.copied && !from.made_from && !from.run && !from.remote && button("Do it again with a new file…", () => againDialog(app, name), "text", { title: "Next month's file, for example: everything made from this table is made again" }), button("Details…", where, "text")])] },
+      from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? (said.how === "groups" ? "Change the summary" : "Change the combination") : "Open the query"), kept, ...fromWhere(app, name, info, [!from.inputs && !from.copied && !from.made_from && !from.run && !from.remote && button("Do it again with a new file…", () => againDialog(app, name), "text", { title: "Next month's file, for example: everything made from this table is made again" }), button("Details…", where, "text")])] },
     { title: "Clean", now: inShort, body: [things, any && beforeAfter(info), any && changes,
       h("a", { href: app.address("data", { table: name, view: "clean", show: "found" }) }, "See what to clean"),
       count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),
