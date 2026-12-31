@@ -2207,8 +2207,16 @@ def _handled(gate: Gate, asked: dict, result: dict) -> dict:
 
 
 def _rule_told(gate: Gate, rule: dict) -> dict:
-    """A rule without the values that a person typed into its formula or its condition."""
-    return {k: gate._masked(v) if k in ("formula", "when") and v else v for k, v in rule.items()}
+    """A rule without the values that a person typed into its formula or its condition. A condition can pick a single
+    person, so the limit beside it stays here too."""
+
+    def told(key: str, value: Any) -> Any:
+        if key in ("formula", "when") and value:
+            return gate._masked(value)
+        hidden = key in ("min", "max") and value is not None and rule.get("when")
+        return "…" if hidden and not {*_words(str(value))} <= gate.said else value
+
+    return {k: told(k, v) for k, v in rule.items()}
 
 
 def _contract(gate: Gate, table: str, result: dict) -> dict:
@@ -2586,7 +2594,7 @@ def _rules(gate: Gate, asked: dict, result: dict) -> dict:
 
     def typed(one: dict, rule: dict) -> dict:
         """The rule in words, and why it cannot be checked, without what a person typed."""
-        safe = _rule_told(gate, rule)
+        safe = rule if asked.get("rules") else _rule_told(gate, rule)  # its own rules are no news to it
         if safe == rule:
             return one
         gate.held += 1

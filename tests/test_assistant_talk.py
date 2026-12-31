@@ -217,7 +217,7 @@ async def test_no_tool_tells_what_a_person_typed_into_a_rule(home, ruled):
                 continue
             result = await client.call_tool(tool.name, {k: simple[k] for k in needs})
             text = " ".join(c.text for c in result.content if hasattr(c, "text"))
-            assert not re.search("98,?765|41,?234|23,?456|Quillburg", text), (tool.name, text)
+            assert not re.search(r"98,?765|41,?234|23,?456|\b3\.21\b|Quillburg", text), (tool.name, text)
             called.add(tool.name)
     assert len(called) > 20 and {"check_rules", "draft_contract", "describe_project"} <= called
 
@@ -228,12 +228,15 @@ async def test_check_rules_says_the_rule_but_not_its_values(home, ruled):
     async with client:
         call = Assistant(client, asked)
         found = (await call("check_rules", **T))["rules"]
-        assert found[0]["rule"] == "age: at most 99, only when income > …"
+        assert found[0]["rule"] == "age: at most …, only when income > …"
         assert found[1]["rule"] == "income < …"
         assert found[0]["of"] == found[3]["of"] == "fewer than 5"  # nobody, and one row, meet the condition
         assert found[6]["rule"] == "age: at most 61.123"
         own = (await call("check_rules", **T, rules=[{"formula": "income < 777.5"}]))["rules"]
         assert own[0]["rule"] == "income < 777.5"
+        own = [{"column": "age", "max": 88.5, "when": "income > 20.5"}]
+        said = (await call("check_rules", **T, rules=own))["rules"][0]["rule"]
+        assert said == "age: at most 88.5, only when income > 20.5"
 
 
 @pytest.mark.anyio
