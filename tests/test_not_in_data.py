@@ -725,3 +725,20 @@ def test_rows_in_order_within_lists_follow_the_rule_too(of, model, scale):
     assert new == pytest.approx((low + high) / 2, abs=1e-5)
     table = core.predictions_table(scorer.fitted, ask([1, 2, 3]))[0]
     assert table["y_place"].to_list() == [3, 2, 1]  # the higher the grade, the further in front
+
+
+@pytest.mark.parametrize("target", ["left", "kind"])
+def test_likely_classes_and_trials_put_together_follow_the_rule(of, target):
+    """The likely classes of a step without rows come from the mixed chances, also when two models of one kind answer."""
+    p = of(target)
+    two = {"models": ["lightgbm", "lightgbm:2"], "lightgbm.n_estimators": 20, "lightgbm:2.n_estimators": 40}
+    run = p.train("stack", params=two, range=0.9)
+    fitted = scoring.Scorer(p.store.path / "runs" / run["id"]).fitted
+    chances = core.predict_pipeline(fitted, ask([1, 2, 3]))[0]
+    assert np.isfinite(chances).all()
+    if target == "kind":
+        assert chances[1] == pytest.approx((chances[0] + chances[2]) / 2, abs=1e-6)
+    table = core.predictions_table(fitted, ask([1, 2, 3]), output="both")[0]
+    names = np.array(fitted["spec"].get("labels") or fitted["spec"]["classes"])
+    likely = core.likely_classes(chances, fitted["around"], fitted["spec"]["threshold"])
+    assert table[f"{target}_likely"].to_list() == [", ".join(names[row]) for row in likely]

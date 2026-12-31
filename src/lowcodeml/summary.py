@@ -42,7 +42,7 @@ _ON_ITS_OWN = re.compile(r"^By .+?, this model is not better than .+?\.(\s+|$)")
 # How much a note of a run weighs. What nobody thought of here is read with care, so a new note cannot go unnoticed.
 _STOP = ("this model is not better than", "no clearer than in shuffled data", data.NOT_KNOWN_YET)
 _KNOW = re.compile(
-    r"left out: |was left out\b|^Used the (saved preparation|preparation saved)|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|^Continues |^Its settings were chosen among|"
+    r"left out: |was left out\b|^Used the (saved preparation|preparation saved)|^Ended by hand|^Stopped \d|^(Best of|Chosen from) [\d,]+ trials|^Continues |^Its settings were chosen among|"
     r"^Weak trials were not stopped|^The search (began|ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^The best value lies at the edge|^The penalty dropped (no|\d)|^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
     r"^Forecasts use past values|from the latest part of the history only|^Not used: |^This model does not use |^In this average, |^Left out of the average: |values to learn from lay more than|rows are flagged, more than asked|"
@@ -184,6 +184,13 @@ def range_words(run: dict) -> str:
     """How well the ranges around predicted numbers held on rows that had no say in them."""
     if not (found := run.get("range")):
         return ""
+    if run["task"] == "classification":
+        said = f"The likely classes should hold the real one for {pct(found['share'], 0)} of the rows of each class."
+        return said + (
+            f" On {found['rows']:,} validation rows they held it for {pct(found['inside'], 0)}."
+            if "inside" in found
+            else ""
+        )
     said = f"Each answer comes with a range that should hold {pct(found['share'], 0)} of the real values."
     if "inside" in found:
         said += f" On {found['rows']:,} validation rows it held {pct(found['inside'], 0)}."

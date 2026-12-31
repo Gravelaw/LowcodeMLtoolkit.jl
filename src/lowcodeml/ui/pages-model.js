@@ -15,6 +15,7 @@ import { prepForm, prepResult, prepTries } from "./prep.js";
 import { bendName } from "./network-canvas.js";
 import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
+import { likelyChoice, likelyPart } from "./likely.js";
 import { LIST_SCORES, listChoices, placesPart } from "./in-lists.js";
 import { pairPart } from "./pages-pair.js";
 import { answerRules } from "./answer-rules.js";
@@ -22,7 +23,7 @@ import { modelCurves } from "./model-curves.js";
 import { cardFields } from "./model-card.js";
 import { tryParts } from "./pages-try.js";
 import { fits, noteButton, star, tagsOf, written } from "./run-notes.js";
-import { fill, goOn, searchForm, searchResult, trialChoice, withAuto } from "./tuning.js";
+import { fill, goOn, kindOf, searchForm, searchResult, trialChoice, withAuto } from "./tuning.js";
 import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, guessed, heldPart, higher, levelPart, makeScore, manageScores, metricName, scoreText, simplest, thresholdPart } from "./scores.js";
 
 const CHOICE = {
@@ -352,10 +353,12 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     metric.say();
     queueMicrotask(() => recount());
     if (key === "stack") {
-      const parts = models.filter(([k]) => !["baseline", "stack", "custom_network"].includes(k));
+      const parts = models.filter(([k]) => !["baseline", "stack", "custom_network"].includes(k)), kind = (k) => k.split(":")[0];
+      // A search can put several of one kind together: xgboost, xgboost:2.
+      for (const k of spec?.model === "stack" ? spec.params.models : []) if (kind(k) !== k) parts.splice(parts.findLastIndex(([p]) => kind(p) === kind(k)) + 1, 0, [k, { label: app.info.models[kind(k)].label.replace(/(?= \(|$)/, `, ${k.split(":")[1]}`) }]);
       const usual = app.info.models.stack.params.models, chosen = (spec?.model === "stack" ? spec.params.models : usual).filter((k) => parts.some(([p]) => p === k));
       const mix = checks("Models to combine", parts.map(([k, m]) => [k, m.label]), chosen, "They work best when they are of different kinds.");
-      const members = parts.map(([k, m]) => ({ key: k, own: settings(k, `${k}.`), label: m.label }));
+      const members = parts.map(([k, m]) => ({ key: k, own: settings(kind(k), `${k}.`), label: m.label }));
       for (const m of members) m.box = fold(`Settings: ${m.label}`, m.own.goals, m.own.nodes);
       const update = () => members.forEach((m) => (m.box.hidden = !mix.chosen.includes(m.key)));
       mix.addEventListener("change", update);
@@ -406,10 +409,12 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   };
   let touched = Boolean(old);
   threshold.addEventListener("change", () => (touched = true));
+  const answer = select([["", "The most likely class"], ["cheapest", "The class whose mistakes should cost least"]], !old || old.threshold_rule === "cheapest" ? "cheapest" : ""), answers = several && field("The answer is", answer, "By your costs and the chances of all classes. The chances are corrected for it.");
   const chosenFor = h("small", { hidden: true }, "The model will say yes from the chance where this score is best on validation rows. You can change that under More.");
   const metric = chooseBy(app, metrics, app.query.choose ?? old?.metric ?? metrics[0], {
     model: () => ({ can: (aim) => settable(setter, aim), has: (aim) => Boolean(setter) && Object.entries(aim).every(([p, v]) => String((setter.objective?.value === "drawn" ? setter.objective.drawn?.[p] : null) ?? setter[p]?.value) === String(v)), use: (aim) => { for (const [p, v] of Object.entries(aim)) { setter[p].value = v; setter[p].dispatchEvent(new Event("change", { bubbles: true })); } } }),
     changed: (name, own) => {
+      if (answers) answers.hidden = own?.kind !== "costs";
       const can = task === "classification" && !several && byThreshold(app, name, own);
       threshold.querySelector('[value="best"]').disabled = !can;
       if (!can && threshold.value === "best") threshold.value = "";
@@ -452,6 +457,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     survival.within.node.addEventListener("change", grouped);
     grouped();
   }
+  const likely = task === "classification" && likelyChoice(spec);
   const ranged = task === "regression" && !app.view.counted_over[now.table] && rangeFields(spec);
   const scaled = task === "regression" ? targetScale(app, now, spec, triedPreps(old)["target.scale"]) : null;
   const order = !survival && !several && ["regression", "classification"].includes(task) && listChoices(now, info, spec, (on, start) => {
@@ -482,17 +488,17 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const run = await app.run("train", {
       model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(advised && model.value === old.model ? { advice_from: old.id } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(!average.hidden && Number(averaged.value) !== 1 ? { seeds: Number(averaged.value) } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen, ...(model.value === "baseline" ? {} : meant.read(features.chosen)), ...(now.weight ? { learn_weight: learnWeight.checked } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
-      ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : model.value === "baseline" ? {} : scaled.read()),
-      ...(ranged && !(scaled?.read().target_scale?.scale === "lists") ? ranged.read() : {}), ...(order ? order.read() : {}),
+      ...(survival ? survival.read() : several ? (answers.hidden || !answer.value ? {} : { threshold: answer.value }) : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : model.value === "baseline" ? {} : scaled.read()),
+      ...(ranged && !(scaled?.read().target_scale?.scale === "lists") ? ranged.read() : {}), ...(order ? order.read() : {}), ...(likely ? likely.read() : {}),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
     if (!run) return;
     done(run);
     ran(run.id);
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
-  }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
+  }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, answers, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
   order && order.node, scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, meant.node, missing, tries.node, ways, average,
-  fold("More", field("Name of this run", name), several || survival || task !== "classification" ? null : !near && [say, handle.node], task === "classification" && correct, weighs, ranged && ranged.nodes, field("Seed", seed)));
+  fold("More", field("Name of this run", name), several || survival || task !== "classification" ? null : !near && [say, handle.node], task === "classification" && correct, weighs, likely && likely.node, ranged && ranged.nodes, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;
     model.value = "custom_network";
@@ -682,6 +688,7 @@ function detail(app, run) {
       ["Finding yes without false alarms", curves.handle && curves.prevalence < 0.05 ? [h("small", null, `This picture looks kind when "${yes}" is rare.`), fold("Show the ROC curve", chart({ title: "ROC curve", ...rocCurve }))] : rocCurve]);
   }
   if (curves.classes) parts.push(...classParts(run, keep));
+  if (run.range?.sizes) parts.push(likelyPart(run, keep));
   if (curves.places) parts.push(placesPart(run, keep));
   if (curves.residuals && run.spec.target_scale?.scale !== "lists") {
     const r = curves.residuals;
@@ -716,7 +723,7 @@ function detail(app, run) {
     rowsGone(run),
     notesOf(run, app),
     !mine && run.open && notice("info", run.open),
-    mine && h("div", { class: "form" }, testVerdict(mine), mine.held_range && h("p", null, `The range held ${pct(mine.held_range.held)} of the test rows. It should hold ${pct(mine.held_range.share, 0)}.`), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning), run.open && notice("info", run.open),
+    mine && h("div", { class: "form" }, testVerdict(mine), mine.held_range && h("p", null, `The ${run.range?.sizes ? "likely classes held the real one for" : "range held"} ${pct(mine.held_range.held)} of the test rows. They should be ${pct(mine.held_range.share, 0)}.`), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning), run.open && notice("info", run.open),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),
@@ -917,9 +924,9 @@ const tellsApart = ({ roles, types }, c) => roles[c] === "id" || (!roles[c] && (
 export function searchFound(app, run, keep) {
   if (!run.tuning) return false;
   const models = run.task === "forecasting" ? app.info.forecasters : app.info.models;
-  const setting = (name) => (run.network && !name.startsWith("prep.") ? networkSetting(app, run.network.graph, name) : name.endsWith("target.scale") ? "Scale of the target" : name.startsWith("prep.") ? `Preparation: ${name.slice(5).replaceAll("_", " ")}` : name.includes(".") ? `${setting(name.split(".")[1])} (${models[name.split(".")[0]].label.split(" (")[0]})` : (SETTINGS[name] ?? name).split(",")[0]);
-  const go = () => goOn(app, run.id, { title: `Continue the search of run ${run.id}`, task: run.task, model: run.tuning.auto ? "auto" : run.model, space: run.tuning.auto ? null : run.tuning.space[run.model], names: Object.fromEntries(Object.keys(run.tuning.space[run.model] ?? {}).map((k) => [k, setting(k)])) }, (made) => app.go("model", { run: made.id }));
-  return h("div", { class: "form" }, h("header", null, h("h3", null, `What the search found in ${plural(run.trials.length, "trial")}`), run.path && h("div", { class: "tools" }, button("Continue this search…", go))), searchResult(run, keep, { label: (m) => models[m]?.label.split(" (")[0] ?? m, setting, pick: trialChoice(app, run) }));
+  const setting = (name) => (run.network && !name.startsWith("prep.") ? networkSetting(app, run.network.graph, name) : name.endsWith("target.scale") ? "Scale of the target" : name.startsWith("prep.") ? `Preparation: ${name.slice(5).replaceAll("_", " ")}` : name.includes(".") ? `${setting(name.split(".")[1])} (${models[name.split(/[.:]/)[0]].label.split(" (")[0]}${name.split(".")[0].includes(":") ? `, ${name.split(".")[0].split(":")[1]}` : ""})` : (SETTINGS[name] ?? name).split(",")[0]);
+  const go = () => goOn(app, run.id, { title: `Continue the search of run ${run.id}`, task: run.task, model: run.tuning.auto ? "auto" : kindOf(run), space: run.tuning.auto ? null : run.tuning.space[kindOf(run)], names: Object.fromEntries(Object.keys(run.tuning.space[kindOf(run)] ?? {}).map((k) => [k, setting(k)])) }, (made) => app.go("model", { run: made.id }));
+  return h("div", { class: "form" }, h("header", null, h("h3", null, `What the search found in ${plural(run.trials.length, "trial")}`), run.path && h("div", { class: "tools" }, button("Continue this search…", go))), searchResult(run, keep, { label: (m) => { const [key, number] = m.split(":"); return `${models[key]?.label.split(" (")[0] ?? key}${number ? `, ${number}` : ""}`; }, setting, pick: trialChoice(app, run) }));
 }
 
 /** For a search that was stopped or cut off: go on where it was. `job` is null when it is about a run. */
@@ -1193,7 +1200,7 @@ function classParts(run, keep) {
   const whole = [{ key: "real", label: "Really", head: true }, ...names.map((name, j) => ({ key: `c${j}`, label: `Predicted ${name}`, num: true, render: (r) => (r.at === j ? h("b", null, num(matrix[r.at][j])) : num(matrix[r.at][j])) }))];
   return [
     ["Every class on its own", [table([{ key: "class", label: "Class", head: true }, { key: "rows", label: "Rows", num: true, sort: true }, { key: "recall", label: "Found", ...share("recall") }, { key: "precision", label: "Right when predicted", ...share("precision") }, { key: "f1", label: "F1", num: true, sort: true }, { key: "roc_auc", label: "ROC AUC", num: true, sort: true }], classes, { label: "Scores per class" }),
-      h("p", null, h("small", null, "Found: share of the real rows of a class that got this answer. The most likely class is the answer."))]],
+      h("p", null, h("small", null, `Found: share of the real rows of a class that got this answer. The answer is ${run.threshold_rule === "cheapest" ? "the class whose mistakes should cost least" : "the most likely class"}.`))]],
     names.length <= 8
       ? ["What is mixed up", [table(whole, names.map((real, at) => ({ real, at })), { label: "Real and predicted classes" }), h("p", null, h("small", null, "Validation rows. Right answers are in bold."))]]
       : ["Most frequent mistakes", mixed.length ? [table([{ key: "real", label: "Really" }, { key: "said", label: "Predicted" }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share of the class", num: true, render: (m) => pct(m.share) }], mixed.slice(0, 15), { label: "Most frequent mistakes" })] : [h("p", null, "None on the validation rows.")]],

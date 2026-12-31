@@ -186,8 +186,6 @@ def test_who_gets_no_range(tmp_path):
     )
     (tmp_path / "yes").mkdir()
     yes = project(tmp_path / "yes", df)
-    with pytest.raises(PipelineError, match="Only a predicted number"):
-        yes.train("logistic", range=0.9)
     assert "range" not in yes.train("logistic")["spec"]
 
 

@@ -265,6 +265,8 @@ MODELS = [
     ("find_weak_spots", {**P, "run": "4", "smallest": 10, "columns": ["ward", "arm", "day", "rare_flag"]}),
     ("train_model", {**P, "model": "lightgbm", "params": {"curves": "yes", "n_estimators": 30}}),
     ("model_curves", {**P, "run": "6"}),
+    ("add_to_report", {**P, "title": "", "tool": "model_curves", "arguments": {"run": "6"}}),
+    ("read_report", P),
     ("score_table", {**T, "run": "4", "out": "scores.csv"}),
     ("register_model", {**P, "run": "4", "name": "leaver"}),
     ("register_model", {**P, "run": "5", "name": "leaver"}),

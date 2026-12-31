@@ -293,6 +293,8 @@ def run_view(run: dict) -> dict:
             "log_target",
             "target_scale",
             "calibrate",
+            "within",
+            "top",
             "weight",
             "learn_weight",
             "smote",
@@ -4759,7 +4761,8 @@ def _models(app: Server) -> None:
                 'trial that takes longer than trial_seconds is stopped. "no_better": 30 ends it after 30 trials '
                 'without a better one. "start_from": "3" tries the best settings of run 3 first. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
-                '"models" (a list) and "stack" (true: try the best ones together). {"saved": "wide@2"} uses values '
+                '"models" (a list) and "stack" (true: try the best ones together). With one kind "together": 5 also tries its 5 best trials '
+                'together. "prefer": "fast" takes the fastest trial that is about as good as the best one. {"saved": "wide@2"} uses values '
                 "that are saved for all projects"
             ),
         ] = None,
@@ -4797,10 +4800,11 @@ def _models(app: Server) -> None:
             Field(description="Forecasts: learn the logarithm. For other numbers prefer target_scale"),
         ] = None,
         threshold: Annotated[
-            float | Literal["best", "best_f1"] | None,
+            float | Literal["best", "best_f1", "cheapest"] | None,
             Field(
                 description="Two classes: chance from which the answer is yes. best: the one with the best score "
-                "on validation rows, for scores of yes and no such as f1, mcc or costs"
+                "on validation rows, for scores of yes and no such as f1, mcc or costs. Three or more classes: cheapest "
+                "answers with the class whose mistakes should cost least, with a costs score as metric"
             ),
         ] = None,
         handle: Annotated[
@@ -4861,7 +4865,8 @@ def _models(app: Server) -> None:
             str | list[str] | None,
             Field(
                 description="Put rows in order within the lists that this column names, or several together, such as "
-                "the race of each horse: adds ndcg, first_right and hit_rate, and predictions tell each row's place. "
+                "the race of each horse: adds ndcg, first_right and hit_rate, and predictions tell each row's place, 1 "
+                "for the highest answer. If the lowest should come first, such as a time, predict a column with minus it. "
                 "Survival: compare rows only within these groups (concordance_within)"
             ),
         ] = None,
@@ -5225,7 +5230,9 @@ def _operations(app: Server) -> None:
         ] = None,
         output: Annotated[
             Literal["label", "probability", "both", "range"],
-            Field(description="range adds the two ends of the range around a predicted number"),
+            Field(
+                description="range adds the two ends of the range around a predicted number, or the likely classes"
+            ),
         ] = "label",
         reasons: Annotated[
             int, Field(ge=0, le=10, description="Add this many columns with the largest pushes")
