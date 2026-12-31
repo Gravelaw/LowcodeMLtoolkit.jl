@@ -15,7 +15,7 @@ import polars as pl
 
 from . import by_place
 from . import data as tables
-from .portable import ROW, PipelineError, _check_expected
+from .portable import ROW, PipelineError, check_expected
 from .project import ACTOR, Store
 
 KINDS = {
@@ -593,10 +593,28 @@ def set_names(
         if ready[column].get("order") and ready[column]["order"] != before.get(column, {}).get("order"):
             notes += _odd_steps(lf, column, ready[column])
         notes += _ask_for_place(column, ready[column])
+        _check_like(lf, column, ready[column], before.get(column))
     for column, entry in ready.items():
         if _make_blank(store, table, column, (entry or {}).get("reasons", {}), whole[column], revision):
             revision = None  # the steps were saved, so the project has another one now
     return _keep(store, table, ready, revision, by) | ({"notes": notes} if notes else {})
+
+
+def _check_like(lf: pl.LazyFrame, column: str, entry: dict, old: dict | None) -> None:
+    """A category can only be answered like one that models learn. Without rows the usual rule would take its place, and
+    nobody would hear of it."""
+    was = (old or {}).get("expected", {})
+    asked = {c: r["like"] for c, r in entry.get("expected", {}).items() if "like" in r and was.get(c) != r}
+    if not asked:
+        return
+    there = {_text(v).strip() for v in rows_of(lf, column)}
+    for code, like in asked.items():
+        if like not in there:
+            raise PipelineError(
+                f"{code} of {column} cannot be answered like {like}, because no row that models can learn from has {like}. "
+                "Choose a category with rows, or another rule.",
+                "usage",
+            )
 
 
 def _odd_steps(lf: pl.LazyFrame, column: str, entry: dict) -> list[str]:
@@ -785,7 +803,7 @@ def _rules(column: str, given: dict | None, entry: dict, dtype: pl.DataType) -> 
             rule["like"] = _code(column, codes_for(entry, [_text(rule["like"]).strip()])[0], dtype)
         if rule.get("do") == "between" and entry["kind"] != "steps":
             raise PipelineError(f"{column} has no order, so {code} lies between no others.")
-    rules = _check_expected(rules, f" for '{column}'")
+    rules = check_expected(rules, f" for '{column}'")
     if len(rules) > MOST_NAMES:
         raise PipelineError(f"{column} can have at most {MOST_NAMES} categories.")
     # A category with a name or a place is in the list already, so an empty rule says nothing about it.
@@ -899,7 +917,7 @@ def take(
         "saved": save,
         "given": {c: {"title": t, "names": [*n.items()]} for c, (t, n) in plain.items()},
         "differs": differs,
-        "without_rows": _none_have(lf, ready),
+        "without_rows": none_have(lf, ready),
         "notes": [note for column, entry in ready.items() for note in _ask_for_place(column, entry)],
     }
 
@@ -910,9 +928,10 @@ def _plain(column: str, given: dict, dtype: pl.DataType) -> tuple[str, dict[str,
     return title, {_code(column, c, dtype): " ".join(str(n).split()) for c, n in names.items() if n}
 
 
-def _none_have(lf: pl.LazyFrame, ready: dict[str, dict | None]) -> dict[str, list[str]]:
+def none_have(lf: pl.LazyFrame, ready: dict[str, dict | None]) -> dict[str, list[str]]:
     """By column, the categories of a list that no row has."""
-    columns = [c for c, e in ready.items() if e]
+    there = lf.collect_schema()
+    columns = [c for c, e in ready.items() if e and c in there]
     if not columns:
         return {}
     values = lf.select(pl.col(columns).drop_nulls().unique().implode()).collect(engine="streaming")

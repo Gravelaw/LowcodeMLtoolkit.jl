@@ -457,7 +457,7 @@ def _stays(found: dict) -> list[str]:
         if tie := re.search(r"two (first|last) rows$", note["short"]):
             out.append(f"For some, two rows could be the {tie[1]} one. {note['then']}")
         elif blank := re.search(r"gets? a blank in (.+)$", note["short"]):
-            out.append(f"{blank[1]} is blank for some that have a match.")
+            out.append(f"{blank[1].partition(', because')[0]} is blank for some that have a match.")
         else:
             out.append(f"{note['short']}. {note['then']}")
     return list(dict.fromkeys(out))
@@ -1780,6 +1780,7 @@ class _Link:
         self.codes: list[str] = []  # numbers that look like names, so their most common value was suggested
         self.suggested = self.repeated = self.before = False
         self.disagree: list[str] = []  # rows of the two tables that do not say the same
+        self.unused: list[str] = []  # own summaries where nothing is summarized
         self.unclear: list[str] = []  # summaries that stay blank, and rows that two could be the last of
         self.ahead, self.dates = 0, ("", "")  # rows that get something dated later, and the two dates
         self.fills: dict[str, str] = {}  # columns that both tables have, by their name in the first one
@@ -2597,7 +2598,7 @@ class _Link:
             return out + [w if isinstance(w, Note) else Note(w, weight=KNOW) for w in self.time.notes()]
         if left["blank"]:
             out.append(f"{_count(left['blank'])} of {self.base} have no {key}, so they cannot match.")
-        return out + self.disagree + self.unclear
+        return out + self.disagree + self.unclear + self.unused
 
     def _not_ended(self) -> list[str]:
         """The hour of a row matched to the average of that hour, which nobody knew before it was over."""
@@ -2751,7 +2752,11 @@ class _Link:
     def _read_own(self) -> None:
         self.own = []
         if self.recipe["repeats"] != "summary":
-            self.recipe.pop("own", None)
+            if own := self.recipe.pop("own", None):
+                self.unused = [
+                    f"{_and([o['name'] for o in own])} {'is' if len(own) == 1 else 'are'} left out, because the rows of "
+                    f"{self.other.label} are not summarized here. Set repeats to summary to have {'it' if len(own) == 1 else 'them'}."
+                ]
             return
         for given, own in own_summary.each(self.recipe.get("own"), [*self.right]):
             try:

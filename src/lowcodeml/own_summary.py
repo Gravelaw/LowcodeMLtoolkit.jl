@@ -189,8 +189,8 @@ def read(text: str, columns: list[str], alias: str = "", rename: dict[str, str] 
         if kind == "FUNCTION":
             inside = function(part, inside)
         for key, one in part.items():
-            if key != "type_expr":
-                walk(one, inside)
+            if key != "type_expr":  # what chooses or orders the rows is not calculated with
+                walk(one, "rows" if inside and key in ("filter", "order_bys") else inside)
 
     def column(part: dict, inside: str) -> None:
         names = part["column_names"]

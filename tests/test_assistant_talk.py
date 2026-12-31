@@ -424,3 +424,98 @@ def test_the_page_draws_what_an_assistant_added(page, workbench, shops):  # noqa
         part = page.locator("section").filter(has=page.get_by_role("heading", name=title))
         expect(part.locator("svg path").first).to_be_attached()
     expect(page.get_by_text("Undo")).to_have_count(0)
+
+
+@pytest.mark.anyio
+async def test_a_recipe_says_what_it_does_not_know_and_which_columns_come(home):
+    """A setting with a wrong name was passed over without a word, and equations need the names of the new columns."""
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        p = lc.open(home / "work" / "demo")
+        visits = [
+            {"id": i, "day": dt.date(2024, 1, 1 + k), "weight": 60.0 + i % 9 + k}
+            for i in range(100)
+            for k in range(1 + i % 4)
+        ]
+        pl.DataFrame(visits).write_csv(home / "shared" / "visits.csv")
+        p.add(home / "shared" / "visits.csv", "visits")
+        counted.as_it_looks(p.store)
+        recipe = {"base": "people", "tables": ["visits"], "on": [["id", "id"]]}
+        said = await call.refused("try_combine", **P, recipe=recipe | {"measure": {"weight": ["last"]}})
+        assert "has no setting measure. Closest: measures." in said
+        link = {"tables": ["visits"], "match": [["id", "id"]]}
+        assert "no setting match" in await call.refused(
+            "try_combine", **P, recipe={"base": "people", "links": [link]}
+        )
+        own = [{"name": "early", "sql": "max(weight) FILTER (WHERE id < 50)"}]
+        found = await call("try_combine", **P, recipe=recipe | {"measures": {"weight": ["last"]}, "own": own})
+        assert found["new_columns"] == ["number_of_visits", "last_weight", "early"]
+        assert not any("max of id" in w for w in found["warnings"])  # id only chooses the rows
+        saved = await call("save_combine", **P, table="wide", recipe=found["recipe"])
+        assert "early is blank for some that have a match." in saved["notes"]
+        turned = {"base": "visits", "tables": ["people"], "own": [{"name": "top", "sql": "max(age)"}]}
+        found = await call("try_combine", **P, recipe=turned)
+        assert any(w.startswith("top is left out") for w in found["warnings"])
+        bad = {"kind": "summary", "name": "bad", "table": "visits", "sql": "max(random())"}
+        before = len(asked)
+        assert "random()" in await call.refused("save_for_all_projects", **P, **bad)
+        assert len(asked) == before
+
+
+@pytest.mark.anyio
+async def test_old_test_rows_of_a_removed_table_are_told_when_models_learn_from_them(home):
+    """With the same settings the same rows are set aside again. With others, a note says what became of the old ones."""
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        p = lc.open(home / "work" / "demo")
+
+        def roles():
+            p.roles("people", left="target", id="id")
+            counted.as_it_looks(p.store)
+
+        roles()
+        first = p.split("people")
+        p.train("logistic")
+        old = "test rows set aside in people are now among the rows to learn from"
+        for seed in (42, 7):
+            await call("remove_table", **T)
+            await call("import_file", **T, folder="shared", file="people.csv")
+            roles()
+            made = await call("split_data", **T, seed=seed)
+            assert (made["id"] == first["id"]) == (seed == 42)
+            assert any(old in w for w in made["warnings"]) == (seed == 7)
+        run_action(p.store, "remove_table", {"table": "people"})
+        people(400).sample(fraction=1, shuffle=True, seed=3).write_csv(home / "people.csv")
+        assert "until you set test rows aside again" in str(p.add(home / "people.csv", "people")["notes"])
+        p.roles("people", left="target", id="id")
+        assert any(old in w for w in p.split("people")["warnings"])  # the same settings, but another order
+
+
+@pytest.mark.anyio
+async def test_a_category_that_no_row_has_is_added_beside_the_others(home):
+    """The names from before went without a word, and a rule that cannot hold was kept or ended in an unclear error."""
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        p = lc.open(home / "work" / "demo")
+        counted.as_it_looks(p.store)
+        cities = p.frame("people")["city"].drop_nulls().unique().sort().to_list()
+        await call("name_codes", **T, names={"city": {c: f"Town {c}" for c in cities}}, kind="labels")
+        new = {"names": {"city": {"Bergen": "Town Bergen"}}}
+        before = len(asked)
+        said = await call.refused("name_codes", **T, **new, without_rows={"Bergen": {"do": "refused"}})
+        assert "must be one of: between, average, refuse, same" in said and len(asked) == before
+        lost = {"Bergen": {"do": "same", "like": "Turin"}}
+        assert "cannot be answered like Turin" in await call.refused(
+            "name_codes", **T, **new, without_rows=lost
+        )
+        found = await call(
+            "name_codes", **T, **new, without_rows={"Bergen": {"do": "same", "like": cities[0]}}
+        )
+        assert found["codes"]["city"]["without_rows"] == 1
+        assert p.names("people")["codes"]["city"]["names"].keys() == {*cities, "Bergen"}
