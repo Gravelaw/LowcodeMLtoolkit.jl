@@ -2602,6 +2602,45 @@ async def test_no_rows_of_a_file_are_told_before_its_names_are_certain(p, tmp_pa
     assert told["double.csv", 0] and told["double.xlsx", 0]
 
 
+async def test_a_closed_name_inside_another_name_closes_that_column(p, tmp_path):
+    p.assistants(never=["income"], send="rows")
+    shared = tmp_path / "shared"
+    n = range(30)
+    rows = pl.DataFrame(
+        {"id": n, "Net Income": [9345677.25 + i for i in n], "incomes": [5550 + i for i in n]}
+    )
+    rows = rows.with_columns(pl.col("Net Income").alias("income (EUR, gross)"), city=pl.lit("Oslo"))
+    rows.write_csv(shared / "net.csv")
+    rows.write_csv(shared / "semi.csv", separator=";")
+    rows.write_excel(shared / "net.xlsx")
+    words = pl.DataFrame({"id": n, "remark": ["no income, in 2024"] * 30, "city": ["Oslo"] * 30, "n": n})
+    words.write_csv(shared / "words.csv")
+    p.add(shared / "net.csv", "mine")
+    p.rename("mine", {"Net Income": "z"})
+    file = {**P, "folder": "shared"}
+    calls = [
+        ("query", {**P, "sql": "SELECT * FROM mine"}),
+        ("look_at_file", {**file, "file": "net.xlsx"}),
+        ("import_file", {**file, "file": "net.xlsx", "table": "a"}),
+        ("query", {**P, "sql": "SELECT * FROM a"}),
+        ("import_file", {**file, "file": "semi.csv", "table": "b"}),
+        ("query", {**P, "sql": "SELECT * FROM b"}),
+        ("import_file", {**file, "file": "words.csv", "table": "c"}),
+        ("import_file", {**file, "file": "net.xlsx", "table": "d", "header_row": 3}),
+        ("import_file", {**file, "file": "net.xlsx", "table": "e", "header_row": 0}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert [error for _, error, _ in found] == [False] * 7 + [True] * 2, found
+    for tool, _, text in found:
+        assert "93456" not in text and "Net Income" not in text and "(EUR" not in text, (tool, text)
+    for i in (0, 3, 5):
+        columns = json.loads(found[i][2])["columns"]
+        assert [c["name"] if isinstance(c, dict) else c for c in columns] == ["id", "incomes", "city"], (
+            columns
+        )
+        assert "5551" in found[i][2]
+
+
 async def test_a_wrong_encoding_is_told_in_words(p, tmp_path):
     p.assistants(send="rows")
     (tmp_path / "shared" / "west.csv").write_bytes("name,n\nJosé,1\nZoë,2\n".encode("cp1252"))

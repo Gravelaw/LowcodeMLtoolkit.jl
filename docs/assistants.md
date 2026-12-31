@@ -109,6 +109,8 @@ ithax-ml assistants --send rows          # allow rows; --send results ends it
 
 `--allow` takes the place of the earlier list, so name all tables again.
 
+A closed column also closes those with its name in theirs: `income` closes `net income` and `income (EUR)`. In a file without column names nothing shows which column is closed, so import such files yourself.
+
 ### What stays possible
 
 "Results only" prevents sending rows by accident. An assistant can still learn something about one person from

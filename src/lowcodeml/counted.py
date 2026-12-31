@@ -1290,17 +1290,39 @@ def _alike(name: object) -> str:
     return " ".join(unicodedata.normalize("NFKC", str(name or "")).split()).casefold()
 
 
-def spelled(names: Iterable[object], shut: Iterable[str]) -> set[str]:
+def _same(names: Iterable[object], shut: Iterable[str]) -> set[str]:
     """Those of these names that are a closed one, also in another spelling or as its second column."""
     known = {_alike(c) for c in shut}
     return {str(n) for n in names if n and not known.isdisjoint((_alike(n), _alike(_COPY.sub("", str(n)))))}
 
 
+def spelled(names: Iterable[object], shut: Iterable[str]) -> set[str]:
+    """Those of these names that have a closed one in them, in any spelling: `Net income` and `income (EUR)`, but not
+    `incomes`. The gate finds a closed name in a text in the same way."""
+    if not (known := {k for c in shut if (k := _alike(c))}):
+        return set()
+    found = re.compile("|".join(rf"(?<!\w){re.escape(k)}(?!\w)" for k in known))
+    return {str(n) for n in names if n and found.search(_alike(n))}
+
+
 def closed(store: Store) -> set[str]:
-    """The columns that a person closed to assistants, by every name that they have in a table of this project."""
-    never = set((store.manifest().get("assistants") or {}).get("never") or [])
-    if not never:
-        return never
+    """The columns that a person closed to assistants, by every name that they have in a table of this project, and
+    the columns whose name has one of these in it."""
+    shut = set((store.manifest().get("assistants") or {}).get("never") or [])
+    if not shut:
+        return shut
+    tables = store.manifest()["tables"]
+    every = {c for t in tables for c in (*data.table_types(store, t), *data.derived_columns(store, t))}
+    every |= {c for t in tables for c in data.table_meta(store, t)["types"]}
+    while True:
+        shut = _closed_by_origin(store, shut)
+        if not (more := spelled(every, shut) - shut):
+            return shut
+        shut |= more
+
+
+def _closed_by_origin(store: Store, never: set[str]) -> set[str]:
+    """These columns by every name that they have in a table of this project."""
     tables = store.manifest()["tables"]
     found: dict[str, set[str]] = {}
 
@@ -1362,7 +1384,7 @@ def check_closed(
                 was = data.table_meta(other, name)
                 now = names_after(entry["steps"], was["types"])
                 mine = {c for c in was["types"] if {c, now.get(c, c)} & shut}
-                if not mine - spelled(mine, columns):
+                if not mine - _same(mine, columns):
                     continue
                 if "sha256" not in source and path:
                     source = {**source, "sha256": core.sha256_file(path)}
@@ -1413,6 +1435,26 @@ def _may_be_names(rows: Iterable[Sequence]) -> set[str]:
     return found.union(*(reading.joined_names(two) for two in itertools.pairwise(rows)))
 
 
+def _with_closed(rows: Iterable[Sequence], columns: Collection[str], never: set[str]) -> set[str]:
+    """Names with a closed one in them, in the first rows of a file. Only rows that look like names count, because a
+    title or a remark can have the word too. The rows come as each separator divides them, so a cell can also be a piece
+    of a name, or hold several: neither is a name that the columns lack."""
+    known = [_alike(c) for c in columns]
+    shut = [_alike(c) for c in spelled(columns, never)]
+
+    def lacks(cell: str) -> bool:
+        one = _alike(cell)
+        several = any(sign in cell for sign in reading.SEPARATORS) and any(c in one for c in shut)
+        return not several and not any(one in c for c in known)
+
+    found: set[str] = set()
+    for row in rows:
+        cells = [str(v) for v in row if v not in (None, "")]
+        if len(cells) > 1 and 2 * sum(bool(reading.DATA.fullmatch(c)) for c in cells) < len(cells):
+            found |= {c for c in spelled(cells, never) if lacks(c)}
+    return found
+
+
 def _is_hidden(
     path: Path | None, columns: Collection[str], options: dict, top: Iterable, never: set[str]
 ) -> bool:
@@ -1422,7 +1464,8 @@ def _is_hidden(
 
     if spelled((a for a, b in (options.get("same") or {}).items() if not spelled([b], never)), never):
         return True
-    inside = _may_be_names(top)
+    known = {_alike(c) for c in columns}
+    inside, rows = _may_be_names(top), list(top)
     if path and any(options.get(k) is not None for k in _WAYS):
         token = by_place_.SEEN.set(None)  # these names are not those of the answer
         try:
@@ -1431,10 +1474,14 @@ def _is_hidden(
             by_place_.SEEN.reset(token)
         if usual is None and options.get("encoding"):  # then the rows above can be unreadable, too
             return True
-        names, rows = usual or ((), ())
-        inside |= {*names} | _may_be_names(rows)
-    known = {_alike(c) for c in columns}
-    return any(_alike(n) not in known for n in spelled(inside, never))
+        names, above = usual or ((), ())
+        inside |= _may_be_names(above)
+        rows += above
+        if any(_alike(n) not in known for n in spelled(names, never)):
+            return True
+    return any(_alike(n) not in known for n in _same(inside, never)) or bool(
+        _with_closed(rows, columns, never)
+    )
 
 
 # Settings with which the names can come from another place than usual.
