@@ -712,3 +712,16 @@ def test_the_curves_of_a_model_show_only_steps_it_learned_from_and_the_rule_stil
     scorer = scoring.Scorer(p.store.path / "runs" / run["id"])
     low, new, high = core.predict_pipeline(scorer.fitted, ask([1, 2, 3]))[0]
     assert new == pytest.approx((low + high) / 2, abs=1e-6)
+
+
+@pytest.mark.parametrize("scale", ["none", "lists"])
+@pytest.mark.parametrize("model", ["linear", "lightgbm", "neural_network"])
+def test_rows_in_order_within_lists_follow_the_rule_too(of, model, scale):
+    """A step without rows gets its place in a list from the answer between its two neighbours."""
+    p = of("y")
+    run = p.train(model, within="site", top=3, target_scale=scale, params=QUICK.get(model, {}))
+    scorer = scoring.Scorer(p.store.path / "runs" / run["id"])
+    low, new, high = core.predict_pipeline(scorer.fitted, ask([1, 2, 3]))[0]
+    assert new == pytest.approx((low + high) / 2, abs=1e-5)
+    table = core.predictions_table(scorer.fitted, ask([1, 2, 3]))[0]
+    assert table["y_place"].to_list() == [3, 2, 1]  # the higher the grade, the further in front

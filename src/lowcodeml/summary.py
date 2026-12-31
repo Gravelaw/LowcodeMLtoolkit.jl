@@ -13,6 +13,7 @@ from typing import Any
 
 from . import data, forecasting, locked, not_in_data, scores, training, weak
 from .portable import (
+    LIST_SCORES,
     PATTERN_TASKS,
     PipelineError,
     as_names,
@@ -104,6 +105,13 @@ def in_plain_words(run: dict) -> str:
         return f"{text} {forecasting.verdict_words(run)}".strip()
     if task == "survival":
         return _survival_words(run)
+    if run["metric"] in LIST_SCORES and (places := curves.get("places")):
+        top = min(spec["top"], len(places["share"]))
+        first = "in first place" if top == 1 else f"among the first {top}"
+        return (
+            f"In {pct(places['share'][top - 1], 0)} of the lists a right row is {first}. Shuffled lists would manage "
+            f"that in {pct(places['chance'][top - 1], 0)}."
+        )
     if task == "regression":
         errors = curves["residuals"]
         real = [p + r for p, r in zip(errors["predicted"], errors["residual"], strict=True)]

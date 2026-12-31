@@ -62,7 +62,7 @@ def test_yes_and_no_scores_are_those_of_scikit_learn():
         "kappa": m.cohen_kappa_score(real, said),
     }
     assert {k: found[k] for k in expected} == pytest.approx(expected)
-    assert set(scores.METRICS["classification"]) == set(found)
+    assert set(scores.METRICS["classification"]) - set(core.LIST_SCORES) == set(found)
 
 
 def test_scores_of_numbers_are_those_of_scikit_learn():
@@ -80,7 +80,7 @@ def test_scores_of_numbers_are_those_of_scikit_learn():
         "tweedie": m.mean_tweedie_deviance(real, said, power=1.5),
     }
     assert {k: found[k] for k in expected} == pytest.approx(expected)
-    assert set(scores.METRICS["regression"]) == set(found)
+    assert set(scores.METRICS["regression"]) - set(core.LIST_SCORES) == set(found)
     with_zero = core.score_metrics(np.append(real, 0), np.append(said, 1), "regression")
     assert "mape" not in with_zero and with_zero["poisson"] > 0
     assert "poisson" not in core.score_metrics(real, said - 5, "regression")

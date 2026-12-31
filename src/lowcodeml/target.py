@@ -27,7 +27,7 @@ def asked_scales(asked: Any, metric: str, tried: list | None = None) -> list[dic
     out = []
     for scale in tried or [base.get("scale") or "none"]:
         core.check_target_scale({"scale": scale}, metric)
-        out.append({"scale": scale, "answer": answer})
+        out.append({"scale": scale, "answer": "middle" if scale == "lists" else answer})
     return out
 
 
@@ -64,7 +64,7 @@ def look(store: Store, split_id: str | None = None) -> dict:
 
 def about(y: np.ndarray, name: str) -> dict:
     skew, zeros, scales = core.skewness(y), float((y == 0).mean()), {}
-    for scale in core.SCALES[1:]:
+    for scale in (s for s in core.SCALES[1:] if s != "lists"):  # that one needs to know the lists
         if why := core.misfits(y, scale):
             scales[scale] = {"fits": False, "why": why}
             continue
@@ -100,6 +100,11 @@ def words(spec: dict, learned: dict | None) -> str | None:
     """What a finished model did with its target, for the notes of the run, the report and the card."""
     if not learned:
         return None
+    if learned["scale"] == "lists":
+        return (
+            f"Learned only how {spec['target']} differs within each {' and '.join(core.as_names(spec['within']))}. The "
+            "answers are as if every list were an average one: read their order, not their size."
+        )
     name, shift = spec["target"], learned["shift"]
     how = {
         "none": f"Learned {name} as it is",

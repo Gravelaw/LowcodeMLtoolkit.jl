@@ -15,6 +15,7 @@ import { prepForm, prepResult, prepTries } from "./prep.js";
 import { bendName } from "./network-canvas.js";
 import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
+import { LIST_SCORES, listChoices, placesPart } from "./in-lists.js";
 import { pairPart } from "./pages-pair.js";
 import { answerRules } from "./answer-rules.js";
 import { modelCurves } from "./model-curves.js";
@@ -86,7 +87,7 @@ function bestBefore({ id, kept: found, params: asked }, info) {
   if (!found) return null;
   const { best, metric } = found, number = typeof asked.threshold === "number";
   return { id, stopped: true, goes_on: found.goes_on, metric, threshold_rule: number ? null : asked.handle ? "handle" : asked.threshold ?? "weights", suspects: [], trials: [],
-    spec: { model: best.model, params: best.params, prep: { ...asked.prep, ...best.prep }, features: asked.features ?? inputsOf(info), seed: asked.seed ?? 42, log_target: Boolean(asked.log_target), target_scale: { ...asked.target_scale, scale: best.target_scale ?? asked.target_scale?.scale ?? "none" }, calibrate: asked.calibrate ?? "auto", learn_weight: asked.learn_weight ?? true, handle: shareOf(asked.handle), threshold: number ? asked.threshold : 0.5, times: [asked.at ?? ""], within: asked.within } };
+    spec: { model: best.model, params: best.params, prep: { ...asked.prep, ...best.prep }, features: asked.features ?? inputsOf(info), seed: asked.seed ?? 42, log_target: Boolean(asked.log_target), target_scale: { ...asked.target_scale, scale: best.target_scale ?? asked.target_scale?.scale ?? "none" }, calibrate: asked.calibrate ?? "auto", learn_weight: asked.learn_weight ?? true, handle: shareOf(asked.handle), threshold: number ? asked.threshold : 0.5, times: [asked.at ?? ""], within: asked.within, top: asked.top } };
 }
 
 /** Which tables hold values worked out from all rows, for somebody who chooses among a table and its copies. */
@@ -453,6 +454,12 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   }
   const ranged = task === "regression" && !app.view.counted_over[now.table] && rangeFields(spec);
   const scaled = task === "regression" ? targetScale(app, now, spec, triedPreps(old)["target.scale"]) : null;
+  const order = !survival && !several && ["regression", "classification"].includes(task) && listChoices(now, info, spec, (on, start) => {
+    metric.lock(on ? [] : LIST_SCORES);
+    if (!start && on !== LIST_SCORES.includes(metric.value)) metric.use(on ? "ndcg" : metrics[0]);
+    scaled?.lists(on);
+  });
+  if (order) order.show(true);
   const before = withoutMeanings(spec?.prep ?? info.prep), meant = meaningChoices(app, now.table, usable, before.ways);
   const missing = categoriesAhead(app, now.table, usable);
   const prep = prepForm(app.info.prep, before.prep, usable, async () => {
@@ -476,7 +483,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(advised && model.value === old.model ? { advice_from: old.id } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(!average.hidden && Number(averaged.value) !== 1 ? { seeds: Number(averaged.value) } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen, ...(model.value === "baseline" ? {} : meant.read(features.chosen)), ...(now.weight ? { learn_weight: learnWeight.checked } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
       ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : model.value === "baseline" ? {} : scaled.read()),
-      ...(ranged ? ranged.read() : {}),
+      ...(ranged && !(scaled?.read().target_scale?.scale === "lists") ? ranged.read() : {}), ...(order ? order.read() : {}),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
     if (!run) return;
     done(run);
@@ -484,7 +491,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
-  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, meant.node, missing, tries.node, ways, average,
+  order && order.node, scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, meant.node, missing, tries.node, ways, average,
   fold("More", field("Name of this run", name), several || survival || task !== "classification" ? null : !near && [say, handle.node], task === "classification" && correct, weighs, ranged && ranged.nodes, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;
@@ -675,7 +682,8 @@ function detail(app, run) {
       ["Finding yes without false alarms", curves.handle && curves.prevalence < 0.05 ? [h("small", null, `This picture looks kind when "${yes}" is rare.`), fold("Show the ROC curve", chart({ title: "ROC curve", ...rocCurve }))] : rocCurve]);
   }
   if (curves.classes) parts.push(...classParts(run, keep));
-  if (curves.residuals) {
+  if (curves.places) parts.push(placesPart(run, keep));
+  if (curves.residuals && run.spec.target_scale?.scale !== "lists") {
     const r = curves.residuals;
     parts.push(heldPart(run, keep), levelPart(run, keep), ["Where it is wrong", { keep: keep("Errors against predictions", "Actual minus predicted."), svg: scatterPlot("Errors against predictions", r.predicted.map((x, i) => ({ x, y: r.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.predicted.map((predicted, i) => ({ predicted, residual: r.residual[i] })) }, note: "A curve or a funnel shape means the model misses something." }]);
   }
@@ -897,7 +905,7 @@ function moreRows(app, run) {
 
 /** A few scores say enough about a group: the chosen one, one's own, and the best known. */
 function keyScores({ metric, groups }) {
-  const usual = ["accuracy", "balanced_accuracy", "precision", "recall", "f1", "f1_macro", "log_loss", "roc_auc", "roc_auc_macro", "rmse", "mae", "median_ae", "r2", "concordance", "concordance_within", "auc_by_time", "brier_integrated"], all = new Set(groups.flatMap((g) => Object.keys(g)));
+  const usual = ["accuracy", "balanced_accuracy", "precision", "recall", "f1", "f1_macro", "log_loss", "roc_auc", "roc_auc_macro", "rmse", "mae", "median_ae", "r2", "concordance", "concordance_within", "auc_by_time", "brier_integrated", "ndcg", "hit_rate"], all = new Set(groups.flatMap((g) => Object.keys(g)));
   const known = [...all].filter((m) => !["value", "rows", metric].includes(m) && (usual.includes(m) || metricName(m) === m));
   return [metric, ...known].filter((m) => all.has(m));
 }

@@ -10,6 +10,7 @@ A project made with one version opens in every later one. It may not open in an 
 
 - **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
 - **A model you can read:** LightGBM and XGBoost can learn one curve per column (`curves=yes`). The page draws the whole model, and says which pairs of columns act together. `ithax-ml curves 1` prints it. Assistants read it with the tool `model_curves`.
+- **Order within lists:** which horse of a race, which product of a search comes first? Name the column with the lists under "Put rows in order within lists" (`--within race`). The run gets scores for the order and a picture of how often a right row is near the top, and predictions tell the place of each row. It works with every kind of model.
 - **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
 - **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
 - **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
@@ -33,6 +34,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **An assistant finds its tests again:** with "Results only", the list of tests now gives their number, so that it can run one again, and the p-values of its own tests where the rules of the project allow it.
 - **The command that allows a table** for assistants kept only the new table. It now names those you allowed before as well.
 - **Rules of a table** are told to assistants without the values you typed, unless the project sends rows.
+- **A data contract drafted by an assistant** is complete enough to use: long ones are no longer cut off, and a rule or a list that can't be sent is left out as a whole. The contract says how many are missing. `ithax-ml contract TABLE` gives you all of it.
 - **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
 - **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
 

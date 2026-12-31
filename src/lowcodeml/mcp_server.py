@@ -210,6 +210,8 @@ def brief(value: Any, items: int) -> Any:
         return value if len(value) <= 1000 else f"{value[:1000]}… ({len(value) - 1000:,} more characters)"
     if isinstance(value, dict):
         kept = {str(k): brief(v, items) for k, v in list(value.items())[: items * 4]}
+        if isinstance(value.get("contract"), str):  # a file, which is of no use in part
+            kept["contract"] = value["contract"]
         return kept | ({"…": f"{len(value) - len(kept):,} more"} if len(kept) < len(value) else {})
     if isinstance(value, list | tuple):
         kept = [brief(v, items) for v in value[:items]]
@@ -4774,10 +4776,11 @@ def _models(app: Server) -> None:
         ] = None,
         metric: str | None = None,
         target_scale: Annotated[
-            Literal["none", "log", "both_sides", "share"] | dict[str, str] | None,
+            Literal["none", "log", "both_sides", "share", "lists"] | dict[str, str] | None,
             Field(
                 description='Learn a target of numbers on another scale; scores stay in its own units. "log" for values '
-                'above 0 with a long tail, "both_sides" with zeros or values below 0, "share" between 0 and 1. '
+                'above 0 with a long tail, "both_sides" with zeros or values below 0, "share" between 0 and 1, '
+                '"lists" for only the differences within each list (needs within). '
                 '{"scale": "log", "answer": "average"} says what the answers stand for: average (sums are right) or '
                 'middle. Try both with the grid {"target.scale": ["none", "log"]}'
             ),
@@ -4857,9 +4860,13 @@ def _models(app: Server) -> None:
         within: Annotated[
             str | list[str] | None,
             Field(
-                description="Survival: compare rows only within the groups of this column, or of several together "
-                "(concordance_within)"
+                description="Put rows in order within the lists that this column names, or several together, such as "
+                "the race of each horse: adds ndcg, first_right and hit_rate, and predictions tell each row's place. "
+                "Survival: compare rows only within these groups (concordance_within)"
             ),
+        ] = None,
+        top: Annotated[
+            int | None, Field(description="With within: how many first places of a list count (5)")
         ] = None,
         beside: Annotated[
             list[str] | None,
@@ -4913,6 +4920,7 @@ def _models(app: Server) -> None:
         }
         more["label"] = label
         more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within, "beside": beside}
+        more |= {"top": top}
         more["advice_from"] = advice_from
         more |= {"from_trial": from_trial, "continue_from": continue_from}
         return await app.job(ctx, project, "train", model=model, **options, **more)

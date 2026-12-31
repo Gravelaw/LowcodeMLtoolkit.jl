@@ -61,6 +61,7 @@ LINE = {
     "t": pl.Float64,
     "a": pl.String,
     "w": pl.Float64,  # what the row counts
+    "g": pl.String,  # the list whose rows are compared with each other
     "l": pl.Float64,  # the two ends of the range around a number
     "u": pl.Float64,
     # For the time until something happens, where `a` of an outcome is that time:
@@ -313,6 +314,10 @@ class Recorder:
             found = found.filter(pl.col("a").is_not_null())
         if core.WEIGHT in rows.columns:
             found, more = found.with_columns(w=rows[core.WEIGHT]), [*more, "w"]
+        if spec.get("within") and not core.is_survival(spec):
+            lists = core.alike(rows, core.as_names(spec["within"]))
+            lists = record_keys.sealed(record_keys.plain(lists), record_keys.of(self.folder)[0])
+            found, more = found.with_columns(g=lists), [*more, "g"]
         if "around" in self.scorer.fitted:
             low, high = (result[c] for c in core.range_columns(spec))
             found, more = found.with_columns(l=low, u=high), [*more, "l", "u"]
@@ -1260,6 +1265,8 @@ def _accuracy(
             "average_answer": float(np.average(said, weights=weight)),
             "average_real": float(np.average(real, weights=weight)),
         }
+    if spec.get("within") and "g" in some.columns:
+        real = core.in_lists(real, core.list_numbers(some, {"within": "g"}), spec.get("top"))
     out |= _with_range(scorer, metric, said, real, weight)
     if "low" not in out:
         return out
@@ -1338,7 +1345,11 @@ def _with_range(
     if whole is None or len(real) < MIN_KNOWN:
         return {"score": whole}
     # Leave out one block of rows after the other (jackknife).
-    block = np.random.default_rng(0).permutation(len(real)) % core.BLOCKS
+    if metric in core.LIST_SCORES:
+        if (block := core.list_blocks(real.lists)) is None:
+            return {"score": whole}
+    else:
+        block = np.random.default_rng(0).permutation(len(real)) % core.BLOCKS
     found = core.leave_out(lambda use: [score(use)], block)[0]
     found = found if forecasts else core.checked_range(found, metric, spec, real, said, weight)[0]
     return {k: v for k, v in found.items() if k != "few"}

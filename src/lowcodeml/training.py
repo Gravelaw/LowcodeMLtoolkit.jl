@@ -1378,6 +1378,7 @@ def train(
     search: dict | bool | None = None,
     at: float | None = None,
     within: str | list[str] | None = None,
+    top: int | None = None,
     beside: list[str | int] | None = None,
     advice_from: str | int | None = None,
     from_trial: Any = None,
@@ -1438,6 +1439,12 @@ def train(
     365 days?". Left out, it is the time by which half of the events had happened. `within` names a column, or several: the
     concordance is then also worked out within each of its groups and averaged, and that is the score to choose by
     unless `metric` says otherwise.
+
+    For a target of numbers or with two outcomes, `within` names the column, or several, with the lists whose rows are to
+    be put in order, such as the race of each horse or the search of each product. The run then also gets scores within
+    each list, chooses by `ndcg` unless `metric` says otherwise, and predictions tell the place of each row in its list.
+    `top` is how many places at the top these scores look at, 5 when left out. `target_scale` "lists" learns only the
+    differences within each list, which helps where whole lists are high or low for reasons that no column tells.
 
     `beside` names what this run is to be compared with on the same rows: "tree" for a boosted tree with its usual
     settings, the number of a run, or for drawn networks another one, such as "churn@1". What is missing is trained
@@ -1517,10 +1524,10 @@ def train(
     else:
         params, search, searched = reuse.split_search(model, task, params, search)
     request["params"] = params
-    metric = metric or ("concordance_within" if within else DEFAULT_METRIC[task])
-    if task != "survival" and (at is not None or within is not None):
-        raise PipelineError("The settings `at` and `within` are for survival projects.", "usage")
-    apart = core.as_names(within)
+    apart, listed = core.as_names(within), "concordance_within" if task == "survival" else "ndcg"
+    metric = metric or (listed if apart else DEFAULT_METRIC[task])
+    if task != "survival" and at is not None:
+        raise PipelineError("The setting `at` is for survival projects.", "usage")
     within = apart if len(apart) > 1 else (apart or [None])[0]
     if metric == "concordance_within" and not within:
         raise PipelineError(
@@ -1528,6 +1535,7 @@ def train(
             "usage",
         )
     multiclass = core.is_multiclass(split)
+    notes_on_lists, top = _check_lists(store, split, task, apart, top, metric)
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
         raise PipelineError("seed must be a whole number from 0 to 4,294,967,295.")
     plan, graphs, usual = None, {}, None
@@ -1638,6 +1646,23 @@ def train(
                 f"{goal or model} already works with ratios. Use it without the log target, or another objective."
             )
     scales = _target_scales(target_scale, task, model, metric, log_target, prep_grid, plan)
+    if any(one["scale"] == "lists" for one in scales):
+        if not apart:
+            raise PipelineError(
+                "To learn the differences within each list, name the column with the lists: `within`.",
+                "usage",
+            )
+        if model == "glm" or any(p.get("objective") in core.LOG_OBJECTIVES for p in trials_params):
+            raise PipelineError(
+                "Differences within a list go below 0, which goals for counts and amounts cannot learn. Choose another "
+                "goal, or learn the target as it is."
+            )
+        if around and range is not None:
+            raise PipelineError(
+                "Answers that only tell the order within a list have no range around them. Leave the range out.",
+                "usage",
+            )
+        around = None
     said_answer = isinstance(target_scale, dict) and bool(target_scale.get("answer"))
     if threshold not in RULES and not (isinstance(threshold, int | float) and 0 < threshold < 1):
         raise PipelineError('threshold must be between 0 and 1, "best", "best_f1" or "handle".')
@@ -1670,6 +1695,7 @@ def train(
             "usage",
         )
     chosen, notes = feature_choice(store, split, features, prep)
+    notes += notes_on_lists
     how = split["settings"]  # the uses of the columns can have changed since the test rows were set aside
     uses = {"target": split["target"], "event": (split.get("event") or {}).get("column")}
     uses |= {r: how.get(r) for r in ("time", "group")}
@@ -1764,7 +1790,7 @@ def train(
     event = split.get("event")
     inputs, steps = scoring_plan(
         split["steps"],
-        {*chosen, *filter(None, [id_column])},
+        {*chosen, *filter(None, [id_column]), *([] if event else apart)},
         split["types"],
         target,
         *([event["column"]] if event else []),
@@ -1778,6 +1804,7 @@ def train(
         "labels": split["labels"],
         **({"outcomes": split["outcomes"]} if split.get("outcomes") else {}),
         "id": id_column,
+        **({"within": within, "top": top} if within and not event else {}),
         "features": chosen,
         "inputs": inputs,
         "steps": steps,
@@ -2454,6 +2481,62 @@ def never_answered(
         else "Look at the chances, or let rare outcomes count more with class weights."
     )
     return f"On the validation rows the model never answers {said}, though it occurs there. {way}"
+
+
+def _check_lists(
+    store: Store, split: dict, task: str, within: list[str], top: Any, metric: str
+) -> tuple[list[str], int | None]:
+    """What to know about the lists whose rows are put in order, and how many first places count."""
+    if metric in core.LIST_SCORES and not within:
+        raise PipelineError(
+            f"{scores.name_of(metric)} looks at the order within lists. Name the column with the lists: `within`.",
+            "usage",
+        )
+    if not within or task == "survival":
+        if top is not None:
+            raise PipelineError("`top` is for rows that are put in order within lists (`within`).", "usage")
+        return [], None
+    if task not in ("regression", "classification") or core.is_multiclass(split):
+        raise PipelineError(
+            "Rows can be put in order within lists (`within`) by a number or by the chance of one of two outcomes. "
+            "This project predicts something else.",
+            "usage",
+        )
+    top = core.FIRST_ROWS if top is None else top
+    if isinstance(top, bool) or not isinstance(top, int) or not 1 <= top <= 1000:
+        raise PipelineError("`top` is how many first places count: a whole number from 1 to 1,000.", "usage")
+    path = tables.split_file(store, split["id"], "dev")
+    schema, target = store_files.schema(path), split["target"]
+    if absent := [c for c in within if c not in schema or c in (ROW, FOLD)]:
+        raise PipelineError(f"No column named '{', '.join(absent)}'.", "column_missing")
+    if target in within:
+        raise PipelineError("The lists cannot be told by the column to predict. Choose another column.")
+    df, named = store_files.read(path, list(dict.fromkeys([*within, target, FOLD]))), " and ".join(within)
+    lists = pl.Series("list", core.list_numbers(df, {"within": within}))
+    found = (
+        df.select(pl.col(target).cast(pl.String), FOLD)
+        .with_columns(lists)
+        .group_by("list")
+        .agg(pl.len().alias("rows"), pl.col(target).n_unique() > 1, pl.col(FOLD).n_unique() > 1)
+    )
+    usable = found.filter(pl.col(target))
+    if usable.height < 2:
+        raise PipelineError(
+            f"There is no order to learn within '{named}': fewer than 2 of its {found.height:,} lists have rows with "
+            f"different values of {target}."
+        )
+    notes = []
+    if (same := found.height - usable.height) > found.height / 10:
+        notes.append(
+            f"{same:,} of {found.height:,} lists ({named}) have one row or the same {target} in all rows. They say "
+            "nothing about the order, so the scores within lists leave them out."
+        )
+    if (cut := usable[FOLD].sum()) > usable.height / 20 and split["settings"]["strategy"] != "time":
+        notes.append(
+            f"{cut:,} of {usable.height:,} lists ({named}) are cut apart by the folds, so their scores look at parts of "
+            f"lists. Set the test rows aside again by group, with {named} as the group, and each list stays whole."
+        )
+    return notes, top
 
 
 def _moments(rows: Path, spec: dict, at: float | None) -> tuple[list[float], float, list[str]]:
@@ -3238,6 +3321,8 @@ def _oof_table(
     followed by one probability per class."""
     keep = pl.Series(used)
     out = df.select(ROW, FOLD).filter(keep)
+    if getattr(actual, "lists", None) is not None:  # `scores.from_oof` reads it
+        out = out.with_columns(within=pl.Series(actual.lists[used]))
     if spec.get("weight"):  # `scores.held_out` reads it
         out = out.with_columns(weight=df[spec["weight"]].cast(pl.Float64).filter(keep))
     if core.is_survival(spec):  # `scores.from_oof` reads it
@@ -3451,6 +3536,9 @@ _SHORT = {
     "bias": "bias",
     "concordance_uno": "Uno's concordance",
     "concordance_within": "the concordance within groups",
+    "ndcg": "NDCG",
+    "first_right": "the first right place",
+    "hit_rate": "the hit rate",
     "auc_by_time": "the AUC by the chosen time",
     "brier_by_time": "the Brier score by the chosen time",
     "brier_integrated": "the Brier score over time",
@@ -3715,10 +3803,41 @@ def _survival_curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> d
     }
 
 
+SHOWN_PLACES = 20
+
+
+def _places(actual: np.ndarray, predicted: np.ndarray) -> dict | None:
+    """In how many lists a right row is among the first 1, 2, 3 and more places, and how often that would be so if the
+    rows of each list were shuffled."""
+    lists = np.unique(actual.lists, return_inverse=True)[1]
+    count, real = np.bincount(lists), np.asarray(actual)
+    most, least = np.full(len(count), -np.inf), np.full(len(count), np.inf)
+    np.maximum.at(most, lists, real)
+    np.minimum.at(least, lists, real)
+    best, known = real == most[lists], most > least
+    if not known.any():
+        return None
+    first = np.full(len(count), np.inf)
+    np.minimum.at(first, lists[best], core.places_in_lists(predicted, lists)[best])
+    rows, right = count[known], np.bincount(lists[best], minlength=len(count))[known]
+    share, chance, missed = [], [], np.ones(len(rows))
+    for place in range(min(SHOWN_PLACES, int(rows.max()))):
+        share.append(float(np.mean(first[known] <= place + 1)))
+        left = rows - place  # rows not looked at yet
+        missed *= np.where(left > 0, np.maximum(left - right, 0) / np.maximum(left, 1), 0.0)
+        chance.append(float(1 - missed.mean()))
+    return {"lists": len(rows), "rows": float(np.median(rows)), "share": share, "chance": chance}
+
+
 def _curves(
     actual: np.ndarray, predicted: np.ndarray, spec: dict, own: dict, weight: np.ndarray | None = None
 ) -> dict:
     """Small, plot-ready summaries of the out-of-fold predictions."""
+    if getattr(actual, "lists", None) is not None:
+        places = _places(actual, predicted)
+        return _curves(np.asarray(actual), predicted, spec, own, weight) | (
+            {"places": places} if places else {}
+        )
     if core.is_survival(spec):
         return _survival_curves(actual, predicted, spec)
     if core.is_multiclass(spec):
@@ -4142,13 +4261,13 @@ def _slice_range(
     out: dict = {"score": score(np.arange(len(actual)))[0], "low": None, "high": None, "note": ""}
     if rows.height > most:
         return out | {"note": "Not worked out: with so many rows, chance hardly plays a role."}
-    kind, block = core.test_blocks(rows, how, weight)
+    kind, block = core.test_blocks(rows, how, weight, metric, actual)
     if out["score"] is None:
         out["note"] = "This score cannot be worked out here."
     elif metric in core.NO_RANGE:
         out["note"] = "This score hangs on a few rows, so no range is known."
     elif block is None:
-        least = f"{core.BLOCKS} groups" if kind == "groups" else f"{core.LEAST_ROWS} rows"
+        least = f"{core.BLOCKS} {kind}" if kind in ("groups", "lists") else f"{core.LEAST_ROWS} rows"
         out["note"] = f"Too few for a range: that needs {least}."
     else:
         found = core.leave_out(score, block)[0]
@@ -4350,15 +4469,15 @@ def _ranged(
     if way := entry.get("simple_guess", {}).get(metric):
         out["guess"] = way
     weight = core.row_weights(test, spec)
-    kind, block = core.test_blocks(test, split["settings"], weight)
+    kind, block = core.test_blocks(test, split["settings"], weight, metric, actual)
     if score is None:
         note = f"{score_words(metric, spec)} cannot be worked out on the test rows."
     elif metric in core.NO_RANGE:
         out["verdict"] = _plain_verdict(run, score, simple)
         note = "This score hangs on a few rows, so no range is known."
     elif block is None:
-        least = f"{core.BLOCKS} groups" if kind == "groups" else f"{core.LEAST_ROWS} rows"
-        least += "" if weight is None or kind == "groups" else " of equal weight"
+        least = f"{core.BLOCKS} {kind}" if kind in ("groups", "lists") else f"{core.LEAST_ROWS} rows"
+        least += "" if weight is None or kind in ("groups", "lists") else " of equal weight"
         note = f"The test rows are too few for a range: that needs {least}."
     else:
         out["blocks"] = kind

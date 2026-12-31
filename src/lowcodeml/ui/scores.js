@@ -7,7 +7,7 @@ const refuse = (text) => { throw new ApiError({ title: text }); };
 /** Names and explanations by score. They come from scores.py with the rest of what the app knows, see app.js. */
 const METRIC = {};
 export const learnNames = (names) => Object.assign(METRIC, names);
-const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "specificity", "f1", "f2", "f05", "mcc", "kappa", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro", "f1_weighted", "f1_micro", "precision_macro", "recall_macro", "top_2_accuracy", "top_3_accuracy", "top_5_accuracy", "silhouette", "stability", "calinski_harabasz", "concordance", "concordance_uno", "concordance_within", "auc_by_time"]);
+const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "specificity", "f1", "f2", "f05", "mcc", "kappa", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro", "f1_weighted", "f1_micro", "precision_macro", "recall_macro", "top_2_accuracy", "top_3_accuracy", "top_5_accuracy", "silhouette", "stability", "calinski_harabasz", "concordance", "concordance_uno", "concordance_within", "auc_by_time", "ndcg", "first_right", "hit_rate"]);
 const SHARES = new Set(["mape", "smape", "wape"]);
 export const GOAL = { drawn: "As drawn, in the Answer block", squared: "The average", huber: "The average, extreme values count less", absolute: "The middle (absolute errors)", percentage: "Small errors in percent", quantile: "A low or high level", poisson: "Counts", tweedie: "Amounts with many zeros", none: "As they come", balanced: "Every outcome counts the same", costs: "By what mistakes cost" };
 
@@ -47,9 +47,10 @@ const ready = (o) => o.ready !== false;
 export function chooseBy(app, names, first, { model, changed = () => {} } = {}) {
   const box = select([], null), about = h("small"), hint = h("div", { class: "form", "aria-live": "polite" });
   const own = () => app.view.own.metrics[box.value], aims = () => own()?.aims ?? app.info.suits[box.value] ?? {};
+  let locked = [];
   const fill = (chosen) => {
     const mine = usable(app).filter(([, o]) => ready(o)).map(([name]) => name);
-    box.replaceChildren(...[...names, ...mine].map((m) => h("option", { value: m, selected: m === chosen }, mine.includes(m) ? `${m} (your own)` : metricName(m))));
+    box.replaceChildren(...[...names, ...mine].map((m) => h("option", { value: m, selected: m === chosen, disabled: locked.includes(m) }, mine.includes(m) ? `${m} (your own)` : metricName(m))));
   };
   const say = () => {
     const words = aboutMetric(box.value, own());
@@ -87,7 +88,12 @@ export function chooseBy(app, names, first, { model, changed = () => {} } = {}) 
     if (![...box.options].some((o) => o.selected && o.value === (name ?? before))) box.value = names.includes(first) ? first : names[0];
     refresh();
   };
-  return { node, refresh, say, use(name) { box.value = name; refresh(); }, get value() { return box.value; }, get own() { return own(); } };
+  /** Scores that cannot be chosen for now. */
+  const lock = (some) => {
+    locked = some;
+    for (const option of box.options) option.disabled = some.includes(option.value);
+  };
+  return { node, refresh, say, lock, use(name) { box.value = name; refresh(); }, get value() { return box.value; }, get own() { return own(); } };
 }
 
 /** Whether the best threshold can be searched for this score. */
