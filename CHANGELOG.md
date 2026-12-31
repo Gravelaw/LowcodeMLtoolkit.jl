@@ -31,6 +31,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **An assistant finds its tests again:** with "Results only", the list of tests now gives their number, so that it can run one again, and the p-values of its own tests where the rules of the project allow it.
 - **The command that allows a table** for assistants kept only the new table. It now names those you allowed before as well.
 - **Rules of a table** are told to assistants without the values you typed, unless the project sends rows.
+- **A data contract drafted by an assistant** is complete enough to use: long ones are no longer cut off, and a rule or a list that can't be sent is left out as a whole. The contract says how many are missing. `ithax-ml contract TABLE` gives you all of it.
 - **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
 - **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
 

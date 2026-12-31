@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import re
+import tomllib
 
 import polars as pl
 import pytest
@@ -169,6 +170,104 @@ async def test_what_a_person_wrote_into_a_rule_stays_here(home):
         # What the assistant says itself is no news to it.
         rule = {"when": "income > 45678.5", "answer": "yes"}
         assert "45678.5" in json.dumps(await Assistant(client, asked)("set_answer_rules", **T, rules=[rule]))
+
+
+# Typed by a person. Each has a value of its own to look for: 98765.3, 41234.5, 23456.5, a ward and a pattern.
+TYPED = [
+    {"column": "age", "max": 99, "when": "income > 98765.3"},
+    {"formula": "income < 41234.5"},
+    {"formula": "twice < 23456.5"},
+    {"column": "age", "min": 3.21, "when": "ward == 'Quillburg'"},
+    {"column": "ward", "allowed": ["North", "Quillburg"], "level": "stop"},
+    {"column": "ward", "pattern": "North|Quillburg"},
+]
+PLAIN = [
+    {"column": "age", "max": 61.123, "level": "stop"},
+    {"column": "ward", "allowed": ["North"], "level": "warn"},
+    {"unique": ["id"], "level": "warn"},
+]
+
+
+@pytest.fixture
+def ruled(home):
+    """A project whose rules hold what a person typed, among them the ward of a single row."""
+    ward = pl.when(pl.int_range(pl.len()) == 7).then(pl.lit("Quillburg")).otherwise(pl.lit("North"))
+    people(400).with_columns(ward=ward).write_csv(home / "shared" / "people.csv")
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "people.csv", "people")
+    p.roles("people", left="target", id="id", day="ignore", branch="ignore")
+    counted.as_it_looks(p.store)
+    p.steps("people", [{"op": "derive", "name": "twice", "formula": "income * 2"}])
+    run_action(p.store, "rules", {"table": "people", "rules": [*TYPED, *PLAIN]})
+    return p
+
+
+@pytest.mark.anyio
+async def test_no_tool_tells_what_a_person_typed_into_a_rule(home, ruled):
+    """Every tool that only reads and takes simple inputs."""
+    ruled.split("people")
+    ruled.register(ruled.train("logistic"), "churn")
+    simple = {**T, "column": "income", "run": "0001", "name": "churn", "version": 1, "model": "churn@1"}
+    client, _ = connect(server(home).mcp, YES)
+    called = set()
+    async with client:
+        for tool in (await client.list_tools()).tools:
+            needs = set(tool.input_schema.get("required", ()))
+            if not tool.annotations.read_only_hint or not needs <= set(simple):
+                continue
+            result = await client.call_tool(tool.name, {k: simple[k] for k in needs})
+            text = " ".join(c.text for c in result.content if hasattr(c, "text"))
+            assert not re.search(r"98,?765|41,?234|23,?456|\b3\.21\b|Quillburg", text), (tool.name, text)
+            called.add(tool.name)
+    assert len(called) > 20 and {"check_rules", "draft_contract", "describe_project"} <= called
+
+
+@pytest.mark.anyio
+async def test_check_rules_says_the_rule_but_not_its_values(home, ruled):
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        found = (await call("check_rules", **T))["rules"]
+        assert found[0]["rule"] == "age: at most …, only when income > …"
+        assert found[1]["rule"] == "income < …"
+        assert found[0]["of"] == found[3]["of"] == "fewer than 5"  # nobody, and one row, meet the condition
+        assert found[6]["rule"] == "age: at most 61.123"
+        own = (await call("check_rules", **T, rules=[{"formula": "income < 777.5"}]))["rules"]
+        assert own[0]["rule"] == "income < 777.5"
+        own = [{"column": "age", "max": 88.5, "when": "income > 20.5"}]
+        said = (await call("check_rules", **T, rules=own))["rules"][0]["rule"]
+        assert said == "age: at most 88.5, only when income > 20.5"
+
+
+@pytest.mark.anyio
+async def test_a_contract_leaves_rules_out_whole(home, ruled):
+    """Without its condition a rule would hold for every row, and a shorter list would refuse a good file."""
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        text = (await call("draft_contract", **T))["contract"]
+        contract = tomllib.loads(text)
+        assert contract["rules"] == PLAIN[1:]
+        assert contract["columns"]["age"]["max"] == 61.123 and "min" not in contract["columns"]["age"]
+        assert not {"labels", "allowed", "pattern"} & set(contract["columns"]["ward"])
+        assert contract["columns"]["city"]["labels"] == ["Lima", "Oslo", "Rome"]
+        assert "Rules left out, because they hold values that are not sent: 6" in text
+        assert "ithax-ml contract people" in text and "These rules use columns" not in text
+        checked = await call("check_file", **P, folder="shared", file="people.csv", contract=text)
+        assert not [c for c in checked["checks"] if c.get("status") == "fail" and "age" not in c["check"]]
+
+
+@pytest.mark.anyio
+async def test_a_contract_stays_one_without_a_closed_column(home, ruled):
+    """Also where rows may be sent: the lines about the column went, and what was left could not be read."""
+    ruled.assistants(send="rows", never=["income"])
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        text = (await Assistant(client, asked)("draft_contract", **T))["contract"]
+    contract = tomllib.loads(text)
+    assert "income" not in text and "income" not in contract["columns"]
+    assert contract["columns"]["ward"]["allowed"] == ["North", "Quillburg"]  # rows may be sent
+    assert len(contract["rules"]) == 4 and "closed to assistants: 1" in text
 
 
 @pytest.mark.anyio
