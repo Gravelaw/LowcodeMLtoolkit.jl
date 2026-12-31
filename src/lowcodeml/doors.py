@@ -593,6 +593,7 @@ COMMANDS: dict[str, str] = {
     "borders": "list_borders",
     "dashboard": "read_dashboard",
     "combine": "try_combine",
+    "group-by": "try_combine",
     "types": "set_columns",
     "roles": "set_columns",
     "steps": "set_table_steps",

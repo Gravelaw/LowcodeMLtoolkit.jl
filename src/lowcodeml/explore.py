@@ -324,6 +324,7 @@ def summarize(
         if found := codes.not_there(entry, lf, by[0]):
             out["rows"] += none_of(found["names"], by[0], name, df.columns)
             out["groups"] += len(found["names"])
+            out["absent"] = {"names": found["names"]}
             if counted:
                 places = {n: i for i, n in enumerate(found["order"])}
                 out["rows"].sort(key=lambda r: places.get(r[by[0]], len(places)))

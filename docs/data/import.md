@@ -24,6 +24,12 @@ Separator, encoding and types are worked out from every row, and the app lists w
 
 **It reads** CSV, Excel, JSON, Parquet (also partitioned folders), SQLite and DuckDB files, and files from SAS, SPSS and Stata, also packed as `.gz` or zip. For servers, see [Databases](databases.md).
 
+## The name of the table
+
+A table is called like its file, without the signs that a name can't have: `sales (1).csv` becomes `sales_1`. In the app you can change the name before you add the file. Elsewhere, use `--name` or `p.add("sales (1).csv", "sales")`.
+
+Add a file again, and its table gets the new rows. If the name already belongs to a table of another file, nothing is replaced: the command line and Python stop and ask for another name, and the app says so beside the name.
+
 ## When it asks
 
 | Question | Answer on the command line |

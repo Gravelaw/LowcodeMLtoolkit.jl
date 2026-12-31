@@ -1,5 +1,5 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
-import { ApiError, button, byProject, checkbox, choice, empty, field, fold, form, goTo, h, input, jumps, notice, num, openPanel, pct, plural, problem, s, section, select, split, step, table, tell, tick, toast } from "./core.js";
+import { ApiError, button, byProject, checkbox, choice, empty, field, fold, form, goTo, h, input, jumps, notice, num, openPanel, pct, plural, problem, s, section, select, split, step, table, tell, tick, toast, withOutcome } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
 import { diagram } from "./diagram.js";
 import { equationDialog, equationList } from "./equations.js";
@@ -46,10 +46,10 @@ function pages(columns, rows, label) {
   return box;
 }
 
-/** The four things this page can do, with a small picture of each. */
+/** The five things this page can do, with a small picture of each. */
 export const wants = (now, onchange) => h("fieldset", { class: "pictured", "aria-label": "What do you want?" },
   [["columns", "Add columns from other tables", "More facts about the same people or things"], ["earlier", "Add columns from earlier rows", "The last value of the same patient or shop"], ["rows", "Put tables under each other", "More rows, such as a file per year"],
-    ["reshape", "Turn columns into rows, or back", "One table, such as visit_1 to visit_40"]].map(([how, label, hint]) =>
+    ["groups", "Summarize one table", "One row for each machine, hour or age group"], ["reshape", "Turn columns into rows, or back", "One table, such as visit_1 to visit_40"]].map(([how, label, hint]) =>
     h("label", { class: "pick" }, h("input", { type: "radio", name: "how", checked: now === how, onchange: () => onchange(how) }), h("b", null, label), " ", h("small", null, hint), picture(how))));
 
 /** Two small tables and what becomes of them. */
@@ -59,6 +59,7 @@ function picture(how) {
   return s("svg", { viewBox: "0 0 120 40", width: 120, height: 40, "aria-hidden": "true" },
     how === "columns" ? [lines(0, 7, 4, "--c1"), lines(30, 7, 4, "--c2"), lines(70, 7, 4, "--c1"), lines(95, 7, 4, "--c2")]
       : how === "earlier" ? [lines(0, 7, 4, "--c1", 40), lines(70, 7, 4, "--c1", 28), Array.from({ length: 3 }, (_, i) => block(101, 14 + i * 7, 18, 5, "--c2"))]
+      : how === "groups" ? [lines(0, 0, 3, "--c1", 40), lines(0, 21, 3, "--c2", 40), block(70, 7, 28, 5, "--c1"), block(101, 7, 18, 5, "--c3"), block(70, 28, 28, 5, "--c2"), block(101, 28, 18, 5, "--c3")]
       : how === "reshape" ? [["--c1", "--c2", "--c3"].map((tone, i) => lines(i * 18, 14, 2, tone, 15)), ["--c1", "--c2", "--c3"].map((tone, i) => lines(83, i * 14, 2, tone))]
       : [lines(0, 0, 2, "--c1"), lines(0, 24, 2, "--c2"), lines(83, 7, 2, "--c1"), lines(83, 21, 2, "--c2")],
     s("path", { d: "M58,20h6m-3,-3l3,3l-3,3", stroke: "var(--soft)", fill: "none", "stroke-width": 1.5 }));
@@ -67,7 +68,7 @@ function picture(how) {
 export function combinePage(app) {
   const { tables } = app.view, names = Object.keys(tables);
   if (names.length < 2) return empty("One more table is needed", h("p", null, "This needs two tables. Press “Add data…” in the menu, where you can add several files at once, then come back."),
-    h("p", null, h("a", { href: app.address("data", { view: "combine", how: "reshape", table: names[0] }) }, "Turn columns into rows, or back"), " and ", h("a", { href: app.address("data", { view: "combine", how: "earlier", table: names[0] }) }, "Add columns from earlier rows"), " need only one."));
+    h("p", null, h("a", { href: app.address("data", { view: "combine", how: "reshape", table: names[0] }) }, "Turn columns into rows, or back"), ", ", h("a", { href: app.address("data", { view: "combine", how: "groups", table: names[0] }) }, "Summarize one table"), " and ", h("a", { href: app.address("data", { view: "combine", how: "earlier", table: names[0] }) }, "Add columns from earlier rows"), " need only one."));
   const from = tables[app.query.from]?.options.combine ? app.query.from : null;
   if (from && tables[from].options.combine.links?.some((l) => l.tables.includes(tables[from].options.combine.base))) return empty("This table was combined on the command line or in Python", h("p", null, `${from} takes columns from its own earlier rows and from other tables at once. This page can do only one of the two at a time, so change it where it was made.`), h("p", null, h("a", { href: app.address("data", { table: from }) }, `Back to ${from}`)));
   const under = (app.query.under ?? "").split(",").filter((n) => tables[n]); // files that were just added together
@@ -85,12 +86,13 @@ export function combinePage(app) {
     drafts.set(key, state);
   } else if (!from && app.query.table && tables[app.query.table] && state.base !== app.query.table && !state.links.length) state.base = app.query.table;
 
-  const pick = h("div", { class: "form" }), match = h("div", { class: "part" }), wanting = h("span"), using = h("span"), status = h("div", { role: "status", class: "working" }), answer = h("div", { class: "says" }), drawing = h("div"), lead = h("div", { class: "form" }), adding = h("div", { class: "says" }), trying = h("div"), first = h("div", { class: "says" }), keepAs = h("div", { class: "stay" });
+  const pick = h("div", { class: "form" }), match = h("div", { class: "part" }), wanting = h("span"), using = h("span"), between = h("span"), status = h("div", { role: "status", class: "working" }), answer = h("div", { class: "says" }), drawing = h("div"), lead = h("div", { class: "form" }), adding = h("div", { class: "says" }), trying = h("div"), first = h("div", { class: "says" }), keepAs = h("div", { class: "stay" });
   const guide = jumps([["Diagram", drawing], ["What matches", answer], ["New columns", adding], ["The result", first]]);
   /** What the folded steps say, and which parts of the answer there are to go to. */
   const sum = () => {
     wanting.textContent = state.how === "rows" ? "Put tables under each other" : "Add columns from other tables";
     using.textContent = complete() ? (state.how === "rows" ? joined(state.tables) : `${state.base} with ${joined(state.links.flatMap((l) => l.tables))}`) : "Not chosen yet";
+    between.textContent = plural(1 + state.links.flatMap((l) => l.tables).length, "table");
     [drawing, answer, adding, first].forEach((part, i) => (guide.children[i].hidden = !part.children.length));
     guide.hidden = !first.children.length;
   };
@@ -414,7 +416,7 @@ export function combinePage(app) {
   });
   function drawDiagram() {
     if (state.how === "rows" || !complete()) return drawing.replaceChildren();
-    if (!drawing.children.length) drawing.append(section("How the tables belong together", null, lead, board.node));
+    if (!drawing.children.length) drawing.append(section({ title: "How the tables belong together", brief: between }, null, lead, board.node));
     if (found) {
       const look = state.links.filter((l) => [...known.get(l.tables.join()).notes, ...weaker(l, known.get(l.tables.join()).info)].some((n) => n.weight > 1)).length;
       lead.replaceChildren(h("p", { class: "lead" }, found.sentence, look > 0 && ` ${plural(look, "table")} ${look === 1 ? "needs" : "need"} a look.`), ...found.notes.filter((n) => n.of == null).map((n) => notice("warn", n.text)));
@@ -615,7 +617,7 @@ export function combinePage(app) {
         const number = rows.some((r) => typeof r[k] === "number");
         return { key: k, num: number, render: number && rows.every((r) => r[k] == null || Number.isInteger(r[k])) ? (r) => plainNumber(r[k]) : null };
       });
-      parts.push(section("The result for these rows", [button("New column from an equation…", () => equation())], h("p", null, found.preview.about), equationList(found.equations ?? found.preview.equations ?? [], { change: (at) => equation({ at }), remove: (at) => setEquations(state.equations.toSpliced(at, 1)) }), found.preview.notes.map((n) => notice("warn", n)), rows.length > 0 && pages(list, rows, "Preview of the result")));
+      parts.push(section({ title: "The result for these rows", brief: `${plural(rows.length, "row")}, ${plural(columns.length, "column")}` }, [button("New column from an equation…", () => equation())], h("p", null, found.preview.about), equationList(found.equations ?? found.preview.equations ?? [], { change: (at) => equation({ at }), remove: (at) => setEquations(state.equations.toSpliced(at, 1)) }), found.preview.notes.map((n) => notice("warn", n)), rows.length > 0 && pages(list, rows, "Preview of the result")));
       parts.push(fold("For experts: the SQL behind this", h("pre", null, found.sql), h("p", null, button("Change it as SQL", () => sqlFrom(app, found.sql), "text"))));
     }
     return parts;
@@ -648,7 +650,7 @@ export function combinePage(app) {
       hint();
     };
     const what = state.how === "columns" ? `rows of ${state.base}` : "rows of each table";
-    trying.replaceChildren(section("Try it on a sample", null, h("p", null, h("small", null, "The sample is only for looking. The saved table gets all rows.")),
+    trying.replaceChildren(section({ title: "Try it on a sample", brief: sample.how === "chosen" ? "Rows with certain values" : `${sample.how === "random" ? "Random" : "The first"} ${num(sample.rows)} ${what}` }, null, h("p", null, h("small", null, "The sample is only for looking. The saved table gets all rows.")),
       h("div", { class: "sample" }, radios("Rows of the sample", sample.how, [["first", `The first ${what}`], ["random", `Random ${what}`], ["chosen", "Rows with certain values, such as a few names"]], (how) => {
         fit(how);
         set({ how });
@@ -702,7 +704,7 @@ export function combinePage(app) {
         adding.replaceChildren();
         relink({ fill: [...filled], columns: columns.filter((x) => (same(x, c) ? !e.target.checked : ticked.has(x))) });
       } }))));
-      adding.replaceChildren(section(`Columns to add from ${other}`, null, h("fieldset", { class: "across", "aria-label": `Columns to add from ${other}` }, free.map((c) => tick(c, checkbox(ticked.has(c), { onchange: (e) => {
+      adding.replaceChildren(section({ title: `Columns to add from ${other}`, key: "Columns to add", brief: `${ticked.size} of ${free.length} ticked` }, null, h("fieldset", { class: "across", "aria-label": `Columns to add from ${other}` }, free.map((c) => tick(c, checkbox(ticked.has(c), { onchange: (e) => {
         e.target.checked ? ticked.add(c) : ticked.delete(c);
         relink({ columns: free.filter((x) => ticked.has(x)) });
       } })))), fills));
@@ -715,10 +717,10 @@ export function combinePage(app) {
   drawDiagram();
   return split([
     h("div", { class: "part" }, step(1, "What do you want?", wanting), wants(state.how, (how) => {
-      if (how === "reshape" || how === "earlier") return app.go("data", { view: "combine", how, table: state.base });
+      if (["reshape", "earlier", "groups"].includes(how)) return app.go("data", { view: "combine", how, table: state.base });
       change({ how, tables: [], links: [], sample: { ...state.sample, column: null, values: [] } }, true);
       drawPick();
     })),
     h("div", { class: "part" }, step(2, "Which tables?", using), pick), match, keepAs,
-  ], [status, guide, drawing, answer, adding, trying, first]);
+  ], [guide, drawing, withOutcome([adding], [status, answer, trying, first])]);
 }

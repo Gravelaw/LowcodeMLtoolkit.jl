@@ -1967,7 +1967,7 @@ section,
   font-size: var(--text-small);
   font-weight: 600;
 }
-.pane-head:has(+ h2, + * > h2:first-child, + * > * > h2:first-child) {
+.pane-head:has(+ h2, + * > h2:first-child, + * > * > h2:first-child, + * > .step) {
   position: absolute;
   top: 12px;
   right: 12px;
@@ -2031,27 +2031,105 @@ section,
   flex: none;
   width: 28px;
   height: 28px;
+  background: var(--tint);
   border-radius: var(--radius-6);
+  color: var(--accent);
 }
 .folder::before {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   background: currentcolor;
-  mask: var(--chevron) center / 12px no-repeat;
+  mask: var(--chevron) center / 16px no-repeat;
   content: "";
+}
+:is(header, .step):has(> .folder) {
+  cursor: pointer;
+}
+:is(header, .step):hover > .folder {
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .folder[aria-expanded="false"]::before {
   rotate: -90deg;
 }
-/* The arrow has a place of its own, so that tools on a second line do not take it along. */
+/* The arrow stands before the heading, and tools that need a second line begin under the heading. */
 #main section:not(section section, .panel section, .pair section) > header:has(> .folder) {
-  position: relative;
-  padding-right: 40px;
+  gap: var(--space-10) var(--space-12);
+  justify-content: flex-start;
 }
-#main section > header > .folder {
+#main section:not(section section, .panel section, .pair section) > header:has(> .folder) > h2 {
+  flex: 0 1 auto;
+  max-width: calc(100% - 40px);
+}
+#main section > header:has(> .folder) > .tools {
+  margin-left: auto;
+}
+/* Folded, a part is one line: its heading and what is in it. */
+#main section:not(section section, .panel section, .pair section):has(> header > .folder:not([aria-expanded="true"])) {
+  padding-block: var(--space-12);
+}
+#main section > header:has(> .folder:not([aria-expanded="true"])) {
+  position: relative;
+  min-height: 28px;
+  padding-left: 40px; /* so that what does not fit beside the heading stands below it, and not below the arrow */
+}
+#main section > header > .folder:not([aria-expanded="true"]) {
   position: absolute;
   top: 0;
-  right: 0;
+  left: 0;
+}
+#main section > header:has(> .folder:not([aria-expanded="true"])) > .chosen {
+  display: block;
+  flex: 1 1 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Choices and what comes of them. With room, the outcome stays in sight beside the choices. Without, they take turns. */
+.beside-each {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-20);
+  reading-flow: grid-order;
+}
+.beside-each > div {
+  display: contents;
+}
+.beside-each > div > :nth-child(n + 2) {
+  order: 2;
+}
+.beside-each > .outcome > * {
+  order: 1;
+}
+.beside-each > .outcome > :nth-child(n + 3) {
+  order: 3;
+}
+.beside-each > div > :empty:not([role]) {
+  display: none;
+}
+.beside-each > div > [role="status"]:empty {
+  margin-bottom: -20px;
+}
+@container page (width >= 1300px) {
+  .beside-each:has(> :first-child > :not(:empty)) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    reading-flow: normal;
+  }
+  .beside-each:has(> :first-child > :not(:empty)) > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-20);
+  }
+  .beside-each:has(> :first-child > :not(:empty)) > .outcome {
+    position: sticky;
+    top: 60px;
+    max-height: calc(100vh - 80px);
+    overflow: auto;
+  }
+}
+.jumps > .fold-all {
+  margin-left: auto;
 }
 :is(section section, dialog, .menu, .panel section, .steps, .pair) .folder {
   display: none;
@@ -2656,6 +2734,10 @@ dialog section,
 }
 .notice table {
   color: var(--ink);
+}
+.notice .scroll {
+  background: var(--bg); /* as its heads, which cover what scrolls below them */
+  border-radius: var(--radius-8);
 }
 .holds-savebar {
   display: contents; /* so that the bar sticks to the window, not to a box of its own height */
@@ -3804,7 +3886,7 @@ dialog.large {
   }
   input:not([type="checkbox"], [type="radio"]),
   select,
-  button:not(.text) {
+  button:not(.text, .folder) {
     min-height: 40px;
   }
 }
@@ -3815,6 +3897,10 @@ dialog.large {
   .split.list-first > .panel,
   .savebar {
     position: static;
+  }
+  .beside-each:has(> :first-child > :not(:empty)) > .outcome {
+    position: static;
+    max-height: none;
   }
 }
 /* With the contrast themes of Windows all fills go, so what is chosen gets a line instead. */

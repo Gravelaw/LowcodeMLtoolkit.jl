@@ -137,6 +137,16 @@ export const del = async (path) => (await send("DELETE", path)).json();
 /** A file from the app. With `body` the file is made of what is sent. */
 export const blob = async (path, body) => (await send(body ? "POST" : "GET", path, body)).blob();
 export const url = encodeURIComponent;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,63}$/, RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
+/** The nearest usable name to the words of a file, a sheet or a folder: `fit_name` in project.py, so that the page names a table as the other ways do. */
+export function tableName(words) {
+  let name = words.replaceAll(".", "_").trim().slice(0, 64).trim();
+  if (!NAME.test(name)) {
+    const plain = words.replaceAll("ß", "ss").normalize("NFKD").replace(/\p{M}/gu, ""), ends = /^[_ -]+|[_ -]+$/g;
+    name = plain.replace(/[ _-]*(?:[^A-Za-z0-9 _-]+[ _-]*)+/g, "_").replace(ends, "").slice(0, 64).replace(ends, "") || "table";
+  }
+  return RESERVED.test(name) ? `${name}_table` : name;
+}
 
 // ---- what the pages remember while the app is open
 
@@ -483,18 +493,20 @@ const PANEL = "*panel"; // the whole left panel, next to the titles of the parts
  * The small button that folds a part and opens it again. The styles read its state and hide what belongs to it, so a
  * part that is drawn again needs nothing else. It only shows on parts of a page, not in dialogs.
  */
-function folder(title) {
+function folder(title, key = title) {
   const say = () => {
-    const shut = isFolded(title);
+    const shut = isFolded(key);
     node.setAttribute("aria-expanded", String(!shut));
     node.setAttribute("aria-label", `${shut ? "Open" : "Fold"} ${title}`);
     node.title = shut ? "Open" : "Fold";
   };
   const node = h("button", { type: "button", class: "folder", onclick: () => {
-    setFolded(title, !isFolded(title));
+    setFolded(key, !isFolded(key));
     say();
+    tellFolds();
   } });
   say();
+  tellFolds();
   return node;
 }
 /** Open what was folded at the right, because a new answer was asked for. */
@@ -504,9 +516,52 @@ function openAnswers() {
   localStorage.setItem("folds", JSON.stringify(folds));
 }
 const STEPS = new Set();
-/** A part of the page: heading, tools on the right, content. */
-export const section = (title, tools, ...body) =>
-  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools, fullScreen()), typeof title === "string" && folder(title)), body);
+/** The whole line of a heading folds its part. What stands on it, such as a button, keeps its own click. */
+const foldsAt = (e) => {
+  if (!e.target.closest("button, a, input, select, label") && !String(getSelection())) e.currentTarget.querySelector(":scope > .folder")?.click();
+};
+/**
+ * A part of the page: heading, tools on the right, content. `title` can be { title, key, brief }: `key` for a heading that
+ * changes, so that the part stays folded, and `brief` for a few words on what is inside, for when it is folded. Without
+ * `brief`, these are the text right below the heading, if there is one.
+ */
+export function section(given, tools, ...body) {
+  const { title, key, brief } = given?.title ? given : { title: given };
+  if (typeof title !== "string") return h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools, fullScreen())), body);
+  const words = h("small", { class: "chosen" }, brief), arrow = folder(title, key);
+  const node = h("section", null, h("header", { onclick: foldsAt }, arrow, h("h2", null, title), words, h("div", { class: "tools" }, tools, fullScreen())), body);
+  const say = () => (words.textContent = isOpen(arrow) ? "" : node.querySelector(":scope > header + p:not([hidden])")?.textContent ?? "");
+  if (!brief) {
+    say();
+    arrow.addEventListener("click", say);
+  }
+  return node;
+}
+/** Folds all parts that stand below the links of a page, or opens them when all are folded. */
+function foldAll() {
+  const node = button("Fold all", () => {
+    const all = foldsOf(node), open = all.filter(isOpen);
+    for (const one of open.length ? open : all) one.click();
+  }, "text fold-all");
+  tellFolds();
+  return node;
+}
+const isOpen = (arrow) => arrow.getAttribute("aria-expanded") === "true";
+const foldsOf = (node) => [...node.closest(".jumps").parentElement.querySelectorAll("section > header > .folder")].filter((n) => n.checkVisibility());
+let telling = false;
+/** The words of "Fold all" follow the parts, also when those are drawn later or folded one by one. */
+function tellFolds() {
+  if (telling) return;
+  telling = true;
+  requestAnimationFrame(() => {
+    telling = false;
+    for (const node of document.querySelectorAll(".fold-all")) {
+      const all = foldsOf(node);
+      node.hidden = all.length < 2;
+      node.textContent = all.some(isOpen) ? "Fold all" : "Open all";
+    }
+  });
+}
 /** Something is wrong or needs care. There is no "good" notice: success is the result itself. */
 export const notice = (kind, text, ...more) => h("div", { class: `notice ${kind}` }, h("p", null, text), more);
 /** The items by what `key` says of them, as a Map. */
@@ -521,7 +576,7 @@ export const fold = (title, ...body) => h("details", null, h("summary", null, ti
 /** The heading of one of several steps that follow each other. `chosen`: a few words about it for when it is folded. */
 export function step(number, title, chosen) {
   STEPS.add(title);
-  return h("div", { class: "step" }, h("h2", null, h("span", { class: "number" }, String(number)), " ", title), chosen && h("small", { class: "chosen" }, chosen), folder(title));
+  return h("div", { class: "step", onclick: foldsAt }, folder(title), h("h2", null, h("span", { class: "number" }, String(number)), " ", title), chosen && h("small", { class: "chosen" }, chosen));
 }
 /** A page or a part that has nothing to show yet: what it is for, and how to begin. */
 export const empty = (title, ...body) => h("section", { class: "empty" }, h("h2", null, title), body);
@@ -676,8 +731,13 @@ addEventListener("resize", reach);
 
 /** Links to the parts of a long answer. pairs: [words, element or nothing]. */
 export function jumps(pairs) {
-  return h("nav", { class: "jumps", "aria-label": "Parts of this answer" }, pairs.filter(([, part]) => part).map(([words, part]) => button(words, () => goTo(part), "text")));
+  return h("nav", { class: "jumps", "aria-label": "Parts of this answer" }, pairs.filter(([, part]) => part).map(([words, part]) => button(words, () => goTo(part), "text")), foldAll());
 }
+/**
+ * Choices, and what comes of them: the outcome stays in sight beside the choices where there is room. Below that, the page
+ * is one column: the first choice, what was found out, the other choices, and the last part of the outcome.
+ */
+export const withOutcome = (choices, outcome) => h("div", { class: "beside-each" }, h("div", null, choices), h("div", { class: "outcome" }, outcome));
 /** Bring a part of the page into sight, and open it when it was folded. */
 export function goTo(part) {
   part.querySelector('.folder[aria-expanded="false"]')?.click();

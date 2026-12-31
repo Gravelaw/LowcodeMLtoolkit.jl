@@ -7,7 +7,10 @@ folder per model version. Each program writes its own files, so they never wait 
   the training shape. No values of new rows are stored.
 - `answers-<day>-<writer>.jsonl`: the answer per row, under a checksum of the row's id that needs a secret
   (`record_keys`).
-- `outcomes-<writer>.jsonl`: what really happened, under the same checksums.
+- `outcomes-<time><writer>.jsonl`: what really happened, under the same checksums. A service writes one file a day.
+
+The same row can be asked about again, such as every customer each month. Each answer then waits for an outcome of its
+own: see `_meant`.
 
 Days are in UTC.
 """
@@ -15,7 +18,9 @@ Days are in UTC.
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
+import json
 import os
 import re
 import shutil
@@ -68,8 +73,16 @@ LINE = {
     "e": pl.Float64,  # what ended it: 1 is the event of the model, 0 nothing yet
     "h": pl.Float64,  # how far ahead the chance of a row already under way looks
     "s": pl.Float64,  # how long that row had been there when it was asked about
+    # For an outcome, the day of the question that it answers. Blank text: the row was asked about on several days, and
+    # nobody said which one is meant.
+    "o": pl.String,
     "x": pl.String,  # which expected categories without training rows it has: their places in `not_in_data.places`
 }
+MANY_FILES = 50  # outcomes in more files than this are put together, one file for each finished day
+ASKED_AGAIN = (
+    "the same id was asked about on several days, and nobody said which day is meant. Say it with the day of the "
+    "question (a date, or a column with dates), or use another id for each question, such as customer and month"
+)
 
 
 def clock() -> float:
@@ -178,7 +191,6 @@ class Recorder:
     def flush(self) -> None:
         """Write what is waiting. A full disk must not stop the model from answering."""
         with self._writing:
-            self._forget_old()
             with self._lock:
                 waiting, self._waiting, self._rows = self._waiting, [], 0
                 missed, self._missed = self._missed, 0
@@ -191,6 +203,7 @@ class Recorder:
                 for day, items in by_day.items():
                     self._write(day, items, missed)
                     missed = 0
+                self._forget_old()
             except Exception as error:
                 self.errors += 1
                 if self.errors == 1:
@@ -244,16 +257,17 @@ class Recorder:
                     _add_up(total["answer"], name, registry.count_shape(self.baseline[name], answers, weight))
         kept = [part for part in lines if part is not None]
         if kept:
-            with open(self.folder / f"answers-{day}-{self.writer}.jsonl", "ab") as handle:
-                handle.write(pl.concat(kept).write_ndjson().encode())
+            _append(
+                self.folder / f"answers-{day}-{self.writer}.jsonl", pl.concat(kept).write_ndjson().encode()
+            )
         write_json(self.folder / f"counts-{day}-{self.writer}.json", total)
 
     def _forget_old(self) -> None:
         """At the start and with each new day, also when nobody asks: the oldest days go, for all versions."""
         if (today := _day(clock())) != self._cleared:
-            self._cleared = today
             if project := record_keys.project_of(self.folder):
                 forget_old(Store(project))
+            self._cleared = today
 
     def _answer(self, result: pl.DataFrame) -> pl.Series:
         """The answer in the form that drift counts: a number, or a label for three or more classes and groups."""
@@ -355,12 +369,20 @@ def outcomes_of(
     actual: str | None = None,
     strange: dict[str, int] | None = None,
     time: str | None = None,
+    asked_on: str | None = None,
 ) -> pl.DataFrame:
     """Rows with what really happened, as checksums of their ids and outcomes in the form of the answers.
 
     Outcomes that the model does not know are counted in `strange`, and the other rows are used. Without it, or when
     nothing else is left, they are refused. For the time until something happens, `actual` is the column that says what
-    happened, and `time` the one with how long it took."""
+    happened, and `time` the one with how long it took. `asked_on` is the day of the question that they answer, or the
+    column with it."""
+    if asked_on and not _by_question(scorer.spec):
+        raise PipelineError(
+            "The day of the question is only needed where each question has an outcome of its own. Leave it out for "
+            "this model.",
+            "usage",
+        )
     if scorer.forecasts:
         spec = scorer.spec
         panel = pf.build_panel(scorer.frame(lf), spec["split"], spec["target"])
@@ -373,8 +395,30 @@ def outcomes_of(
     if core.is_survival(scorer.spec):
         found = _survival_rows(scorer, lf, key, actual, time, strange)
         return _outcome_lines(found["key"], found["a"], found["e"])
-    frame = outcome_rows(scorer, lf, key, actual, strange)
-    return _outcome_lines(frame["key"], frame["a"], much=frame["w"] if frame["w"].count() else None)
+    frame = outcome_rows(scorer, lf, key, actual, strange, asked_on=asked_on)
+    much = frame["w"] if frame["w"].count() else None
+    return _outcome_lines(frame["key"], frame["a"], much=much, day=frame["on"] if asked_on else None)
+
+
+def day_said(lf: pl.LazyFrame, asked_on: str, steps: list[dict] = ()) -> pl.Expr:
+    """The day of the question as text: `asked_on` is a column of the rows, or one day such as 2025-01-31 for all."""
+    schema = lf.collect_schema()
+    name = asked_on if asked_on in schema else core.names_before(steps, schema).get(asked_on, asked_on)
+    if name not in schema:
+        try:
+            return pl.lit(date.fromisoformat(asked_on).isoformat())
+        except ValueError as error:
+            raise PipelineError(
+                f"'{asked_on}' is neither a column of the rows nor a day such as 2025-01-31.",
+                "column_missing",
+            ) from error
+    found = core.cast_expr(name, "date", schema[name])
+    lost = lf.select((found.is_null() & core.clean_text(name).is_not_null()).sum()).collect().item()
+    if lost:
+        raise PipelineError(
+            f"'{name}' has {lost:,} value(s) that are no day. Write days as 2025-01-31.", "type_mismatch"
+        )
+    return found.cast(pl.Date).cast(pl.String)
 
 
 def _no_column_missing(missing: list[str], schema: pl.Schema, lasts: bool) -> None:
@@ -420,9 +464,10 @@ def outcome_rows(
     actual: str | None = None,
     strange: dict[str, int] | None = None,
     need_key: bool = True,
+    asked_on: str | None = None,
 ) -> pl.DataFrame:
     """The rows that say what happened: `key` with their ids and `a` with the outcome in the form of the answers. When
-    ids are not needed, `key` can be blank."""
+    ids are not needed, `key` can be blank. With `asked_on`, `on` is the day of the question."""
     spec = scorer.spec
     if (per := spec.get("counted")) and actual:
         before = core.names_before(spec["steps"], lf.collect_schema())
@@ -443,6 +488,7 @@ def outcome_rows(
     much = in_file.get(spec.get("weight"), spec.get("weight"))
     frame = lf.select(
         ROW,
+        *([day_said(lf, asked_on, spec["steps"]).alias("on")] if asked_on else []),
         (core.cast_expr(key, kind, schema[key]) if key in schema else pl.lit(None, dtype=pl.String)).alias(
             "key"
         ),
@@ -507,7 +553,11 @@ def _plainly(text: pl.Expr) -> pl.Expr:
 
 
 def _outcome_lines(
-    keys: pl.Series, actual: pl.Series, ended: pl.Series | None = None, much: pl.Series | None = None
+    keys: pl.Series,
+    actual: pl.Series,
+    ended: pl.Series | None = None,
+    much: pl.Series | None = None,
+    day: pl.Series | None = None,
 ) -> pl.DataFrame:
     moment = clock()
     lines = pl.DataFrame(
@@ -520,33 +570,76 @@ def _outcome_lines(
     )
     lines = lines if ended is None else lines.with_columns(e=ended)
     lines = lines if much is None else lines.with_columns(w=much)
-    return lines.unique("k", keep="last", maintain_order=True)
+    lines = lines.with_columns(o=pl.lit(None, pl.String) if day is None else day)
+    return lines.unique(["k", "o"], keep="last", maintain_order=True)
+
+
+def _append(path: Path, data: bytes) -> None:
+    """Whole lines or nothing: half a line from a disk that was full would spoil the next one as well."""
+    with open(path, "r+b" if path.is_file() else "xb") as handle:
+        end = handle.seek(0, os.SEEK_END)
+        if end:
+            handle.seek(end - 1)
+            if handle.read(1) != b"\n":
+                handle.seek(0)
+                end = handle.read().rfind(b"\n") + 1
+                handle.truncate(end)
+            handle.seek(end)
+        try:
+            handle.write(data)
+            handle.flush()
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.truncate(path, end)
+            raise
+
+
+def _new_file(folder: Path) -> Path:
+    return folder / f"outcomes-{time.time_ns():016x}{uuid.uuid4().hex[:8]}.jsonl"
 
 
 def write_outcomes(folder: Path, lines: pl.DataFrame) -> None:
-    """Lines of `record_keys.under_each`, in a file of their own. Its name starts with the time, so of two outcomes with the same moment the one that was
-    written last is the last one read, and counts."""
+    """Lines of `record_keys.under_each`, in a file of their own. Its name starts with the time, so of two outcomes with
+    the same moment the one that was written last is the last one read, and counts."""
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"outcomes-{time.time_ns():016x}{uuid.uuid4().hex[:8]}.jsonl").write_bytes(
-        lines.drop("row").write_ndjson().encode()
-    )
+    _append(_new_file(folder), lines.drop("row").write_ndjson().encode())
+
+
+class Told:
+    """The outcomes that a service is told one by one, in one file per day and folder."""
+
+    def __init__(self) -> None:
+        self._files: dict[Path, tuple[str, Path]] = {}
+        self._lock = threading.Lock()
+
+    def write(self, folder: Path, lines: pl.DataFrame) -> None:
+        with self._lock:
+            today = _day(clock())
+            if self._files.get(folder, ("",))[0] != today:
+                self._files[folder] = (today, _new_file(folder))
+            folder.mkdir(parents=True, exist_ok=True)
+            _append(self._files[folder][1], lines.drop("row").write_ndjson().encode())
 
 
 class Answered:
-    """The rows that were answered, by the checksums of their ids. Only lines that are new since the last look are
-    read, because a service asks with every outcome it gets."""
+    """The rows that were answered, by the checksums of their ids, with the first moment of each day on which they were
+    asked about. Only lines that are new since the last look are read, because a service asks with every outcome."""
 
     def __init__(self) -> None:
-        self._keys: dict[Path, set[str]] = {}
+        self._keys: dict[Path, dict[str, list[float]]] = {}
         self._read: dict[Path, int] = {}
 
-    def rows(self, folder: Path, lines: pl.DataFrame) -> set[str]:
-        """Which of these outcomes, lines of `record_keys.under_each`, belong to an answer."""
+    def rows(self, folder: Path, lines: pl.DataFrame) -> dict[str, list[float]]:
+        """Which of these outcomes, lines of `record_keys.under_each`, belong to an answer, and when that was."""
         found = self.among(folder, lines["k"])
-        return set(lines.filter(pl.col("k").is_in(list(found)))["row"])
+        asked: dict[str, list[float]] = {}
+        for key, row in lines.select("k", "row").iter_rows():
+            if key in found:
+                asked.setdefault(row, []).extend(found[key])
+        return asked
 
-    def among(self, folder: Path, keys: Iterable[str]) -> set[str]:
-        mine = self._keys.setdefault(folder, set())
+    def among(self, folder: Path, keys: Iterable[str]) -> dict[str, list[float]]:
+        mine = self._keys.setdefault(folder, {})
         for path in _files(folder, "answers"):
             start = self._read.get(path, 0)
             if path.stat().st_size <= start:
@@ -555,10 +648,41 @@ class Answered:
                 handle.seek(start)
                 data = handle.read()
             if data := data[: data.rfind(b"\n") + 1]:
-                found = pl.read_ndjson(io.BytesIO(data), schema=LINE)["k"]
-                mine.update(record_keys.sealed(found, record_keys.of(folder)[0]))
+                found = _parse(data)
+                sealed = record_keys.sealed(found["k"], record_keys.of(folder)[0])
+                for key, stamp in zip(sealed, found["t"], strict=True):
+                    known = mine.setdefault(key, [])
+                    if all(_day(stamp) != _day(t) for t in known):
+                        known.append(stamp)
                 self._read[path] = start + len(data)
-        return mine.intersection(keys)
+        return {k: mine[k] for k in keys if k in mine}
+
+
+def told_by_service(
+    folders: list[tuple[Path, pl.DataFrame]], answered: Answered, told: Told, days: bool
+) -> tuple[set[str], set[str]]:
+    """Keep outcomes that a service was sent. `folders` are the records of the version that answers now and of earlier
+    ones, each with the lines in its own form. Returns which rows found their answer, and which were asked about on
+    several `days` without a word on which one is meant."""
+    found = [answered.rows(folder, lines) for folder, lines in folders]
+    asked: dict[str, list[float]] = {}
+    for one in found:
+        for row, stamps in one.items():
+            asked.setdefault(row, []).extend(stamps)
+    dates = {row: day for _, lines in folders for row, day in lines.select("row", "o").iter_rows()}
+    unclear = {
+        row for row, stamps in asked.items() if days and not dates[row] and len({_day(t) for t in stamps}) > 1
+    }
+    matched = {
+        row for row, stamps in asked.items() if not dates[row] or min(stamps) < day_ends(dates[row])
+    } - unclear
+    for number, ((folder, lines), mine) in enumerate(zip(folders, found, strict=True)):
+        # The first one also keeps what belongs to no answer yet: another program can be about to write it.
+        lines = lines if not number else lines.filter(pl.col("row").is_in(list(mine)))
+        if lines.height:
+            no_day = pl.when(pl.col("row").is_in(list(unclear))).then(pl.lit("")).otherwise("o")
+            told.write(folder, lines.with_columns(o=no_day))
+    return matched, unclear
 
 
 def add_outcomes(
@@ -569,20 +693,26 @@ def add_outcomes(
     actual: str | None = None,
     time: str | None = None,
     options=None,
+    asked_on: str | None = None,
 ) -> dict:
     """Tell what really happened to rows that a watched model answered, from a table or a file.
 
     `key` is the column with the id of each row, `actual` the column with the outcome. Left out, they are the id
     and the target of the training table. For a forecaster, send the history with the new periods. For a model of the time
     until something happens, `actual` is the event column and `time` the one with how long it took; rows where nothing
-    happened yet can be left out."""
+    happened yet can be left out.
+
+    An outcome counts for the answer that was given before it. When the same id was asked about on several days, `asked_on`
+    says which day is meant: a day such as 2025-01-31, or the column with it. It goes to the last answer up to that
+    day, in the time zone of this computer. Without it nobody can tell, and the outcome is not used."""
     forget_old(store)
     path = registry.resolve(store, model)
     paths = [path] if model.partition("@")[2].isdigit() else [path, *_others(path)]
     out, faults, answered, rows = {"added": 0, "not_answered": 0, "model": model}, [], set(), set()
+    unclear: set = set()
     for one in paths:
         try:
-            found = _add_to(store, model, one, source, key, actual, time, options)
+            found = _add_to(store, model, one, source, key, actual, time, options, asked_on)
         except PipelineError as error:
             if one != path and error.code not in ("empty", "not_found"):
                 continue  # such as the files of an old version that were changed
@@ -592,10 +722,20 @@ def add_outcomes(
             continue
         answered |= found["answered"]
         rows |= found["rows"]
+        unclear |= found["unclear"]
         out |= {k: found[k] for k in ("strange", "note") if k in found and k not in out}
+    unclear -= answered
+    if not answered and unclear:
+        raise PipelineError(
+            f"None of the {len(unclear):,} outcomes was used: {ASKED_AGAIN}.",
+            "asked_again",
+        )
     if not answered:
         raise max(faults, key=lambda e: e.code == "not_found")
-    return {**out, "added": len(answered), "not_answered": len(rows - answered)}
+    if unclear:
+        text = f"{len(unclear):,} outcome{'s were' if len(unclear) > 1 else ' was'} not used: {ASKED_AGAIN}."
+        out |= {"asked_again": len(unclear), "note": " ".join(filter(None, [out.get("note"), text]))}
+    return {**out, "added": len(answered), "not_answered": len(rows - answered - unclear)}
 
 
 def _others(path: Path) -> list[Path]:
@@ -604,11 +744,11 @@ def _others(path: Path) -> list[Path]:
     return [f for f in found if (live_folder(f) / "model.json").is_file()]
 
 
-def _add_to(store: Store, model: str, path: Path, source, key, actual, time, options) -> dict:
+def _add_to(store: Store, model: str, path: Path, source, key, actual, time, options, asked_on) -> dict:
     scorer, folder = Scorer(path, model), live_folder(path)
     if why := no_outcomes(scorer.spec):
         raise PipelineError(why, "usage")
-    answers = _lines(folder, "answers")
+    answers = _every(folder, "answers")
     if not answers.height:
         text = (
             f"No answers of {model} that can take outcomes were recorded yet, so there is nothing to compare."
@@ -622,8 +762,10 @@ def _add_to(store: Store, model: str, path: Path, source, key, actual, time, opt
     wanted = [key or scorer.spec.get("id"), actual or scorer.spec["target"], *core.read_inputs(scorer.spec)]
     if core.is_survival(scorer.spec):
         wanted += [actual or scorer.spec["event"]["column"], time or scorer.spec["target"]]
+    if asked_on:
+        wanted.append(asked_on)
     with registry.open_rows(store, source, options, list(filter(None, wanted)), scorer) as lf:
-        lines = outcomes_of(scorer, lf, key, actual, strange := {}, time)
+        lines = outcomes_of(scorer, lf, key, actual, strange := {}, time, asked_on)
     lines = record_keys.under_each(folder, lines)
     known = lines.join(answers.select("k").unique(), on="k", how="semi")
     if not known.height:
@@ -632,10 +774,16 @@ def _add_to(store: Store, model: str, path: Path, source, key, actual, time, opt
             "same as in the scored rows.",
             "not_found",
         )
+    answered, unclear = set(known["row"].unique()), set()
+    if _by_question(scorer.spec):
+        meant = _meant(answers, _asked(folder, answers), known)
+        answered = set(known["row"].gather(meant["line"].unique()))
+        unclear = set(known["row"].filter(_unclear(_asked(folder, answers), known)))
+        no_day = pl.when(pl.col("row").is_in(list(unclear))).then(pl.lit("")).otherwise("o")
+        known = known.with_columns(o=no_day)
     write_outcomes(folder, known)
-    answered = set(known["row"].unique())
     store.audit("outcomes added", model=model, version=scorer.version, rows=len(answered))
-    out = {"answered": answered, "rows": set(lines["row"].unique())}
+    out = {"answered": answered, "rows": set(lines["row"].unique()), "unclear": unclear}
     if strange:
         out |= {"strange": strange, "note": strange_words(strange, scorer.spec)}
     return out
@@ -856,6 +1004,11 @@ def _hear_silence(answers: pl.DataFrame, settings: dict, spec: dict) -> tuple[pl
     somebody has said what silence means, the second result is the question. A record that never got an outcome is
     not silent: nobody has started to send any."""
     answers = answers.with_columns(silent=pl.lit(False))
+    if "unclear" not in answers.columns:
+        answers = answers.with_columns(unclear=pl.lit(False))
+    nothing = pl.col("real").is_null() & ~pl.col(
+        "unclear"
+    )  # an outcome that nobody can place is news all the same
     if (
         settings["arrive"] != "all"
         or not _can_be_silent(spec)
@@ -870,8 +1023,8 @@ def _hear_silence(answers: pl.DataFrame, settings: dict, spec: dict) -> tuple[pl
     )
     quiet = pl.lit(clock()) - last > settings["after"] * 86_400
     answers = answers.with_columns(old=quiet)
-    waits = answers.filter(pl.col("old") & (pl.col("real").is_null().any().over("at")))
-    answers = answers.with_columns(silent=pl.col("old") & pl.col("real").is_null()).drop("old")
+    waits = answers.filter(pl.col("old") & (nothing.any().over("at")))
+    answers = answers.with_columns(silent=pl.col("old") & nothing).drop("old")
     if settings["silence"] == "no":
         real = pl.when("silent").then(pl.lit("0.0")).otherwise("real")
         return answers.with_columns(real=real), None
@@ -896,6 +1049,10 @@ def _hear_silence(answers: pl.DataFrame, settings: dict, spec: dict) -> tuple[pl
 # ---- the view
 
 
+_looks: dict[tuple, tuple] = {}  # what was worked out last, and from what
+_looking: dict[tuple, threading.Lock] = {}
+
+
 def live_use(
     store: Store,
     model: str,
@@ -905,14 +1062,46 @@ def live_use(
     alert: float = 0.25,
 ) -> dict:
     """How a registered model did in use, per day, week or month: rows, drift, and accuracy where outcomes are
-    known. `every` is chosen so that most periods have enough rows to judge."""
+    known. `every` is chosen so that most periods have enough rows to judge.
+
+    A large record takes seconds, and a page asks for it from several places at once. So it is worked out again only
+    when something was added, or a minute later."""
+    forget_old(store)
+    path = registry.resolve(store, model)
+    asked = (path, model, every, min_rows, warn, alert)
+
+    def now_there() -> tuple:
+        home = live_folder(path).parent
+        files = []
+        for file in sorted(home.glob("*/*.json*")) if home.is_dir() else []:
+            with contextlib.suppress(FileNotFoundError):
+                facts = file.stat()
+                files.append((str(file), facts.st_size, facts.st_mtime_ns))
+        return files, arrival(store, model), int(clock() // 60)
+
+    with _looking.setdefault(asked, threading.Lock()):
+        kept = _looks.get(asked)
+        if not kept or kept[0] != now_there():
+            found = _live_use(store, model, every, min_rows, warn, alert)
+            kept = _looks[asked] = (now_there(), found)
+        return copy.deepcopy(kept[1])
+
+
+def _live_use(
+    store: Store,
+    model: str,
+    every: str | None = None,
+    min_rows: int = registry.MIN_DRIFT_ROWS,
+    warn: float = 0.1,
+    alert: float = 0.25,
+) -> dict:
     if every not in (None, *EVERY):
         raise PipelineError(f"every must be one of: {', '.join(EVERY)}.", "usage")
     forget_old(store)
     path = registry.resolve(store, model)
     folder, scorer, baseline = live_folder(path), Scorer(path, model), read_json(path / "baseline.json")
     days = _days(folder)
-    answers = _matched(folder)
+    answers = _matched(folder, scorer.spec)
     forecasts, task = scorer.forecasts, scorer.spec["task"]
     if forecasts:  # a forecast counts for the period it is about, not for the day it was made
         sizes = dict(answers.group_by("at").len().iter_rows())
@@ -920,12 +1109,13 @@ def live_use(
         sizes = {day: total["rows"] for day, total in days.items()}
     metric, lasts = _metric(scorer), core.is_survival(scorer.spec)
     expected = scorer.manifest["validation"].get(metric) if metric else None
+    unsure = _unsure(store, scorer, metric)
     same = None
     if scorer.spec.get("weight") and not lasts:
         answers, weighed = _weighed(answers)
         plain = (scorer.manifest.get("weights") or {}).get("validation_unweighted") or {}
         if not weighed:  # then the score in validation has to count them the same too
-            expected = plain.get(metric, expected)
+            expected, unsure = plain.get(metric, expected), _unsure(store, scorer, metric, weighted=False)
             known = answers.filter(pl.col("real").is_not_null())
             if known["size"].null_count():
                 same = (
@@ -960,6 +1150,8 @@ def live_use(
         "metric": metric,
         "higher_is_better": metric is not None and core.higher_is_better(metric, scorer.spec),
         "expected": expected,
+        "expected_note": None,  # said when it looks worse, and how sure its validation was is not known
+        "asked_again": None,  # said when outcomes cannot be placed, because the day of the question is not known
         "counted_same": same,  # said when the rows should count differently and nothing tells how much
         "every": every,
         "limits": {
@@ -986,6 +1178,10 @@ def live_use(
     out["quiet_days"] = quiet_for(out["last_day"], scorer.manifest["created"])
     if not sizes:
         return out
+    if lost := int(answers["unclear"].sum()):
+        out["asked_again"] = (
+            f"{lost:,} answer{'s have' if lost > 1 else ' has'} no outcome yet: {ASKED_AGAIN}."
+        )
     if lasts and out["arrival"]:
         out["chances"] = found = late.judge(answers, told, scorer.spec) if answers.height else None
     elif out["arrival"] and answers.height:
@@ -1010,7 +1206,12 @@ def live_use(
         if metric:
             lines = answers.filter(pl.col("at") == start)
             period |= _accuracy(
-                scorer, lines, metric, out["expected"], (out["arrival"] or {"arrive": "random"})["arrive"]
+                scorer,
+                lines,
+                metric,
+                out["expected"],
+                (out["arrival"] or {"arrive": "random"})["arrive"],
+                unsure,
             )
             if out["silent"]:
                 period["silent"] = int(lines["silent"].sum())
@@ -1034,6 +1235,12 @@ def live_use(
         )
     out["unit"] = _other_unit(scorer.fitted, answers)
     out["accuracy"] = _accuracy_verdict([p for p in out["periods"] if p.get("verdict")])
+    worse = out["accuracy"] and out["accuracy"]["status"] != "ok"
+    if worse and out["expected"] is not None and not unsure:
+        out["expected_note"] = (
+            "How far the score from validation can be off by chance is not known for this version. If it was lucky, a "
+            "good model looks worse here."
+        )
     if metric and out["outcome"]:
         out["waiting"] = _waiting(out)
     if out["chances"]:
@@ -1123,23 +1330,167 @@ def _days(folder: Path) -> dict[str, dict]:
 
 
 def _lines(folder: Path, kind: str) -> pl.DataFrame:
-    """All lines of a kind, the last one per key. A line that is still being written does not count."""
-    parts = [_read(path) for path in _files(folder, kind)]
-    lines = pl.concat(parts) if parts else pl.DataFrame(schema=LINE)
+    """The last line of a kind per key."""
+    return _every(folder, kind).unique("k", keep="last", maintain_order=True)
+
+
+def _every(folder: Path, kind: str) -> pl.DataFrame:
+    """All lines of a kind in the order of their time. A line that is still being written does not count."""
+    if kind == "outcomes":
+        _put_together(folder)
+    for _ in range(5):
+        with contextlib.suppress(
+            FileNotFoundError
+        ):  # another program has just put its file together with others
+            data = b"".join(_whole_lines(path) for path in _files(folder, kind))
+            break
+    else:
+        raise PipelineError(f"The record in {folder} changes all the time. Try again.", "busy")
+    lines = _parse(data)
     if lines.height:
         lines = lines.with_columns(record_keys.sealed(lines["k"], record_keys.of(folder)[0]))
-    return lines.sort("t", maintain_order=True).unique("k", keep="last", maintain_order=True)
+    return lines.sort("t", maintain_order=True)
+
+
+def _whole_lines(path: Path) -> bytes:
+    data = path.read_bytes()
+    return data[: data.rfind(b"\n") + 1]
 
 
 def _read(path: Path) -> pl.DataFrame:
-    data = path.read_bytes()
-    data = data[: data.rfind(b"\n") + 1]
-    return pl.read_ndjson(io.BytesIO(data), schema=LINE) if data else pl.DataFrame(schema=LINE)
+    return _parse(_whole_lines(path))
 
 
-def _matched(folder: Path) -> pl.DataFrame:
-    real = _lines(folder, "outcomes").select("k", real="a", told="t", ended="e", size="w")
-    return _lines(folder, "answers").join(real, on="k", how="left")
+def _parse(data: bytes) -> pl.DataFrame:
+    if not data:
+        return pl.DataFrame(schema=LINE)
+    try:
+        return pl.read_ndjson(io.BytesIO(data), schema=LINE)
+    except pl.exceptions.PolarsError:  # half a line in the middle, from a disk that was full once
+        good, bad = [], 0
+        for line in data.splitlines(keepends=True):
+            try:
+                good.append(line) if isinstance(json.loads(line), dict) else None
+            except ValueError:
+                bad += 1
+        if not bad:
+            raise
+        print(f"warning: {bad:,} damaged line(s) in a record of use were left out.", file=sys.stderr)
+        return _parse(b"".join(good))
+
+
+def _put_together(folder: Path) -> None:
+    """Outcomes that came one by one lie in thousands of files where an older version of the app wrote them. Those of a
+    finished day become one. If two programs do this at once, or one is ended, lines are there twice, which changes
+    nothing: the same outcome counts once."""
+    files = _files(folder, "outcomes")
+    if len(files) <= MANY_FILES:
+        return
+    today, days = _day(time.time()), {}
+    for path in files:
+        with contextlib.suppress(ValueError, OverflowError, OSError):
+            days.setdefault(_day(int(path.stem[9:25], 16) / 1e9), []).append(path)
+    for day, mine in days.items():
+        if day >= today or len(mine) < 2:
+            continue
+        with contextlib.suppress(OSError):  # read as they are, and tried again with the next look
+            if time.time() - max(p.stat().st_mtime for p in mine) < SETTLED:
+                continue
+            whole = folder / f"{mine[0].stem[:25]}{uuid.uuid4().hex[:8]}.jsonl"
+            part = whole.with_name(f".{whole.name}.part")
+            lines = b"".join(_whole_lines(p) for p in mine).splitlines(keepends=True)
+            part.write_bytes(
+                b"".join(dict.fromkeys(lines))
+            )  # a record that is collected each night comes again
+            replace(part, whole)
+            for path in mine:
+                path.unlink(missing_ok=True)
+
+
+# ---- which answer an outcome belongs to
+
+
+def _by_question(spec: dict) -> bool:
+    """Whether each question has an outcome of its own. A forecast goes by its period, and how long something took fits
+    every answer about it."""
+    return spec["task"] != "forecasting" and not core.is_survival(spec)
+
+
+def day_ends(day: str) -> float:
+    """When a day is over on this computer."""
+    return (datetime.fromisoformat(day) + timedelta(days=1)).timestamp()
+
+
+def _asked(folder: Path, answers: pl.DataFrame) -> pl.DataFrame:
+    """When each id was asked about, by any version of the model: after a promotion the next one answers."""
+    home = folder.resolve()
+    if record_keys.project_of(folder) or (home.name.isdigit() and (home.parent / "model.json").is_file()):
+        home = home.parent
+    others = [home, *(p for p in sorted(home.glob("[0-9]*")) if p.is_dir())]
+    others = [p for p in others if p != folder.resolve() and (p / "model.json").is_file()]
+    parts = [answers, *(_every(p, "answers") for p in others)]
+    return pl.concat([p.select("k", "t", "at") for p in parts]).sort("t", maintain_order=True)
+
+
+def _first_day(asked: pl.DataFrame) -> pl.DataFrame:
+    return asked.group_by("k").agg(first=pl.col("at").first())
+
+
+def _with_day(asked: pl.DataFrame, real: pl.DataFrame) -> pl.DataFrame:
+    """Each outcome with its place (`line`), the latest moment of the question that it can answer (`until`), and the day
+    of the last question up to then (`day`)."""
+    ends = {d: day_ends(d) for d in real["o"].unique() if d}
+    until = pl.min_horizontal("t", pl.col("o").replace_strict(ends, default=None, return_dtype=pl.Float64))
+    real = real.with_row_index("line").with_columns(until=until).sort("until", maintain_order=True)
+    asked = asked.select("k", asked="t", day="at")
+    found = real.join_asof(asked, left_on="until", right_on="asked", by="k", check_sortedness=False)
+    return found.join(_first_day(asked.select("k", at="day")), on="k", how="left", maintain_order="left")
+
+
+def _unclear(asked: pl.DataFrame, real: pl.DataFrame) -> pl.Series:
+    """Which outcomes say no day although their row was asked about on several days before they were told."""
+    found = _with_day(asked, real).sort("line")
+    return found.select(
+        ((pl.col("o") == "") | (pl.col("o").is_null() & (pl.col("day") != pl.col("first")))).fill_null(False)
+    ).to_series()
+
+
+def _meant(answers: pl.DataFrame, asked: pl.DataFrame, real: pl.DataFrame) -> pl.DataFrame:
+    """Which answer each outcome belongs to: `place` in the answers, `line` in the outcomes.
+
+    It never belongs to an answer that was given after it was told. With the day of the question, it goes to the last
+    question up to that day. Without it, the row must have been asked about on one day only. To take the oldest answer
+    that still waits would shift all outcomes as soon as one month is left out."""
+    if not answers.height or not real.height:
+        return pl.DataFrame(schema={"place": pl.UInt32, "line": pl.UInt32})
+    found = _with_day(asked, real).filter(
+        pl.when(pl.col("o").is_null()).then(pl.col("day") == pl.col("first")).otherwise(pl.col("o") != "")
+    )
+    mine = answers.with_row_index("place").select("place", "k", mine="t", of="at").sort("mine")
+    found = found.join_asof(mine, left_on="until", right_on="mine", by="k", check_sortedness=False)
+    return found.filter(pl.col("of") == pl.col("day")).select("place", "line")
+
+
+def _matched(folder: Path, spec: dict) -> pl.DataFrame:
+    """The answers of a version, each with its outcome where one is known. A row counts once a day, also when a script
+    ran twice."""
+    answers, real = _every(folder, "answers"), _every(folder, "outcomes")
+    names = {"real": "a", "told": "t", "ended": "e", "size": "w"}
+    if not _by_question(spec):
+        real = real.unique("k", keep="last", maintain_order=True).select("k", **names)
+        answers = answers.unique("k", keep="last", maintain_order=True)
+        return answers.join(real, on="k", how="left").with_columns(unclear=pl.lit(False))
+    asked = _asked(folder, answers)
+    unclear = (
+        real.filter(_unclear(asked, real))["k"].unique() if real.height else pl.Series("k", [], pl.String)
+    )
+    # Of several outcomes for one answer, the one that was told last counts.
+    found = _meant(answers, asked, real).sort("line").unique("place", keep="last")
+    real = found.join(real.with_row_index("line").select("line", **names), on="line").drop("line")
+    lines = answers.with_row_index("place").join(real, on="place", how="left", maintain_order="left")
+    lines = lines.sort(pl.col("real").is_not_null(), "t", maintain_order=True)
+    lines = lines.unique(["k", "at"], keep="last", maintain_order=True).sort("place").drop("place")
+    return lines.with_columns(unclear=pl.col("real").is_null() & pl.col("k").is_in(unclear.implode()))
 
 
 def _weighed(lines: pl.DataFrame) -> tuple[pl.DataFrame, bool]:
@@ -1158,7 +1509,7 @@ def _weighed(lines: pl.DataFrame) -> tuple[pl.DataFrame, bool]:
 def with_silence(store: Store, model: str, path: Path) -> pl.DataFrame:
     """The answers of one version with what happened, where silence counts as "it did not happen" if somebody said so."""
     scorer = Scorer(path, model)
-    return _hear_silence(_matched(live_folder(path)), arrival(store, model), scorer.spec)[0]
+    return _hear_silence(_matched(live_folder(path), scorer.spec), arrival(store, model), scorer.spec)[0]
 
 
 def _start(day: str, every: str) -> str:
@@ -1238,7 +1589,12 @@ ROW_BY_ROW = {
 
 
 def _accuracy(
-    scorer: Scorer, lines: pl.DataFrame, metric: str, expected: float | None, arrive: str = "all"
+    scorer: Scorer,
+    lines: pl.DataFrame,
+    metric: str,
+    expected: float | None,
+    arrive: str = "all",
+    unsure: tuple[float, int] | None = None,
 ) -> dict:
     """The score of one period from its answers, `real` being empty where the outcome is not known, and the verdict.
 
@@ -1270,14 +1626,14 @@ def _accuracy(
     out |= _with_range(scorer, metric, said, real, weight)
     if "low" not in out:
         return out
-    worse = expected is not None and _is_worse(out, expected, metric, spec)
+    worse = expected is not None and _is_worse(out, expected, metric, spec, unsure)
     if arrive == "some":
         return out | {"why": "some"}
     if arrive == "all" and known.height < lines.height:
         own = (spec.get("metrics") or {}).get(metric)
         if metric not in ROW_BY_ROW and (own or {}).get("kind") != "costs":
             return out | {"why": "all"}
-        if worse and not _worse_at_best(scorer, lines, metric, expected):
+        if worse and not _worse_at_best(scorer, lines, metric, expected, unsure):
             return out | {"why": "missing"}
         if not worse and known.height < COMPLETE * lines.height:
             return out | {"why": "incomplete"}
@@ -1297,18 +1653,58 @@ def _counts(lines: pl.DataFrame) -> np.ndarray | None:
     return lines["w"].fill_null(1.0).to_numpy() if "w" in lines.columns and lines["w"].count() else None
 
 
-def _is_worse(found: dict, expected: float, metric: str, spec: dict) -> bool:
-    return bool(found["high"] < expected if core.higher_is_better(metric, spec) else found["low"] > expected)
+def _unsure(
+    store: Store, scorer: Scorer, metric: str | None, weighted: bool = True
+) -> tuple[float, int] | None:
+    """How far the score from validation can be off by chance: its standard error, and from how many folds that is
+    known. Versions from before it was kept have it in their run, if that is still here."""
+    about = scorer.manifest if weighted else scorer.manifest.get("weights") or {}
+    kept = about.get("validation_error" if weighted else "validation_unweighted_error")
+    if kept is None:
+        with contextlib.suppress(PipelineError, OSError, KeyError):
+            from .training import get_run
+
+            if registry.trained_here(store, scorer.folder, scorer.manifest):
+                run = get_run(store, scorer.manifest["run"])
+                summary = run["summary"] if weighted else run["weights"]["summary"]
+                kept = registry.errors(summary, len(run["folds"]))
+    found = (kept or {}).get(metric)
+    return (found["error"], found["folds"]) if found else None
 
 
-def _worse_at_best(scorer: Scorer, lines: pl.DataFrame, metric: str, expected: float) -> bool:
+def _is_worse(
+    found: dict, expected: float, metric: str, spec: dict, unsure: tuple[float, int] | None = None
+) -> bool:
+    """Both scores can be off by chance. A lucky one from validation would make a good model look worse for ever."""
+    better_high = core.higher_is_better(metric, spec)
+    gap = expected - found["score"] if better_high else found["score"] - expected
+    side = found["high"] - found["score"] if better_high else found["score"] - found["low"]
+    if not unsure:
+        return bool(gap > side)
+    from scipy.stats import t
+
+    use, known, folds = side / t.ppf(0.975, core.BLOCKS - 1), *unsure
+    both = use**2 + known**2
+    if not both:
+        return bool(gap > 0)
+    freedom = both**2 / (use**4 / (core.BLOCKS - 1) + known**4 / (folds - 1))
+    return bool(gap > t.ppf(0.975, freedom) * np.sqrt(both))
+
+
+def _worse_at_best(
+    scorer: Scorer,
+    lines: pl.DataFrame,
+    metric: str,
+    expected: float,
+    unsure: tuple[float, int] | None = None,
+) -> bool:
     """Whether the score is worse than expected even if each missing outcome is the one that suits the model best."""
     lines = lines[core.some_rows(lines.height, SCORED_ROWS, 0)]
     said, spec = _said(lines, scorer.spec), scorer.spec
     real = lines["real"].cast(pl.Float64).to_numpy()
     real = np.where(np.isnan(real), _best_outcomes(said, metric, spec), real)
     found = _with_range(scorer, metric, said, real, _counts(lines))
-    return "low" in found and _is_worse(found, expected, metric, spec)
+    return "low" in found and _is_worse(found, expected, metric, spec, unsure)
 
 
 def _best_outcomes(said: np.ndarray, metric: str, spec: dict) -> np.ndarray:

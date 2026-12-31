@@ -144,6 +144,8 @@ def make_split(
     task = manifest["task"]
     roles = store.table_entry(table)["roles"]
     by_role = {r: c for c, r in roles.items()}
+    if strategy == "group" and "group" not in by_role and _comes_again(store, table, by_role.get("id")):
+        by_role["group"] = by_role["id"]  # without a group column, the rows of one id stay together
     target = by_role.get("target")
     if not target:
         raise PipelineError("Choose the target column first: the column you want to predict.", "no_target")
@@ -881,14 +883,19 @@ def _counts_rows_as_before(store: Store, split: dict, entry: dict) -> bool:
 def _seen_before(store: Store, table: str, rows: pl.Series, folds: np.ndarray) -> tuple[list[str], list[str]]:
     """The older splits whose test rows are among those of a new one, although they came with another copy of the source,
     and what a person has to know about those that a model now learns from."""
-    snapshot = store.table_entry(table)["snapshot"]
-    kept = {*tables.locks(store.manifest()).values(), *(e["split"] for e in _evaluations(store))}
+    entry = store.table_entry(table)
+    snapshot, held = entry["snapshot"], (entry.get("locked") or {}).get("from", {}).values()
+    # Those of a table that was removed, or whose rows were replaced, were locked here until now.
+    ended = {f["split"] for f in held if f.get("ended")}
+    kept = {*tables.locks(store.manifest()).values(), *(e["split"] for e in _evaluations(store)), *ended}
     files = [store.path / "splits" / split_id / "split.json" for split_id in sorted(kept)]
     older = [read_json(path) for path in files if path.is_file()]
+    same = [split for split in older if split["snapshot"] == snapshot and split["id"] in ended]
     older = [split for split in older if split["snapshot"] != snapshot]
     found, said = locked.seen_before(store, table, older), []
-    for split in older:
-        if (at := found.get(split["id"])) is not None:
+    numbers = found | {split["id"]: pl.Series(test_rows(store, split["id"])) for split in same}
+    for split in [*older, *same]:
+        if (at := numbers.get(split["id"])) is not None:
             learned = int((rows.is_in(at.implode()).to_numpy() & (folds != TEST)).sum())
             if learned:
                 of = f"{learned:,} of the {split['rows']['test']:,} test rows set aside in {split['table']}"
@@ -1099,6 +1106,13 @@ def saved_prep(store: Store, table: str, chosen: list[str]) -> dict:
     prep = store.table_entry(table).get("prep", {})
     own = {c: s for c, s in prep.get("columns", {}).items() if c in chosen}
     return {**prep, "columns": own} if own else {k: v for k, v in prep.items() if k != "columns"}
+
+
+def _comes_again(store: Store, table: str, column: str | None) -> bool:
+    view = tables.view_path(store, table)
+    if not column or column not in store_files.schema(view):
+        return False
+    return bool(store_files.read(view, [column])[column].drop_nulls().is_duplicated().any())
 
 
 def _split_a_copy(store: Store, table: str, pipeline: str, asked: dict) -> dict:

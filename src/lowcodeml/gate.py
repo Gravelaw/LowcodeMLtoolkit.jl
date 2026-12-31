@@ -41,6 +41,7 @@ from . import (
     holds,
     library,
     net,
+    past_rows,
     registry,
     reuse,
     rules,
@@ -127,6 +128,60 @@ class Judge:
         self.places = counted.by_place(store)
         self.unsure = {t for t in self.tables if counted.is_unsure(store, t)}
         self._kept: dict[str, dict] = {}
+        self.of_labels: set[str] = set()  # names that the app made out of a label that is not sent
+        if self.rules["send"] != "rows":
+            self.of_labels = self._named_by_labels()
+            self.closed = self.closed | self.of_labels
+
+    def _named_by_labels(self) -> set[str]:
+        """The names of columns, in any table and before or after a step, that say a label which may not be sent, such as
+        ever_Quillmab_drug. A name that a person wrote stays, whatever it says."""
+        said: set[str] = set()  # the part with the label
+        found: set[str] = set()
+        named: set[str] = set()
+        for table, entry in self.tables.items():
+            meta, steps = data.table_meta(self.store, table), entry["steps"]
+            now = {*data.table_types(self.store, table), *data.derived_columns(self.store, table)}
+            named |= now
+            for number in range(len(steps) + 1):
+                named.update(core.names_after(steps[:number], meta["types"]).values())
+            source = meta["source"]
+            inputs, made = source.get("inputs") or {}, source.get("made") or {}
+            if ((meta.get("options") or {}).get("reshape") or {}).get("way") in ("columns", "swap"):
+                before = set().union(*(data.table_types(self.store, t) for t in inputs if t in self.tables))
+                found |= now - self.columns(table) - before
+            elif not made and any(
+                t not in self.tables for t in inputs
+            ):  # nobody can look the labels up any more
+                found |= {c for c in now if _OF_A_LABEL.match(c)}
+            for column, one in made.items():
+                for how in one["how"]:
+                    measure, _, label = str(how).partition("=")
+                    if measure not in _BY_LABEL or not label:
+                        continue
+                    part = past_rows.name_of("", how, {}).strip("_")
+                    if _has_part(one.get("called", column), part) and not self._may_say(one["from"], label):
+                        said.add(part)
+        return found | {c for c in named if any(_has_part(c, part) for part in {*said, *found})}
+
+    def _may_say(self, source: list, label: str) -> bool:
+        """Whether enough people share a label of a column that a summary was made from."""
+        for table, column in source:
+            if table not in self.tables or column not in data.table_types(self.store, table):
+                return False
+            about = self.about(table)
+            if column in about["hidden"]:
+                return False
+            if label in about["shared"] or label.lower() in about["shared"] & {"yes", "no", "true", "false"}:
+                continue
+            lf, _ = data.scoped_scan(self.store, table)
+            schema = lf.collect_schema()
+            if column not in schema or not schema[column].is_numeric() or not _PLAIN_NUMBER.fullmatch(label):
+                return False
+            rows = lf.filter(pl.col(column) == float(label))
+            if rows.select(self.size(table)).collect(engine="streaming").item() < self.smallest:
+                return False
+        return bool(source)
 
     def people(self, table: str) -> list[str]:
         """The columns that people are counted by."""
@@ -900,6 +955,7 @@ class Gate:
         own = tool in _OWN_ANSWER  # a test that is done again can be that of a person
         tool, asked = self._meant(tool, asked)
         self._look_again()  # the call may have changed the tables
+        self._unnamed: set[str] = set()
         if tool == "draft_contract":  # as a whole, because a line less makes another contract
             result = _contract(self, asked["table"], result)
         elif self.judge.closed:
@@ -919,7 +975,9 @@ class Gate:
         shape = SHAPES.get(tool)
         if tool in SAVES and (asks := self._asks(asked)):
             saved = {"saved": True, "ask_the_user": counted.question(self.judge.store, asks)}
-            return self._caught(self._said(self.by_place(self._shape_only(result)))) | saved
+            return (
+                self._caught(self._said(self.by_place(self._shape_only(result)))) | saved | self._names_kept()
+            )
         result = self._without_people(tool, result)
         if tool in SHAPE_ONLY and self.judge.unsure.intersection(_strings(asked)):
             result, shape = self._shape_only(result), _count
@@ -934,7 +992,17 @@ class Gate:
                 "Some of this answer is left out: rows, names, rare labels or groups with fewer than "
                 f"{self.judge.smallest}. {ALLOW}"
             )
-        return out
+        return out | self._names_kept() if isinstance(out, dict) else out
+
+    def _names_kept(self) -> dict:
+        """What to know about columns that are left out because of their name."""
+        if not (n := len(self._unnamed)):
+            return {}
+        many = "1 column is" if n == 1 else f"{n} columns are"
+        return {
+            "names_not_sent": f"{many} left out, because the name holds a label that is not sent. The user can rename "
+            f"{'it' if n == 1 else 'them'} in the workbench, and then you can use {'it' if n == 1 else 'them'}."
+        }
 
     def _without_twins(self, node: Any) -> Any:
         """An answer without the number of test rows that are the same as a row to learn from, wherever it is said:
@@ -1278,6 +1346,13 @@ class Gate:
     def _without_closed(self, node: Any) -> Any:
         closed = re.compile("|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in self.judge.closed))
         gone = object()
+        self._unnamed = {
+            c for c in self.judge.of_labels if any(_says(text, c) for text in _strings(node))
+        } & {
+            c
+            for t in self.judge.tables
+            for c in (*data.table_types(self.judge.store, t), *data.derived_columns(self.judge.store, t))
+        }
 
         def walk(node: Any) -> Any:
             if isinstance(node, dict):
@@ -1631,6 +1706,17 @@ class Gate:
         named = "|".join(map(re.escape, plain[:MANY]))
         placed = re.compile(rf"(?:(?<!expected )= |[\"'“‘])(?:{named})(?!\w)") if plain else None
         return known, set(plain), placed
+
+    def put_together(self, column: str) -> bool:
+        """Whether a new name, such as last_weight, only has names that may be said and words of the program."""
+
+        def found(names: Iterable[str]) -> re.Pattern:
+            parts = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+            return re.compile(rf"(?<![^\W_])(?:{parts or '(?!)'})(?![^\W_])", re.I)
+
+        if found({*self.judge.closed, *self._names[1]} - self.said).search(column):
+            return False
+        return _all_known(found(self.judge.names()).sub(" ", column).replace("_", " "), self.said)
 
     def _known(self, text: str, whole: bool = False) -> bool:
         """True if every word belongs to the program, is a name, or was said by the assistant."""
@@ -2136,6 +2222,13 @@ def _matched(gate: Gate, asked: dict, result: dict) -> dict:
         return [walk(v) for v in node] if isinstance(node, list | tuple) else node
 
     result = walk(result)
+    if isinstance(shown := result.get("preview"), dict):  # its rows stay here, and equations need the names
+        base = result["recipe"].get("base")
+        there = gate.judge.columns(base) if base else set()
+        result["new_columns"] = [c for c in shown.get("columns") or [] if c not in there]
+        for column in result["new_columns"]:
+            if gate.put_together(column):
+                gate.said.update(_words(column))
     for one in result.get("mixed") or []:
         gate.held += 1
         plain = f"{one['column']} is number in some tables and text in others. See `read`."
@@ -2356,6 +2449,14 @@ def _count(gate: Gate, asked: dict, result: Any) -> Any:
     return walk(result)
 
 
+def _kept(gate: Gate, asked: dict, result: Any) -> Any:
+    """A combination that was saved. The exact number of groups could tell whether anybody is in a narrow range."""
+    if (asked.get("recipe") or {}).get("how") == "groups" and _whole(rows := result.get("rows")):
+        gate.held += 1
+        result = {**result, "rows": roughly(rows) if rows >= 10 else "fewer than 10"}
+    return _count(gate, asked, result)
+
+
 _PROFILE = {
     *("name", "type", "count", "missing", "missing_pct", "unique", "kind", "mean", "sd", "skew", "zeros"),
     *("quantiles", "top", "other", "unfit_target", "warning", "warnings", "suspect", "note", "notes", "role"),
@@ -2430,6 +2531,7 @@ def _overview(gate: Gate, asked: dict, result: dict) -> dict:
 
 def _summary(gate: Gate, asked: dict, result: dict) -> dict:
     """A pivot table: lines of small groups go, and as many others as it takes that they cannot be worked out."""
+    result = _only_how_many(gate, result)
     keys, names = result["by"], result["columns"]
     small = gate.judge.groups(asked["table"], keys, asked.get("where"), asked.get("value"))
     rare = gate.judge.about(asked["table"])["rare"]
@@ -2543,6 +2645,29 @@ _CHARTS: dict[str, Callable] = {
 }
 
 
+def _only_how_many(gate: Gate, result: dict) -> dict:
+    """A table or a chart without the listed categories that no row has: which they are is a count of 0."""
+    if not (absent := result.get("absent")):
+        return result
+    gate.held += 1
+    away, by = {*absent["names"]}, result.get("by")
+    by = by[0] if isinstance(by, list) else by
+    out = {k: v for k, v in result.items() if k != "absent"} | {"categories_without_rows": len(away)}
+
+    def stays(line: Any) -> bool:
+        label = line[0] if isinstance(line, list) else line.get(by, line.get("name"))
+        return label not in away
+
+    for part in ("rows", "groups"):
+        if isinstance(result.get(part), list):
+            out[part] = [line for line in result[part] if stays(line)]
+    if isinstance(result.get("groups"), int) and "rows" in out:
+        out["groups"] -= len(result["rows"]) - len(out["rows"])
+    if "notes" in out:
+        out["notes"] = [n for n in out["notes"] if not n.startswith("Without rows: ")]
+    return out
+
+
 def _chart(gate: Gate, asked: dict, result: dict) -> dict:
     kind, chosen = result.get("kind"), gate._as_made.get("settings") or {}
     labels = [chosen["across"]] if gate.is_label(result["table"], chosen.get("across") or "") else []
@@ -2555,10 +2680,7 @@ def _chart(gate: Gate, asked: dict, result: dict) -> dict:
         {k: v for k, v in chosen.items() if k in ("across", "colour", "panels", "up", "where")},
         table=result["table"],
     )
-    drawn = {k: v for k, v in result["result"].items() if k != "absent"}
-    if "absent" in result["result"]:  # which categories have no row is a count of 0
-        gate.held += 1
-        drawn["notes"] = [n for n in drawn.get("notes", []) if not n.startswith("Without rows: ")]
+    drawn = _only_how_many(gate, result["result"])
     return {**result, "result": _drawn(gate, asked, kind, drawn)}
 
 
@@ -2767,6 +2889,15 @@ def _moved(gate: Gate, asked: dict, result: dict) -> dict:
         out["sentences"] = [t for t in result["sentences"] if not any(_says(t, label) for label in gone)]
         out.pop("chart", None)
     return out
+
+
+_PLAIN_NUMBER = re.compile(r"-?\d+(\.\d+)?")
+_BY_LABEL = ("ever", "never", "share")  # summaries with a label in their name
+_OF_A_LABEL = re.compile(r"(?:ever|never|share(?!_(?:above|below|blank)_))_.+_.+")
+
+
+def _has_part(name: str, part: str) -> bool:
+    return bool(re.search(rf"(?<![^\W_]){re.escape(part)}(?![^\W_])", name))
 
 
 def _says(text: str, label: str) -> bool:
@@ -3253,7 +3384,7 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "model_card": _card,
     "compare_unusual": _unusual_beside,
     "save_query": _count,
-    "save_combine": _count,
+    "save_combine": _kept,
     "save_result": _count,
     "describe_project": _described,
     "set_table_steps": _steps_log,

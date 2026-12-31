@@ -676,6 +676,28 @@ def test_every_kind_of_result_gets_a_title_from_its_question():
     assert titles["compare_runs"] == "Scores of the runs 1 and 2" and all(titles.values())
 
 
+async def test_one_table_is_summarized_by_groups(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        recipe = {"how": "groups", "base": "people", "by": [{"column": "city"}]}
+        found = await call("try_combine", project="demo", recipe=recipe)
+        assert found["recipe"]["by"] == [{"column": "city", "way": "each"}]
+        assert found["groups"]["by"][0]["name"] == "city" and "rows" in found["preview"]["columns"]
+        ranges = recipe | {"by": [{"column": "age", "way": "equal", "parts": 3, "name": "ages"}]}
+        first = await call("try_combine", project="demo", recipe=ranges)
+        again = await call("try_combine", project="demo", recipe=first["recipe"])
+        assert again["recipe"] == first["recipe"] and again["rows"] == first["rows"]
+        wrong = recipe | {"by": [{"column": "age", "widht": 10}]}
+        said = await call.refused("try_combine", project="demo", recipe=wrong)
+        assert "has no setting widht" in said
+        own = await call("try_own_summary", project="demo", recipe=recipe, sql="count(DISTINCT city)")
+        assert own.get("kind") == "number", own
+        saved = await call("save_combine", project="demo", recipe=found["recipe"], table="cities")
+        assert saved["rows"] == found["rows"]
+
+
 async def test_tables_are_combined_without_sql(home):
     client, asked = connect(server(home).mcp)
     async with client:
@@ -1189,15 +1211,29 @@ async def test_what_an_assistant_writes_for_a_combination_needs_a_yes(home):
                 [ties] = [w for w in found["warnings"] if "two rows with the same day" in w]
                 assert ties.startswith("Some values of id have") and not any(c.isdigit() for c in ties)
             keep = {"project": "demo", "recipe": recipe, "table": "wide"}
+            before = len(asked)
+            for wrong, says in (
+                ({"own": [{"name": "swing", "sql": "max(wait)"}]}, "Did you mean weight?"),
+                ({"equations": [{"name": "part", "formula": "swing / last_wait"}]}, "last_wait"),
+            ):
+                assert says in await call.refused("save_combine", **keep | {"recipe": recipe | wrong})
+            assert len(asked) == before  # nobody is asked about what cannot work
             if reply is not YES:
                 said = await call.refused("save_combine", **keep)
                 assert "swing = max(weight) - min(weight) (DuckDB SQL)" in (asked[-1] if asked else said)
                 assert "part = swing / last_weight" in (asked[-1] if asked else said)
                 assert "wide" not in app.store("demo").manifest()["tables"]
                 continue
-            assert (await call("save_combine", **keep))["rows"] == found["rows"]
+            made = await call(
+                "save_combine", **keep | {"recipe": found["recipe"] | {"equations": found["equations"]}}
+            )
+            assert made["rows"] == found["rows"] and made["from_equations"] == ["part"]
             done = [c["result"] for c in assistants.log(app.store("demo")) if c["tool"] == "save_combine"]
-            assert done == ["refused", "declined", "done"]  # the question is no call of its own
+            assert [d for d in done if d != "error"] == [
+                "refused",
+                "declined",
+                "done",
+            ]  # the question is no call of its own
             [event] = [e for e in app.store("demo").audit_log() if e["event"] == "tables combined"]
             assert event["own"][0]["by"] == "assistant" and event["equations"] == [
                 "part from last_weight, swing"
