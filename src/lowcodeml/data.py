@@ -46,6 +46,7 @@ from .project import (
     check_name,
     digest,
     fill_folder,
+    fit_name,
     no_room,
     now,
     read_json,
@@ -125,7 +126,7 @@ def import_table(
     `keep_test_rows` refuses new rows in which the test rows of the table that is replaced are not found again.
     """
     path = Path(path)
-    name = name or table_name(path)
+    name = name or free_name(store, table_name(path), path.name or path.resolve().name, path, sheet=sheet)
     given = {
         "sheet": sheet,
         "header_row": header_row,
@@ -280,10 +281,51 @@ def read_file(path: Path, work: Path, settings: dict, progress: Progress = silen
 
 
 def table_name(path: str | Path) -> str:
-    """What a table is called when nobody names it."""
+    """What the table of a file or a folder is called when nobody names it."""
     path = Path(path)
+    if path.is_dir():
+        return fit_name(path.resolve().name)
     path = Path(path.stem) if path.suffix.lower() == ".gz" else path
-    return path.stem.replace(".", "_").replace("*", "")[:64] or "table"
+    return fit_name(path.stem.replace("*", ""))
+
+
+def free_name(
+    store: Store,
+    name: str,
+    source: str,
+    path: Path | None = None,
+    *,
+    sheet: str | None = None,
+    together: bool = False,
+    part: bool = False,
+) -> str:
+    """The `name` that was made from the name of a file, unless a table from something else has it: nobody asked to
+    replace that one. The same file again updates its table. `source` is what the table is said to come from, and `path`
+    its file. `together` says that it is made of several parts, and `part` that it is one of several tables from a file."""
+    if name not in store.manifest()["tables"]:
+        return name
+    meta = table_meta(store, name)
+    # Tables with the same rows share their meta.json, and it names the first file. The place belongs to this table.
+    before = places.name_of(store.table_entry(name).get("place")) or meta["source"]["name"]
+    of = meta["options"].get("sheet")
+    other_part = bool(sheet and of and sheet != of)
+    same = before == source or (before == "*.parquet" and not Path(source).suffix)  # a folder, before 0.2.0b5
+    if not same and path and path.is_file():  # an upload has no place, and the same rows can't be lost
+        same = core.sha256_file(path) == meta["source"]["sha256"]
+    if same and not other_part and together == ("together" in meta["options"]):
+        return name
+    was, new = (f"{of} in {before}", f"{sheet} in {source}") if other_part else (before, source)
+    if was == new:
+        was, new = (f"{before} alone", "several parts") if together else ("several parts", f"{source} alone")
+    way = (
+        "Put a word before the names (--name, in Python name=)."
+        if part
+        else f"Give it another name (--name, in Python name=), or the name '{name}' if it should replace that table."
+    )
+    raise PipelineError(
+        f"The project has a table '{name}' already, made from {was}. The one from {new} would get the same name. {way}",
+        "exists",
+    )
 
 
 def add_table(
@@ -1358,7 +1400,9 @@ def _copied(path: Path, work: Path, options: dict, progress: Progress = silent) 
     if not path.is_file() and ("*" in pattern or path.is_dir()):
         progress("Reading the files")
         return _copy_parquet_files(
-            pattern if "*" in pattern else f"{glob.escape(pattern)}/**/*.parquet", work
+            pattern if "*" in pattern else f"{glob.escape(pattern)}/**/*.parquet",
+            work,
+            path.name or path.resolve().name,
         )
     if not path.is_file():
         raise PipelineError(f"File not found: {path}", "not_found")
@@ -2449,7 +2493,7 @@ def _copy_duckdb(source: Path, work: Path, options: dict, original: Path) -> tup
     return target, meta
 
 
-def _copy_parquet_files(pattern: str, work: Path) -> tuple[Path, dict]:
+def _copy_parquet_files(pattern: str, work: Path, name: str) -> tuple[Path, dict]:
     files = sorted(glob.glob(pattern, recursive=True))
     if not files:
         raise PipelineError(f"No Parquet files match {pattern}.", "not_found")
@@ -2458,7 +2502,7 @@ def _copy_parquet_files(pattern: str, work: Path) -> tuple[Path, dict]:
         pl.scan_parquet(files, hive_partitioning=True, glob=False).sink_parquet(work / "source.parquet")
     except pl.exceptions.PolarsError as error:
         raise PipelineError(f"The files do not share one schema: {_first_line(error)}", "schema") from error
-    meta = new_meta(Path(pattern).name, digest(parts, 64), sum(Path(f).stat().st_size for f in files), {}, [])
+    meta = new_meta(name, digest(parts, 64), sum(Path(f).stat().st_size for f in files), {}, [])
     meta["source"]["files"] = parts
     return work / "source.parquet", meta
 

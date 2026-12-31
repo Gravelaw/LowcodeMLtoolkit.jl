@@ -1,5 +1,5 @@
 // "Add data" from a database: connect once, look round, tick columns, choose rows, and copy them into the project.
-import { ApiError, button, closer, copyText, describedBy, dialog, field, fitting, form, h, input, more, notice, num, plural, post, problem, progress, select, size, start, table, tell, toast, url, when, wrong } from "./core.js";
+import { ApiError, button, closer, copyText, describedBy, dialog, field, fitting, form, h, input, more, notice, num, plural, post, problem, progress, select, size, start, table, tableName, tell, toast, url, when, wrong } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 
@@ -307,7 +307,7 @@ export function databases(app, { done, gone }) {
     const picker = columnPicker("Columns", usable.map((k) => k.name), usable.filter((k) => !k.personal).map((k) => k.name), { notes: Object.fromEntries(usable.map((k) => [k.name, [k.type, k.about, k.note].filter(Boolean).join(", ")])) });
     const past = found.history ?? [], version = select([["", "The newest, also at each update"], ...past.map((v) => [String(v.version), [`Version ${v.version}`, v.time && when(v.time), v.what].filter(Boolean).join(", ")])], "");
     const rows = whichRows(c, usable, info), count = h("p", { role: "status" }), preview = h("div", { class: "form" }), question = h("div");
-    const wanted = nameOf(t.name) || "table", name = input(wanted, { required: true, maxlength: 64, oninput: () => replaces() }), like = select([["", "Work it out from the values"], ...names.map((n) => [n, `Same as "${n}"`])], "");
+    const wanted = tableName(t.name), name = input(wanted, { required: true, maxlength: 64, oninput: () => replaces() }), like = select([["", "Work it out from the values"], ...names.map((n) => [n, `Same as "${n}"`])], "");
     const nameHint = h("small");
     let fits = null, large = false, timer = 0, asked = 0;
     const replaces = () => {

@@ -137,6 +137,16 @@ export const del = async (path) => (await send("DELETE", path)).json();
 /** A file from the app. With `body` the file is made of what is sent. */
 export const blob = async (path, body) => (await send(body ? "POST" : "GET", path, body)).blob();
 export const url = encodeURIComponent;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,63}$/, RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
+/** The nearest usable name to the words of a file, a sheet or a folder: `fit_name` in project.py, so that the page names a table as the other ways do. */
+export function tableName(words) {
+  let name = words.replaceAll(".", "_").trim().slice(0, 64).trim();
+  if (!NAME.test(name)) {
+    const plain = words.replaceAll("ß", "ss").normalize("NFKD").replace(/\p{M}/gu, ""), ends = /^[_ -]+|[_ -]+$/g;
+    name = plain.replace(/[ _-]*(?:[^A-Za-z0-9 _-]+[ _-]*)+/g, "_").replace(ends, "").slice(0, 64).replace(ends, "") || "table";
+  }
+  return RESERVED.test(name) ? `${name}_table` : name;
+}
 
 // ---- what the pages remember while the app is open
 
