@@ -792,6 +792,14 @@ class Project:
 
         return delete_project(self.store, name, keep_exports=keep_exports, accept_losses=accept_losses)
 
+    def rename_project(self, name: str, *, accept_losses: bool = False) -> dict:
+        """Give the project another name, and its folder too. Everything in it stays, and this object goes on with the
+        new folder. While something outside needs the old name, such as a daily update or a live model, that is refused
+        until you `accept_losses`."""
+        from .renaming import rename_project
+
+        return rename_project(self.store, name, accept_losses=accept_losses)
+
     def disk_space(self) -> dict:
         """What the project takes up, and what no table uses any more."""
         from .space import disk_space

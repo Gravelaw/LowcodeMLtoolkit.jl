@@ -316,6 +316,7 @@ WRONG = [
     ("describe_project", {}),
     ("practice_project", {"name": 1}),
     ("create_project", {"name": "new", "task": "guess"}),
+    ("rename_project", {**P, "new_name": "a/b"}),
     ("set_project_task", {**P, "task": "regresion"}),
     ("list_files", {"folder": "shard"}),
     ("import_file", {**T, "folder": "shared", "file": "stff.csv"}),

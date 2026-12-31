@@ -10,6 +10,7 @@ import { askDates } from "./pages-watched.js";
 import { toBoard } from "./pages-boards.js";
 import { storedTables } from "./pages-saved.js";
 import { deletePart } from "./pages-delete.js";
+import { renameProject } from "./pages-rename.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
@@ -425,6 +426,7 @@ function bar() {
       button(icon(shut ? "unfold" : "menu"), foldMenu, "side", { id: "fold-menu", "aria-label": shut ? "Open the menu" : "Fold the menu", "aria-expanded": String(!shut), "aria-keyshortcuts": "Control+B", title: `${shut ? "Open" : "Fold"} the menu (Ctrl+B)` })),
     id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), h("span", { class: "arrow", "aria-hidden": "true" })], `Project ${id}`, "side",
       link(app.address("project"), "Project settings and log", app.page === "project"),
+      button("Rename this project…", () => renameProject(app), "text"),
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
     h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(key === "deploy" && app.alerts.length ? app.place(key, { tab: "watch" }) : app.place(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text, key === "deploy" && app.alertCount()), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
       : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
@@ -604,6 +606,7 @@ async function projectPage() {
   return {
     title: "Project settings and log",
     about: "What this project is for, how AI assistants may work in it, and a log of its main events.",
+    actions: button("Rename…", () => renameProject(app)),
     body: [split([
       form("Save purpose", async () => {
         await app.act("task", { task: purpose.value });
@@ -616,7 +619,7 @@ async function projectPage() {
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
       deletePart(app),
     ], assistants), section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
-      h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, how tables are stored, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
+      h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of name and purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, how tables are stored, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
       audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them are in audit.jsonl in the project's folder.`)),
       !audit.intact && notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
       table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true, render: ({ detail }) => (detail.length > 300 ? fold(`${detail.slice(0, 160)}…`, detail) : detail) }], events, { label: "Audit log" }))],

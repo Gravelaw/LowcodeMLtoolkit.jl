@@ -58,6 +58,7 @@ from . import (
     registry,
     remote,
     removal,
+    renaming,
     renewal,
     report,
     report_page,
@@ -204,6 +205,18 @@ class Workspace:
                 f"No project named '{name}'. {_there('Projects', self.stores())}", "not_found"
             )
         return Store(folder)
+
+    def to_rename(self, name: str) -> Store:
+        """The project, unless the app needs its folder under this name."""
+        store = self.store(name)
+        renaming.no_link(self.stores()[name])
+        if any(root.is_relative_to(store.path) for root in self.roots.values()):
+            raise PipelineError(
+                "Ithax-ML was started in the folder of this project, so it cannot be renamed from here. Close it, then "
+                f'run: ithax-ml rename NEW-NAME -p "{store.path}"',
+                "forbidden",
+            )
+        return store
 
     def resolve(self, root: str, relative: str) -> Path:
         """The real path, refused when it leaves the approved folder, also through a link."""
@@ -699,6 +712,25 @@ def create_app(
 
     # ---- changing a project
 
+    def stop_small_jobs(store: Store) -> None:
+        """Nobody waits for these: a page had started them by itself."""
+        for job in list_jobs(store, 10_000):
+            if job["kind"] in BY_ITSELF and job["state"] not in FINISHED:
+                runner.cancel(store, job["id"])
+
+    @app.get("/api/projects/{project}/name")
+    def before_renaming(project: str) -> dict:
+        """What would notice another name of the project, and what has to be stopped first."""
+        return renaming.before_renaming(workspace.to_rename(project))
+
+    @app.put("/api/projects/{project}/name")
+    def rename_project(
+        project: str, name: str = Body(), created: str = Body(), accept_losses: bool = Body(False)
+    ) -> dict:
+        store = workspace.to_rename(project)
+        stop_small_jobs(store)
+        return renaming.rename_project(store, name, created=created, accept_losses=accept_losses)
+
     @app.get("/api/projects/{project}/deletion")
     def before_deleting(project: str) -> dict:
         """What would go with the project, what stays, and what else would notice."""
@@ -713,9 +745,7 @@ def create_app(
         keep_exports: bool = Body(False),
     ) -> dict:
         store = workspace.store(project)
-        for job in list_jobs(store, 10_000):  # nobody waits for these: a page had started them by itself
-            if job["kind"] in BY_ITSELF and job["state"] not in FINISHED:
-                runner.cancel(store, job["id"])
+        stop_small_jobs(store)
         return removal.delete_project(
             store,
             name,

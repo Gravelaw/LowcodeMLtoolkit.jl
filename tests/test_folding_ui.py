@@ -48,7 +48,11 @@ def test_a_part_folds_to_one_line_that_says_what_is_in_it(long):
     expect(long.get_by_role("region", name="Preview of the result")).to_be_visible()
 
     # The heading changes with the choices, and the part stays folded, also on the next visit.
+    long.get_by_label("Width of the ranges of temperature").fill("20")
+    long.keyboard.press("Tab")
     fold(long, "One row for each").click()
+    groups = long.locator("section > header", has_text="One row for each")
+    expect(groups.locator(".chosen")).to_have_text("machine · temperature each 20")
     long.reload()
     group(long, "machine", first=True)  # the first question is another part, and never folded with it
     expect(fold(long, "One row for each", "Open")).to_be_visible()
@@ -92,6 +96,10 @@ def test_choices_and_result_stand_beside_each_other_where_there_is_room(long, th
             long.mouse.wheel(0, -4000)
         else:
             assert right["y"] >= left["y"] + left["height"]
+            # What comes out is told between the first choice and the others, not below them all.
+            groups = long.get_by_role("table", name="What one row stands for").bounding_box()
+            told = long.locator(".lead").first.bounding_box()
+            assert groups["y"] + groups["height"] <= told["y"] <= told["y"] + told["height"] <= left["y"]
         assert long.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
 
 
