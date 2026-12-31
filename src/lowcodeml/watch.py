@@ -1376,7 +1376,9 @@ def _put_together(folder: Path) -> None:
             whole = folder / f"{mine[0].stem[:25]}{uuid.uuid4().hex[:8]}.jsonl"
             part = whole.with_name(f".{whole.name}.part")
             lines = b"".join(_whole_lines(p) for p in mine).splitlines(keepends=True)
-            part.write_bytes(b"".join(dict.fromkeys(lines)))  # a record that is collected each night comes again
+            part.write_bytes(
+                b"".join(dict.fromkeys(lines))
+            )  # a record that is collected each night comes again
             replace(part, whole)
             for path in mine:
                 path.unlink(missing_ok=True)
