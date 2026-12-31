@@ -4,78 +4,72 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
-## 0.2.0b5 (soon)
+## 0.2.0b5
 
-**New**
+Update with `uv tool upgrade ithax-ml`, then read **Do again** below. The most important repair: outcomes of customers whom a model scores again and again now go to the right answer.
 
-- **Combine tables, all in one picture:** each added table has a note beside it that says what needs a look, how many rows match and what you can do about it. **Details** opens the rest. The notes and buttons that stood in several places below are gone.
-- **Summaries in one line per column:** Combine tables suggests what fits each column, and a menu has the others. New are percentiles, the middle half, range, share above or below a limit, ever and never, days between, and how many values there are. First, last, change and trend now also work without matching by time.
-- **Your own summary in SQL,** checked while you type and tried on a few groups before you use it. You can save it for all projects.
-- **A new column from an equation** on the combined table, such as `last_weight / height ** 2`. Updates, pipelines and predictions work it out again.
-- **Assistants can propose both.** A person sees the text and says yes before anything is saved.
-- **Summarize one table:** one row for each value, range of a number or step of time, or several of them together, such as each machine and 15 minutes. With the same summaries. Under Combine tables, or `ithax-ml group-by`, `p.group_by`, and for assistants: see [Summarize one table](https://gravelaw.github.io/ithax-ml/data/summarize/).
-- **Folding is easy to see and to use:** a larger arrow stands before each heading, a click anywhere on that line folds the part, and a folded part keeps one line that says what is in it.
-- **Long pages have a bar that stays at the top,** with a link to each part and **Fold all**. On a large monitor, Combine tables shows your choices and the result beside each other.
-- **The picture of Combine tables keeps its height** when you add tables, and scrolls to the new one.
-- **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
-- **A model you can read:** LightGBM and XGBoost can learn one curve per column (`curves=yes`). The page draws the whole model, and says which pairs of columns act together. `ithax-ml curves 1` prints it. Assistants read it with the tool `model_curves`.
-- **Order within lists:** which horse of a race, which product of a search comes first? Name the column with the lists under "Put rows in order within lists" (`--within race`). The run gets scores for the order and a picture of how often a right row is near the top, and predictions tell the place of each row. It works with every kind of model.
-- **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
-- **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
-- **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
-- **Categories that no row has:** keep the full list of a data dictionary, also the categories that are missing in your table. You choose what a model does when it meets one: answer between its neighbours, like the average, the same as another category, or refuse. Runs, reports, live models, exports, charts and assistants follow the list. See [the guide](https://gravelaw.github.io/ithax-ml/data/columns/#categories-that-no-row-has).
+**New: tables**
+
+- **Combine tables, all in one picture:** a note beside each added table says what needs a look, how many rows match and what you can do about it. **Details** opens the rest. The picture keeps its height when you add tables.
+- **Summaries in one line per column:** the app suggests what fits each column, and a menu has the others. New are percentiles, the middle half, range, share above or below a limit, ever and never, days between, and how many values there are. First, last, change and trend also work without matching by time.
+- **Your own summary in SQL,** checked while you type, and **a new column from an equation** on the combined table, such as `last_weight / height ** 2`. Updates, pipelines and predictions work the equation out again. An assistant can propose both, and you say yes before anything is saved.
+- **Summarize one table:** one row for each value, range of a number or step of time, such as each machine and 15 minutes. Under Combine tables, with `ithax-ml group-by`, or in Python: see [Summarize one table](https://gravelaw.github.io/ithax-ml/data/summarize/).
+- **Categories that no row has:** keep the full list of a data dictionary, and choose what a model does when it meets a category that your table lacks. See [the guide](https://gravelaw.github.io/ithax-ml/data/columns/#categories-that-no-row-has).
 - **Names from a file or a pasted list** show every difference from the names you have before anything changes.
-- **Likely classes:** a model for outcomes can name every class that is still likely, so that they hold the real one for 9 in 10 rows of each class. Under "More" on the Model page, or `--answer-range 90`.
-- **The cheapest answer also for three or more classes,** when you choose by a score with costs.
-- **Score and speed:** a picture of the trials by their seconds, and a search can take the fastest one that is about as good as the best (`--prefer fast`).
-- **The best trials of a search together:** up to ten of one kind of model answer as one, each with a learned share (`--together 5`).
-- **"Would more rows help?"** on each run, and `ithax-ml more-rows 1`: the model learns again from parts of its rows, and a sentence says whether collecting more is worth it.
-- **A search can begin with the best settings of an earlier run** (`--start-from 12`), also one about another table.
-- **Rules that answers must meet:** say what you know beforehand, such as that nobody under 18 gets a loan. Every run of the table is checked against it, and so is a model before it goes to production. On the page of a run, or `ithax-ml answer-rules 1`.
-- **Two settings in one picture:** where the good trials of a search lie. All trials can be saved as a CSV file.
-- **Comparing many runs:** a difference is only called clear when it holds for all compared runs together. Say how small a difference still matters (`--matters 0.01`), and smaller ones are named as such.
-- **The best value at the edge of its range** is now also named on the command line and to assistants.
-- **A model can answer over HTTPS:** `ithax-ml serve` takes `--certificate` and `--certificate-key`. For other computers it warns when it answers without: see [For other computers](https://gravelaw.github.io/ithax-ml/use/serve/#for-other-computers).
-- **Assistants put charts and forecasts into the report.** The page draws them when you open it. In Python: `p.add_to_report("", "forecast", table="sales", run="0003")`.
-- **Assistants can choose the groups** of a survival table and how sure a sample size has to be, and read shorter descriptions of the tools, which leaves more room for your questions.
+
+**New: models**
+
+- **A model you can read:** LightGBM and XGBoost can learn one curve per column (`curves=yes`). The page draws the whole model and names the pairs of columns that act together. `ithax-ml curves 1` prints it.
+- **Order within lists:** which horse of a race, which product of a search comes first? Name the column with the lists under "Put rows in order within lists" (`--within race`). Predictions tell the place of each row.
+- **Rules that answers must meet,** such as that nobody under 18 gets a loan. Every run of the table is checked, and so is a model before it goes to production (`ithax-ml answer-rules 1`).
+- **"Would more rows help?"** on each run, or `ithax-ml more-rows 1`: a sentence says whether collecting more is worth it.
+- **Likely classes:** a model for outcomes can name every class that is still likely, so that they hold the real one for 9 in 10 rows of each class (`--answer-range 90`). **The cheapest answer** also works for three or more classes.
+- **Better searches:** the ranges follow the size of your table. A search can begin with an earlier run (`--start-from 12`), end when nothing gets better (`--no-better 30`), take the fastest of the good trials (`--prefer fast`) or let the best ones answer together (`--together 5`). Two new pictures show score against speed, and two settings at once. All trials can be saved as a CSV file.
+- **Finer settings** for LightGBM, XGBoost and the random forest. Ridge and logistic regression, and ridge forecasts, can leave out weak columns ("Drop columns"). The usual values are the same as before.
+- **Comparing many runs:** a difference is only called clear when it holds for all compared runs together. Say how small a difference still matters with `--matters 0.01`.
+
+**New: the app and assistants**
+
+- **Rename a project** with everything in it: press its name at the top left, use `ithax-ml rename NEW -p OLD`, or ask your assistant. Its folder gets the name too.
+- **Long pages** have a bar at the top with a link to each part and **Fold all**. A click anywhere on a heading folds its part, and one line says what is in it. On a large monitor, Combine tables shows choices and result beside each other.
+- **A model can answer over HTTPS:** `ithax-ml serve` takes `--certificate` and `--certificate-key`. It warns when it answers other computers without: see [For other computers](https://gravelaw.github.io/ithax-ml/use/serve/#for-other-computers).
+- **Assistants** can put charts and forecasts into the report, choose the groups of a survival table and how sure a sample size has to be, and read the curves of a model. Their tools and answers take less room, which leaves more for your questions.
 
 **Repaired**
 
 - **Outcomes of rows that were asked about again,** such as every customer each month, went to the newest answer instead of the one they belong to. So the accuracy under Watch was wrong, and "Train again" could learn wrong outcomes. An outcome now counts only for an answer from before it, and `--asked-on` says which day is meant: see [Say what really happened](https://gravelaw.github.io/ithax-ml/use/watch/#say-what-really-happened).
-- **Customers who come back** with other values can be learned from again. All rows of one id then stay on one side of the split.
-- **Fewer false alerts:** a model whose validation was lucky no longer counts as worse in use.
-- **Watch stays fast** when outcomes arrive one by one over HTTP.
-- **Prediction ids** of a stream no longer come again after a new start.
-- **`ithax-ml steps` can add** (`--add`) instead of replacing all steps, and names the steps that a replacement takes away.
-- **Security:** folders that repeat a report, projects behind links, the project's own Python code, workbooks and the first page in the browser are checked more strictly.
-- **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`. The answer says if there are such texts.
-- **"The table the model gets"** opened with an error for groups and unusual rows if the table had a step in Python.
-- **An assistant finds its tests again:** with "Results only", the list of tests now gives their number, so that it can run one again, and the p-values of its own tests where the rules of the project allow it.
-- **The command that allows a table** for assistants kept only the new table. It now names those you allowed before as well.
-- **Assistants combining tables** hear when a setting has a name that does not exist, instead of an answer without it, and get the names of the new columns, which an equation needs. You are no longer asked about a summary or an equation that can't work.
-- **Assistants adding a category that no row has** keep the names of the others, and hear at once when a rule can't work. In a table or a chart with such categories they hear only how many there are.
-- **"Answer like another category"** needs one with rows. Before, the usual rule took its place without a word.
-- **A table that was removed and imported again,** or replaced by a newer file, has its old test rows locked. Setting test rows aside anew now says how many of the old ones models learn from after that, also on the command line, in Python and to assistants. With the same file and settings they stay the same rows.
-- **Names of columns that the app makes from a label,** such as `ever_<label>_drug`, follow the same rules for assistants as the label itself. Give such a column another name, and an assistant can use it.
-- **Your own summary under Combine tables** is no longer said to calculate with a column that only chooses its rows. The page also says when a summary is left out because the added table has one row for each match.
-- **Rules of a table** are told to assistants without the values you typed, unless the project sends rows.
-- **A data contract drafted by an assistant** is complete enough to use: long ones are no longer cut off, and a rule or a list that can't be sent is left out as a whole. The contract says how many are missing. `ithax-ml contract TABLE` gives you all of it.
-- **An assistant that writes predictions to a file** now hears the names of all its columns, also those with the chance, the place in a list and the reasons.
-- **A run of several models** is read by assistants in half the space, so that more room is left for your questions.
-- **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
-- **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
-- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
-- **Replacing a table by its file** says so in fewer words.
-- **File names with signs such as `+`, `(`, `&` or `ä`** can be added from the command line and Python: `sales (1).csv` becomes the table `sales_1`. The app uses the same names. A folder for a new project can have such signs, too, and `ithax-ml create` takes `--name`.
+- **Customers who come back** with other values can be learned from again. All rows of one id stay on one side of the split.
+- **Watch:** a model whose validation was lucky no longer counts as worse in use, and the page stays fast when outcomes arrive one by one over HTTP. Prediction ids of a stream no longer come again after a new start.
+- **Security:** what assistants can reach, projects from somebody else, folders that repeat a report, projects behind links, a project's own Python code, workbooks and the first page in the browser are checked more strictly.
+- **Closed columns:** assistants can no longer make models that predict a column you closed, or read the results, predictions and forecasts of such models. They still see their scores in the list of runs. Closing a column also closes those that have its name in theirs. You can work with all of them as before.
+- **Values typed into the rules of a table** are no longer told to assistants, unless the project sends rows.
+- **A data contract drafted by an assistant** is no longer cut off when it is long. A rule or list that can't be sent is left out as a whole, and the contract says how many are missing.
 - **A file no longer replaces the table of another file** when both names come out the same, such as `sales_2024.csv` and `sales.2024.csv`. The command line and Python stop and ask for a name. Adding the same file again still updates its table.
-- **Several files at once:** all names are checked before the first file is added. `--look` shows the names that the tables would get, and says when one can't be used or would replace a table.
+- **File names with signs such as `+`, `(`, `&` or `ä`** can be added from the command line and Python: `sales (1).csv` becomes the table `sales_1`, as in the app. With several files, all names are checked before the first is added, and `--look` shows them. `ithax-ml create` takes `--name`.
 - **The same file twice in one table:** the message now says to leave one out, instead of a way that counts its rows twice.
+- **Old test rows** stay locked when a table is removed and imported again, or replaced by a newer file. Setting test rows aside anew says how many of the old ones models learn from after that.
+- **`ithax-ml steps` can add** (`--add`) instead of replacing all steps, and names the steps that a replacement takes away.
+- **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`.
+- **Combining with a table called "other"** and one more table stopped with "There is no column".
+- **"The table the model gets"** opened with an error for groups and unusual rows if the table had a step in Python.
+- **The best value at the edge of its range** is also named on the command line and to assistants.
+- **Assistants** hear when a setting has a name that does not exist, get the names of new columns and of all columns in a prediction file, find their tests again, and keep the names of the other categories when they add one. The command that allows a table for them names those you allowed before as well. `ithax-ml mcp --setup` says which folder is missing.
 
 **Do again**
 
-- **You add outcomes for a model that is asked about the same ids again and again:** the accuracy is right as soon as you open Watch. Add the outcomes that it names as not used once more, with `--asked-on`. If you trained such a model with "Train again" or `model renew`, train it again from the last version before that.
+- **Your model scores the same ids again and again, such as every customer each month:** the accuracy is right as soon as you open Watch. It names the outcomes that it could not place. Add those once more and say which day they belong to, with `--asked-on 2025-01-31`.
+- **You renewed such a model with those outcomes,** by "Train again" or `ithax-ml model renew`: it may have learned wrong ones. Train it again from the last version before that.
+- **An assistant drafted a data contract for you:** it can lack rules or end in the middle. Print all of it with `ithax-ml contract TABLE` and use that one.
 - **You added files from the command line or Python whose names differ only in a dot and `_`, or after 64 letters:** the last one replaced the others without a question. Look at `ithax-ml log`, and add the missing ones with `--name`.
+- **You put the same file twice into one table:** its rows count twice. Add it again with one of them.
 - **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
+
+**Known limits**
+
+- Nobody has used the app by hand on a Mac yet. Automatic checks install it there and try the main steps.
+- Assistants were tried by calling their tools, not in a live chat with Claude Desktop.
+- All optional parts installed together were not tried on Windows.
+- Windows on ARM is not supported yet.
 
 ## 0.2.0b4
 
