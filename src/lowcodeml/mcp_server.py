@@ -332,6 +332,12 @@ def run_view(run: dict) -> dict:
     if line := curves.get("thresholds"):  # every tenth is enough to see where it turns
         out["score_by_threshold"] = dict(zip(line["threshold"][4::10], line["score"][4::10], strict=True))
     out |= {k: curves[k] for k in _CURVES if curves.get(k)} | ({"preparation": done} if done else {})
+    if members := run.get("members"):  # their curves and folds took more room than all the rest
+        kept = ("model", "label", "share")
+        out["members"] = [
+            {k: one[k] for k in kept if k in one} | {"score": (one.get("summary") or {}).get(run["metric"])}
+            for one in members
+        ]
     said = summary.verdict(run)
     out["in_words"] = " ".join(filter(None, [said["lead"], said["more"]]))
     return prune(out, *_RUN_CUT)

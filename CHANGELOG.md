@@ -46,6 +46,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **Rules of a table** are told to assistants without the values you typed, unless the project sends rows.
 - **A data contract drafted by an assistant** is complete enough to use: long ones are no longer cut off, and a rule or a list that can't be sent is left out as a whole. The contract says how many are missing. `ithax-ml contract TABLE` gives you all of it.
 - **An assistant that writes predictions to a file** now hears the names of all its columns, also those with the chance, the place in a list and the reasons.
+- **A run of several models** is read by assistants in half the space, so that more room is left for your questions.
 - **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
 - **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
 
