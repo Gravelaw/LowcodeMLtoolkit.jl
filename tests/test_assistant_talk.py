@@ -5,6 +5,7 @@ import json
 import re
 import tomllib
 
+import numpy as np
 import polars as pl
 import pytest
 from conftest import people
@@ -268,6 +269,36 @@ async def test_a_contract_stays_one_without_a_closed_column(home, ruled):
     assert "income" not in text and "income" not in contract["columns"]
     assert contract["columns"]["ward"]["allowed"] == ["North", "Quillburg"]  # rows may be sent
     assert len(contract["rules"]) == 4 and "closed to assistants: 1" in text
+
+
+@pytest.mark.anyio
+async def test_an_order_within_lists(home):
+    """The run says which lists, the answer names the new columns, and few answers with yes are no fault."""
+    r = np.random.default_rng(5)
+    form = r.normal(size=(120, 8))
+    first = (form + r.normal(size=form.shape)).argmax(axis=1)
+    rows = [
+        {"race": f"R{i:03d}", "form": round(form[i, k], 3), "won": "yes" if k == first[i] else "no"}
+        for i in range(120)
+        for k in range(8)
+    ]
+    pl.DataFrame(rows).write_csv(home / "shared" / "races.csv")
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "races.csv", "races")
+    p.roles("races", won="target", race="group")
+    counted.as_it_looks(p.store)
+    p.split("races", strategy="group")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        run = await call("train_model", **P, model="logistic", within="race", top=3)
+        assert run["settings"]["within"] == "race" and run["settings"]["top"] == 3
+        ask = {"run": run["id"], "table": "races", "out": "new.csv", "output": "both", "reasons": 1}
+        found = await call("score_table", **P, **ask)
+        assert found["columns"] == ["won", "won_probability", "race", "won_place", "reason_1"]
+        await call("register_model", **P, run=run["id"], name="winner")
+        gates = json.dumps(await call("check_model", **P, name="winner", version=1))
+        assert "nearly all the same" not in gates
 
 
 @pytest.mark.anyio

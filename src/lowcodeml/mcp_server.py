@@ -292,6 +292,8 @@ def run_view(run: dict) -> dict:
             "log_target",
             "target_scale",
             "calibrate",
+            "within",
+            "top",
             "weight",
             "learn_weight",
             "smote",
@@ -4809,7 +4811,8 @@ def _models(app: Server) -> None:
             str | list[str] | None,
             Field(
                 description="Put rows in order within the lists that this column names, or several together, such as "
-                "the race of each horse: adds ndcg, first_right and hit_rate, and predictions tell each row's place. "
+                "the race of each horse: adds ndcg, first_right and hit_rate, and predictions tell each row's place, 1 "
+                "for the highest answer. If the lowest should come first, such as a time, predict a column with minus it. "
                 "Survival: compare rows only within these groups (concordance_within)"
             ),
         ] = None,

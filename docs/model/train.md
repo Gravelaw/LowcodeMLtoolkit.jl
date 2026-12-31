@@ -80,7 +80,7 @@ Some questions are about an order within a list: which horse of a race, which pr
 ithax-ml train lightgbm --within race --top 3
 ```
 
-The run is then chosen by [scores for the order](scores.md), and a picture shows in how many lists a right row is among the first places, next to shuffled lists. Predictions get the place of each row in its list, 1 for the first. New rows need the column with the list too, and all rows of a list should be in one file.
+The run is then chosen by [scores for the order](scores.md), and a picture shows in how many lists a right row is among the first places, next to shuffled lists. Predictions get the place of each row in its list, 1 for the highest answer. If the lowest should come first, such as a finishing time, make a column with minus the time and predict that one. New rows need the column with the list too, and all rows of a list should be in one file.
 
 Set the test rows aside by group, with the same column, so that each list stays whole.
 

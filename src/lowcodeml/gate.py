@@ -2284,6 +2284,16 @@ def _contract(gate: Gate, table: str, result: dict) -> dict:
     return {**result, "contract": "\n".join([*lines, tomli_w.dumps(whole)])}
 
 
+def _scored(gate: Gate, asked: dict, result: dict) -> dict:
+    """A file with predictions. Its new columns, such as `won_place` or `reason_1`, get their names from the program."""
+    names = gate.judge.names()
+    for column in result.get("columns", ()):
+        made = [column.removeprefix(f"{n}_") for n in names if column.startswith(f"{n}_")]
+        if re.fullmatch(r"reason_\d+", column) or any(_all_known(m.replace("_", " "), ()) for m in made):
+            gate.said.update(_words(column))
+    return result
+
+
 def _as_comment(rule: dict) -> str:
     """How a contract names a rule that a file cannot be checked with."""
     return f"#   {' '.join(core.rule_words(rule).split())}"
@@ -2986,7 +2996,11 @@ def _in_use(gate: Gate, asked: dict, result: dict) -> dict:
 
 def _run(gate: Gate, asked: dict, result: dict) -> dict:
     """A run without the ends of its columns, without the errors of single people, and without groups of a few."""
+    first = (result.get("settings") or {}).get("top")  # a setting: how many first places of a list count
     result = _without("top", "stands_out", "kinds", "preparation", "edges")(gate, asked, result)
+    if isinstance(first, int):
+        result["settings"]["top"] = first
+        gate.held -= bool(first)
     table = result.get("table")
     if table not in gate.judge.tables:
         return result
@@ -3199,6 +3213,7 @@ def _curves(gate: Gate, asked: dict, result: dict) -> dict:
 
 SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "query": _query,
+    "score_table": _scored,
     "profile_table": _profile,
     "preview_table_step": _tried,
     "suggest_cleaning": _count,
