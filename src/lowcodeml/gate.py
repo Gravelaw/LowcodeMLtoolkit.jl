@@ -1631,6 +1631,17 @@ class Gate:
         placed = re.compile(rf"(?:(?<!expected )= |[\"'“‘])(?:{named})(?!\w)") if plain else None
         return known, set(plain), placed
 
+    def put_together(self, column: str) -> bool:
+        """Whether a new name, such as last_weight, only has names that may be said and words of the program."""
+
+        def found(names: Iterable[str]) -> re.Pattern:
+            parts = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+            return re.compile(rf"(?<![^\W_])(?:{parts or '(?!)'})(?![^\W_])", re.I)
+
+        if found({*self.judge.closed, *self._names[1]} - self.said).search(column):
+            return False
+        return _all_known(found(self.judge.names()).sub(" ", column).replace("_", " "), self.said)
+
     def _known(self, text: str, whole: bool = False) -> bool:
         """True if every word belongs to the program, is a name, or was said by the assistant."""
         known, rare, placed = self._names
@@ -2135,6 +2146,13 @@ def _matched(gate: Gate, asked: dict, result: dict) -> dict:
         return [walk(v) for v in node] if isinstance(node, list | tuple) else node
 
     result = walk(result)
+    if isinstance(shown := result.get("preview"), dict):  # its rows stay here, and equations need the names
+        base = result["recipe"].get("base")
+        there = gate.judge.columns(base) if base else set()
+        result["new_columns"] = [c for c in shown.get("columns") or [] if c not in there]
+        for column in result["new_columns"]:
+            if gate.put_together(column):
+                gate.said.update(_words(column))
     for one in result.get("mixed") or []:
         gate.held += 1
         plain = f"{one['column']} is number in some tables and text in others. See `read`."

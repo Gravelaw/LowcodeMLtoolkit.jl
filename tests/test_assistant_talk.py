@@ -424,3 +424,41 @@ def test_the_page_draws_what_an_assistant_added(page, workbench, shops):  # noqa
         part = page.locator("section").filter(has=page.get_by_role("heading", name=title))
         expect(part.locator("svg path").first).to_be_attached()
     expect(page.get_by_text("Undo")).to_have_count(0)
+
+
+@pytest.mark.anyio
+async def test_a_recipe_says_what_it_does_not_know_and_which_columns_come(home):
+    """A setting with a wrong name was passed over without a word, and equations need the names of the new columns."""
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        p = lc.open(home / "work" / "demo")
+        visits = [
+            {"id": i, "day": dt.date(2024, 1, 1 + k), "weight": 60.0 + i % 9 + k}
+            for i in range(100)
+            for k in range(1 + i % 4)
+        ]
+        pl.DataFrame(visits).write_csv(home / "shared" / "visits.csv")
+        p.add(home / "shared" / "visits.csv", "visits")
+        counted.as_it_looks(p.store)
+        recipe = {"base": "people", "tables": ["visits"], "on": [["id", "id"]]}
+        said = await call.refused("try_combine", **P, recipe=recipe | {"measure": {"weight": ["last"]}})
+        assert "has no setting measure. Closest: measures." in said
+        link = {"tables": ["visits"], "match": [["id", "id"]]}
+        assert "no setting match" in await call.refused(
+            "try_combine", **P, recipe={"base": "people", "links": [link]}
+        )
+        own = [{"name": "early", "sql": "max(weight) FILTER (WHERE id < 50)"}]
+        found = await call("try_combine", **P, recipe=recipe | {"measures": {"weight": ["last"]}, "own": own})
+        assert found["new_columns"] == ["number_of_visits", "last_weight", "early"]
+        assert not any("max of id" in w for w in found["warnings"])  # id only chooses the rows
+        saved = await call("save_combine", **P, table="wide", recipe=found["recipe"])
+        assert "early is blank for some that have a match." in saved["notes"]
+        turned = {"base": "visits", "tables": ["people"], "own": [{"name": "top", "sql": "max(age)"}]}
+        found = await call("try_combine", **P, recipe=turned)
+        assert any(w.startswith("top is left out") for w in found["warnings"])
+        bad = {"kind": "summary", "name": "bad", "table": "visits", "sql": "max(random())"}
+        before = len(asked)
+        assert "random()" in await call.refused("save_for_all_projects", **P, **bad)
+        assert len(asked) == before
