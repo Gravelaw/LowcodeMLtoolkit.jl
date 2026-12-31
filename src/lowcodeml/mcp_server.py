@@ -4502,7 +4502,8 @@ def _questions(app: Server) -> None:
         """What is in the open report: results, headings and texts in order, and the numbers of each result by the
         name that a text can take in. Results are called 1, 2, 3 and texts a, b, c."""
         store = app.store(project)
-        found = writer.contents(store, numbers=True, careful=CALL.get().gate.on)
+        gate = CALL.get().gate
+        found = writer.contents(store, numbers=True, careful=gate.on, closed=gate.shuts_finding)
         found.pop("results")
         if methods:
             hide = holds.settings_of(report.words(store))["steps"]

@@ -798,6 +798,7 @@ def last_periods(store: Store, table: str, date_column: str | None = None) -> di
     if date_column is None:
         roles = store.table_entry(table)["roles"]
         dates = [c for c, kind in schema.items() if kind in (pl.Date, pl.Datetime)]
+        dates = counted.left_open(store, dates)
         dates.sort(key=lambda c: roles.get(c) != "time")
         if not dates:
             raise PipelineError("This table has no date column.", "column_missing")

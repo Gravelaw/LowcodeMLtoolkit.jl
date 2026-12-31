@@ -1349,6 +1349,24 @@ def _closed_by_origin(store: Store, never: set[str]) -> set[str]:
     return never.union(*(of(t) for t in tables))
 
 
+def once_called(store: Store, table: str, shut: set[str]) -> set[str]:
+    """These columns with every name that they had in a table. A run or a test keeps the names of its day."""
+    entry = store.manifest()["tables"].get(table)
+    if entry is None:
+        return shut
+    types, steps = data.table_meta(store, table)["types"], entry["steps"]
+    now = dict.fromkeys(types) | names_after(steps, types)
+    here = [c for c in types if (now[c] or c) in shut or c in shut]
+    then = [names_after(steps[:n], types) for n in range(len(steps) + 1)]
+    return shut.union(here, *({t.get(c, c) for c in here} for t in then))
+
+
+def left_open(store: Store, columns: Iterable[str]) -> list[str]:
+    """The columns that a tool may choose by itself: for an assistant, without the closed ones."""
+    shut = closed(store) if ACTOR.get() else ()
+    return [c for c in columns if c not in shut]
+
+
 def renamed(manifest: dict, old: dict[str, str], new: dict[str, str]) -> None:
     """A closed column stays closed under its new name. `old` and `new`: {name in the file: name}."""
     never = (manifest.get("assistants") or {}).get("never") or []

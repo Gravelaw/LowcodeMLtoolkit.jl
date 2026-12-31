@@ -57,6 +57,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **"Answer like another category"** needs one with rows. Before, the usual rule took its place without a word.
 - **A table that was removed and imported again,** or replaced by a newer file, has its old test rows locked. Setting test rows aside anew now says how many of the old ones models learn from after that, also on the command line, in Python and to assistants. With the same file and settings they stay the same rows.
 - **Names of columns that the app makes from a label,** such as `ever_<label>_drug`, follow the same rules for assistants as the label itself. Give such a column another name, and an assistant can use it.
+- **Models towards a closed column** are now refused for assistants: making one, and reading its results, predictions and forecasts. The list of runs still shows their scores. You can work with them as before.
 - **Your own summary under Combine tables** is no longer said to calculate with a column that only chooses its rows. The page also says when a summary is left out because the added table has one row for each match.
 - **Rules of a table** are told to assistants without the values you typed, unless the project sends rows.
 - **A data contract drafted by an assistant** is complete enough to use: long ones are no longer cut off, and a rule or a list that can't be sent is left out as a whole. The contract says how many are missing. `ithax-ml contract TABLE` gives you all of it.
