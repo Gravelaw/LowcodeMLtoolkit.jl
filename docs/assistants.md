@@ -65,6 +65,7 @@ Everything it makes is in the project; reload the browser to see it. Check its a
 It needs your yes, in a form it can't fill in, before it
 
 - scores the test rows, splits again, or changes the target
+- renames a project that has a live model, a daily update, or a file that another project reads
 - makes a version live, takes one out of use or goes back
 - replaces or removes a table, or changes how tables are stored
 - copies a table from a database
@@ -129,14 +130,14 @@ If the names themselves must not leave, remove the connection first, or connect 
 
 ## Give it fewer tools
 
-It has 159 tools in six groups. Some assistants choose better among fewer. Add one or both of these when you print the text in step 2, then connect again:
+It has 166 tools in six groups. Some assistants choose better among fewer. Add one or both of these when you print the text in step 2, then connect again:
 
 ```
 ithax-ml mcp my-projects --read-only --setup
 ithax-ml mcp my-projects --tools data,explore --setup
 ```
 
-`--read-only` leaves the 71 tools that change no table, model or report. The groups are `projects`, `data`, `explore`, `model`, `deploy` and `report`; the tools for projects always stay. [All tools by group](reference/assistant-tools.md)
+`--read-only` leaves the 75 tools that change no table, model or report. The groups are `projects`, `data`, `explore`, `model`, `deploy` and `report`; the tools for projects always stay. [All tools by group](reference/assistant-tools.md)
 
 ## See what it did
 

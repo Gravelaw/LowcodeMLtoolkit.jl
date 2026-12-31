@@ -276,6 +276,37 @@ def of_project(folder: Path, starts: list[dict]) -> list[dict]:
     return out
 
 
+def user() -> str:
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError, ImportError):
+        return ""
+
+
+def open_in(folder: Path) -> list[tuple[str, int]]:
+    """The apps and connections of assistants that were started in a folder or below it, each with its process."""
+    from .cli import build_parser
+
+    out: dict[int, str] = {}
+    for process in psutil.process_iter(["cmdline"]):
+        order = process.info["cmdline"] or []
+        if (at := _job(order, ("ui", "mcp"))) is None or process.pid == os.getpid():
+            continue
+        with contextlib.suppress(psutil.Error, OSError, SystemExit), contextlib.redirect_stderr(None):
+            args = build_parser().parse_args(order[at:])
+            home = process.cwd()
+            if any(Path(home, p).resolve().is_relative_to(folder) for p in (args.workspace, *args.root)):
+                out[process.pid] = args.command
+    # On Windows a small program starts the real one. Only that one is named.
+    return [(word, pid) for pid, word in out.items() if _parent(pid) not in out]
+
+
+def _parent(pid: int) -> int | None:
+    with contextlib.suppress(psutil.Error):
+        return psutil.Process(pid).ppid()
+    return None
+
+
 def installed() -> list[dict] | None:
     """Every service and stream that this computer starts by itself, or None when it could not say."""
     if not ON_WINDOWS:
@@ -356,10 +387,10 @@ def _words(line: str | None) -> list[str]:
     return [quoted or plain for quoted, plain in re.findall(r'"([^"]*)"|(\S+)', line or "")] or [""]
 
 
-def _job(order: list[str]) -> int | None:
-    """Where `serve` or `stream` stands in a command that starts Ithax-ML, or None for any other program."""
-    for i, word in enumerate(order[1:4], 1):
-        if word in ("serve", "stream"):
+def _job(order: list[str], words: tuple[str, ...] = ("serve", "stream")) -> int | None:
+    """Where one of `words` stands in a command that starts Ithax-ML, or None for any other program."""
+    for i, word in enumerate(order[1:5], 1):
+        if word in words:
             before = order[i - 1].replace("\\", "/").rpartition("/")[2].lower()
             return (
                 i

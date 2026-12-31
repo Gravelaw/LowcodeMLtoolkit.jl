@@ -59,7 +59,7 @@ ithax-ml add customers.csv
 | use a model | `model`, `score`, `serve`, `stream`, `live` |
 | repeat | `refresh`, `pipeline`, `again` |
 | pass on | `report`, `export`, `save` |
-| look after the project | `log`, `space`, `delete` |
+| look after the project | `log`, `space`, `rename`, `delete` |
 
 `ithax-ml --help` lists them all, and `ithax-ml train --help` explains one.
 

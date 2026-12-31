@@ -536,6 +536,7 @@ PLAIN = {
     "create_project",
     "practice_project",
     "plan_rows",  # it works with the numbers it is given, and reads no table
+    "rename_project",
     "set_project_task",
     "cancel_job",
     "finish_job",

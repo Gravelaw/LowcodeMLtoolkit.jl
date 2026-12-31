@@ -2095,7 +2095,7 @@ section,
 .beside-each > div {
   display: contents;
 }
-.beside-each > div > :nth-child(n + 2) {
+.beside-each > div:not(.outcome) > :nth-child(n + 2) {
   order: 2;
 }
 .beside-each > .outcome > * {

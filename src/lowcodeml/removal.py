@@ -76,6 +76,7 @@ LITTER = {
 GOING = ".deleted-"
 ABOUT = "about.json"
 BUSY = "Tables of this project are being updated. Try again when that is done."
+UNSURE = "This computer could not say whether it starts a model of this project by itself."
 
 
 def before_deleting(store: Store) -> dict:
@@ -255,31 +256,20 @@ def _starts(store: Store) -> list[dict] | None:
 
 def _loses(store: Store, manifest: dict, plans: list[dict], starts: list[dict] | None) -> list[str]:
     """What stops working outside this project, each in a sentence or two."""
-    out = []
-    for home in _inside(store.path / "models"):
-        with contextlib.suppress(PipelineError, OSError, ValueError, KeyError):
-            if live := registry._pointer(home)["production"]:
-                out.append(
-                    f"The model {home.name} is live, in version {live}. A program on another computer that uses "
-                    "it from this folder cannot start again."
-                )
+    out = [
+        f"The model {name} is live, in version {live}. A program on another computer that uses it from this folder "
+        "cannot start again."
+        for name, live in _live(store)
+    ]
     if starts is None:
-        out.append("This computer could not say whether it starts a model of this project by itself.")
+        out.append(UNSURE)
     for plan in plans:
         out.append(f"{plan['name']} is updated every day by this computer. That schedule is taken away, too.")
-    folder = store.path
-    for file in sorted({*folder.parent.glob("*/project.toml"), folder.parent / "project.toml"}):
-        if file.parent.resolve() == folder or not file.is_file():
-            continue
-        with contextlib.suppress(PipelineError, OSError, KeyError, ValueError, TypeError):
-            for table, entry in Store(file.parent).manifest()["tables"].items():
-                place = entry.get("place") or {}
-                paths = [place.get("path"), *(s.get("path") for s in place.get("sources", []))]
-                if any(p and Path(p).resolve().is_relative_to(folder) for p in paths):
-                    out.append(
-                        f"The table {table} of the project {file.parent.name} is read from a file in this one. "
-                        "It stays, but can no longer be updated."
-                    )
+    for table, project in _readers(store):
+        out.append(
+            f"The table {table} of the project {project} is read from a file in this one. "
+            "It stays, but can no longer be updated."
+        )
     if (manifest.get("assistants") or {}).get("never"):
         out.append(
             "Columns are closed to AI assistants here. In another project that an assistant makes from the same file, "
@@ -288,7 +278,39 @@ def _loses(store: Store, manifest: dict, plans: list[dict], starts: list[dict] |
     return out
 
 
-def _nothing_runs(store: Store, starts: list[dict]) -> None:
+def _live(store: Store) -> list[tuple[str, int]]:
+    """Its models that are live, each with its version."""
+    out = []
+    for home in _inside(store.path / "models"):
+        with contextlib.suppress(PipelineError, OSError, ValueError, KeyError):
+            if live := registry._pointer(home)["production"]:
+                out.append((home.name, live))
+    return out
+
+
+def _readers(store: Store) -> list[tuple[str, str]]:
+    """Tables of the projects beside this one that are updated from a file in it, each with its project."""
+    folder, out = store.path, []
+    for file in sorted({*folder.parent.glob("*/project.toml"), folder.parent / "project.toml"}):
+        if file.parent.resolve() == folder or not file.is_file():
+            continue
+        with contextlib.suppress(PipelineError, OSError, KeyError, ValueError, TypeError):
+            for table, entry in Store(file.parent).manifest()["tables"].items():
+                place = entry.get("place") or {}
+                paths = [place.get("path"), *(s.get("path") for s in place.get("sources", []))]
+                if any(p and Path(p).resolve().is_relative_to(folder) for p in paths):
+                    out.append((table, file.parent.name))
+    return out
+
+
+def _nothing_runs(store: Store, starts: list[dict], nothing: str = "Nothing was deleted.") -> None:
+    _no_job_runs(store, nothing)
+    for one in _in_the_way(store, starts):
+        commands = f"\n{one['commands']}\n" if one["commands"] else " "
+        raise PipelineError(f"{one['text']}{commands}{nothing}", "locked")
+
+
+def _no_job_runs(store: Store, nothing: str) -> None:
     for job in list_jobs(store, 10_000):
         if job["state"] in FINISHED:
             continue
@@ -298,13 +320,9 @@ def _nothing_runs(store: Store, starts: list[dict]) -> None:
         ):
             raise PipelineError(
                 f"Something is still running in this project: {job.get('title') or job['kind'].replace('_', ' ')}. "
-                "Cancel it or wait until it is done, then try again. Nothing was deleted.",
+                f"Cancel it or wait until it is done, then try again. {nothing}",
                 "locked",
             )
-
-    for one in _in_the_way(store, starts):
-        commands = f"\n{one['commands']}\n" if one["commands"] else " "
-        raise PipelineError(f"{one['text']}{commands}Nothing was deleted.", "locked")
 
 
 def _in_the_way(store: Store, starts: list[dict]) -> list[dict]:

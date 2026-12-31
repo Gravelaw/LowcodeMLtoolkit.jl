@@ -33,10 +33,10 @@ async function ask(app) {
 }
 
 /** A model that answers right now holds files of the project. The app cannot stop it: often that takes an administrator. */
-function stopFirst(app, ways) {
+export function stopFirst(app, ways, again = ask) {
   dialog(`Stop what uses ${app.id} first`, h("div", { class: "form" }, ways.map((one) => [h("p", null, one.text),
     one.commands && [h("pre", null, one.commands), h("p", { class: "row" }, button("Copy", () => copyText(one.commands), "text", { "aria-label": "Copy the commands" }))]])),
-  [closer(), (close) => button("Look again", () => { close(); return ask(app); }, "main")]);
+  [closer(), (close) => button("Look again", () => { close(); return again(app); }, "main")]);
 }
 
 function tell(done) {
