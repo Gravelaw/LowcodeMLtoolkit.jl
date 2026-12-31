@@ -57,6 +57,8 @@ p.add_metric("Money lost", function="money_lost", allow_code=True)  # from metri
 - **A formula** uses `actual`, `predicted` and, for classes, `chance`.
 - **A Python function** gets the real and predicted values as arrays and returns one number.
 
+With three or more classes, costs are a table of what each wrong answer costs. `--threshold cheapest` then gives the answer with the lowest expected cost, which can differ from the most likely class.
+
 Runs from before get the new score too, without training again.
 
 ## Your own Python code

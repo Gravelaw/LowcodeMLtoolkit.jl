@@ -89,6 +89,15 @@ def take(page, legend, name):
     page.get_by_role("group", name=legend, exact=True).get_by_role("button", name=name).first.click()
 
 
+def summarize(page, column, *names):
+    """Open the menu of a column in the list of summaries and choose some."""
+    page.get_by_role("button", name=f"Add a summary of {column}", exact=True).click()
+    menu = page.get_by_role("dialog", name=f"Summaries of {column}", exact=True)
+    for name in names:
+        menu.get_by_role("button", name=name, exact=True).click()
+    page.keyboard.press("Escape")
+
+
 def take_kind(page, kind):
     """Choose a kind of chart, whether the columns fit it or not."""
     page.get_by_role("button", name=re.compile("^Kind of chart: ")).click()
@@ -1451,9 +1460,14 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     expect(page.locator(".lead")).to_contain_text("1 of the 3 rows of players finds a match in track_2023")
     page.get_by_role("button", name="Use it too").click()
     expect(page.locator(".lead")).to_contain_text("2 of the 3 rows of players find a match in track.")
-    expect(page.get_by_role("figure", name="How many rows find a match")).to_be_visible()
+    about = page.get_by_role("group", name="About track")
+    expect(about.get_by_role("group", name="Rows that find a match")).to_contain_text("66%")
+    about.get_by_role("button", name="Details").click()
+    expect(
+        about.get_by_role("figure", name="How many rows of players and track find a match")
+    ).to_be_visible()
     expect(page.get_by_label("Column of players, match 1")).to_have_value("nfl_id")
-    page.get_by_label("highest of s", exact=True).check()
+    summarize(page, "s", "highest")
     preview = page.get_by_role("region", name="Preview of the result")
     expect(preview.get_by_role("columnheader", name="highest_s")).to_be_visible()
     page.get_by_role("radio", name="Keep them all").check()
@@ -1829,9 +1843,13 @@ def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
     for name in ("plays", "games", "trainers"):
         page.get_by_role("checkbox", name=re.compile(f"^{name}")).check()
     line = page.get_by_role("button", name=re.compile("^Remove the line"))
-    expect(page.get_by_text("trainers is not linked to the other tables, so it is left out.")).to_be_visible()
+    about = page.get_by_role("group", name="About trainers")
+    expect(about).to_contain_text("Not linked yet")
+    about.get_by_role("button", name="Details").click()
+    expect(about).to_contain_text("trainers is not linked to the other tables, so it is left out.")
     expect(line).to_have_count(2)  # plays to players, and games to plays
-    expect(page.get_by_text("66% match")).to_be_visible()
+    expect(page.get_by_role("group", name="About plays")).to_contain_text("66%")
+    expect(page.get_by_role("group", name="About games")).to_contain_text("Linked to plays.")
 
     # With the mouse.
     column("players", "coach").scroll_into_view_if_needed()
@@ -1847,17 +1865,20 @@ def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
 
     # Take a line away, and draw it again with the keyboard.
     page.get_by_role("button", name="Remove the line between nfl_id and nfl_id").click()
-    expect(page.get_by_text("plays and games are not linked")).to_be_visible()
+    for name in ("plays", "games"):
+        expect(page.get_by_role("group", name=f"About {name}")).to_contain_text("Not linked yet")
     column("players", "nfl_id").press("Enter")
     expect(page.get_by_text("Now choose the column of another table")).to_be_visible()
     column("plays", "nfl_id").press("Enter")
     expect(line).to_have_count(3)
-    expect(page.get_by_label("average of week", exact=True)).to_be_checked()  # passed on by games
-    page.get_by_label("highest of week", exact=True).check()
+    expect(
+        page.get_by_role("button", name="Remove average of week", exact=True)
+    ).to_be_visible()  # passed on by games
+    summarize(page, "week", "highest")
     preview = page.get_by_role("region", name="Preview of the result")
     expect(preview.get_by_role("columnheader", name="highest_week")).to_be_visible()
     page.get_by_role(
-        "button", name=re.compile("^trainers")
+        "button", name=re.compile("^trainers 2 rows")
     ).click()  # the settings are those of the chosen table
     expect(page.get_by_role("group", name="Columns to add from trainers")).to_be_visible()
     page.get_by_role("button", name="Save as a new table").click()
@@ -3256,27 +3277,27 @@ def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp
     # Another table is removed from the menu: the change can still be saved, as soon as the question is gone.
     use.select_option("ignore")
     # From here on the page is slow to load again.
-    page.evaluate("""() => { const quick = window.fetch; window.fetch = async (at, how) => {
-        if (!how?.method || how.method === "GET") {
-            await new Promise((go) => setTimeout(go, 800));
-            while (window.held) await new Promise((go) => setTimeout(go, 20));
-        }
-        return quick(at, how); }; }""")
+    page.evaluate("""() => { const quick = window.fetch; let open = 0, last = 0; window.fetch = async (at, how) => {
+        open += 1;
+        try {
+            if (!how?.method || how.method === "GET") await new Promise((go) => setTimeout(go, 800));
+            return await quick(at, how);
+        } finally { open -= 1; last = performance.now(); } };
+        window.at_rest = () => !open && performance.now() - last > 300; }""")
     page.get_by_role("button", name="Remove the table two").click(force=True)
     page.get_by_role("button", name="Remove table", exact=True).click()
     expect(page.get_by_role("dialog")).to_have_count(0)
     save.click()
     expect(page.locator(".savebar")).to_have_count(0)
     assert p.store.table_entry("one")["roles"] == {"a": "ignore"}
+    # The removal and the save both load the page again. A late one would read what the other window does next.
+    until(lambda: page.evaluate("() => window.at_rest()"))
 
     # Another window changes the project: the change stays on the page and can be saved after a look.
     # Save works as soon as the message is there.
     use.select_option("id")
-    page.evaluate("window.held = true")  # a page that loads again just now would know of the change already
     p.roles("one", b="ignore")
-    with page.expect_response(lambda answer: answer.request.method == "POST"):
-        save.click()
-    page.evaluate("window.held = false")
+    save.click()
     expect(page.locator("#toasts")).to_contain_text("Your changes are still here")
     expect(use).to_have_value("id")
     save.click()
@@ -3731,22 +3752,24 @@ def test_a_weak_match_and_a_replaced_table_say_so(page, workbench, tmp_path):
     page.get_by_role("link", name="shop").first.click()
     page.get_by_role("link", name="Combine tables").click()
     page.get_by_role("checkbox", name=re.compile("^orders")).check()
-    expect(page.get_by_label("average of price")).to_be_checked()
+    expect(page.get_by_role("button", name="Remove average of price")).to_be_visible()
     page.get_by_role("checkbox", name=re.compile("^towns")).check()
-    turns = page.get_by_role("group", name="Added tables")
-    expect(turns).to_contain_text("towns: 1 new column")
-    turns.get_by_role("button", name="New columns of orders").click()
-    page.get_by_label("total of price").check()
-    expect(turns).to_contain_text("orders: 3 new columns")
+    towns, orders = (page.get_by_role("group", name=f"About {name}") for name in ("towns", "orders"))
+    expect(towns).to_contain_text("One row per customer")
+    expect(towns).to_contain_text("1 column added.")
+    orders.get_by_role("button", name="Up to 5 rows per customer").click()
+    summarize(page, "price", "total")
+    expect(orders).to_contain_text("3 columns added.")
     page.get_by_label("Column of orders, match 1").select_option("order_id")
-    weak = page.locator(".notice").filter(has_text="The suggested")
-    expect(weak).to_contain_text(
+    expect(orders).to_contain_text("The suggested match finds more rows")
+    orders.get_by_role("button", name=re.compile("^Details")).click()
+    expect(orders).to_contain_text(
         "customer_id = order_id finds a match for 20% of the rows of orders. The suggested customer_id = customer_id "
         "finds one for 100%."
     )
-    page.get_by_role("button", name="Use the suggested match").click()
+    orders.get_by_role("button", name="Use the suggested match").first.click()
     expect(page.get_by_label("Column of orders, match 1")).to_have_value("customer_id")
-    expect(weak).to_have_count(0)
+    expect(orders).not_to_contain_text("The suggested match")
 
     page.get_by_role("button", name="Add data…").first.click()
     dialog = page.get_by_role("dialog")

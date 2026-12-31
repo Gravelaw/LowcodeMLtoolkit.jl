@@ -219,6 +219,11 @@ class Project:
         both have, whose blanks are filled), and alike=True for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
         sets those one by one, see `combine.check`.
 
+        measures={"hb": ["average", "last", "percentile=90"], "result": ["share=late"]} says how several rows become one;
+        order names the date or number that puts them in order. own={"swing": "max(hb) - min(hb)"} adds summaries of your
+        own in DuckDB SQL, see `try_summary`. equations={"bmi": "weight / height ** 2"} adds new columns, worked out for
+        each row of the result as in `check_formula`. Both are kept with the table, so an update works them out again.
+
         `same` pairs names that are spelled differently: same={"Acme Ltd.": "Acme Ltd"}, the name in `base` and the one
         in the other table. `suggest_names` finds such pairs, and `unmatched` shows the rows without a match.
 
@@ -251,8 +256,23 @@ class Project:
                 if save
                 else combine.check(self.store, **recipe, **sample)
             )
+        for key, text in (("own", "sql"), ("equations", "formula")):
+            if isinstance(options.get(key), dict):
+                options[key] = [{"name": n, text: t} for n, t in options[key].items()]
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
+
+    def try_summary(
+        self, base: str, tables: str | list[str], sql: str, on: Any = None, groups: int = 5, **options: Any
+    ) -> dict:
+        """What a summary of your own gives for a few groups, beside the rows that went in, or `wrong` with what to change:
+        p.try_summary("patients", "visits", "max(hb) - min(hb)", on="patient"). Nothing is saved. With several
+        `tables`, `of` names the one that is meant."""
+        from . import combine, try_summary
+
+        others = [tables] if isinstance(tables, str) else tables
+        recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
+        return try_summary.check(self.store, sql, groups=groups, **recipe)
 
     def unmatched(
         self,
@@ -576,7 +596,7 @@ class Project:
 
     def saved(self, kind: str | None = None, table: str | None = None) -> list[dict]:
         """What you keep for all projects on this computer: "fixes" (with new columns), "preparation", "search" (values
-        to try), "block" and "report" (a pattern). With a table, `missing` names the columns it lacks."""
+        to try), "block", "report" (a pattern) and "summary" (in SQL, for `own` of `combine`). With a table, `missing` names the columns it lacks."""
         from .reuse import listed
 
         return listed(kind, self.store, table)
@@ -587,6 +607,7 @@ class Project:
         - `save_for_all("fixes", "bills", table="orders", which=[1, 3])`: all fixes, or those with these numbers
         - `save_for_all("preparation", "customers", table="orders")`: the one of the table, or `prep=...`
         - `save_for_all("search", "wide", model="lightgbm", search={...}, params={...})`
+        - `save_for_all("summary", "swing", table="visits", sql="max(hb) - min(hb)")`
         - `save_for_all("report", "monthly")`: headings, texts and questions of the open report, without its numbers
 
         Use them with `use_fixes`, `prep`, `train(prep="customers@3", search="wide")` or `report().from_saved(name)`."""
@@ -1149,6 +1170,8 @@ class Project:
         minutes: float | None = None,
         trial_seconds: float | None = None,
         no_better: int | None = None,
+        together: int | None = None,
+        prefer: str | None = None,
         start_from: dict | str | int | None = None,
         space: dict[str, Any] | None = None,
         models: list[str] | None = None,
@@ -1163,7 +1186,9 @@ class Project:
         without a better one. `start_from=12` tries the best settings of run 12 first, which can be about another table.
         `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
         The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
-        `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
+        `stack` also tries the best ones together. With one kind of model `together=5` also tries its five best trials
+        together, each with a learned share. `prefer="fast"` takes the fastest trial that is about as good as the best
+        one: within one standard error of it, in less than half the time. `usual_space` shows where each setting is looked for.
 
         `continue_from=12` goes on with the search of run 12, or with one that was cut off, by the name of its file in
         the folder `searches`. Then `trials` and `minutes` say how much more, and `space` may try other values.
@@ -1179,6 +1204,8 @@ class Project:
             "space": space,
             "models": models,
             "stack": stack or None,
+            "together": together,
+            "prefer": prefer,
         }
         wanted = {k: v for k, v in wanted.items() if v is not None}
         if continue_from is not None:

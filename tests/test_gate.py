@@ -27,6 +27,14 @@ SWAPS = [TREE, "custom_network"]
 T = {"project": "demo", "table": "staff"}
 P = {"project": "demo"}
 CITY = {"across": "city"}
+OWN = {
+    "base": "staff",
+    "tables": ["long"],
+    "on": [["id", "id"]],
+    "repeats": "summary",
+    "own": [{"name": "swing", "sql": "max(score) - min(score)"}],
+    "equations": [{"name": "half", "formula": "swing / 2"}],
+}
 RULES = [
     {"column": "income", "max": 900_000},
     {"formula": "age > 22"},
@@ -125,6 +133,9 @@ RIGHT = [
     ),
     ("profile_table", {**P, "table": "blown"}),
     ("try_combine", {**P, "recipe": {"base": "staff", "tables": ["long"], "on": [["id", "id"]]}}),
+    ("try_combine", {**P, "recipe": OWN}),
+    ("try_own_summary", {**P, "recipe": OWN, "sql": "max(score) - min(score)"}),
+    ("save_combine", {**P, "recipe": OWN, "table": "summed"}),
     ("save_combine", {**P, "recipe": {"how": "rows", "tables": ["staff", "most"]}, "table": "both"}),
     ("suggest_names", {**P, "recipe": {"base": "staff", "tables": ["most"], "on": [["email", "email"]]}}),
     (
@@ -1970,10 +1981,12 @@ async def test_a_model_of_curves_is_read_without_its_people(p, tmp_path):
     calls = [
         ("train_model", {**P, "model": "lightgbm", "params": params}),
         ("model_curves", {**P, "run": "1"}),
+        ("add_to_report", {**P, "title": "", "tool": "model_curves", "arguments": {"run": "1"}}),
+        ("read_report", P),
     ]
     said = await ask(server(tmp_path), calls)
     assert not any(error for _, error, _ in said), said
-    assert not PLANTED.search(said[1][2])
+    assert not any(PLANTED.search(text) for _, _, text in said)
     found = json.loads(said[1][2])
     age = next(c for c in found["curves"] if c["column"] == "age")
     assert len(age["values"]) == len(age["adds"]) == 9 and age["adds"][0] < 0 < age["adds"][-1]

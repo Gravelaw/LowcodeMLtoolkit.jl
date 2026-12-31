@@ -125,6 +125,8 @@ def _search(args: argparse.Namespace) -> dict | None:
         "no_better": args.no_better,
         "start_from": args.start_from,
         "models": args.models,
+        "together": args.together,
+        "prefer": args.prefer,
     }
     wanted |= {"space": space or None, "stack": args.stack or None}
     wanted = {k: v for k, v in wanted.items() if v is not None}
@@ -755,8 +757,30 @@ def build_parser() -> argparse.ArgumentParser:
         type=_pair,
         metavar="column=average,highest",
         help="how to summarize a column when several rows match: average, total, lowest, highest, median, spread, "
-        "different, most_common, share (of yes) or share=LABEL; by time also last, first, slope, change, average_of, "
-        "rows_back and days_since",
+        "different, most_common, range, iqr, filled, share_blank, days_between, percentile=90, share_above=100, "
+        "share_below=100, share, ever and never (of yes) or share=LABEL and so on; in their order last, first, slope, change "
+        "and first_to_last; by time also average_of, rows_back and days_since",
+    )
+    p.add_argument(
+        "--order",
+        metavar="COLUMN",
+        help="the date or number that says which row came first (default: suggested)",
+    )
+    p.add_argument(
+        "--own",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=SQL",
+        help="a summary of your own in DuckDB SQL, such as 'swing=max(hb) - min(hb)'",
+    )
+    p.add_argument(
+        "--equation",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=FORMULA",
+        help="a new column of the result, such as 'bmi=weight / height ** 2'",
     )
     p.add_argument(
         "--rename",
@@ -1599,6 +1623,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     hunt.add_argument("--search-from", metavar="NAME", help="start from saved values to try, such as wide@2")
     hunt.add_argument("--stack", action="store_true", help="with auto: also try the best ones together")
+    hunt.add_argument(
+        "--together",
+        type=int,
+        metavar="TRIALS",
+        help="with one kind of model: also try so many of the best trials together, each with a learned share: 2 to 10",
+    )
+    hunt.add_argument(
+        "--prefer",
+        choices=["score", "fast"],
+        help="fast: take the fastest trial that is about as good as the best one (score)",
+    )
     p.add_argument(
         "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
     )
@@ -1632,7 +1667,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--answer-range",
         metavar="PERCENT",
-        help="how many of the real values should lie in the range around a predicted number: 50 to 99, or off (80)",
+        help="how many of the real values should lie in the range around a predicted number: 50 to 99, or off (80). For "
+        "outcomes: how often the likely classes should hold the real one (off)",
     )
     p.add_argument(
         "--answer-range-width",
@@ -1651,7 +1687,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--threshold",
         type=_value,
         help="from which chance the answer is yes: a number, or best: the best one for the chosen score "
-        "(default: 0.5, or where the weights of the outcomes balance)",
+        "(default: 0.5, or where the weights of the outcomes balance). With three or more classes, cheapest: the class "
+        "whose mistakes should cost least",
     )
     p.add_argument(
         "--handle",
@@ -1890,10 +1927,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     own = sub.add_parser(
         "saved",
-        help="What you keep for all projects: fixes, preparations, values to try, network blocks and reports",
+        help="What you keep for all projects: fixes, preparations, summaries, values to try, network blocks and reports",
     )
     actions = own.add_subparsers(dest="action", required=True, metavar="action")
-    kinds = ["fixes", "preparation", "search", "block", "report"]
+    kinds = ["fixes", "preparation", "search", "block", "report", "summary"]
 
     def saved_command(name: str, help: str, kind: bool = True) -> argparse.ArgumentParser:
         p = command(name, help, actions, project=False)
@@ -1927,6 +1964,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("preparation", "Save the preparation of a table for all projects", actions)
     p.add_argument("name")
     p.add_argument("table")
+    keep_options(p)
+    p = command("summary", "Save a summary in DuckDB SQL for all projects", actions)
+    p.add_argument("name")
+    p.add_argument("table", help="a table with the columns that it reads")
+    p.add_argument("sql", help="such as 'max(hb) - min(hb)'")
     keep_options(p)
     p = command("search", "Save the values that a run tried for all projects", actions)
     p.add_argument("name")
@@ -2709,6 +2751,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "alike": args.alike or None,
                 "fill": args.fill,
                 "same": dict(args.same) or None,
+                "order": args.order,
+                "own": [{"name": n, "sql": text} for n, text in args.own] or None,
+                "equations": [{"name": n, "formula": text} for n, text in args.equation] or None,
             }
             time = {k: _span(getattr(args, k)) for k in ("back", "delay")}
             time |= {
@@ -2736,6 +2781,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             or args.matching
             or args.every_row
             or args.measure
+            or args.order
+            or args.own
+            or args.equation
             or args.ignore_case
             or args.alike
             or args.in_time
@@ -3560,6 +3608,8 @@ def _save_for_all(store: Store, args: argparse.Namespace) -> Any:
         given = reuse.search_of_run(store, args.run)
     elif args.action == "report":
         given = {"texts": "all"} if args.with_texts else {}
+    elif args.action == "summary":
+        given = {"table": args.table, "sql": args.sql}
     else:
         given = {"table": args.table}
         if args.action == "fixes" and args.only:
@@ -5585,6 +5635,11 @@ def show_combined(result: dict) -> str:
             if side["examples"]:
                 lines.append(f"Only in {side['table']}, for example: {', '.join(side['examples'])}")
     lines += [f"note: {w}" for w in result["warnings"]]
+    for one in result.get("equations", []):
+        if one.get("wrong"):
+            lines.append(f"note: {one['name']} can't be worked out. {one['wrong']}")
+        elif one.get("blank"):
+            lines.append(f"note: {one['name']} is blank in {one['blank']} of these {one['looked_at']} rows.")
     if result["ready"]:
         shown = {
             **result["preview"],

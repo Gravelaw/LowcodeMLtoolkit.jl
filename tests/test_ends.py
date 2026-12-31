@@ -374,6 +374,13 @@ def whole(part: str) -> list[tuple[str, dict]]:
                 "try_combine",
                 {**P, "recipe": {"base": "staff", "tables": ["old"], "on": [["badge", "badge"]]}},
             ),
+            ("try_own_summary", {**P, "recipe": SUMMED, "sql": "max(pay)"}),
+            ("try_own_summary", {**P, "recipe": SUMMED, "sql": "max(CAST(nurse AS INTEGER))"}),
+            ("try_combine", {**P, "recipe": SUMMED}),
+            ("try_combine", {**P, "recipe": {**SUMMED, "own": [FAILS]}}),
+            ("save_combine", {**P, "recipe": {**SUMMED, "own": [FAILS]}, "table": "summed"}),
+            ("save_combine", {**P, "recipe": SUMMED, "table": "summed"}),
+            ("profile_table", {**P, "table": "summed"}),
             ("save_combine", {**P, "recipe": {"how": "rows", "tables": ["staff", "old"]}, "table": "both"}),
             ("profile_table", {**P, "table": "both"}),
             ("write_table", {**T, "file": "all.csv"}),
@@ -422,6 +429,8 @@ def whole(part: str) -> list[tuple[str, dict]]:
         ("check_drift", {**P, "model": "leaver@1", "table": "old"}),
         ("train_model", {**P, "model": "lightgbm", "params": {"curves": "yes", "n_estimators": 30}}),
         ("model_curves", {**P, "run": "6"}),
+        ("add_to_report", {**P, "title": "", "tool": "model_curves", "arguments": {"run": "6"}}),
+        ("read_report", P),
     ]
 
 
@@ -457,6 +466,17 @@ def calls(part: str, columns: tuple[str, ...] = COLUMNS) -> list[tuple[str, dict
 
 
 PARTS = ("look", "tables", "tests", "models")
+SUMMED = {
+    "base": "staff",
+    "tables": ["old"],
+    "on": [["nurse", "nurse"]],
+    "repeats": "summary",
+    "order": "hired",
+    "measures": {"pay": ["highest", "last", "range", "percentile=99"], "ward": ["last"], "hired": ["lowest"]},
+    "own": [{"name": "peak", "sql": "max(pay)"}, {"name": "since", "sql": "min(hired)"}],
+    "equations": [{"name": "twice", "formula": "peak * 2"}],
+}
+FAILS = {"name": "number", "sql": "max(CAST(nurse AS INTEGER))"}
 SHOP = {"connection": "shop", "source": "shop.staff", "columns": list(COLUMNS)}
 RUN = ("refresh_pipeline", {**P, "name": "nightly"})
 FROM_A_DATABASE = [

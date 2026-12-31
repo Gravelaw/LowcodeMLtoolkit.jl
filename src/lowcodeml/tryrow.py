@@ -241,7 +241,8 @@ def _in_words(
         "survival": "Risk",
         "anomaly": "How unusual",
     }.get(task, f"Predicted {target}")
-    if (around := run.get("range")) and now is not None and len(after) == 3:
+    around = run.get("range")
+    if around and task != "classification" and now is not None and len(after) == 3:
         ends = list(after.values())[1:]
         said = f"{num(now)}, between {num(ends[0])} and {num(ends[1])} ({in_ten(around['share'])})"
         return f"{what}: {said}." if was is None or was == now else f"{what}: was {num(was)}, now {said}."
@@ -255,6 +256,8 @@ def _in_words(
         said = f"{what}: was {say(was)}, now {say(now)}."
     if task == "classification" and first != last:
         said += f" The answer changes from {first} to {last}."
+    if task == "classification" and around and (likely := after.get(f"{target}_likely")):
+        said += f" Likely classes ({in_ten(around['share'])}): {likely}."
     if task == "anomaly":
         limit = run["spec"]["threshold"]
         said += (

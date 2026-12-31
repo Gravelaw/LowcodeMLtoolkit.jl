@@ -28,7 +28,7 @@ export function fill(boxes, params) {
 export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, others = {}, more = false, rest = false, changed = () => {}, saved = null }) {
   const info = app.info.search, auto = model === "auto", spaces = app.view.spaces ?? info.spaces[task]; // the places follow the table
   const trials = input(rest ? "" : more ? info.trials.more : auto ? info.trials.auto : info.trials.one, { type: "number", min: more ? 1 : 2, max: info.trials.most, ...(rest ? { placeholder: "what was left" } : {}) }), minutes = input(more ? "" : 10, { type: "number", min: 0.1, step: "any" });
-  const forecast = task === "forecasting", each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" }), idle = input("", { type: "number", min: info.trials.without, max: info.trials.most, placeholder: "no limit" });
+  const forecast = task === "forecasting", together = select([["", "No"], ...[3, 5, 10].map((n) => [n, `The best ${n} trials`])], ""), fast = select([["score", "The best score"], ["fast", "The fastest one that is about as good"]], "score"), single = !auto && !forecast && !more && !["stack", "custom_network", "baseline"].includes(model), each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" }), idle = input("", { type: "number", min: info.trials.without, max: info.trials.most, placeholder: "no limit" });
   // Runs of the same kind of model, the newest first. They can be about other tables of this project.
   const earlier = more ? [] : app.view.runs.filter((r) => r.model !== "baseline" && (auto || r.model === model)).toReversed().slice(0, 50), begin = select([["", "No other run"], ...earlier.map((r) => [r.id, `Run ${r.id}, ${r.label}`])], "");
   const limits = [h("div", { class: "two" }, field(more ? "More trials" : "Trials, at most", trials), field(more ? "More minutes, at most" : "Minutes, at most", minutes)),
@@ -36,13 +36,15 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
       : "It ends at whichever comes first. The model is ready when the minutes are over: a trial that still runs is stopped. Only the first trial and the last training on all rows are always finished. Leave the minutes empty for no time limit."),
     fold("More limits", field("End after this many trials without a better one", idle, "30 is a good start. It saves time when the search has found its place, and can miss a late find."),
       earlier.length > 0 && field("After the usual settings, try the best of", begin, "Its five best settings are tried first. The run can be about another table."),
+      !forecast && !more && field("Take", fast, "About as good: within one standard error of the best score over the folds, and in less than half the time. Needs 3 folds."),
+      single && field("Also try the best trials together", together, "Each gets a learned share. The mix is kept only when it scores better. It takes longer to train, to answer and to explain."),
       !forecast && !more && field("Seconds for one trial, at most", each, "All folds of a trial together. Slower trials are stopped, and the search looks elsewhere."))];
   const number = (box, words) => {
     const value = Number(box.value);
     if (box.value.trim() === "" || Number.isNaN(value)) throw Object.assign(new Error(`${words}: "${box.value}" is not a number.`), { control: box });
     return value;
   };
-  const limit = () => ({ ...(rest && !trials.value.trim() ? {} : { trials: number(trials, "Trials") }), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}), ...(idle.value.trim() ? { no_better: number(idle, "Trials without a better one") } : {}), ...(begin.value ? { start_from: begin.value } : {}) });
+  const limit = () => ({ ...(rest && !trials.value.trim() ? {} : { trials: number(trials, "Trials") }), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}), ...(idle.value.trim() ? { no_better: number(idle, "Trials without a better one") } : {}), ...(begin.value ? { start_from: begin.value } : {}), ...(fast.value === "fast" ? { prefer: "fast" } : {}), ...(together.value ? { together: Number(together.value) } : {}) });
   // Values of another project. What this form has no place for, such as preparations to try, is kept and named.
   let from = null, started = "", beside = {};
   const came = h("div", { role: "status" }), stays = (now) => now.fixed ?? saved.params?.() ?? {}, plainly = (read) => JSON.stringify([read(), stays(read())]);
@@ -61,6 +63,9 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     minutes.value = search.minutes ?? "";
     each.value = search.trial_seconds ?? "";
     idle.value = search.no_better ?? "";
+    fast.value = search.prefer ?? "score";
+    if (search.together && ![3, 5, 10].includes(search.together)) together.append(h("option", { value: search.together }, `The best ${search.together} trials`));
+    together.value = single ? search.together ?? "" : "";
   };
   const offer = (read, take) => saved && h("div", { class: "form" }, h("div", { class: "row" }, button("Saved…", () => savedDialog(app, "search", {
     keep: { given: () => {
@@ -290,9 +295,12 @@ export function goOn(app, source, { title, task, model, space, names, stopped = 
   }, h("p", null, "It learns from the trials so far and makes a new run, which keeps them. Rows, columns, score and all other settings stay as they were. The best trial is trained once more, to check that old and new trials can be compared."), part.node), [closer("Cancel")]);
 }
 
+/** The kind of model that the settings of a search belong to. Its best trials put together are a stack. */
+export const kindOf = (run) => (run.tuning.auto ? run.model : Object.keys(run.tuning.space)[0]);
+
 /** `label(model)` and `setting(name)` give the names in plain words, `pick` is a `trialChoice`. */
 export function searchResult(run, keep, { label, setting, pick }) {
-  const { tuning } = run, own = run.spec.metrics?.[run.metric], name = metricName(run.metric), up = higher(run.metric, own);
+  const { tuning } = run, kind = kindOf(run), own = run.spec.metrics?.[run.metric], name = metricName(run.metric), up = higher(run.metric, own);
   const rows = run.trials.map((t) => ({ ...t, all: settingsOf(t) })), done = rows.filter((t) => t.mean != null), cost = (t) => costOf(run.metric, t, own);
   const best = done.find((t) => t.trial === run.best_trial), several = tuning.auto, better = run.metric === "bias" ? "Closer to 0" : up ? "Higher" : "Lower";
   const said = (t, keys) => keys.map((k) => `${setting(k)}: ${words(t.all[k])}`).join("\n");
@@ -307,6 +315,13 @@ export function searchResult(run, keep, { label, setting, pick }) {
       data: { columns: [{ key: "trial", label: "Trial", num: true }, several && { key: "model", label: "Model" }, { key: "mean", label: name, num: true }, { key: "sd", label: "±", num: true }].filter(Boolean), rows: done.map((t) => ({ trial: t.trial, model: t.model && label(t.model), mean: t.mean, sd: t.sd })) },
       note: `${better} is better. When the line has long been flat, more trials would hardly help.` })]);
   }
+  if (done.length > 2 && done.every((t) => t.seconds > 0)) {
+    const title = "Score and speed", before = tuning.instead?.best, spread = done.map((t) => t.seconds), wide = Math.max(...spread) / Math.min(...spread) >= 20;
+    const legend = [["The model", "--c2"], before && ["The best score", "--c3"], ["A trial", "--c1"]].filter(Boolean), tone = (t) => (t === best ? "--c2" : t.trial === before ? "--c3" : "--c1");
+    parts.push([title, chart({ title, keep: keep(title, before ? tuning.said : "Every trial on the same folds."), legend: legendOf(legend), svg: scatterPlot(title, [...done].sort((a) => (tone(a) === "--c1" ? -1 : 1)).map((t) => ({ x: t.seconds, y: t.mean, tone: tone(t), tip: `${tipOf(t)}\n${num(t.seconds, 1)} seconds` })), { x: "Seconds to train all folds", y: name }, { logX: wide }),
+      data: { columns: [{ key: "trial", label: "Trial", num: true }, { key: "seconds", label: "Seconds", num: true }, { key: "mean", label: name, num: true }], rows: done.map((t) => ({ trial: t.trial, seconds: t.seconds, mean: t.mean })) },
+      note: `${better} is better, and further left is faster. Trials ran side by side, so the seconds are rough.` })]);
+  }
   if (several) {
     const title = "Score by kind of model", lanes = [...tuning.kinds.map((k) => k.model), ...["stack", "average"].filter((m) => done.some((t) => t.model === m))].map((m) => ({ label: label(m), points: done.filter((t) => t.model === m).map((t) => ({ x: t.mean, tone: t === best ? "--c2" : "--c1", tip: tipOf(t) })) })).filter((l) => l.points.length);
     const left = tuning.kinds.filter((k) => k.left_after != null);
@@ -315,36 +330,36 @@ export function searchResult(run, keep, { label, setting, pick }) {
   }
   if (tuning.weights.length) {
     const title = "Which settings mattered";
-    parts.push([title, chart({ title, keep: keep(title, `Settings of ${label(run.model)}.`), legend: null, svg: bars(title, tuning.weights.map((w) => ({ label: setting(w.setting), value: w.share, tip: pct(w.share, 0) })), { format: (v) => pct(v, 0) }), data: { columns: [{ key: "setting", label: "Setting" }, { key: "share", label: "Share", num: true, render: (w) => pct(w.share) }], rows: tuning.weights.map((w) => ({ ...w, setting: setting(w.setting) })) },
+    parts.push([title, chart({ title, keep: keep(title, `Settings of ${label(kind)}.`), legend: null, svg: bars(title, tuning.weights.map((w) => ({ label: setting(w.setting), value: w.share, tip: pct(w.share, 0) })), { format: (v) => pct(v, 0) }), data: { columns: [{ key: "setting", label: "Setting" }, { key: "share", label: "Share", num: true, render: (w) => pct(w.share) }], rows: tuning.weights.map((w) => ({ ...w, setting: setting(w.setting) })) },
       note: "How much a setting separates the good trials from the others. It is an estimate from few trials: trust the order more than the numbers." })]);
   }
-  const mine = done.filter((t) => !several || t.model === run.model), numbers = tried(run.model).filter((k) => new Set(mine.map((t) => String(t.all[k]))).size > 1);
+  const mine = done.filter((t) => (t.model ?? kind) === kind), numbers = tried(kind).filter((k) => new Set(mine.map((t) => String(t.all[k]))).size > 1);
   if (mine.length > 2 && numbers.length) {
     const spot = h("div"), ranked = [...tuning.weights.map((w) => w.setting).filter((k) => numbers.includes(k)), ...numbers.filter((k) => !tuning.weights.some((w) => w.setting === k))];
     const show = (k) => {
       const title = `Score by ${setting(k).toLowerCase()}`, counted = mine.every((t) => typeof t.all[k] === "number"), legend = legendOf([["A trial", "--c1"], ["The best trial", "--c2"]]), tone = (t) => (t === best ? "--c2" : "--c1");
-      const place = tuning.space[run.model][k], wide = counted && !Array.isArray(place) && place.from > 0 && place.to / place.from >= 20;
+      const place = tuning.space[kind][k], wide = counted && !Array.isArray(place) && place.from > 0 && place.to / place.from >= 20;
       const svg = counted ? scatterPlot(title, [...mine].sort((a) => (a === best ? 1 : -1)).map((t) => ({ x: t.all[k], y: t.mean, tone: tone(t), tip: tipOf(t) })), { x: setting(k), y: name }, { logX: wide })
         : swarm(title, [...new Set(mine.map((t) => words(t.all[k])))].map((v) => ({ label: v, points: mine.filter((t) => words(t.all[k]) === v).map((t) => ({ x: t.mean, tone: tone(t), tip: tipOf(t) })) })), name, { zero: false });
-      spot.replaceChildren(chart({ title, keep: keep(title, `Trials of ${label(run.model)}.`), legend, svg, data: { columns: [{ key: "trial", label: "Trial", num: true }, { key: "value", label: setting(k) }, { key: "mean", label: name, num: true }], rows: mine.map((t) => ({ trial: t.trial, value: words(t.all[k]), mean: t.mean })) },
+      spot.replaceChildren(chart({ title, keep: keep(title, `Trials of ${label(kind)}.`), legend, svg, data: { columns: [{ key: "trial", label: "Trial", num: true }, { key: "value", label: setting(k) }, { key: "mean", label: name, num: true }], rows: mine.map((t) => ({ trial: t.trial, value: words(t.all[k]), mean: t.mean })) },
         note: `${better} is better. The other settings changed too, so look for a pattern, not for single dots.${counted && best && !Array.isArray(place) && atEdge(best.all[k], place) ? ` The best value lies at the edge of what was tried (${words(place.from)} to ${words(place.to)}). Try a wider range.` : ""}` }));
     };
     const pick = select(ranked.map((k) => [k, setting(k)]), ranked[0], show, { "aria-label": "Setting", style: { width: "auto" } });
     show(ranked[0]);
     parts.push([h("span", { class: "row" }, "Score by setting", pick), spot]);
-    const both = twoTogether(ranked.filter((k) => mine.every((t) => typeof t.all[k] === "number")), { mine, best, cost, name, setting, tipOf, places: tuning.space[run.model], keep, kind: label(run.model) });
+    const both = twoTogether(ranked.filter((k) => mine.every((t) => typeof t.all[k] === "number")), { mine, best, cost, name, setting, tipOf, places: tuning.space[kind], keep, kind: label(kind) });
     if (both) parts.push(both);
   }
 
   const usual = run.trials.length > 1 ? tuning.kinds.length : 0, stopped = rows.filter((t) => t.first_fold != null).length, slow = rows.filter((t) => t.slow).length, failed = rows.filter((t) => t.problem && !t.slow).length;
-  const order = [...done].sort((a, b) => cost(a) - cost(b)).concat(rows.filter((t) => t.mean == null)), one = several ? null : tried(run.model);
+  const order = [...done].sort((a, b) => cost(a) - cost(b)).concat(rows.filter((t) => t.mean == null)), one = several ? null : tried(kind);
   const every = () => {
-    const names = [...new Set(order.flatMap((t) => (["stack", "average"].includes(t.model) ? [] : tried(t.model ?? run.model))))];
+    const names = [...new Set(order.flatMap((t) => (["stack", "average"].includes(t.model) ? [] : tried(t.model ?? kind))))];
     return { columns: [{ key: "trial", label: "Trial", num: true }, { key: "model", label: "Model" }, ...names.map((k, i) => ({ key: `s${i}`, label: setting(k) })), { key: "mean", label: name, num: true }, { key: "sd", label: "±", num: true }, { key: "seconds", label: "Seconds", num: true }],
-      rows: order.map((t) => ({ trial: t.trial, model: label(t.model ?? run.model), ...Object.fromEntries(names.map((k, i) => [`s${i}`, t.all[k] ?? null])), mean: t.mean, sd: t.sd, seconds: t.seconds })) };
+      rows: order.map((t) => ({ trial: t.trial, model: label(t.model ?? kind), ...Object.fromEntries(names.map((k, i) => [`s${i}`, t.all[k] ?? null])), mean: t.mean, sd: t.sd, seconds: t.seconds })) };
   };
   return h("div", { class: "form" },
-    run.honest?.expected != null && h("p", { class: "lead" }, `Best of ${done.length} trials: ${num(run.summary[run.metric].mean)}. Expect about ${num(run.honest.expected)} on new rows${run.honest.luck > 0 ? ", because part of the best score is luck" : ""}.`),
+    run.honest?.expected != null && h("p", { class: "lead" }, `${tuning.instead ? `Chosen from ${done.length} trials` : `Best of ${done.length} trials`}: ${num(run.summary[run.metric].mean)}. Expect about ${num(run.honest.expected)} on new rows${run.honest.luck > 0 ? ", because part of the best score is luck" : ""}.`),
     h("p", null, tuning.said),
     h("div", { class: "pair" }, parts.map(([title, node]) => h("div", { class: "form" }, h("h3", null, title), node))),
     fold(`All ${rows.length} trials, best first`,
@@ -353,8 +368,8 @@ export function searchResult(run, keep, { label, setting, pick }) {
       h("div", { class: "tools" }, button("Copy", () => { const all = every(); copyTable(all.columns, all.rows); }, "text"), button("Download as CSV", () => save(new Blob([csv(every())], { type: "text/csv" }), `trials-run-${run.id}.csv`), "text")),
       pick.node,
       failed > 0 && h("small", null, `${plural(failed, "trial")} could not be trained.`),
-      table([pick.column, several && { key: "model", label: "Model", render: (t) => label(t.model) },
-        ...(one ?? []).map((k) => ({ key: k, label: setting(k), num: true, render: (t) => words(t.all[k]) })),
+      table([pick.column, (several || tuning.asked.together) && { key: "model", label: "Model", render: (t) => label(t.model) },
+        ...(one ?? []).map((k) => ({ key: k, label: setting(k), num: true, render: (t) => (t.all[k] === undefined ? "" : words(t.all[k])) })),
         several && { key: "settings", label: "Settings", wrap: true, render: (t) => (t.trial <= usual ? "the usual ones" : tried(t.model).map((k) => `${setting(k).toLowerCase()} ${words(t.all[k])}`).join(", ") || (["stack", "average"].includes(t.model) ? t.params.models.map(label).join(" + ") : "")) },
         { key: "mean", label: name, num: true, render: (t) => (t.mean != null ? scoreText(run.metric, t.mean) : t.slow ? "too slow" : t.problem ? h("span", { class: "bad", title: t.problem }, "failed") : `stopped at ${num(t.first_fold)}`) },
         { key: "sd", label: "±", num: true, render: (t) => (t.sd == null ? "" : num(t.sd)) }, { key: "seconds", label: "Seconds", num: true, render: (t) => num(t.seconds, 1) }].filter(Boolean), order, { label: "All trials", picked: (t) => t.trial === run.best_trial })));

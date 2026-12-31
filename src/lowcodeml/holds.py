@@ -52,7 +52,7 @@ _SEVERAL = {"explain_change", "gaps", "compare_shares", "compare_ab"}  # a line 
 # Answers whose lines are about columns, terms or runs. There is no group of rows behind a single line.
 _NO_GROUPS = {
     *("relate_numbers", "relate_columns", "regression", "survival_factors", "together", "clustermap"),
-    *("compare", "compare_runs", "importance", "summary", "drift", "partial_dependence"),
+    *("compare", "compare_runs", "importance", "summary", "drift", "partial_dependence", "model_curves"),
 }
 # The tables of a run, told by their columns. The first are about rows, the others about scores, columns and settings.
 _OF_ROWS = ({"predicted", "residual"}, {"value", "push"}, {"expected", "observed"})

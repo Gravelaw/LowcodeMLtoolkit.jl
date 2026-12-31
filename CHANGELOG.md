@@ -8,12 +8,22 @@ A project made with one version opens in every later one. It may not open in an 
 
 **New**
 
+- **Combine tables, all in one picture:** each added table has a note beside it that says what needs a look, how many rows match and what you can do about it. **Details** opens the rest. The notes and buttons that stood in several places below are gone.
+- **Summaries in one line per column:** Combine tables suggests what fits each column, and a menu has the others. New are percentiles, the middle half, range, share above or below a limit, ever and never, days between, and how many values there are. First, last, change and trend now also work without matching by time.
+- **Your own summary in SQL,** checked while you type and tried on a few groups before you use it. You can save it for all projects.
+- **A new column from an equation** on the combined table, such as `last_weight / height ** 2`. Updates, pipelines and predictions work it out again.
+- **Assistants can propose both.** A person sees the text and says yes before anything is saved.
+- **The picture of Combine tables keeps its height** when you add tables, and scrolls to the new one.
 - **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
 - **A model you can read:** LightGBM and XGBoost can learn one curve per column (`curves=yes`). The page draws the whole model, and says which pairs of columns act together. `ithax-ml curves 1` prints it. Assistants read it with the tool `model_curves`.
 - **Order within lists:** which horse of a race, which product of a search comes first? Name the column with the lists under "Put rows in order within lists" (`--within race`). The run gets scores for the order and a picture of how often a right row is near the top, and predictions tell the place of each row. It works with every kind of model.
 - **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
 - **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
 - **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
+- **Likely classes:** a model for outcomes can name every class that is still likely, so that they hold the real one for 9 in 10 rows of each class. Under "More" on the Model page, or `--answer-range 90`.
+- **The cheapest answer also for three or more classes,** when you choose by a score with costs.
+- **Score and speed:** a picture of the trials by their seconds, and a search can take the fastest one that is about as good as the best (`--prefer fast`).
+- **The best trials of a search together:** up to ten of one kind of model answer as one, each with a learned share (`--together 5`).
 - **"Would more rows help?"** on each run, and `ithax-ml more-rows 1`: the model learns again from parts of its rows, and a sentence says whether collecting more is worth it.
 - **A search can begin with the best settings of an earlier run** (`--start-from 12`), also one about another table.
 - **Rules that answers must meet:** say what you know beforehand, such as that nobody under 18 gets a loan. Every run of the table is checked against it, and so is a model before it goes to production. On the page of a run, or `ithax-ml answer-rules 1`.
@@ -39,6 +49,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **The command that allows a table** for assistants kept only the new table. It now names those you allowed before as well.
 - **Rules of a table** are told to assistants without the values you typed, unless the project sends rows.
 - **A data contract drafted by an assistant** is complete enough to use: long ones are no longer cut off, and a rule or a list that can't be sent is left out as a whole. The contract says how many are missing. `ithax-ml contract TABLE` gives you all of it.
+- **An assistant that writes predictions to a file** now hears the names of all its columns, also those with the chance, the place in a list and the reasons.
 - **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
 - **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
 
@@ -46,6 +57,11 @@ A project made with one version opens in every later one. It may not open in an 
 
 - **You add outcomes for a model that is asked about the same ids again and again:** the accuracy is right as soon as you open Watch. Add the outcomes that it names as not used once more, with `--asked-on`. If you trained such a model with "Train again" or `model renew`, train it again from the last version before that.
 - **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
+
+**Repaired**
+
+- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
+- **Replacing a table by its file** says so in fewer words.
 
 ## 0.2.0b4
 

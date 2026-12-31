@@ -38,7 +38,15 @@ REPORT = {
         },
     ],
 }
-ALL = {"fixes": FIXES, "preparation": PREP, "search": SEARCH, "block": BLOCK, "report": REPORT}
+SUMMARY = {"sql": "(max(age) - min(age))", "columns": {"age": "number"}}
+ALL = {
+    "fixes": FIXES,
+    "preparation": PREP,
+    "search": SEARCH,
+    "block": BLOCK,
+    "report": REPORT,
+    "summary": SUMMARY,
+}
 
 
 def other(kind):
@@ -50,6 +58,8 @@ def other(kind):
         new["prep"]["scale"] = "minmax"
     elif kind == "search":
         new["search"]["trials"] = 4
+    elif kind == "summary":
+        new["sql"] = "median(age)"
     elif kind == "report":
         new["entries"][0]["text"] = "Income"
     else:

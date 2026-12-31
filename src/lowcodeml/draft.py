@@ -31,8 +31,8 @@ class Draft(Store):
         self.note = note
         self.events: list[tuple[str, dict]] = []
 
-    def manifest(self) -> dict:
-        return copy.deepcopy(self.now)
+    def _shared(self) -> dict:
+        return self.now
 
     def update(self, change: Callable[[dict], None], revision: int | None = None) -> dict:
         with file_lock(self.path / ".lock"):  # a clean-up looks under the same lock

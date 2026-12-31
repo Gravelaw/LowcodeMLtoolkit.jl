@@ -5170,17 +5170,37 @@ def check_limits(name: str, label: str, params: dict) -> None:
         raise PipelineError(f"{label}: max_leaves must be at least 2, or 0 for no limit.")
 
 
+def kind_of(member: str) -> str:
+    """The kind of model of a member of a stack. Several of one kind are told apart by a number: xgboost, xgboost:2."""
+    return member.partition(":")[0]
+
+
+def member_label(member: str) -> str:
+    label, number = MODELS[kind_of(member)]["label"], member.partition(":")[2]
+    name, more, rest = label.partition(" (")
+    return f"{name}, {number}{more}{rest}" if number else label
+
+
+def _can_join(member: str) -> bool:
+    kind, numbered, number = member.partition(":")
+    return (
+        kind in MODELS and kind not in ALONE and (not numbered or (number.isdecimal() and int(number) >= 2))
+    )
+
+
 def _check_stack(task: str, params: dict) -> dict:
     """The members, how they are combined, and every setting of every member."""
     standard = MODELS["stack"]["params"]
     names = params.get("models") or [m for m in standard["models"] if task in MODELS[m]["tasks"]]
     names = re.split(r"[+,\s]+", names.strip()) if isinstance(names, str) else list(names)
-    wrong = [str(n) for n in names if n not in MODELS or n in ALONE]
+    wrong = [str(n) for n in names if not _can_join(str(n))]
     if wrong:
         fitting = [m for m in MODELS if m not in ALONE and task in MODELS[m]["tasks"]]
         raise PipelineError(f"A stack cannot use {', '.join(wrong)}. Choose from: {', '.join(fitting)}.")
     if len(set(names)) < 2 or len(set(names)) < len(names):
-        raise PipelineError("Choose at least two different models for a stack.")
+        raise PipelineError(
+            f"Choose at least two different models for a stack. Two of one kind need a number: {names[0]}, {names[0]}:2."
+        )
     out = {"models": names, "combine": params.get("combine", standard["combine"])}
     if out["combine"] not in MODELS["stack"]["choices"]["combine"]:
         raise PipelineError("combine must be one of: weighted, average.")
@@ -5195,8 +5215,8 @@ def _check_stack(task: str, params: dict) -> dict:
                 f"use only models in the stack: {', '.join(names)}."
             )
         if (
-            setting in MODELS[member].get("also", {}).get(task, {})
-            and setting not in MODELS[member]["params"]
+            setting in MODELS[kind_of(member)].get("also", {}).get(task, {})
+            and setting not in MODELS[kind_of(member)]["params"]
         ):
             raise PipelineError(
                 f"'{key}' does not work in a stack: the shares only add up right when every model aims for the "
@@ -5204,7 +5224,10 @@ def _check_stack(task: str, params: dict) -> dict:
             )
         own[member][setting] = value
     for n in names:
-        out |= {f"{n}.{k}": v for k, v in check_model(n, task, own[n]).items() if k in MODELS[n]["params"]}
+        kind = kind_of(n)
+        out |= {
+            f"{n}.{k}": v for k, v in check_model(kind, task, own[n]).items() if k in MODELS[kind]["params"]
+        }
     return out
 
 
@@ -5694,7 +5717,7 @@ def says_the_same(fitted: dict) -> bool:
 
 def packages(spec: dict) -> list[str]:
     """Extra packages that a run needs, besides those that every run needs."""
-    names = spec["params"]["models"] if spec["model"] == "stack" else [spec["model"]]
+    names = [kind_of(n) for n in spec["params"]["models"]] if spec["model"] == "stack" else [spec["model"]]
     needed = {
         {"random_forest": "lightgbm", STEP_TREES: "lightgbm"}.get(n, n) for n in names
     }  # a drawn network answers without PyTorch
@@ -8516,7 +8539,7 @@ def check_scaled_goal(spec: dict, chosen: bool = True) -> None:
         return
     params = spec["params"]
     parts = (
-        [{**spec, "model": m, "params": member_params(params, m)} for m in params["models"]]
+        [{**spec, "model": kind_of(m), "params": member_params(params, m)} for m in params["models"]]
         if spec["model"] == "stack"
         else [spec]
     )
@@ -8536,7 +8559,7 @@ def near_the_middle(spec: dict) -> bool:
     if spec["model"] == "stack":
         params = spec["params"]
         return any(
-            near_the_middle({**spec, "model": m, "params": member_params(params, m)})
+            near_the_middle({**spec, "model": kind_of(m), "params": member_params(params, m)})
             for m in params["models"]
         )
     return spec["model"] == "svm" or goal_of(spec)[0] in ("absolute", "huber")
@@ -9349,9 +9372,9 @@ def _fit_stack(
     again on all training rows. `held` collects what the stack says about training rows its members had not seen.
     """
     params = check_model("stack", spec["task"], spec["params"])
-    subs = [{**spec, "model": n, "params": member_params(params, n)} for n in params["models"]]
+    subs = [{**spec, "model": kind_of(n), "params": member_params(params, n)} for n in params["models"]]
     notes, shares = [], np.full(len(subs), 1 / len(subs))
-    if STEP_TREES in params["models"]:
+    if any(sub["model"] == STEP_TREES for sub in subs):
         notes.append(
             "A stack gives each model its share by who comes first over the whole time. Effects that change over time get "
             "little of it, so compare the trees that let them change alone as well."
@@ -9402,9 +9425,10 @@ def _fit_stack(
             notes.append("There were too few rows to learn the shares, so every model counts the same.")
     members, made = [], {}
     for i, (sub, share) in enumerate(zip(subs, shares, strict=True)):
+        name = params["models"][i]
         part = _fit_part(df, sub, mask, None, made, None if risks is None else risks[:, i])
-        members.append({"name": sub["model"], "share": float(share), **part})
-        label = MODELS[sub["model"]]["label"]
+        members.append({"name": name, "share": float(share), **part})
+        label = member_label(name)
         notes += [f"{label}: {n}" for n in part["model"]["notes"]]
     model = {"kind": "stack", "members": members, "notes": notes}
     for member in members:
@@ -9547,11 +9571,80 @@ def _level_for(ratio: np.ndarray, share: float, weight: np.ndarray | None) -> fl
     return weighted_level(ratio, weight, min(share * (known + 1) / known, 1.0))
 
 
+FEW_OF_A_CLASS = 30  # validation rows below which a class shares the limit of all rows
+
+
+def _learn_likely(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | None, str | None]:
+    """For each class the smallest chance with which it still counts as likely, so that the likely classes hold the real
+    one as often as was asked: 9 of 10 rows of each class, and not only on average. `gaps`: how much of the chance did
+    not go to the real class, for rows that the model had not seen."""
+    known, fold, why = _range_rows(df, spec, gaps, "No likely classes are given: that needs")
+    if why:
+        return None, why
+    share, gaps, some = spec["range"]["share"], gaps[known], df[known]
+    real, weight = real_values(some, spec).astype(int), row_weights(some, spec)
+
+    def limits(use: np.ndarray) -> np.ndarray:
+        much = lambda rows: None if weight is None else weight[rows]  # noqa: E731
+        whole, out = _level_for(gaps[use], share, much(use)), []
+        for number in range(len(spec["classes"])):
+            own = use[real[use] == number]
+            out.append(_level_for(gaps[own], share, much(own)) if len(own) >= FEW_OF_A_CLASS else whole)
+        return np.array(out)
+
+    level, fold, held = limits(np.arange(len(known))), fold[known], np.zeros(len(known), dtype=bool)
+    out = {**spec["range"], "rows": len(known), "least": (1 - level).tolist()}
+    if len(numbers := np.unique(fold)) > 1:
+        for number in numbers:  # judged by limits from other folds
+            here = fold == number
+            held[here] = gaps[here] <= limits(np.flatnonzero(~here))[real[here]]
+        out["inside"] = _mean(held.astype(np.float64), weight)
+    few = [str(c) for i, c in enumerate(spec["classes"]) if (real == i).sum() < FEW_OF_A_CLASS]
+    return out | ({"few": few} if few else {}), None
+
+
+def likely_classes(values: np.ndarray, found: dict, threshold: Any = None) -> np.ndarray:
+    """Which classes are likely for each row, a column per class. The answer itself always is."""
+    chances = values if values.ndim == 2 else np.column_stack([1 - values, values])
+    out = chances >= np.asarray(found["least"]) - 1e-12
+    out[np.arange(len(out)), chosen_class(values, threshold)] = True
+    return out
+
+
+def likely_column(spec: dict) -> str:
+    return f"{spec['target']}_likely"
+
+
+def _range_rows(
+    df: pl.DataFrame, spec: dict, gaps: np.ndarray, needs: str
+) -> tuple[np.ndarray, np.ndarray, str | None]:
+    """The validation rows that a range is learned from and the fold of each row, or why there are too few."""
+    split, strategy = spec["split"], spec["split"]["strategy"]
+    fold = np.full(df.height, -1)
+    masks = [valid for _, valid in fold_masks(df[FOLD].to_numpy(), split)]
+    for number, valid in enumerate(masks):
+        if strategy != "time" or number >= len(masks) - 2:  # the latest errors say most about those to come
+            fold[valid] = number
+    known, why = np.flatnonzero((fold >= 0) & np.isfinite(gaps)), None
+    if (
+        strategy == "group"
+        and (count := alike(df[known], as_names(split["group"])).n_unique()) < LEAST_RANGE_GROUPS
+    ):
+        why = f"{needs} {LEAST_RANGE_GROUPS} groups in the validation rows, and there are {count}."
+    elif len(known) < LEAST_RANGE_ROWS:
+        why = f"{needs} {LEAST_RANGE_ROWS} validation rows, and there are {len(known)}."
+    if len(known) > RANGE_ROWS:
+        known = np.sort(np.random.default_rng([spec["seed"], 25]).choice(known, RANGE_ROWS, replace=False))
+    return known, fold, why
+
+
 def learn_range(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | None, str | None]:
     """What a fitted model needs to give ranges, or why it cannot. `gaps`: how far each validation row was off, on the
     scale that the model learned on. Rows that a model learned from would make every range too narrow."""
     if not (wanted := spec.get("range")):
         return None, None
+    if spec["task"] == "classification":
+        return _learn_likely(df, spec, gaps)
     if goal_of(spec)[0] == "quantile":
         return (
             None,
@@ -9559,28 +9652,9 @@ def learn_range(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | 
         )
     if wanted["width"] == LEARNED:
         return {**wanted, "rows": int(np.isfinite(gaps).sum())}, None
-    split, strategy = spec["split"], spec["split"]["strategy"]
-    fold = np.full(df.height, -1)
-    masks = [valid for _, valid in fold_masks(df[FOLD].to_numpy(), split)]
-    for number, valid in enumerate(masks):
-        if strategy != "time" or number >= len(masks) - 2:  # the latest errors say most about those to come
-            fold[valid] = number
-    known = np.flatnonzero((fold >= 0) & np.isfinite(gaps))
-    if (
-        strategy == "group"
-        and (count := alike(df[known], as_names(split["group"])).n_unique()) < LEAST_RANGE_GROUPS
-    ):
-        return (
-            None,
-            f"No range is given: it needs {LEAST_RANGE_GROUPS} groups in the validation rows, and there are {count}.",
-        )
-    if len(known) < LEAST_RANGE_ROWS:
-        return (
-            None,
-            f"No range is given: it needs {LEAST_RANGE_ROWS} validation rows, and there are {len(known)}.",
-        )
-    if len(known) > RANGE_ROWS:
-        known = np.sort(np.random.default_rng([spec["seed"], 25]).choice(known, RANGE_ROWS, replace=False))
+    known, fold, why = _range_rows(df, spec, gaps, "No range is given: it needs")
+    if why:
+        return None, why
     far, fold, some = np.abs(gaps[known]), fold[known], df[known]
     weight = row_weights(some, spec)
     usual = _mean(far, weight)
@@ -9814,14 +9888,18 @@ def label_scores(tp: Any, fp: Any, fn: Any, tn: Any) -> dict[str, Any]:
 
 
 def _score_classes(
-    actual: np.ndarray, predicted: np.ndarray, only: str | None = None, weight: np.ndarray | None = None
+    actual: np.ndarray,
+    predicted: np.ndarray,
+    only: str | None = None,
+    weight: np.ndarray | None = None,
+    threshold: Any = None,
 ) -> dict[str, float]:
     """Scores for three or more classes. Macro: every class counts the same, however rare it is. Weighted: every
     class counts by its real rows. Micro: every row counts the same."""
     from sklearn.metrics import roc_auc_score
 
     rows, k = predicted.shape
-    matrix = confusion_matrix(actual, predicted.argmax(axis=1), k, weight)
+    matrix = confusion_matrix(actual, chosen_class(predicted, threshold), k, weight)
     right, real, said = (
         v.astype(np.float64) for v in (np.diag(matrix), matrix.sum(axis=1), matrix.sum(axis=0))
     )
@@ -9974,7 +10052,7 @@ def score_metrics(
     if task == "survival":
         out = _score_times(actual, predicted, times, only)
     elif predicted.ndim == 2:
-        out = _score_classes(actual, predicted, only, weight)
+        out = _score_classes(actual, predicted, only, weight, threshold)
     elif task == "regression":
         out = _score_numbers(actual, predicted, only, weight)
     else:
@@ -10058,7 +10136,7 @@ def _share_behind(
     every = np.ones(len(actual), dtype=bool)
     if said.ndim == 2:
         if metric in ("accuracy", "f1_micro"):
-            return every, said.argmax(axis=1) == actual
+            return every, chosen_class(said, spec["threshold"]) == actual
         if found := re.fullmatch(r"top_(\d)_accuracy", metric):
             own = said[np.arange(len(said)), actual.astype(int)][:, None]
             before = np.arange(said.shape[1]) < actual.astype(int)[:, None]
@@ -10228,7 +10306,7 @@ def score_frame(
         return pl.DataFrame(
             {
                 "actual": pl.Series(names[real], dtype=pl.String),
-                "predicted": pl.Series(names[predicted.argmax(axis=1)], dtype=pl.String),
+                "predicted": pl.Series(names[chosen_class(predicted, threshold)], dtype=pl.String),
                 "chance": predicted[np.arange(len(real)), real],
                 "certainty": predicted.max(axis=1),
             }
@@ -10279,6 +10357,16 @@ def formula_score(formula: str, frame: pl.DataFrame, weight: np.ndarray | None =
     return float(value) if value is not None and math.isfinite(value) else None
 
 
+def chosen_class(values: np.ndarray, threshold: Any = None) -> np.ndarray:
+    """The number of the class that is the answer. For three or more it is the most likely one or, where the limit holds
+    `prices` (see `cost_matrix`), the one whose mistakes are expected to cost least."""
+    if values.ndim == 1:
+        return (values >= threshold).astype(int)
+    if isinstance(threshold, dict):
+        return (values @ np.asarray(threshold["prices"])).argmin(axis=1)
+    return values.argmax(axis=1)
+
+
 def cost_matrix(costs: dict, classes: list[str]) -> np.ndarray:
     """What each answer costs: a line per real class, a column per answer."""
     if len(classes) == 2:
@@ -10307,7 +10395,7 @@ def _cost_score(
         gap = actual - predicted
         too_low, too_high = float(costs["too_low"]), float(costs["too_high"])
         return _mean(np.where(gap > 0, too_low * gap, -too_high * gap), weight)
-    said = predicted.argmax(axis=1) if predicted.ndim == 2 else (predicted >= threshold).astype(int)
+    said = chosen_class(predicted, threshold)
     prices = cost_matrix(costs, spec["classes"])
     total = len(actual) if weight is None else weight.sum()
     return float((confusion_matrix(actual, said, len(prices), weight) * prices).sum() / total)
@@ -10339,7 +10427,7 @@ def _python_score(own: dict, spec: dict, code: Any, name: str) -> Callable:
             if own["uses"] == "answers" and spec["task"] == "classification":
                 if predicted.ndim == 2:
                     names = np.array(spec["classes"])
-                    actual, predicted = names[actual.astype(int)], names[predicted.argmax(axis=1)]
+                    actual, predicted = names[actual.astype(int)], names[chosen_class(predicted, threshold)]
                 else:
                     actual, predicted = actual.astype(int), (predicted >= threshold).astype(int)
             more = {}
@@ -10486,7 +10574,10 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
     if answers is None:
         answers = _answer(fitted, spec, df, valid)[0]
     gaps = None
-    if spec.get("range"):  # on the scale that this fold learned on
+    if spec.get("range") and spec["task"] == "classification":
+        real, said = real_values(df, spec, valid), decode(answers, spec, fitted["model"])
+        gaps = 1 - said[np.arange(len(real)), real.astype(int)] if said.ndim == 2 else np.abs(real - said)
+    elif spec.get("range"):  # on the scale that this fold learned on
         scaled = {"scaled": target} if (target := fitted["model"].get("target")) else {}
         gaps = real_values(df, {**spec, **scaled}, valid) - answers
     return {
@@ -10546,9 +10637,9 @@ def cross_validate(
 
 
 def predicted_labels(values: np.ndarray, spec: dict) -> pl.Series:
-    """The answer for each row: the most likely class, or for two classes the one the threshold gives."""
+    """The answer for each row: the most likely or cheapest class, or for two classes the one the threshold gives."""
     names = np.array(spec.get("labels") or spec["classes"])
-    chosen = values.argmax(axis=1) if values.ndim == 2 else (values >= spec["threshold"]).astype(int)
+    chosen = chosen_class(values, spec["threshold"])
     return pl.Series(spec["target"], names[chosen], dtype=pl.String)
 
 
@@ -10568,11 +10659,14 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label", ref
     if output == "range" or (output == "both" and "around" in fitted):
         if "around" not in fitted:
             raise PipelineError(
-                "This model gives no range around its answers. Train it again with a range.", "usage"
+                "This model gives no likely classes. Train it again with a range, such as 90%."
+                if spec["task"] == "classification"
+                else "This model gives no range around its answers. Train it again with a range.",
+                "usage",
             )
         said, unseen = _answer(fitted, spec, df)
         values = decode(said, spec, fitted["model"])
-        ends = range_ends(fitted, df, said, values)
+        ends = range_ends(fitted, df, said, values) if spec["task"] == "regression" else ()
     else:
         values, unseen = predict_pipeline(fitted, df)
     target, columns = spec["target"], []
@@ -10586,13 +10680,19 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label", ref
         label = predicted_labels(values, spec)
         if spec["target_type"] in WHOLE_TYPES:
             label = label.cast(pl.Int64)
-        if output in ("label", "both"):
+        if output in ("label", "both", "range"):
             columns.append(label)
         if output in ("probability", "both") and is_multiclass(spec):
             names = probability_columns(spec)
             columns += [pl.Series(name, values[:, i]) for i, name in enumerate(names)]
         elif output in ("probability", "both"):
             columns.append(pl.Series(target if output == "probability" else f"{target}_probability", values))
+        if output in ("both", "range") and "around" in fitted:
+            names = np.array(spec.get("labels") or spec["classes"], dtype=object)
+            likely = likely_classes(values, fitted["around"], spec["threshold"])
+            columns.append(
+                pl.Series(likely_column(spec), [", ".join(names[row]) for row in likely], dtype=pl.String)
+            )
     else:
         # A number without end is no answer. It stays blank, and whoever writes the table says so.
         for name, some in zip([target, *range_columns(spec)], (values, *ends), strict=False):

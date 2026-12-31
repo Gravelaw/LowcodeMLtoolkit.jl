@@ -126,7 +126,7 @@ export function addData(app, { as = null, file: first = null, from = "file" } = 
   const hint = (file) => {
     const wanted = file.name.value.trim(), old = !file.done && names.includes(wanted) ? app.view.tables[wanted] : null;
     file.hint.className = old ? "warn" : "";
-    file.hint.replaceChildren(...(old ? [`Replaces the ${plural(old.original.rows, "row")} of ${wanted}. Its fixes, types and uses stay. `, button("Keep both", () => {
+    file.hint.replaceChildren(...(old ? [`Replaces the ${plural(old.original.rows, "row")} of ${wanted}. `, button("Keep both", () => {
       let n = 2;
       while (names.includes(`${wanted}_${n}`) || files.some((f) => f.name.value.trim() === `${wanted}_${n}`)) n += 1;
       file.name.value = `${wanted}_${n}`;
