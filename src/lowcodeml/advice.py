@@ -107,6 +107,8 @@ def _mistake(error: dict) -> str:
         return f"must be one of: {many}" + (f". Closest: {nearest}" if nearest else "")
     if kind == "missing":
         return "is missing"
+    if kind == "unknown_setting":
+        return context["said"]
     if kind == "extra_forbidden":
         return "is not an input here"
     if kind in _LIMITS:

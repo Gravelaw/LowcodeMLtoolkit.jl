@@ -2891,7 +2891,7 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 words = "a list of at least two different steps"
                 settings = {**settings, name: [str(v) for v in value]} if right else settings
             elif name == "expected":
-                settings = {**settings, name: _check_expected(value, where)}
+                settings = {**settings, name: check_expected(value, where)}
                 continue
             elif name == "separator":
                 right, words = isinstance(value, str) and len(value) <= 10, "up to 10 signs, or empty"
@@ -2933,7 +2933,7 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
     return {**DEFAULT_PREP, **prep, "columns": single}
 
 
-def _check_expected(value: Any, where: str) -> dict:
+def check_expected(value: Any, where: str) -> dict:
     """The listed categories of a column, each with what a model does while it has no training rows."""
     if not isinstance(value, dict) or not all(isinstance(rule, dict) for rule in value.values()):
         raise PipelineError(f"Preparation setting expected{where} must give each category its settings.")

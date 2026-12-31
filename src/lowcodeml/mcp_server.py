@@ -27,7 +27,7 @@ import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import anyio
 from mcp.server.mcpserver import (
@@ -41,7 +41,8 @@ from mcp.server.mcpserver import (
 )
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, InputRequiredResult, TextContent, ToolAnnotations
-from pydantic import BaseModel, Field, ValidationError, WithJsonSchema
+from pydantic import BaseModel, Field, ValidationError, WithJsonSchema, model_validator
+from pydantic_core import PydanticCustomError
 
 from . import (
     __version__,
@@ -63,8 +64,10 @@ from . import (
     look,
     made_up,
     near,
+    new_columns,
     notes,
     origin,
+    own_summary,
     pipelines,
     refresh,
     registry,
@@ -100,6 +103,7 @@ from .portable import (
     PREP_LIMITS,
     SCORE_FUNCTIONS,
     PipelineError,
+    check_expected,
     missing_part,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
@@ -671,15 +675,44 @@ OwnSql = Annotated[
 ]
 
 
-class OwnSummary(BaseModel):
+class Settings(BaseModel):
+    """Settings inside an input. One that does not exist is refused, as for a tool: an answer that ignores it would
+    mislead."""
+
+    _ECHOED: ClassVar[set[str]] = (
+        set()
+    )  # what an answer adds to them, so that they can be sent back as they came
+
+    @model_validator(mode="before")
+    @classmethod
+    def _only_known(cls, given: Any) -> Any:
+        if not isinstance(given, dict):
+            return given
+        known = [*cls.model_fields]
+        if unknown := [str(k) for k in given if k not in known and k not in cls._ECHOED]:
+            raise PydanticCustomError(
+                "unknown_setting",
+                "{said}",
+                {
+                    "said": f"has no setting {listed(unknown)}.{advice.near(unknown, known)} Settings: {', '.join(known)}"
+                },
+            )
+        return given
+
+
+class OwnSummary(Settings):
     """A summary that is not on the list."""
+
+    _ECHOED: ClassVar[set[str]] = {"by"}
 
     name: Annotated[str, Field(description="Name of the new column")]
     sql: OwnSql
 
 
-class Equation(BaseModel):
+class Equation(Settings):
     """A new column of the result."""
+
+    _ECHOED: ClassVar[set[str]] = {"kind", "reads", "wrong", "at"}
 
     name: str
     formula: Annotated[
@@ -691,7 +724,7 @@ class Equation(BaseModel):
     ]
 
 
-class Summaries(BaseModel):
+class Summaries(Settings):
     """What goes with `measures`."""
 
     order: Annotated[
@@ -710,7 +743,7 @@ class Summaries(BaseModel):
     ] = None
 
 
-class InTime(BaseModel):
+class InTime(Settings):
     """Settings that say which rows belong together in time, and which blanks are filled."""
 
     fill: Annotated[
@@ -765,6 +798,8 @@ class InTime(BaseModel):
 
 class Link(InTime, Summaries):
     """How one added table, or several of one kind, is matched."""
+
+    _ECHOED: ClassVar[set[str]] = {"renew", "ending", "named"}
 
     tables: Annotated[
         list[str], Field(description="One table, or several of one kind, such as a table per year")
@@ -834,6 +869,8 @@ class Grouping(BaseModel):
 
 class Recipe(InTime, Summaries):
     """How to put tables together."""
+
+    _ECHOED: ClassVar[set[str]] = {"renew", "ending", "named"}
 
     how: Annotated[
         Literal["columns", "rows", "groups"],
@@ -939,7 +976,7 @@ class Recipe(InTime, Summaries):
         ]
 
 
-class Shape(BaseModel):
+class Shape(Settings):
     """How to turn columns into rows, or rows into columns, and take lists apart."""
 
     table: str
@@ -1000,7 +1037,7 @@ SameShape = Annotated[
 ]
 
 
-class Sample(BaseModel):
+class Sample(Settings):
     """Which rows a preview shows."""
 
     rows: Annotated[int, Field(ge=1, le=200)] = combine.SHOWN
@@ -2464,6 +2501,8 @@ def _projects_and_data(app: Server) -> None:
             known = codes.codes_of(app.store(project), table)
         except PipelineError as error:
             raise ToolError(_words(error)) from error
+        if without_rows:
+            check_expected(without_rows, "")
         asked, ways = [], []
         for column, given in (names or {}).items():
             if given is None:
@@ -2476,7 +2515,8 @@ def _projects_and_data(app: Server) -> None:
                     ways.append(f"ithax-ml names {table} {column} --clear")
                 continue
             if meant := kind or (order and "steps"):
-                steps = order or (list(given) if meant == "steps" and len(given) > 1 else [])
+                whole = known.get(column, {}).get("names", {}) | given if given else given
+                steps = order or (list(whole) if meant == "steps" and len(whole) > 1 else [])
                 if not order and all(
                     re.fullmatch(r"[+-]?\d+", v) for v in steps
                 ):  # codes have an order already
@@ -2516,8 +2556,8 @@ def _projects_and_data(app: Server) -> None:
         names: Annotated[
             dict[str, dict[str, str] | None] | None,
             Field(
-                description='Column to names by code: {"phase": {"2": "Phase II"}}. null takes the names of a column '
-                "away. Use only names that the user or a data dictionary gives, never guesses"
+                description='Column to names by code: {"phase": {"2": "Phase II"}}. Codes that you leave out keep their '
+                "name; null takes all names of a column away. Use only names that the user or a data dictionary gives, never guesses"
             ),
         ] = None,
         kind: Annotated[
@@ -2606,18 +2646,23 @@ def _projects_and_data(app: Server) -> None:
             if without_rows:
                 old = codes.codes_of(store, table).get(next(iter(names)), {}).get("expected", {})
                 said["expected"] = old | {c: r | {"by": person} if r else r for c, r in without_rows.items()}
-            ready = {c: n and {"names": n, **said} for c, n in names.items()}
+            before = codes.codes_of(store, table)
+            ready = {
+                c: n and {"names": before.get(c, {}).get("names", {}) | n, **said} for c, n in names.items()
+            }
             ready |= {c: said for c, n in names.items() if n == {} and said}
             done = codes.set_names(store, table, ready, by=by)
             if notes := [*dict.fromkeys([*out.get("notes", ()), *done.get("notes", ())])]:
                 out["notes"] = notes
+        kept = codes.codes_of(store, table)
+        away = codes.none_have(data.scoped_scan(store, table)[0], kept)
         # These hold values of a column, also rare ones, so at most their number is said.
         known = {
             c: {k: v for k, v in e.items() if k not in ("order", "reasons", "middle", "compared", "expected")}
             | ({"ordered": len(e["order"])} if "order" in e else {})
             | ({"blanks": len(e["reasons"])} if e.get("reasons") else {})
-            | ({"without_rows": len(e["expected"])} if e.get("expected") else {})
-            for c, e in codes.codes_of(store, table).items()
+            | ({"without_rows": len(away[c])} if c in away else {})
+            for c, e in kept.items()
         }
         return out | {"codes": known}
 
@@ -2967,6 +3012,10 @@ def _projects_and_data(app: Server) -> None:
         """Values that were typed into fixes only go to other projects with the user's own yes, and so does a summary
         that an assistant wrote."""
         if kind == "summary":
+            if not table or not sql:
+                raise PipelineError("A summary needs its text and the table whose columns it reads.", "usage")
+            store = app.store(project)
+            own_summary.read(sql, [*data.table_types(store, table), *data.derived_columns(store, table)])
             question = f"Save the summary '{one_line(name, 80)}' for all projects? {one_line(sql or '', 2000)} (DuckDB SQL)"
             return ask(
                 ctx, question, "save it in the workbench, in the menu of a column under Combine tables."
@@ -3027,8 +3076,6 @@ def _projects_and_data(app: Server) -> None:
             given = reuse.search_of_run(app.store(project), run or "")
         elif kind == "summary":
             approved(answer)
-            if not table or not sql:
-                raise PipelineError("A summary needs its text and the table whose columns it reads.", "usage")
             made = app.act(project, "save_for_all", kind=kind, name=name, note=note, table=table, sql=sql)
             return {k: made[k] for k in ("name", "version", "unchanged") if k in made}
         elif table is None:
@@ -3214,6 +3261,24 @@ def _projects_and_data(app: Server) -> None:
         approved(answer)
         return await app.job(ctx, project, "save_alone", name=table, side=side, of=of, **recipe.model_dump())
 
+    def works(project: str, recipe: Recipe) -> None:
+        """Refuse what cannot be worked out before a person is asked about it."""
+        given = _given(recipe)
+        for link in recipe.links or [recipe]:
+            for one in link.own or []:
+                found = app.act(
+                    project, "try_own_summary", text=one.sql, of=(link.tables or [None])[0], **given
+                )
+                if wrong := found.get("wrong"):
+                    raise PipelineError(
+                        f"Your summary {one.name}: {wrong}", "own_summary", [{"own": one.name}]
+                    )
+        links = recipe.links or [recipe]
+        if recipe.equations and all(one.repeats and one.on for one in links):  # else try_combine was left out
+            new_columns.refuse_wrong(
+                app.act(project, "try_equations", sample={"rows": 1}, **given).get("equations", [])
+            )
+
     def may_combine(
         project: str,
         recipe: Recipe,
@@ -3226,6 +3291,7 @@ def _projects_and_data(app: Server) -> None:
         """An assistant only proposes what it wrote itself. A person has to agree to it."""
         asked = app.replacing(project, table, replace, ctx)
         if written := recipe.written():
+            works(project, recipe)
             first = f"{asked.message} " if isinstance(asked, Elicit) else ""
             question = f"{first}Save the table '{one_line(table, 80)}' with what an assistant wrote for it? {'; '.join(written)}"
             asked = ask(ctx, question, "write it in the workbench, under Combine tables (ithax-ml ui).")
@@ -3246,7 +3312,8 @@ def _projects_and_data(app: Server) -> None:
         has summaries in `own` or new columns in `equations`."""
         approved(answer)
         fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
-        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump(), **fits)
+        made = await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump(), **fits)
+        return made | ({"from_equations": [e.name for e in recipe.equations]} if recipe.equations else {})
 
     @app.tool("Try columns as rows, or back", reads=True)
     async def try_reshape(project: Project, shape: Shape, ctx: Context) -> dict:
