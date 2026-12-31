@@ -49,7 +49,7 @@ export function summaryList(app, { info, now, timed, change, suggest: anew, give
   let measures = { ...now.measures }, own = [...(now.own ?? [])], order = now.order ?? null;
   const reads = new Map(Object.entries(info.written ?? {}).map(([name, o]) => [name, o.reads])), ticked = new Set(), orders = info.orders ?? [];
   const by = () => (timed ? now.dated : order ?? info.from ?? orders[0]), per = () => (right[by()] === "number" ? `1 of ${by()}` : "day");
-  const cost = h("p", { role: "status" }), rows = h("tbody"), few = h("small", { role: "status" });
+  const cost = h("p", { role: "status" }), brief = h("span"), rows = h("tbody"), few = h("small", { role: "status" });
 
   const place = (o) => reads.get(o.name)?.find((c) => columns.includes(c)) ?? columns[0];
   const counted = () => Object.values(measures).reduce((n, list) => n + list.reduce((m, x) => m + (x === "rows_back" ? back() : 1), 0), 0) + own.length;
@@ -88,6 +88,7 @@ export function summaryList(app, { info, now, timed, change, suggest: anew, give
   };
   const draw = () => {
     const new_ = counted();
+    brief.textContent = Object.entries(measures).filter(([, m]) => m.length).map(([c, m]) => `${c} ${m.join(", ").replaceAll("_", " ")}`).join(" · ");
     cost.textContent = `${info.left.most <= 1 ? `One row per ${one}` : `Each row of ${info.left.table} gets them`}. ${plural(new_, "new column")}${info.picked ? "" : ", and the number of rows"}.`;
     steady(rows, () => rows.replaceChildren(...columns.map(line)));
     look();
@@ -266,7 +267,7 @@ export function summaryList(app, { info, now, timed, change, suggest: anew, give
 
   some();
   draw();
-  const node = section(`How to summarize ${other}`, null, cost, h("div", { class: "find-summaries" }, search, changing, button("Use suggestions", anew, "text"), few), several_,
+  const node = section({ title: `How to summarize ${other}`, key: "How to summarize", brief }, null, cost, h("div", { class: "find-summaries" }, search, changing, button("Use suggestions", anew, "text"), few), several_,
     h("table", { class: "summaries", "aria-label": `How to summarize ${other}` }, h("thead", null, h("tr", null, h("th", null, h("span", { class: "unseen" }, "Tick")), h("th", { scope: "col" }, "Column"), h("th", { scope: "col" }, "What it is"), h("th", { scope: "col" }, "Summaries"))), rows), menu);
   return { node, change(name) {
     const mine = own.find((o) => o.name === name);
