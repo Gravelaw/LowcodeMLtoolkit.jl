@@ -39,6 +39,7 @@ SENT: dict[str, dict[str, str]] = {
     "list_projects": {},
     "create_project": {},
     "practice_project": {},
+    "rename_project": {},
     "set_project_task": {},
     "describe_project": {
         GATE: "tables.** active_split.** split.**",

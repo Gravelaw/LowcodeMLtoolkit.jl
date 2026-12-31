@@ -15,6 +15,7 @@
 | You look for | It is |
 | --- | --- |
 | Another project | At the top left: press the project's name, then **All projects** |
+| **Rename this project…** | At the top left: press the project's name |
 | Purpose, storage, AI assistants, the log, **Delete this project** | At the top left: press the project's name, then **Project settings and log** |
 | A page, table, column or run | **Search**, or Ctrl+K |
 | Work that is still running | **Jobs** |

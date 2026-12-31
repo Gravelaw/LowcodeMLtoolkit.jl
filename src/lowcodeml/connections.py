@@ -485,6 +485,14 @@ def forget_project(key: str) -> None:
         write_json(_allowed_file(), {k: v for k, v in _allowed().items() if k != key})
 
 
+def move_project(key: str, new: str) -> None:
+    """The project has another folder now, and may read the same tables as before."""
+    if key not in _allowed():
+        return
+    with file_lock(_allowed_file().with_name(".allowed-connections.lock")):
+        write_json(_allowed_file(), {new if k == key else k: v for k, v in _allowed().items()})
+
+
 def consent(store: Store, wanted: list[dict]) -> None:
     """The yes to what `require` asked, as its details name it."""
     for name in dict.fromkeys(w["connection"] for w in wanted):

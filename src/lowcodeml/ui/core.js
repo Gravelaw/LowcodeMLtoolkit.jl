@@ -143,9 +143,17 @@ export const url = encodeURIComponent;
 const remembered = [];
 /** For a Map or Set whose keys begin with the project, as JSON or before a slash: it is emptied when the project is deleted, so that a new one of the same name begins without it. */
 export const byProject = (kept) => (remembered.push(kept), kept);
-export function forgetProject(id) {
+export const forgetProject = (id) => moveProject(id);
+/** What was typed goes along to the new name of a project, or is forgotten without one. */
+export function moveProject(id, name) {
   const begins = JSON.stringify([id]).slice(0, -1);
-  for (const kept of remembered) for (const key of [...kept.keys()]) if (key === id || key.startsWith(`${id}/`) || key === `${begins}]` || key.startsWith(`${begins},`)) kept.delete(key);
+  for (const kept of remembered) for (const key of [...kept.keys()]) {
+    const plain = key === id || key.startsWith(`${id}/`);
+    if (!plain && key !== `${begins}]` && !key.startsWith(`${begins},`)) continue;
+    const value = kept instanceof Map && kept.get(key), now = name && (plain ? name + key.slice(id.length) : JSON.stringify([name]).slice(0, -1) + key.slice(begins.length));
+    kept.delete(key);
+    if (now) kept instanceof Map ? kept.set(now, value) : kept.add(now);
+  }
 }
 
 // ---- numbers and words

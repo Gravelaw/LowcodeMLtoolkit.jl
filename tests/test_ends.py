@@ -36,6 +36,7 @@ CONTRACT = '[columns.pay]\ntype = "integer"\nmax = 5000000\n[columns.ward]\ntype
 OTHERWISE = {
     "it is about projects, files, settings or what is saved, and reads no row": {
         *("list_projects", "create_project", "practice_project", "set_project_task", "disk_space", "storage"),
+        "rename_project",
         *("free_disk_space", "change_storage", "wait_for_job", "finish_job", "cancel_job", "saved_things"),
         *("add_saved_file", "write_saved_file", "delete_saved_thing", "remove_table", "name_codes"),
         *("model_options", "add_metric", "network_options", "get_network", "check_network", "save_network"),

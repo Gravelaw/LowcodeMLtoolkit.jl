@@ -35,6 +35,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **A model can answer over HTTPS:** `ithax-ml serve` takes `--certificate` and `--certificate-key`. For other computers it warns when it answers without: see [For other computers](https://gravelaw.github.io/ithax-ml/use/serve/#for-other-computers).
 - **Assistants put charts and forecasts into the report.** The page draws them when you open it. In Python: `p.add_to_report("", "forecast", table="sales", run="0003")`.
 - **Assistants can choose the groups** of a survival table and how sure a sample size has to be, and read shorter descriptions of the tools, which leaves more room for your questions.
+- **Rename a project** with everything in it: press its name at the top left, or `ithax-ml rename NEW -p OLD`, or ask your assistant. Its folder gets the name too.
 
 **Repaired**
 
