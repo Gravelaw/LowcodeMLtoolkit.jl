@@ -14,7 +14,7 @@ import math
 import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import duckdb
 import polars as pl
@@ -41,7 +41,10 @@ from .project import ACTOR, Store
 from .similar import same_column
 from .sql import quoted
 
-HOW = ("columns", "rows")
+if TYPE_CHECKING:
+    from .groups import Groups
+
+HOW = ("columns", "rows", "groups")
 KEEP = ("all", "matching")
 REPEATS = ("summary", "each", *in_time.ONE)
 MEASURES = {
@@ -123,11 +126,17 @@ def check(
     progress: Progress | None = None,
     named: dict | None = None,
     equations: list[dict] | None = None,
+    by: list[dict] | None = None,
     **time: Any,
 ) -> dict:
     """What a combination would give, before anything is stored. Settings left out are suggested.
 
-    how="columns" adds columns of `tables` to the rows of `base`. how="rows" puts `tables` under each other.
+    how="columns" adds columns of `tables` to the rows of `base`. how="rows" puts `tables` under each other. how="groups"
+    summarizes `base` alone, with one row for each group of its rows. `by` says what a group is, see `grouping.py`:
+    [{"column": "machine"}, {"column": "time", "way": "every", "number": 15, "unit": "minute", "empty": True},
+    {"column": "temperature", "way": "limits", "limits": [20, 40, 60]}]. Of the settings below, `measures`, `order`, `own`
+    and `equations` belong to it.
+
     Tables of different kinds are matched one by one, and tables of one kind, such as a file per year, are put
     under each other first. `alike` says that all of them are of one kind.
 
@@ -174,6 +183,8 @@ def check(
     SQL and a preview. `sample` chooses the rows of the preview, see `_sample`.
     """
     say = progress or (lambda *_: None)
+    if by and how != "groups":
+        raise PipelineError("by is for how='groups', one row for each group of one table.")
     own = _link(
         store,
         tables,
@@ -191,7 +202,7 @@ def check(
         base,
         **time,
     )
-    recipe = _by_new_names(store, _recipe(store, base, how, own, alike, links, rename, read), named)
+    recipe = _by_new_names(store, _recipe(store, base, how, own, alike, links, rename, read, by), named)
     sample, equations = _sample(sample), new_columns.checked(equations)
     say("Reading the tables", None)
     with sql.workspace(store) as folder:
@@ -201,6 +212,8 @@ def check(
                 recipe = _apart(connection, recipe)
             plan = _plan(store, connection, recipe)
             found = plan.look(say)
+            if how == "groups" and found["ready"]:
+                found["defaults"] = plan.defaults(found | {"recipe": plan.recipe})
             data.same_measure(store, plan.compared())
             noted = found.pop("noted", [])  # each warning with the link that it is about
 
@@ -209,7 +222,7 @@ def check(
                 noted.extend((of(w) if callable(of) else of, w) for w in texts)
 
             note(_shorter(store, connection, plan.compared()), lambda w: _about(recipe, w))
-            note(notes, lambda w: _about(recipe, w, "'"))
+            note(notes, 0 if how == "groups" else lambda w: _about(recipe, w, "'"))
             for i, t in enumerate(_added_tables(recipe)):
                 note(_twice(store, t), i)
             if how == "rows":
@@ -228,7 +241,9 @@ def check(
     if how == "columns" and store.manifest()["task"] != "analysis":
         note(_split_notes(store, plan, found), next((i for i, x in plan.found.items() if x.repeated), None))
         note(found.get("later", []), lambda w: _about(recipe, w))
-    if how == "columns":
+    if how == "groups" and store.manifest()["task"] != "analysis":
+        note(found.get("later", []), 0)
+    if how != "rows":
         found["notes"] = sorted_out(noted)
     found["warnings"] = [str(w) for w in found["warnings"]]
     if apart := data.rows_apart(store, names):
@@ -264,10 +279,12 @@ def try_sample(
     """Only the preview of a finished recipe, for other rows or other equations. Nothing is counted again, so it is
     quick."""
     equations = new_columns.checked(equations)
-    given = {k: recipe.pop(k) for k in ("base", "how", "alike", "links", "rename", "read") if k in recipe}
+    given = {
+        k: recipe.pop(k) for k in ("base", "how", "alike", "links", "rename", "read", "by") if k in recipe
+    }
     recipe = _recipe(
         store, given.get("base"), given.get("how", "columns"), _link(store, **recipe, base=given.get("base")), given.get("alike"),
-        given.get("links"), given.get("rename"), given.get("read"),
+        given.get("links"), given.get("rename"), given.get("read"), given.get("by"),
     )  # fmt: skip
     sample = _sample(sample)
     specs = recipe.get("links", [recipe])
@@ -289,18 +306,23 @@ def try_sample(
             return _shown(store, connection, plan, sample, Path(folder), equations, key)
 
 
-def _plan(store: Store, connection: duckdb.DuckDBPyConnection, recipe: dict) -> _Rows | _Columns:
+def _plan(store: Store, connection: duckdb.DuckDBPyConnection, recipe: dict) -> _Rows | _Columns | Groups:
+    if recipe["how"] == "groups":
+        from .groups import Groups
+
+        return Groups(store, connection, recipe)
     known = set(store.manifest()["tables"])
     if recipe["how"] == "rows":
         return _Rows(connection, recipe, known)
     answers = origin.answers_of(store, recipe["base"], _names(recipe))
-    return _Columns(connection, recipe, known, matches.kept(store), *answers)
+    steps = origin.steps_of(store, _names(recipe))
+    return _Columns(connection, recipe, known, matches.kept(store), *answers, steps=steps)
 
 
 def _shown(
     store: Store,
     connection: duckdb.DuckDBPyConnection,
-    plan: _Rows | _Columns,
+    plan: _Rows | _Columns | Groups,
     sample: dict,
     folder: Path,
     equations: list[dict] | None,
@@ -348,7 +370,12 @@ def save(
     before = (
         data.table_meta(store, name)["options"].get("combine") if name in store.manifest()["tables"] else None
     )
-    if before and not {"alike", "links"} & before.keys() and before["tables"] == recipe.get("tables"):
+    if (
+        before
+        and before["how"] != "groups"
+        and not {"alike", "links"} & before.keys()
+        and before["tables"] == recipe.get("tables")
+    ):
         recipe["alike"] = True  # made when tables of different kinds could still be added at once
     with data.made_again(name):
         found = check(store, **recipe, equations=equations, progress=progress)
@@ -378,7 +405,14 @@ def save(
     recipe = recipe | {"named": {t: renames.names_kept(store, t) for t in _names(recipe)}}
     parts = [n for tables in _added_tables(recipe) for n in tables]
     parts = ["its earlier rows" if n == recipe["base"] else n for n in dict.fromkeys(parts)]
-    label = f"{recipe['base']} with {_and(parts)}" if recipe["base"] else f"{_and(parts)}, under each other"
+    if recipe["how"] == "groups":
+        from .groups import longer_order
+
+        label = f"{recipe['base']}, one row for each {_and([b['per'] for b in found['groups']['by']])}"
+    elif recipe["base"]:
+        label = f"{recipe['base']} with {_and(parts)}"
+    else:
+        label = f"{_and(parts)}, under each other"
     summary = any(s["repeats"] == "summary" for s in recipe.get("links", [recipe]))
     # What the time left out would otherwise not be seen again: a blank does not say why it is one.
     timed = {"in_time": found["sentence"]} if any(x.get("time") for x in found.get("links", [])) else {}
@@ -399,11 +433,13 @@ def save(
             for said in (x["picked"] or x["maybe"], x["whenever"])
             if said
         ],
-        defaults=_defaults(store, found),
+        defaults=found.get("defaults") or _defaults(store, found),
         came_from=found["came_from"],
         made=found["made"],
         fits={"accept_blanks": accept_blanks, "own_types": own_types, "logged": _logged(recipe, found)},
     )
+    if recipe["how"] == "groups":
+        longer_order(store, name, found["defaults"])
     if equations is not None:
         saved["notes"] = [*saved.get("notes", []), *new_columns.keep(store, name, equations)]
     if recipe["how"] == "columns":
@@ -448,6 +484,12 @@ def _logged(recipe: dict, found: dict) -> dict:
 def again(store: Store, like: str, base: str, tables: list[str]) -> dict:
     """The recipe of a saved combination for other tables of the same kind, such as the rows of this month."""
     recipe = dict(data.table_meta(store, like)["options"].get("combine") or {})
+    if recipe.get("how") == "groups":
+        if [t for t in tables if t != base]:
+            raise PipelineError(f"'{like}' was made from {recipe['base']} alone. Name one table.")
+        kept = recipe.pop("named", {})
+        more = {"equations": made} if (made := new_columns.of_table(store, like)) else {}
+        return {**recipe, "base": base, "named": {base: kept.get(recipe["base"])}} | more
     if not recipe or recipe["how"] != "columns":
         raise PipelineError(f"'{like}' was not made by adding columns in Combine tables.", "not_found")
     before = [n for names in _added_tables(recipe) for n in names if n != recipe["base"]]
@@ -538,11 +580,17 @@ def _same_names(on: list[list[str]] | None, same: dict | None) -> dict[str, dict
     return out or None
 
 
-def _recipe(store: Store, base, how, link: dict, alike, links, rename=None, read=None) -> dict:
+def _recipe(store: Store, base, how, link: dict, alike, links, rename=None, read=None, by=None) -> dict:
     if how not in HOW:
         raise PipelineError(f"how must be one of: {', '.join(HOW)}.")
     if how != "rows" and (rename or read):
         raise PipelineError("rename and read are for tables under each other.")
+    if how == "groups":
+        from .groups import recipe_of
+
+        if links or alike:
+            raise PipelineError("Summarizing one table needs no links. Leave out links and alike.")
+        return recipe_of(store, base, by, link)
     if links:
         if how == "rows" or any(v for k, v in _settings(link).items() if k not in ("keep", "loose", "age")):
             raise PipelineError(
@@ -725,6 +773,13 @@ def _by_new_names(store: Store, recipe: dict, named: dict | None = None) -> dict
                 out[key] = {theirs.get(c, c): v for c, v in link[key].items()}
         return out
 
+    if recipe["how"] == "groups":
+        from .groups import by_new_names
+
+        ours = new[recipe["base"]]
+        return (
+            by_new_names(recipe, ours, [*data.table_types(store, recipe["base"]), *ours]) if ours else recipe
+        )
     if "links" in recipe:
         return {**recipe, "links": [of_link(link) for link in recipe["links"]]}
     if recipe.get("rename"):
@@ -751,6 +806,13 @@ def _names(recipe: dict) -> list[str]:
 def summarised_together(recipe: dict, target: str | None, columns: list[str]) -> list[str]:
     """The other columns that were summarised from the same rows as `target`, such as the average next to the
     total. Whoever has them for a new row has the answer too."""
+    if (
+        recipe.get("how") == "groups"
+    ):  # a total and an average of one column, but not what is known of the others
+        same = {}
+        for column, wanted in (recipe.get("measures") or {}).items():
+            same |= {past_rows.name_of(column, m, recipe): column for m in wanted}
+        return [c for c in columns if c != target and target in same and same.get(c) == same[target]]
     links = recipe.get("links", [recipe])
 
     def endings(link: dict) -> list[str] | None:
@@ -1509,6 +1571,7 @@ class _Table:
         self.links: list[_Link] = []
         self.steady = True  # its links neither repeat rows nor leave some out
         self.again = False  # the first table once more, for its earlier rows
+        self.steps: dict[str, dict | None] = {}  # dates that name a step of time, see `origin.steps_of`
 
     def count(self) -> int:
         return self.db.execute(f"SELECT count(*) FROM {self.source}").fetchall()[0][0]
@@ -1703,6 +1766,8 @@ class _Table:
 
 class _Link:
     """How the rows of one table find theirs in another one, and which columns that adds."""
+
+    alone = False  # whether it is one table that is summarized, see `groups.py`
 
     def __init__(self, recipe: dict, table: _Table, other: _Table):
         self.db, self.recipe, self.table, self.other = table.db, recipe, table, other
@@ -2150,7 +2215,8 @@ class _Link:
         finally:
             self.recipe = recipe
         same = " AND ".join(f"{a} = {b}" for a, b in zip(self.keys(0, "l."), self.keys(1, "r."), strict=True))
-        now, then = way._now("l"), way._then(f"r.{quoted(way.recipe['dated'])}")
+        dated = f"r.{quoted(way.recipe['dated'])}"
+        now, then = way._now("l"), way._known(dated) if way.step else way._then(dated)
         ahead, rows = self.db.execute(
             f"SELECT count(*) FILTER ({then} > {now}), count({then} > {now}) "
             f"FROM {self.table.source} l JOIN {self.other.source} r ON {same}"
@@ -2166,9 +2232,12 @@ class _Link:
         if not self.ahead:
             return " ".join(almost) or None
         mine, dated = self.dates
+        after = f"{dated} is after {mine}"
+        if self.other.steps.get(dated):
+            after = f"{dated} names the start of a step, and its values were known at the end"
         late = (
             f"{_count(self.ahead)} of {self.base} get values of {self.other.label} that are dated later than the row "
-            f'({dated} is after {mine}). If they were not known yet, choose "The last one known by then".'
+            f'({after}). If they were not known yet, choose "The last one known by then".'
         )
         return " ".join([*almost, late])
 
@@ -2499,6 +2568,7 @@ class _Link:
                     f"{a} is {self.left[a]} in {self.base}, and {b} is {self.right[b]} in {other}. {compared}"
                 )
                 out.append(Note(text, weight=KNOW))
+        out += self._not_ended()
         out += self._names_nowhere()
         if facts["would_match"]:
             more = _count(facts["would_match"], "more row")
@@ -2528,6 +2598,19 @@ class _Link:
         if left["blank"]:
             out.append(f"{_count(left['blank'])} of {self.base} have no {key}, so they cannot match.")
         return out + self.disagree + self.unclear
+
+    def _not_ended(self) -> list[str]:
+        """The hour of a row matched to the average of that hour, which nobody knew before it was over."""
+        for a, b in self.recipe["on"]:
+            if self.other.steps.get(b) and self.table.steps.get(a) != self.other.steps[b]:
+                text = (
+                    f"{b} of {self.other.label} names the start of a step of time, and the values were known at its end. So rows "
+                    f"of {self.base} get values from after their own time. For a model, match them by time instead, with "
+                    '"The last one known by then".'
+                )
+                short = "Its values were known at the end of their step"
+                return [Note(text, short, 'Choose "The last one known by then".', WRONG, "rows")]
+        return []
 
     def _names_nowhere(self) -> list[str]:
         """Names that `same` points to and that the other table does not have. An assistant is not told, because that
@@ -2716,12 +2799,20 @@ class _Link:
         if not figures and not own:
             return out
         keys, source = self.keys(1), self._in_order(self.from_other())
-        there = " AND ".join(f"{k} IS NOT NULL" for k in keys)
+        there = self.there(keys)
+
+        # What a person wrote may work with one row, such as max - min. Then a missing value is the reason, not the one row.
+        holes = {
+            given["name"]: " OR ".join(f"{quoted(c)} IS NULL" for c in o.columns) for given, o, *_ in self.own
+        }
 
         def counted(some: list[tuple]) -> tuple:
-            asked = ", ".join(f"{text} AS v{i}" for i, (_, text, _) in enumerate(some))
+            asked = ", ".join(
+                f"{text} AS v{i}, count(*) FILTER ({holes[name] if written else False}) AS h{i}"
+                for i, (name, text, written) in enumerate(some)
+            )
             blank = ", ".join(
-                f"count(*) FILTER (v{i} IS NULL), count(*) FILTER (v{i} IS NULL AND n = 1)"
+                f"count(*) FILTER (v{i} IS NULL), count(*) FILTER (v{i} IS NULL AND n = 1 AND h{i} = 0)"
                 for i in range(len(some))
             )
             return self.db.execute(
@@ -2755,6 +2846,18 @@ class _Link:
             out.append(Note(text, short, then, LOOK if written else KNOW, "summaries"))
         return out
 
+    def stepped(self) -> str | None:
+        """The time whose steps are the matches. Only a table that is summarized alone has one."""
+        return None
+
+    def there(self, keys: list[str]) -> str:
+        """Which rows can find a match at all."""
+        return " AND ".join(f"{k} IS NOT NULL" for k in keys)
+
+    def who(self) -> list[str]:
+        """What one match is called, as SQL for the rows of the other table."""
+        return [quoted(b) for _, b in self.recipe["on"]]
+
     def _ties(self) -> list[str]:
         """Matches in which two rows have the same place in the order, at the end that a summary looks at."""
         used = {m for wanted in self.recipe["measures"].values() for m in wanted}
@@ -2768,10 +2871,10 @@ class _Link:
         ]
         order, keys, out = quoted(self.recipe["order"]), self.keys(1), []
         for word, f in ends:
-            shown = ", ".join(f"CAST({quoted(b)} AS VARCHAR)" for _, b in self.recipe["on"])
+            shown = ", ".join(f"CAST({v} AS VARCHAR)" for v in self.who())
             rows = self.db.execute(
                 f"SELECT any_value(concat_ws(' / ', {shown})) AS s, {f}({order}, 2) AS e FROM {self.from_other()} "
-                f"WHERE {' AND '.join(f'{k} IS NOT NULL' for k in keys)} GROUP BY {', '.join(keys)} "
+                f"WHERE {self.there(keys)} GROUP BY {', '.join(keys)} "
                 f"HAVING e[1] = e[2] ORDER BY s"
             ).fetchall()
             if not rows:
@@ -2985,6 +3088,8 @@ class _Columns:
         targets: dict[str, set[str]] | None = None,
         maybe: dict[str, dict[str, str]] | None = None,
         own: dict[str, dict[str, set[str]]] | None = None,
+        *,
+        steps: dict[str, dict[str, dict | None]],
     ):
         self.db, self.asked, self.known, self.before = connection, recipe, known, before or []
         self.root = _Table(connection, [recipe["base"]])
@@ -3001,6 +3106,9 @@ class _Columns:
                 other.own[column] = other.own.get(column, dates) & dates
             other.asked = bool(self.root.targets)
             other.again = spec["tables"] == [recipe["base"]]
+            if not other.again:  # its earlier steps have ended when the one of the row begins
+                other.steps = in_time.longest_steps(steps, other.made)
+        self.root.steps = in_time.longest_steps(steps, self.root.made)
         self.found: dict[int, _Link] = {}  # the links by their place in the recipe
 
     @property

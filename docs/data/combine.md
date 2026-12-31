@@ -5,6 +5,7 @@
 | more facts about the same people or things | **Add columns from other tables** | results next to players |
 | what was known from the rows before | **Add columns from earlier rows**: [how](earlier-rows.md) | the last value of the same patient |
 | more rows of the same kind | **Put tables under each other** | a file per year |
+| one row for each machine, hour or age group | **Summarize one table**: [how](summarize.md) | a log per hour |
 | visits in rows instead of columns | **Turn columns into rows, or back**: [how](reshape.md) | `visit_1` to `visit_40` |
 
 ## Add columns from other tables

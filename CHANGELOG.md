@@ -12,6 +12,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **Summaries in one line per column:** Combine tables suggests what fits each column, and a menu has the others. New are percentiles, the middle half, range, share above or below a limit, ever and never, days between, and how many values there are. First, last, change and trend now also work without matching by time.
 - **Your own summary in SQL,** checked while you type and tried on a few groups before you use it. You can save it for all projects.
 - **A new column from an equation** on the combined table, such as `last_weight / height ** 2`. Updates, pipelines and predictions work it out again.
+- **Summarize one table:** one row for each value, range of a number or step of time, or several of them together, such as each machine and 15 minutes. With the same summaries. Under Combine tables, or `ithax-ml group-by`, `p.group_by`, and for assistants: see [Summarize one table](https://gravelaw.github.io/ithax-ml/data/summarize/).
 - **Assistants can propose both.** A person sees the text and says yes before anything is saved.
 - **The picture of Combine tables keeps its height** when you add tables, and scrolls to the new one.
 - **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.

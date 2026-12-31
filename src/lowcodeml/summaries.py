@@ -220,7 +220,7 @@ def doubts(what: str, column: str) -> dict[str, str]:
 
 
 def blank_words(blank: int, alone: int, name: str = "", made_up: bool = True) -> str:
-    """get a blank, because they have one row. `alone` of them have one, and `made_up` says that a person wrote it."""
+    """get a blank, because they have one row. `alone` of them have one with all values, and `made_up` says that a person wrote it."""
     out = f"get{'s' if blank == 1 else ''} a blank{f' in {name}' if name else ''}"
     if alone == blank:
         return f"{out}, because {'it has' if blank == 1 else 'they have'} one row"

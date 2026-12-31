@@ -12,7 +12,8 @@ from typing import Any
 import duckdb
 import polars as pl
 
-from . import combine, data, in_time, own_summary, sql
+from . import combine, data, in_time, origin, own_summary, sql
+from .groups import Groups
 from .link_notes import one_and_many
 from .portable import PipelineError
 from .project import ACTOR, Store
@@ -71,9 +72,20 @@ def _wrong(error: Exception) -> dict:
 @contextmanager
 def _link(store: Store, recipe: dict, of: str | None) -> Iterator[tuple[duckdb.DuckDBPyConnection, Any]]:
     """The link that is meant, without counting anything. The columns to match on can still be missing."""
+    how, by = recipe.pop("how", None), recipe.pop("by", None)
     given = {k: recipe.pop(k) for k in ("base", "alike", "links") if k in recipe}
-    for other in ("how", "sample", "named", "equations", "own", "measures"):
+    for other in ("sample", "named", "equations", "own", "measures"):
         recipe.pop(other, None)
+    if how == "groups":
+        asked = combine._recipe(
+            store, given.get("base"), how, combine._link(store, **recipe), None, None, by=by
+        )
+        with (
+            sql.workspace(store) as folder,
+            sql.session(store, [asked["base"]], Path(folder)) as (connection, *_),
+        ):
+            yield connection, Groups(store, connection, asked).link
+        return
     if given.get("links"):
         given["links"] = [
             {k: v for k, v in link.items() if k not in ("own", "measures")} for link in given["links"]
@@ -97,7 +109,12 @@ def _link(store: Store, recipe: dict, of: str | None) -> Iterator[tuple[duckdb.D
         if len(at) != 1:
             names = ", ".join(s["tables"][0] for s in specs)
             raise PipelineError(f"Say which added table is meant with `of`: {names}.", "usage")
-        plan = combine._Columns(connection, asked, set(store.manifest()["tables"]))
+        plan = combine._Columns(
+            connection,
+            asked,
+            set(store.manifest()["tables"]),
+            steps=origin.steps_of(store, combine._names(asked)),
+        )
         plan.attach(suggest=specs[at[0]]["on"] is None)
         link = plan.found.get(at[0])
         yield (
@@ -117,24 +134,23 @@ def _stopped(connection: duckdb.DuckDBPyConnection) -> Iterator[None]:
 
 
 def _groups(link: Any, text: str, endless: bool, own: own_summary.Own, groups: int, blank: bool) -> dict:
-    if not link.recipe["on"]:
-        raise PipelineError(
-            "Choose the columns to match on first. They say which rows belong together.", "no_match"
-        )
+    if not link.pairs:
+        what = "what one row stands for" if link.alone else "the columns to match on"
+        raise PipelineError(f"Choose {what} first. That says which rows belong together.", "no_match")
     db, source = link.db, link.from_other()
     value = f"CASE WHEN isfinite({own.sql}) THEN {own.sql} END" if endless else own.sql
     keys = link.keys(1)
-    there = " AND ".join(f"{k} IS NOT NULL" for k in keys)
+    there = link.there(keys)
     names = [f"k{i}" for i in range(len(keys))]
     holes = " OR ".join(f"{quoted(c)} IS NULL" for c in own.columns)
-    shown = ", ".join(f"any_value({quoted(b)}) AS s{i}" for i, (_, b) in enumerate(link.recipe["on"]))
+    shown = ", ".join(f"any_value({v}) AS s{i}" for i, v in enumerate(link.who()))
     db.execute(
         f"CREATE OR REPLACE TEMP TABLE __tried AS SELECT {', '.join(f'{k} AS {n}' for k, n in zip(keys, names, strict=True))}, "
         f"{shown}, count(*) AS n, count(*) FILTER ({holes}) AS holes, {value} AS v FROM {source} WHERE {there} "
         f"GROUP BY {', '.join(keys)}"
     )
     total, empty, alone = db.execute(
-        "SELECT count(*), count(*) FILTER (v IS NULL), count(*) FILTER (v IS NULL AND n = 1) FROM __tried"
+        "SELECT count(*), count(*) FILTER (v IS NULL), count(*) FILTER (v IS NULL AND n = 1 AND holes = 0) FROM __tried"
     ).fetchall()[0]
     way = "CASE WHEN n = 1 THEN 1 WHEN holes > 0 THEN 2 ELSE 3 END"
     order = ", ".join(names)
@@ -143,9 +159,9 @@ def _groups(link: Any, text: str, endless: bool, own: own_summary.Own, groups: i
         f"FROM (SELECT *, {way} AS way, row_number() OVER (PARTITION BY {way} ORDER BY {order}) AS place FROM __tried"
         f"{' WHERE v IS NULL' if blank else ''}) QUALIFY __at <= {groups}"
     )
-    when = link.recipe.get("order") or link.recipe["dated"]
+    when = link.recipe.get("order") or link.recipe["dated"] or link.stepped()
     columns = list(dict.fromkeys([*([when] if when else []), *own.columns]))
-    same = " AND ".join(f"o.{n} = c.{n}" for n in names)
+    same = " AND ".join(f"o.{n} IS NOT DISTINCT FROM c.{n}" for n in names)
     asked = ", ".join(f"{k} AS {n}" for k, n in zip(keys, names, strict=True))
     first = f"o.{quoted(when)}, " if when else ""
     went_in = _rows(
@@ -159,11 +175,11 @@ def _groups(link: Any, text: str, endless: bool, own: own_summary.Own, groups: i
     out = []
     for found in _rows(db, f"SELECT {', '.join(who)}, v, n, holes, __at FROM __chosen ORDER BY __at"):
         beside = [{k: v for k, v in r.items() if k != "__at"} for r in went_in if r["__at"] == found["__at"]]
-        named = " / ".join(str(found[w]) for w in who)
+        named = " / ".join("(blank)" if found[w] is None else str(found[w]) for w in who)
         out.append(
             {"who": named, "value": found["v"], "count": found["n"], "holes": found["holes"], "rows": beside}
         )
-    one, several = one_and_many(link.recipe["on"], link.base, True)
+    one, several = link.each() if link.alone else one_and_many(link.recipe["on"], link.base, True)
     return {
         "groups": out,
         "columns": columns,

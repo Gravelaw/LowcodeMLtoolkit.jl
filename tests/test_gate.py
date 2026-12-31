@@ -34,6 +34,12 @@ OWN = {
     "own": [{"name": "swing", "sql": "max(score) - min(score)"}],
     "equations": [{"name": "half", "formula": "swing / 2"}],
 }
+GROUPED = {
+    "how": "groups",
+    "base": "staff",
+    "by": [{"column": "city"}, {"column": "age", "way": "width", "size": 10}],
+    "measures": {"income": ["average", "highest"]},
+}
 RULES = [
     {"column": "income", "max": 900_000},
     {"formula": "age > 22"},
@@ -135,6 +141,9 @@ RIGHT = [
     ("try_combine", {**P, "recipe": OWN}),
     ("try_own_summary", {**P, "recipe": OWN, "sql": "max(score) - min(score)"}),
     ("save_combine", {**P, "recipe": OWN, "table": "summed"}),
+    ("try_combine", {**P, "recipe": GROUPED}),
+    ("save_combine", {**P, "recipe": GROUPED, "table": "by_city"}),
+    ("profile_table", {**P, "table": "by_city"}),
     ("save_combine", {**P, "recipe": {"how": "rows", "tables": ["staff", "most"]}, "table": "both"}),
     ("suggest_names", {**P, "recipe": {"base": "staff", "tables": ["most"], "on": [["email", "email"]]}}),
     (

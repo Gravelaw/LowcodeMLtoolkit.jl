@@ -676,6 +676,21 @@ def test_every_kind_of_result_gets_a_title_from_its_question():
     assert titles["compare_runs"] == "Scores of the runs 1 and 2" and all(titles.values())
 
 
+async def test_one_table_is_summarized_by_groups(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        recipe = {"how": "groups", "base": "people", "by": [{"column": "city"}]}
+        found = await call("try_combine", project="demo", recipe=recipe)
+        assert found["recipe"]["by"] == [{"column": "city", "way": "each"}]
+        assert found["groups"]["by"][0]["name"] == "city" and "rows" in found["preview"]["columns"]
+        own = await call("try_own_summary", project="demo", recipe=recipe, sql="count(DISTINCT city)")
+        assert own.get("kind") == "number", own
+        saved = await call("save_combine", project="demo", recipe=found["recipe"], table="cities")
+        assert saved["rows"] == found["rows"]
+
+
 async def test_tables_are_combined_without_sql(home):
     client, asked = connect(server(home).mcp)
     async with client:

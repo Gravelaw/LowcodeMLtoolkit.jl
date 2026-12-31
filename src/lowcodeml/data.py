@@ -431,6 +431,8 @@ def add_table(
             meta["source"]["sides"] = sides
         if behind := locked.behind(store, meta, name):
             meta["source"]["behind"] = behind
+        if steps := locked.steps(store, meta, name):
+            meta["source"]["steps"] = steps
         held = _held(store, name, meta, lf, progress)
         missing_test = _lost(store, name, meta["id"], held)
         if keep_test_rows and missing_test:

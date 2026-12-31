@@ -34,6 +34,8 @@ FILES = {
             "data",
             "features",
             "folds",
+            "grouping",
+            "groups",
             "in_time",
             "originals",
             "past_answers",

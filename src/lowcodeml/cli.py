@@ -879,6 +879,63 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     fit_options(p, "with --save: ")
 
+    p = command("group-by", "Summarize one table: one row for each value, range of a number or step of time")
+    p.add_argument("table")
+    p.add_argument(
+        "by",
+        nargs="*",
+        metavar="column=HOW",
+        help="what one row stands for; several give one row for each combination. HOW: each, 'width 10', 'equal 4', limits "
+        "such as 18,40,65, a length of time such as '15 minutes' or week, weekday, 'hour of the day' (default: suggested)",
+    )
+    p.add_argument(
+        "--keep-empty",
+        action="append",
+        default=[],
+        metavar="COLUMN",
+        help="also steps or ranges of this column without rows, with blanks",
+    )
+    p.add_argument(
+        "--leave-blanks",
+        action="append",
+        default=[],
+        metavar="COLUMN",
+        help="leave out rows without a value in this column (default: they are a group)",
+    )
+    p.add_argument(
+        "--measure",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="column=average,last",
+        help="how to summarize a column, as for combine (default: suggested)",
+    )
+    p.add_argument(
+        "--order",
+        metavar="COLUMN",
+        help="the date or number that says which row came first (default: suggested)",
+    )
+    p.add_argument(
+        "--own",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=SQL",
+        help="a summary of your own in DuckDB SQL, such as 'swing=max(speed) - min(speed)'",
+    )
+    p.add_argument(
+        "--equation",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=FORMULA",
+        help="a new column of the result, such as 'per_row=total_cost / rows'",
+    )
+    p.add_argument("--like", metavar="TABLE", help="do it as for this saved table, with a new table")
+    p.add_argument("--rows", type=int, help="rows of the preview, up to 10000 (default: 20)")
+    p.add_argument("--save", metavar="NAME", help="keep the result as a table")
+    fit_options(p, "with --save: ")
+
     p = command("reshape", "Columns to rows (visit_1 to visit_40), one column per value, swap, open lists")
     p.add_argument("table")
     p.add_argument(
@@ -2849,6 +2906,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 return alone.save(store, args.save, side=args.unmatched, **_fits(args), **recipe), 0
             return combine.save(store, args.save, **_fits(args), **recipe), 0
         return combine.check(store, **recipe, sample=sample), 0
+    if name == "group-by":
+        return _group(store, args), 0
     if name == "reshape":
         return _reshape(store, args), 0
     if name == "types":
@@ -5660,11 +5719,15 @@ def show_split(split: dict) -> str:
 def show_combined(result: dict) -> str:
     """What a combination would give: how rows match, what to watch and the first rows."""
     recipe, lines = result["recipe"], [result["sentence"]]
+    lines += [f"{b['column']}: {b['says']}" for b in result.get("groups", {}).get("by", []) if b["says"]]
+    if fewest := result.get("groups", {}).get("fewest"):
+        few = "; ".join(f"{g['group']} ({g['rows']:,})" for g in fewest)
+        lines.append(f"Smallest groups: {few}")
     several = "links" in recipe
     for link, facts in zip(recipe.get("links", [recipe]), result.get("links", []), strict=False):
         if several and "sentence" in facts:
             lines += ["", facts["sentence"]]
-        if link["on"]:
+        if link.get("on"):
             pairs = ", ".join(a if a == b else f"{a} = {b}" for a, b in link["on"])
             lines.append(f"Matched on: {pairs}{', as last time' if facts.get('before') else ''}")
         for side in filter(None, (facts.get("left"), facts.get("right"))):
@@ -5707,6 +5770,44 @@ def show_remote(result: dict) -> str:
             f"  {name}:{t['schema']}.{t['name']}  {rows}" + (f"  {t['about']}" if t.get("about") else "")
         )
     return "\n".join(lines) or "No table like this."
+
+
+def _group(store: Store, args: argparse.Namespace) -> dict:
+    """What a summary of one table would give, or the saved one."""
+    from . import combine, grouping
+
+    if args.like:
+        if any(v for k, v in vars(args).items() if k in ("by", "keep_empty", "leave_blanks", "measure", "order", "own", "equation")):  # fmt: skip
+            raise PipelineError(
+                "With --like, the settings come from the saved table. Leave out the others.", "usage"
+            )
+        recipe = combine.again(store, args.like, args.table, [])
+    else:
+        by = [
+            one
+            for text in args.by
+            for one in grouping.written(dict([text.split("=", 1)]) if "=" in text else text)
+        ]
+        for column in (*args.keep_empty, *args.leave_blanks):
+            if column not in [k["column"] for k in by]:
+                raise PipelineError(f"Name {column} among the columns to group by, too.", "usage")
+        for key in by:
+            key |= {"empty": True} if key["column"] in args.keep_empty else {}
+            key |= {"blanks": False} if key["column"] in args.leave_blanks else {}
+        recipe = {
+            "how": "groups",
+            "base": args.table,
+            "by": by,
+            "measures": {c: m.split(",") for c, m in args.measure} or None,
+            "order": args.order,
+            "own": [{"name": n, "sql": text} for n, text in args.own] or None,
+            "equations": [{"name": n, "formula": text} for n, text in args.equation] or None,
+        }
+    if not args.save:
+        return combine.check(store, **recipe, sample={"rows": args.rows} if args.rows else None)
+    if args.rows:
+        raise PipelineError("A saved table has all rows. Leave out --rows.", "usage")
+    return combine.save(store, args.save, **_fits(args), **recipe)
 
 
 def _stacking(args: argparse.Namespace) -> dict:

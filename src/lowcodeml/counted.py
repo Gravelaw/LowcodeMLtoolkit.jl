@@ -1447,6 +1447,8 @@ def loses_people(store: Store, name: str, meta: dict) -> bool:
         return bool(options.get("sql"))
     if any(who(store, t) for t in before):
         return False
+    if combine and combine.get("how") == "groups":
+        return True  # a row can stand for one person, and nothing left says so
     # Nobody said which column names the people, so rows count. They must not become more than there were, and one row
     # must not be spread over many: by a match on a column that a formula made, or from a table filtered down to it.
     for matched, on in _links(combine or {}):
