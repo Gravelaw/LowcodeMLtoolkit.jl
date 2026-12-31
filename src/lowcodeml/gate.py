@@ -1536,7 +1536,8 @@ class Gate:
 
         def is_about(node: dict) -> bool:
             """A finding whose picture shows a closed column, or a result of a model that learned one."""
-            if "text" in node and any(names(s) for k, v in node.items() if k != "text" for s in _strings(v)):
+            beside = {k: v for k, v in node.items() if k not in ("text", "sentence")}
+            if len(beside) < len(node) and any(names(s) for s in _strings(beside)):
                 return True
             asked = node["arguments"] if isinstance(node.get("arguments"), dict) else node
             made = [(k, str(asked[k])) for k in ("run", "forecast") if isinstance(asked.get(k), str | int)]

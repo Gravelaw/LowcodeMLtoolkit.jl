@@ -73,9 +73,9 @@ async def test_no_tool_tells_a_value_of_a_closed_column(home):
     p.compare_groups("staff", "pay", "left")
     p.compare_groups("staff", "age", "grade")
     p.relate("staff", "pay", "age")
-    p.overview("staff")
     p.add_to_report("Pay", "summarize", table="staff", by=["city"], value="pay", how="mean")
     p.steps("staff", FIXES)
+    p.overview("staff")  # is kept until the table changes
     p.assistants(never=["pay", "born", "grade"], send="rows")
     far = lc.create(home / "far" / "demo", task="classification")
     far.add(home / "shared" / "staff.csv", "staff")
