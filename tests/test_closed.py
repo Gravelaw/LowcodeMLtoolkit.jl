@@ -230,6 +230,7 @@ def test_a_new_tool_is_called_here_too():
 # They answer without the values of a table, or need a database: see tests/test_ends.py.
 ELSEWHERE = {
     *("add_metric", "check_network", "get_network", "save_network", "create_project", "practice_project"),
+    "rename_project",
     *("import_file", "set_columns", "set_project_task", "list_database_tables", "describe_database_table"),
     *("copy_database_table", "make_pipeline", "refresh_pipeline"),
 }
