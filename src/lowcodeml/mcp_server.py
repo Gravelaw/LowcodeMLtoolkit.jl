@@ -209,6 +209,8 @@ def brief(value: Any, items: int) -> Any:
         return value if len(value) <= 1000 else f"{value[:1000]}… ({len(value) - 1000:,} more characters)"
     if isinstance(value, dict):
         kept = {str(k): brief(v, items) for k, v in list(value.items())[: items * 4]}
+        if isinstance(value.get("contract"), str):  # a file, which is of no use in part
+            kept["contract"] = value["contract"]
         return kept | ({"…": f"{len(value) - len(kept):,} more"} if len(kept) < len(value) else {})
     if isinstance(value, list | tuple):
         kept = [brief(v, items) for v in value[:items]]
