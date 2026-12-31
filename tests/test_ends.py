@@ -70,6 +70,7 @@ OTHERWISE = {
             "final_evaluation",
         ),
     },
+    "it needs steps with a category that no row has, which tests/test_planted.py has": {"try_known_step"},
     "it needs a list that a person filled in, which tests/test_gate.py has": {"read_check_list"},
 }
 

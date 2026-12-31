@@ -110,7 +110,15 @@ def far_words(frame: pl.DataFrame, learned: Learned, far: dict[str, np.ndarray])
 def strange(fitted: dict, frame: pl.DataFrame, learned: Learned | None) -> dict[int, list[dict]]:
     """For whoever wants no guesses: per place in the frame, what the model has not learned."""
     out: dict[int, list[dict]] = {}
-    found = [(core.rows_with_new_labels(fitted, frame), {}, "new_label")]
+    away = core.expected_rows(fitted, frame)
+    found = [
+        (core.rows_with_new_labels(fitted, frame), {}, "new_label"),
+        (
+            {c: np.logical_or.reduce([*rows.values()]) for c, rows in away.items()},
+            dict.fromkeys(away, core.EXPECTED_LABEL),
+            "expected_label",
+        ),
+    ]
     if learned:
         words = {
             c: f"lies far outside the training rows ({a:.6g} to {b:.6g})" for c, (a, b) in learned.items()

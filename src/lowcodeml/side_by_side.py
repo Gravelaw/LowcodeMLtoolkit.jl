@@ -14,6 +14,7 @@ from . import portable_forecast as pf
 from . import scores, store_files, training
 from .portable import (
     DEFAULT_PREP,
+    EXPECTED_WORDS,
     FOLD,
     MORE_PREP,
     ROW,
@@ -24,7 +25,7 @@ from .portable import (
     mean_loss,
     scale_of,
 )
-from .project import Store
+from .project import ACTOR, Store
 from .report import step_told
 from .words import listed, num, plural
 
@@ -260,7 +261,24 @@ def _value(value: Any) -> str:
     return num(value) if isinstance(value, float) else str(value)
 
 
-_MEANT = {"meaning": "What it means", "order": "Order of the steps", "steps": "Steps go in as"}
+_MEANT = {
+    "meaning": "What it means",
+    "order": "Order of the steps",
+    "steps": "Steps go in as",
+    "expected": "Categories without rows",
+}
+
+
+def _expected(rules: dict | None) -> str:
+    """The categories somebody listed though no row has them, and what a model does with each."""
+    if not rules:
+        return "none listed"
+    if ACTOR.get():
+        return f"{len(rules):,} listed"
+    return "; ".join(
+        f"{code}: {EXPECTED_WORDS[rule.get('do')]}{' ' + rule['like'] if rule.get('like') else ''}"
+        for code, rule in rules.items()
+    )
 
 
 def _preparation(mine: dict, theirs: dict, add: Any) -> None:
@@ -281,7 +299,8 @@ def _preparation(mine: dict, theirs: dict, add: Any) -> None:
     own = [(c, k) for p in (mine, theirs) for c, s in p.get("columns", {}).items() for k in s]
     for column, key in dict.fromkeys(own):
         values = of(mine, key, column), of(theirs, key, column)
-        add(f"{_PREP.get(key, _MEANT.get(key, key))}: {column}", *values, words(key), column=column)
+        said = _expected if key == "expected" else words(key)
+        add(f"{_PREP.get(key, _MEANT.get(key, key))}: {column}", *values, said, column=column)
 
 
 def _learning(one: dict, other: dict, add: Any) -> None:

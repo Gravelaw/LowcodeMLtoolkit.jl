@@ -78,7 +78,7 @@ def compare_steps(
     checks.append(
         stats._check("order of the steps", True, f"From the lowest to the highest: {', '.join(said)}.")
     )
-    checks += more + stats._repeated_check(store, table, [outcome, steps], where)
+    checks += more + stats._row_checks(store, table, [outcome, steps], where)
     result |= {
         "question": f"Does {outcome} rise or fall with {steps}?",
         "steps": said,

@@ -93,6 +93,7 @@ from .portable import (
     AUTO_PREP,
     COLUMN_PREP,
     DEFAULT_PREP,
+    EXPECTED_WORDS,
     MODELS,
     MORE_PREP,
     PREP_CHOICES,
@@ -304,8 +305,12 @@ def run_view(run: dict) -> dict:
         if k in spec
     }
     changed = {k: v for k, v in (spec.get("prep") or {}).items() if v != DEFAULT_PREP.get(k)}
-    if own := changed.get("columns"):  # an order holds every label, also the rare ones
-        changed["columns"] = {c: {k: v for k, v in s.items() if k != "order"} for c, s in own.items()}
+    if own := changed.get(
+        "columns"
+    ):  # an order holds every label, also the rare ones and those that no row has
+        changed["columns"] = {
+            c: {k: v for k, v in s.items() if k not in ("order", "expected")} for c, s in own.items()
+        }
     done = [f"{c['column']}: {c['did']}" for c in (run.get("preparation") or {}).get("columns", [])]
     out = {k: run[k] for k in _RUN_PARTS if run.get(k) not in (None, [], "")}
     if run.get("suggested_threshold") is not None:  # whatever rule chose the threshold that the model uses
@@ -2390,6 +2395,8 @@ def _projects_and_data(app: Server) -> None:
         kind: str | None = None,
         order: list[str] | None = None,
         blank: dict[str, str] | None = None,
+        without_rows: dict[str, dict[str, str]] | None = None,
+        complete: bool | None = None,
     ) -> Approval | Elicit[Approval]:
         from . import codes
 
@@ -2425,6 +2432,18 @@ def _projects_and_data(app: Server) -> None:
                 why = ", ".join(f"{one_line(v)} ({codes.REASONS[w].lower()})" for v, w in blank.items())
                 asked.append(f"Turn these values of '{column}' into blanks: {why}?")
                 ways.append(f"ithax-ml names {table} {column} --blank …")
+            if without_rows:
+                told = "; ".join(
+                    f"{one_line(c)}: {EXPECTED_WORDS[r.get('do')]}"
+                    + (f" {one_line(r['like'])}" if r.get("like") else "")
+                    + (f" ({one_line(r['why'])})" if r.get("why") else "")
+                    for c, r in without_rows.items()
+                )
+                asked.append(f"Add categories to '{column}' that no row has, and answer them so: {told}?")
+                ways.append(f"ithax-ml names {table} {column} --without-rows …")
+            if complete:
+                asked.append(f"Is the list of '{column}' complete, so that every other value is a mistake?")
+                ways.append(f"ithax-ml names {table} {column} --complete")
         if not asked:
             return ALREADY
         return ask(ctx, " ".join(asked), f"open the column on the Data page, or run: {'; '.join(ways)}")
@@ -2469,13 +2488,29 @@ def _projects_and_data(app: Server) -> None:
             str | None,
             Field(description="For one column: the label that regressions compare the others with"),
         ] = None,
+        without_rows: Annotated[
+            dict[str, dict[Literal["do", "like", "why"], str]] | None,
+            Field(
+                description="For one column: categories that exist but that no row has, by code, and what a model does with "
+                'them. {} is the usual rule: between the two neighbours for steps, the average effect for labels. {"do": '
+                '"same", "like": "3", "why": "…"} answers like another one, {"do": "average"} and {"do": "refuse"} are the '
+                "others. Only as the user or a dictionary says"
+            ),
+        ] = None,
+        complete: Annotated[
+            bool | None,
+            Field(
+                description="For one column: whether its list is complete, so that every other value is a mistake"
+            ),
+        ] = None,
         folder: Annotated[
             str | None, Field(description="Folder of a file with names, from list_projects")
         ] = None,
         file: Annotated[
             str | None,
             Field(
-                description="A file with the columns column, code and name, or a data dictionary of REDCap"
+                description="A file with the columns column, code and name, or a data dictionary of REDCap. Names that are "
+                "there already stay"
             ),
         ] = None,
     ) -> dict:
@@ -2485,30 +2520,43 @@ def _projects_and_data(app: Server) -> None:
         from . import codes
 
         person = approved(answer)
-        by = person if kind or order or blank or None in (names or {}).values() else "an assistant"
+        chosen = kind or order or blank or without_rows or complete is not None
+        by = person if chosen or None in (names or {}).values() else "an assistant"
         store = app.store(project)
         out: dict = {}
         if file:
             path = app.file(project, folder or "", file)
-            out = codes.from_file(store, table, path, by=by)
+            out = codes.from_file(store, table, path, by=by, keep=True)
+            del out["codes"], out["given"], out["without_rows"]
+            if differs := sum(map(len, out.pop("differs").values())):
+                out["names_that_stayed"] = (
+                    differs  # the file has others for these; a person decides on the page
+                )
         if names:
             given = (("kind", kind or (order and "steps")), ("order", order), ("reasons", blank))
             given += (("middle", middle), ("compared", compared))
-            said = {k: v for k, v in given if v}
-            if (order or blank or middle or compared) and len(names) > 1:
+            said = {k: v for k, v in given if v} | ({} if complete is None else {"complete": complete})
+            alone = order or blank or middle or compared or without_rows or complete is not None
+            if alone and len(names) > 1:
                 raise PipelineError(
-                    "An order, blanks, middle and compared are for one column. Name them one after the other.",
+                    "An order, blanks, middle, compared, without_rows and complete are for one column. Name them one after "
+                    "the other.",
                     "usage",
                 )
+            if without_rows:
+                old = codes.codes_of(store, table).get(next(iter(names)), {}).get("expected", {})
+                said["expected"] = old | {c: r | {"by": person} if r else r for c, r in without_rows.items()}
             ready = {c: n and {"names": n, **said} for c, n in names.items()}
             ready |= {c: said for c, n in names.items() if n == {} and said}
             done = codes.set_names(store, table, ready, by=by)
-            out |= {k: done[k] for k in ("notes",) if k in done}
+            if notes := [*dict.fromkeys([*out.get("notes", ()), *done.get("notes", ())])]:
+                out["notes"] = notes
         # These hold values of a column, also rare ones, so at most their number is said.
         known = {
-            c: {k: v for k, v in e.items() if k not in ("order", "reasons", "middle", "compared")}
+            c: {k: v for k, v in e.items() if k not in ("order", "reasons", "middle", "compared", "expected")}
             | ({"ordered": len(e["order"])} if "order" in e else {})
             | ({"blanks": len(e["reasons"])} if e.get("reasons") else {})
+            | ({"without_rows": len(e["expected"])} if e.get("expected") else {})
             for c, e in codes.codes_of(store, table).items()
         }
         return out | {"codes": known}
@@ -3245,11 +3293,14 @@ def _questions(app: Server) -> None:
         how: Literal["rows", "sum", "mean", "median", "min", "max", "unique"] = "rows",
         where: Where = None,
         limit: int = 100,
+        without_rows: Annotated[
+            bool, Field(description="Also the listed categories of a single column that no row has, as 0")
+        ] = False,
     ) -> dict:
         """A pivot table: one line per group, with the number of rows behind every figure."""
-        return rows_view(
-            app.act(project, "summarize", table=table, by=by, value=value, how=how, where=where, limit=limit)
-        )
+        asked = {"by": by, "value": value, "how": how, "where": where, "limit": limit}
+        asked |= {"without_rows": True} if without_rows else {}
+        return rows_view(app.act(project, "summarize", table=table, **asked))
 
     @app.tool("Make a chart", reads=True)
     def chart(
@@ -3276,7 +3327,8 @@ def _questions(app: Server) -> None:
         options: Annotated[
             dict[str, Any] | None,
             Field(
-                description="Settings of a kind: order, groups, smoothing; parts=share for area, "
+                description="Settings of a kind: order, groups, smoothing; without_rows=true also shows listed categories that "
+                "no row has; parts=share for area, "
                 "middle=<answer> for lean, week=sunday for calendar, borders=<name from list_borders> for map"
             ),
         ] = None,
@@ -5071,6 +5123,13 @@ def _models(app: Server) -> None:
         rows that did not pick them. `harder` groups prove neither a mistake nor unfairness, and finding none does not
         mean that there is none."""
         return await app.job(ctx, project, "weak_spots", run_id=run, smallest=smallest, columns=columns)
+
+    @app.tool("Try the rule for categories without rows", reads=True)
+    async def try_known_step(ctx: Context, project: Project, run: RunId, column: str) -> dict:
+        """How well a run would answer steps of an ordered column that no training row has. It leaves out one step that is
+        known after the other, trains again and compares: `rule` is the error of the rule, `average` that of the average
+        effect, `known` that of the run itself. It changes nothing and never uses test rows."""
+        return await app.job(ctx, project, "try_known_step", run_id=run, column=column)
 
     @app.tool("Find out whether more rows would help", reads=False)
     async def would_more_rows_help(ctx: Context, project: Project, run: RunId) -> dict:

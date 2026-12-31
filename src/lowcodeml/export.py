@@ -107,6 +107,9 @@ if plan["score"]:
     predictions, _ = pipeline.predictions_table(fitted, new_rows, plan["score"]["output"])
     for note in pipeline.rule_notes(spec, new_rows):
         print(f"warning: {{note}}")
+    if (named := HERE / "category-names.json").is_file():  # categories that no training row had
+        for note in pipeline.expected_notes(fitted, new_rows, json.loads(named.read_text(encoding="utf-8"))):
+            print(note)
     for left in spec.get("rules_not_checked", []):
         print(f"not checked: {{left['rule']}}, because {{left['why']}}")
     names = plan["score"]["columns"]
@@ -286,6 +289,9 @@ try:
         else:
             frame = pipeline.prepare_for_scoring(rows, fitted["spec"], HERE / "steps.py")
             predictions = pipeline.predictions_table(fitted, frame, "both")[0]
+            if (named := HERE / "category-names.json").is_file():  # categories that no training row had
+                known = json.loads(named.read_text(encoding="utf-8"))
+                said |= dict(enumerate(pipeline.expected_notes(fitted, frame, known)))
 except pipeline.PipelineError as error:
     sys.exit(str(error))
 pipeline.write_csv(predictions, HERE / "new-predictions.csv")
@@ -468,6 +474,10 @@ def _build(
         if name in engine or (source / name).is_file():
             shutil.copyfile(source / name, out / name)
     write_json(out / "pipeline.json", plan)
+    if away := (run.get("expected") or {}).get("columns"):
+        known = run.get("codes", {})
+        named = {one["column"]: known.get(one["column"], {}).get("names", {}) for one in away}
+        write_json(out / "category-names.json", named)
     names = {"label": run["label"], "run": run["id"], "project": store.manifest()["name"]}
     what = "writes the same `predictions.csv`" if score_table else "checks the validation scores"
     names["engine"] = " and ".join(f"`{name}`" for name in engine)

@@ -351,16 +351,24 @@ class Project:
 
         return set_counted_over(self.store, table, over)
 
-    def names(self, table: str, file: str | Path | None = None, **columns: dict | None) -> dict:
+    def names(
+        self, table: str, file: str | Path | None = None, *, keep: Any = None, **columns: dict | None
+    ) -> dict:
         """Names for the codes of columns: `names("trial", phase={2: "Phase II", 3: "Phase III"})`, or from a `file`
         with column, code and name, or a data dictionary of REDCap. None takes the names of a column away. Charts and
-        tables say the names, and every number stays as it is. Without anything it answers the names that there are."""
+        tables say the names, and every number stays as it is. Without anything it answers the names that there are.
+
+        The list can hold categories that no row has: a name for such a code adds it, and so does
+        `phase={"expected": {5: {"do": "same", "like": 4, "why": "same dose", "by": "Kim"}}}`, which says what new models do
+        with it: between, average, refuse or same. `{"complete": True}` calls every other value a mistake. `keep` says
+        which names from before stay although the file has others: {"phase": ["2"]}, or True for all."""
         from . import codes
 
-        out = codes.from_file(self.store, table, file) if file else {}
+        out = codes.from_file(self.store, table, file, keep=keep) if file else {}
         if columns:
             done = codes.set_names(self.store, table, columns)
-            out |= {k: done[k] for k in ("notes",) if k in done}
+            if notes := [*dict.fromkeys([*out.get("notes", ()), *done.get("notes", ())])]:
+                out["notes"] = notes
         return out | {"codes": codes.codes_of(self.store, table)}
 
     def measures(self, table: str, **columns: str | bool | None) -> dict:
@@ -1364,6 +1372,14 @@ class Project:
         from .weak import weak_spots
 
         return weak_spots(self.store, _run_id(run), smallest, columns, seed, again)
+
+    def try_known_step(self, run: dict | str | int, column: str) -> dict:
+        """How well the rule for categories without training rows does: steps of `column` that are known are left out one
+        after the other, and the run is trained again without them. Beside it stand the average effect and the run itself.
+        Test rows are never used, and nothing changes."""
+        from .not_in_data import try_known
+
+        return try_known(self.store, _run_id(run), column)
 
     def more_rows(self, run: dict | str | int, seed: int = 42, again: bool = False) -> dict:
         """Would more rows help? The run learns again from an eighth, a quarter and half of its rows, and `sentence`

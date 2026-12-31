@@ -129,7 +129,7 @@ def compare_ab(
     if chances:
         result["assumptions"] = WEAK_SHARES if share else WEAK
         checks.append(stats._check("what was assumed", True, result["assumptions"]))
-    checks += stats._repeated_check(store, table, [outcome, version], where)
+    checks += stats._row_checks(store, table, [outcome, version], where)
     result["checks"] = checks
     variables = {"version": version, "outcome": outcome, "control": said[0], "versions": chosen}
     variables |= {"label": label, "planned": planned, "chances": chances, "where": where}

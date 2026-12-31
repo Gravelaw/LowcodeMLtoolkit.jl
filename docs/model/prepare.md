@@ -24,7 +24,7 @@ ithax-ml train logistic --auto-prep --prep Fare:bins=5
 | --- | --- | --- |
 | `numeric_missing` | `median`, `mean`, `common`, `zero`, `estimate`, `auto`, `keep` | fills blank numbers; `estimate` uses other columns |
 | `label_missing` | `own`, `common` | a blank label is an answer of its own, or the most common one |
-| `new_labels` | `average`, `refuse` | what a model does with a label that training never had: answer it like an average row, or refuse the row |
+| `new_labels` | `average`, `refuse` | what a model does with a label that training never had: answer it like an average row, or refuse the row. For categories that you expect, see [their own rules](../data/columns.md#categories-that-no-row-has) |
 | `outliers` | `keep`, `iqr`, `far`, `percentile` | pulls extreme numbers in to a limit |
 | `scale` | `standard`, `robust`, `minmax`, `off` | puts numbers on one scale; trees ignore it |
 | `transform` | `none`, `auto`, `power` | pulls in a long tail; trees ignore it |

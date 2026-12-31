@@ -22,6 +22,7 @@ from .portable import PipelineError
 from .project import Store
 from .stats import (
     LEVEL,
+    _absent_check,
     _check,
     _code_checks,
     _doubt,
@@ -325,6 +326,7 @@ def _load_rows(
         store, table, [time, event, *more], where, groups=cuts, carry=who, only=only, factors=factors
     )
     checks += _repeated_check(store, table, [time, event], where)
+    checks += _absent_check(store, table, [event, *more], where)
     found, notes = event_said(store, table, df, time, event, happened, ended_by, latest_date(store, table))
     checks += [_check("what the event means", False, note) for note in notes]
     length, status = df[time].cast(pl.Float64).to_numpy(), core.happened(df[event], found)

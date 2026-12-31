@@ -17,6 +17,8 @@ ithax-ml live --model titanic@production --outcomes what_happened.csv
 | **Accuracy**: is it as good as in validation? | 30 outcomes in a period |
 | **Ranges**: do as many values lie inside as promised? | outcomes |
 
+If rows have [categories without training rows](../data/columns.md#categories-that-no-row-has), the page counts them. From 20 with a known outcome, it suggests to train again.
+
 A period is only called worse when chance does not explain it, in the period or in validation. One clearly worse period is a warning, two in a row are an alert. The record holds counts, answers and outcomes, not the values of new rows.
 
 Ids are kept as checksums that need a secret, `live-secrets.json` in the project folder. Don't send it along with a record, and don't lose it: later outcomes find their rows with it. A packaged model that writes to its own folder (`--watch use/`) has `use.secret.json` beside it. Copy both before you bring the record in with `--collect use/`.

@@ -246,6 +246,7 @@ RIGHT = [
     ("export_run", {**P, "run": "3"}),
     ("register_model", {**P, "run": "3", "name": "churn"}),
     ("find_weak_spots", {**P, "run": "3"}),
+    ("try_known_step", {**P, "run": "3", "column": "city"}),
     ("would_more_rows_help", {**P, "run": "3"}),
     ("check_answer_rules", {**P, "run": "3", "rules": [{"when": "id == 40", "answer": "no"}]}),
     ("set_answer_rules", {**T, "rules": [{"when": "id > 40", "answer": "no", "share": 5}]}),
@@ -498,6 +499,7 @@ async def test_no_answer_holds_a_planted_text(answers):
             "largest_errors",
             "check_answer_rules",
             "try_row",
+            "try_known_step",
             "score_by_group",
             "chart",
             "survival_factors",
@@ -2484,3 +2486,71 @@ async def test_a_closed_column_stays_closed_in_databases_and_several_files(p, tm
     found = await ask(server(tmp_path), calls)
     assert [error for _, error, _ in found] == [True, False, True, False], found
     assert all("closed to assistants" in found[i][2] for i in (0, 2))
+
+
+@pytest.mark.parametrize("kind", [TREE, "linear"])
+async def test_categories_without_rows_are_counted_and_never_named(tmp_path, kind):
+    """Their names and the reasons were typed, and which of the known categories has no row is a count of 0."""
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "work").mkdir()
+    rng = np.random.default_rng(3)
+    level = rng.choice([1, 3, 4, 6], 400)
+    rows = pl.DataFrame({"id": range(400), "level": level, "age": rng.integers(20, 70, 400)})
+    rows = rows.with_columns(
+        days=pl.col("level") * 2 + pl.col("age") / 30 + pl.Series(rng.normal(0, 0.5, 400)),
+        ward=pl.when(pl.col("id") % 150 == 0).then(pl.lit("zq9w")).otherwise(pl.lit("North")),
+    )
+    rows.write_csv(tmp_path / "shared" / "stays.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="regression")
+    p.add(tmp_path / "shared" / "stays.csv", "stays")
+    p.roles("stays", days="target", id="id")
+    names = {c: f"zq{c}w" for c in range(7)}
+    rule = {"do": "same", "like": "1", "why": "zq77w", "by": "zq88w"}
+    p.names("stays", level={"names": names, "kind": "steps", "expected": {"0": rule}})
+    p.names("stays", ward={"names": {"North": "zq12w", "South": "zq13w"}, "kind": "labels", "complete": True})
+    p.split("stays")
+    t, run = {**P, "table": "stays"}, {**P, "run": "1"}
+    calls = [
+        ("train_model", {**P, "model": kind}),
+        ("get_run", run),
+        ("explain_model", run),
+        ("column_effect", {**run, "column": "level"}),
+        ("try_row", {**run, "values": {"age": 60, "level": 2, "ward": "North"}}),
+        ("try_known_step", {**run, "column": "level"}),
+        ("register_model", {**run, "name": "stay"}),
+        ("model_card", {**P, "model": "stay@1"}),
+        ("check_model", {**P, "name": "stay", "version": 1}),
+        ("check_drift", {**t, "model": "stay@1"}),
+        ("export_run", run),
+        ("name_codes", t),
+        ("suggest_cleaning", t),
+        ("train_model", {**P, "model": kind, "prep": {"outliers": "far"}}),
+        ("compare_runs", {**P, "runs": ["1", "2"]}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    # Names of codes that enough rows have are shown, as before. These have none or a few, or say why.
+    unseen = re.compile("zq(0|2|5|9|13|77|88)w")
+    for tool, error, text in found:
+        assert not unseen.search(text), (tool, text)
+        assert not error or tool in ("try_row", "check_drift"), (tool, text)
+    said = {tool: text for tool, _, text in found}
+    assert "3 of 7 categories have no training rows" in said["get_run"]
+    assert "3 categories without training rows" in said["model_card"]
+    assert {"rule", "average", "known"} <= set(json.loads(said["try_known_step"])["steps"][0])
+
+
+async def test_an_assistant_adds_categories_only_with_a_yes(tmp_path):
+    p = new_home(tmp_path)
+    p.names("staff", city={"names": {"Oslo": "Capital"}})
+    add = {
+        **T,
+        "names": {"city": {}},
+        "without_rows": {"Bergen": {}, "Turin": {"do": "same", "like": "Rome"}},
+    }
+    [(_, error, _)] = await ask(server(tmp_path), [("name_codes", add)], NO)
+    assert error or "expected" not in p.names("staff")["codes"]["city"]
+    [(_, error, text)] = await ask(server(tmp_path), [("name_codes", {**add, "complete": True})])
+    assert not error, text
+    kept = p.names("staff")["codes"]["city"]
+    assert kept["expected"]["Turin"]["like"] == "Rome" and "Bergen" in kept["expected"] and kept["complete"]
+    assert kept["names"] == {"Oslo": "Capital"}

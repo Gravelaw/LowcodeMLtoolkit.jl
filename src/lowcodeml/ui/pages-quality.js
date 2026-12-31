@@ -7,6 +7,7 @@ import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
 import { blankWords, CARD_WORDS, changeEffect, describeStep, effect, firstFew, FIXES, formulaName, foundIn, KIND_WORDS, lastLook, lookedAt, lookThrough, markSeen, of, percents, prepDialog, rowCost, sameChange, shortest, some } from "./pages-clean.js";
 import { columnPicture, factsOf, kindOf, QUICK } from "./pages-data.js";
+import { openNames } from "./pages-codes.js";
 import { fillDialog } from "./pages-fill.js";
 import { chosenRows, marksOf } from "./pages-rows.js";
 import { brokenRows, ruleEffect } from "./pages-rules.js";
@@ -24,8 +25,9 @@ const stateOf = (app, name) => {
 export const unsavedFix = () => [...states.values()].some((s) => s.typed);
 /** Open the page, with these columns ticked if there are any. */
 /** `fix`: the key of a fix whose form opens at once. */
-export function openClean(app, name, columns = [], fix = null) {
-  Object.assign(stateOf(app, name), { asked: columns, wanted: fix, tab: "columns" });
+/** `step`: what this form holds already, such as two values to join. */
+export function openClean(app, name, columns = [], fix = null, step = null) {
+  Object.assign(stateOf(app, name), { asked: columns, wanted: fix, filled: step, tab: "columns" });
   app.go("data", { table: name, view: "clean" });
 }
 
@@ -504,7 +506,9 @@ function cleaning(app, name, mine) {
       if (item.kind === "spelling" && item.steps[0].op === "replace") return line(item.text, item.why, button("Fix…", () => edit("replace", { columns: item.columns, similar: true }), "", { "aria-label": `Fix: ${item.text}` }));
       // Beside a column that numbers the rows, the other columns are ticked: those are to be the same.
       if (item.kind === "repeated rows") return line(item.text, item.why, button(item.steps ? "Fix…" : "Remove them…", () => edit("dedupe", { columns: item.same ?? [], now: Boolean(item.steps) }), "", { "aria-label": `${item.steps ? "Fix" : "Remove them"}: ${item.text}` }));
+      if (item.steps && item.kind === "not in the list") return line(item.text, item.why, button("Fix…", () => edit("replace", { columns: item.columns, step: item.steps[0], now: true }), "", { "aria-label": `Fix: ${item.text}` }), button("Open the list", () => openNames(app, name, item.columns[0]), "text", { "aria-label": `Open the list of ${item.columns[0]}` }));
       if (item.steps) return line(item.text, item.why, button("Fix…", () => edit(item.steps[0].op, { columns: item.columns, step: item.steps[0], now: true }), "", { "aria-label": `Fix: ${item.text}` }));
+      if (item.kind === "not in the list") return line(item.text, item.why, button("Open the list", () => openNames(app, name, item.columns[0]), "", { "aria-label": `Open the list of ${item.columns[0]}` }));
       if (item.types) return line(item.text, item.why, button("Make it a number", async () => {
         await saving(() => app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision }));
         await changed(`Saved. ${item.columns[0]} is now a number.`);
@@ -661,9 +665,9 @@ function cleaning(app, name, mine) {
       ticked.clear();
       for (const c of mine.asked) if (c in context.kinds) ticked.add(c);
     }
-    const { asked, wanted } = mine;
-    mine.asked = mine.wanted = null;
-    wanted ? edit(wanted, { columns: asked }) : home();
+    const { asked, wanted, filled } = mine;
+    mine.asked = mine.wanted = mine.filled = null;
+    wanted ? edit(wanted, { columns: asked, ...(filled ? { step: filled, now: true } : {}) }) : home();
   }
   open().catch((error) => pane.replaceChildren(problem(error)));
   return { node, arrive() {

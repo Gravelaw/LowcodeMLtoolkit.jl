@@ -421,7 +421,10 @@ def _words_for(s: dict, spec: dict) -> str:
         return f"its {', '.join(named[:-1])}{' and ' if named[1:] else ''}{named[-1]}, {kept}"
     held = ", kept because the drawn network cannot do without it" if s.get("held") else ""
     if s.get("place"):
-        return f"{len(s['levels'])} steps, as one number: 1 is {s['levels'][0]}, {len(s['levels'])} is {s['levels'][-1]}{held}"
+        low, high = (
+            f"{s['values'][i][0]:g}" for i in (2, -1)
+        )  # places in the whole list, also of steps without rows
+        return f"{len(s['levels'])} steps, as one number: {low} is {s['levels'][0]}, {high} is {s['levels'][-1]}{held}"
     if s.get("in_order") and kind != "codes":
         steps = [*s["levels"], *([s["reference"]] if s["reference"] is not None else [])]
         return f"{len(steps)} steps, a column for each{held}"

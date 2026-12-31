@@ -11,7 +11,7 @@ import re
 from contextlib import suppress
 from typing import Any
 
-from . import data, forecasting, locked, scores, training, weak
+from . import data, forecasting, locked, not_in_data, scores, training, weak
 from .portable import (
     LIST_SCORES,
     PATTERN_TASKS,
@@ -50,7 +50,8 @@ _KNOW = re.compile(
     r"^Left out, because another|^No two columns say|^Every .+ has the same number of rows|^All weights in|"
     r"^The trials learned with one seed|^The best model is not a boosted tree|^The first fold learned from|"
     r"^Used [\d,]+ trees, the usual|^Used [\d,]+ steps and not|^A stack gives each model its share by|Its chances were corrected afterwards|^With a direction, each split|^Learned .+ The answers stand for the average|"
-    r"^Each row counts by|^Each '.+' counts once|^Every row counted the same\. |^The model keeps [\d,]+ averages"
+    r"^Each row counts by|^Each '.+' counts once|^Every row counted the same\. |^The model keeps [\d,]+ averages|"
+    r"categories (has|have) no training rows\. They follow a rule|that somebody said to answer like another"
 )
 
 
@@ -241,6 +242,8 @@ def cautions(store: Store, run: dict) -> list[dict]:
         with suppress(PipelineError):  # its split may be gone
             for text in told_copies(training.get_split(store, run["split"])["warnings"]):
                 found.append({"level": "care", "about": None, "text": text})
+    for text in not_in_data.sentences(run.get("expected")):
+        found.append({"level": "know", "about": "expected", "text": f"{text}."})
     for note in notes:
         about = "worse" if _ON_ITS_OWN.match(note) else None
         found.append({"level": _weight(note), "about": about, "text": note})

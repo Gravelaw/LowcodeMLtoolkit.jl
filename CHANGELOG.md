@@ -20,6 +20,8 @@ A project made with one version opens in every later one. It may not open in an 
 - **Finer settings** for LightGBM, XGBoost and the random forest, in a part of the form that stays shut until you need it. The usual values are what the app did before, so the same training gives the same model.
 - **A search looks where it fits your table:** its ranges follow the number of rows and columns, and forecasts also try how far to look back.
 - **A search can end when nothing gets better,** after as many trials as you say (`--no-better 30`).
+- **Categories that no row has:** keep the full list of a data dictionary, also the categories that are missing in your table. You choose what a model does when it meets one: answer between its neighbours, like the average, the same as another category, or refuse. Runs, reports, live models, exports, charts and assistants follow the list. See [the guide](https://gravelaw.github.io/ithax-ml/data/columns/#categories-that-no-row-has).
+- **Names from a file or a pasted list** show every difference from the names you have before anything changes.
 - **Likely classes:** a model for outcomes can name every class that is still likely, so that they hold the real one for 9 in 10 rows of each class. Under "More" on the Model page, or `--answer-range 90`.
 - **The cheapest answer also for three or more classes,** when you choose by a score with costs.
 - **Score and speed:** a picture of the trials by their seconds, and a search can take the fastest one that is about as good as the best (`--prefer fast`).
@@ -52,16 +54,13 @@ A project made with one version opens in every later one. It may not open in an 
 - **An assistant that writes predictions to a file** now hears the names of all its columns, also those with the chance, the place in a list and the reasons.
 - **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
 - **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
+- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
+- **Replacing a table by its file** says so in fewer words.
 
 **Do again**
 
 - **You add outcomes for a model that is asked about the same ids again and again:** the accuracy is right as soon as you open Watch. Add the outcomes that it names as not used once more, with `--asked-on`. If you trained such a model with "Train again" or `model renew`, train it again from the last version before that.
 - **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
-
-**Repaired**
-
-- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
-- **Replacing a table by its file** says so in fewer words.
 
 ## 0.2.0b4
 

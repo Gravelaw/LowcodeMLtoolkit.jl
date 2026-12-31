@@ -31,7 +31,7 @@ from .described import with_columns
 from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError, read_inputs
-from .scoring import FAR, NO_ANSWER, NOT_KNOWN, OUTSIDE
+from .scoring import EXPECTED, FAR, NO_ANSWER, NOT_KNOWN, OUTSIDE
 from .watch import ASKED_AGAIN, Answered, Told, no_outcomes, outcomes_of, strange_words, told_by_service
 
 MAX_ROWS = 10_000
@@ -242,6 +242,9 @@ def create_app(
                 if key.endswith(f", {OUTSIDE}"):
                     counts["values_far_outside_total"] += count
                     continue
+                if key.endswith(f", {EXPECTED}"):
+                    counts["expected_values_total"] += count
+                    continue
                 answer = key in (f"{live.scorer.spec['target']}, {k}" for k in (NO_ANSWER, FAR))
                 counts["answers_out_of_reach_total" if answer else "unknown_values_total"] += count
                 counts["unknown_value_warnings_total"] += not answer
@@ -323,7 +326,7 @@ def create_app(
         keys += (
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
-        keys += tuple(k for k in ("event", "made_by", "codes") if live.manifest.get(k))
+        keys += tuple(k for k in ("event", "made_by", "codes", "expected") if live.manifest.get(k))
         # What is checked for every row, and which rules of the table one row alone cannot be checked with.
         rules = {k: live.scorer.spec[k] for k in ("rules", "rules_not_checked") if live.scorer.spec.get(k)}
         about = {"model": live.names, **{k: live.manifest[k] for k in keys}, **rules}

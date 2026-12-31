@@ -695,6 +695,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--order", choices=("size", "name"), help="order of the groups (default: size)")
     p.add_argument("--groups", type=int, metavar="N", help="draw at most N groups (default and most: 30)")
     p.add_argument(
+        "--without-rows",
+        action="store_true",
+        default=None,
+        help="also show listed categories that no row has",
+    )
+    p.add_argument(
         "--smoothing", type=float, metavar="N", help="for curves: above 1 smoother, below 1 more detail"
     )
     p.add_argument("--borders", metavar="NAME", help="for the kind map: borders added with `borders --add`")
@@ -995,6 +1001,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--middle", metavar="VALUE", help="the step that a chart of answers puts in the middle")
     p.add_argument(
         "--compared-with", metavar="VALUE", help="the label that regressions compare the others with"
+    )
+
+    p.add_argument(
+        "--without-rows",
+        nargs="+",
+        metavar="VALUE[=RULE]",
+        help="categories that no row has. RULE says what a model does with one: between, average, refuse, or same:3 for the "
+        "same as 3 (default: between its neighbours for steps, the average effect for labels)",
+    )
+    p.add_argument("--why", help="with --without-rows: why, as the run and the model card say it")
+    p.add_argument("--by", help="with --without-rows: who says so")
+    p.add_argument(
+        "--complete",
+        action=argparse.BooleanOptionalAction,
+        help="the list is complete, so every other value is a mistake",
+    )
+    p.add_argument(
+        "--keep",
+        nargs="*",
+        metavar="CODE",
+        help="with --from: names given before that stay although the file has others; without codes all of them",
     )
 
     p = command("measures", "Say that a column holds something else for each label of another")
@@ -2075,6 +2102,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="start of the random numbers: the same seed gives the same result (default: 42)",
     )
     p.add_argument("--again", action="store_true", help="work it out anew, even if it is kept")
+    p = command("try-step", "Try the rule for categories without rows on steps that are known")
+    p.add_argument("run")
+    p.add_argument("column", help="a column with steps in an order")
     p = command("more-rows", "Would more rows help? Learn again from parts of the rows and compare")
     p.add_argument("run")
     p.add_argument(
@@ -2858,9 +2888,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         from . import codes
 
         if args.names_file:
-            return codes.from_file(store, args.table, args.names_file), 0
+            keep = {args.column: args.keep} if args.keep and args.column else args.keep is not None
+            return codes.from_file(store, args.table, args.names_file, column=args.column, keep=keep), 0
         more = {k: v for k, v in (("middle", args.middle), ("compared", args.compared_with)) if v is not None}
         said = args.names or args.title is not None or args.kind or args.order or args.blank or more
+        said = said or args.without_rows or args.complete is not None
         if (said or args.clear) and not args.column:
             raise PipelineError("Say which column the names are for.", "usage")
         if args.clear:
@@ -2875,7 +2907,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             }
             given |= {"order": args.order} if args.order else {}
             given |= {"reasons": dict(args.blank)} if args.blank else {}
-            given |= more
+            given |= more | ({} if args.complete is None else {"complete": args.complete})
+            if args.without_rows:
+                given["expected"] = old.get("expected", {}) | _without_rows(
+                    args.without_rows, args.why, args.by
+                )
             for note in codes.set_names(store, args.table, {args.column: given}).get("notes", []):
                 print(note, file=sys.stderr)
         if args.column:
@@ -3146,6 +3182,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "weak":
         asked = {k: getattr(args, k) for k in ("smallest", "columns", "seed", "again")}
         return project.weak_spots(args.run, **asked), 0
+    if name == "try-step":
+        return project.try_known_step(args.run, args.column), 0
     if name == "answer-rules":
         rules = json.loads(Path(args.file).read_text(encoding="utf-8")) if args.file else None
         if args.table:
@@ -4569,7 +4607,10 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
     names = ("across", "up", "also", "colour", "panels", "summary", "kind", "where", "columns")
     chosen = {
         n: getattr(args, n)
-        for n in ("order", "groups", "smoothing", "parts", "middle", "week", "borders", "names_in", "classes")
+        for n in (
+            *("order", "groups", "without_rows", "smoothing", "parts", "middle", "week"),
+            *("borders", "names_in", "classes"),
+        )
     }
     drawn = chartmaker.with_unused(
         chartmaker.chart(
@@ -5009,15 +5050,31 @@ def show(result: Any) -> str:
         return show_plan(result)
     if "estimand" in result and "checks" in result and "number" in result:
         return show_test(result)
+    if "steps" in result and "left_out" in result and "fewest" in result:
+        return show_known_steps(result)
     if "codes" in result and "alike" in result:
         lines = [result["title"] or result["column"]]
         lines += [
             f"  {c['code']:>8}  {c['name'] or '(no name)':40} {c['rows']:>9,} rows" for c in result["codes"]
         ]
         same = result["alike"]
+        if away := result["outside"]:
+            told = "a mistake" if result["complete"] else "not in the list"
+            lines += [
+                f"{told}: {one['value']}, {one['rows']:,} rows"
+                + (f", close to {one['closest']}" if one["closest"] else "")
+                for one in away[:10]
+            ]
         return "\n".join([*lines, *([f"The same codes are in {', '.join(same)}."] if same else [])])
     if "left_out" in result and "named" in result:
         lines = [f"left out: {i['why']}" for i in result["left_out"]]
+        lines += [
+            f"another name: {column} {one['code']} was {one['before']}, the file says {one['now']}"
+            for column, changed in result["differs"].items()
+            for one in changed
+        ]
+        lines += [f"no rows: {column} {', '.join(codes)}" for column, codes in result["without_rows"].items()]
+        lines += [f"note: {note}" for note in result["notes"]]
         return "\n".join([*lines, f"Names were given to {len(result['named']):,} columns."])
     if result.keys() == {"codes"}:
         names = result["codes"].items()
@@ -5983,6 +6040,32 @@ def show_target(result: dict) -> str:
     return "\n".join(lines)
 
 
+def _without_rows(given: list[str], why: str | None, by: str | None) -> dict[str, dict]:
+    """`5=same:3` as `{"5": {"do": "same", "like": "3"}}`."""
+    out: dict[str, dict] = {}
+    for one in given:
+        code, _, rule = one.partition("=")
+        do, _, like = rule.partition(":")
+        out[code] = {k: v for k, v in (("do", do), ("like", like)) if v}
+        if do:
+            out[code] |= {k: v for k, v in (("why", why), ("by", by)) if v}
+    return out
+
+
+def show_known_steps(result: dict) -> str:
+    lines = [f"{result['metric']} for the rows of each step when no training row had it. Lower is better."]
+    lines.append(f"  {'step':24} {'rows':>7} {'the rule':>10} {'average':>10} {'learned':>10}")
+    lines += [
+        f"  {s['name'][:24]:24} {s['rows']:>7,} {s['rule']:>10.4g} {s['average']:>10.4g} {s['known']:>10.4g}"
+        for s in result["steps"]
+    ]
+    if n := result["left_out"]:
+        lines.append(
+            f"{plural(n, 'step')} left out of the trial, such as those with fewer than {result['fewest']} rows."
+        )
+    return "\n".join([*lines, result["words"]])
+
+
 def show_live(result: dict) -> str:
     """One line per period, and a verdict for the newest one that can be judged."""
     if not result["periods"]:
@@ -6000,6 +6083,11 @@ def show_live(result: dict) -> str:
         lines.append(f"No verdict on drift yet: no {result['every']} has {limits['rows']:,} rows.")
     if result.get("unit"):
         lines.append(f"warning: {result['unit']}")
+    for one in result.get("expected_categories", []):
+        lines.append(
+            f"{one['column']}: {one['rows']:,} rows with {one['name']}, which had no training rows. "
+            f"{one['known']:,} have a known outcome{'. Train again' if one['again'] else ''}."
+        )
     if chances := result["chances"]:
         verdict = f"Chances {chances['verdict'].upper()}: " if chances["verdict"] else ""
         lines += [verdict + chances["words"]] if chances["words"] else []

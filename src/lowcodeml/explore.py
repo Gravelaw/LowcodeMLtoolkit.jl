@@ -248,8 +248,11 @@ def summarize(
     limit: int = 200,
     chart: bool = False,
     scale: bool = False,
+    without_rows: bool = False,
 ) -> dict:
-    """A pivot-style table: one row per group, with the number of rows behind every figure.
+    """A pivot-style table: one row per group, with the number of rows behind every figure. With `without_rows` the
+    categories that somebody listed for a single column in `by` are there too when no row has them: they count 0, and
+    their average stays empty.
 
     With `chart` nothing of a time series is cut off: there is room for every period, a longer period is taken when
     there are too many, and a date with a second column also gives `lines`, one for each of the largest groups.
@@ -316,6 +319,14 @@ def summarize(
         "ordered_by_number": counted,
         "scope": scope,
     }
+    if without_rows and not chart and len(by) == 1 and by[0] in schema:
+        entry = codes.codes_of(store, table).get(by[0])
+        if found := codes.not_there(entry, lf, by[0]):
+            out["rows"] += none_of(found["names"], by[0], name, df.columns)
+            out["groups"] += len(found["names"])
+            if counted:
+                places = {n: i for i, n in enumerate(found["order"])}
+                out["rows"].sort(key=lambda r: places.get(r[by[0]], len(places)))
     if dated:
         column, _, period = dated[0].rpartition(":")
         spans = _spans(lf, column, period)
@@ -337,6 +348,12 @@ def summarize(
     if text := doubts(lf, [c for c in (value if how != "rows" else None, *by) if c]):
         out["doubt"] = text
     return out | {"notes": notes}
+
+
+def none_of(names: list[str], by: str, measure: str, columns: list[str]) -> list[dict]:
+    """A line of a table for each category without rows."""
+    counts = {"rows": 0, "missing": 0, "n": 0} | ({measure: 0} if measure == "rows" else {})
+    return [{c: name if c == by else counts.get(c) for c in columns} for name in names]
 
 
 def _over_scale(df: pl.DataFrame, by: list[str], measure: str, how: str) -> dict:

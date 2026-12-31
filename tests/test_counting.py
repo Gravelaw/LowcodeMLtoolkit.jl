@@ -113,6 +113,9 @@ ELSEWHERE = {
         *("near._many", "near._pairs", "near._weigh"),
         *("outcomes.look", "similar.similar", "patterns._describe_unusual", "tryrow._about"),
     },
+    "it is about answers of a model in use, of which only days and rows are kept, and `gate._in_use` gives one total": {
+        "not_in_data.in_use"
+    },
     "it reads which columns a query groups by, and no row": {"sql.rows_behind"},
     "it chooses the training rows that stay beside a model, and tells nobody how often a label is there": {
         "insight._facts"

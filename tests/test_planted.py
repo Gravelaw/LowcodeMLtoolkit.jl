@@ -15,7 +15,7 @@ import pytest
 from test_gate import anyio_backend, ask, in_halves, server  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import counted, data, gate, sent, training, weak
+from lowcodeml import counted, data, gate, not_in_data, sent, training, weak
 from lowcodeml.project import ACTOR
 
 OWN = {
@@ -293,6 +293,9 @@ OTHERWISE = {
     "a person has to say yes first, or a model must be in use": {
         *("final_evaluation", "check_drift", "train_again"),
     },
+    "it needs a column of steps with a category that no row has, and has a test of its own below": {
+        "try_known_step"
+    },
     "it takes one row for each patient and visit, so nobody has more rows than others": {"compare_visits"},
 }
 
@@ -487,3 +490,31 @@ async def test_a_table_that_is_mostly_one_person_gives_no_number(tmp_path):
     ]
     for tool, _, text in await ask(server(tmp_path), calls):
         assert not re.search(r"9,?310,?19|9\.31\d*e|\b500\b", text), (tool, text)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("use", ["group", None])
+async def test_a_step_with_one_person_is_not_left_out_and_tried(table, tmp_path, use):
+    """One ward has 20 rows, all of one patient. A model without it is wrong about them by what that patient earns."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    p = lc.create(tmp_path / "work" / "demo", task="regression")
+    p.add(table / "staff.csv", "staff")
+    p.roles("staff", income="target", patient=use)
+    steps = ["Lone-ward", *WARDS, "Attic"]
+    p.names("staff", ward={"kind": "steps", "order": steps, "names": {"Attic": "Attic"}})
+    p.split("staff", folds=3)
+    p.train("linear")
+    for one in not_in_data.try_known(p.store, "1", "ward")["steps"]:
+        assert one["code"] != "Lone-ward" or one["average"] > 9e6, "a person sees it"
+    [(_, error, text)] = await ask(
+        server(tmp_path), [("try_known_step", {**P, "run": "1", "column": "ward"})]
+    )
+    assert not SEEN.search(text), text
+    if error:
+        assert REFUSED.search(text), text
+    else:
+        steps = json.loads(text)["steps"]
+        assert steps and all(one["rows"] > 20 for one in steps)
+        # Nor is a step whose answer comes from that ward: it would be wrong by a share of what the patient earns.
+        assert all(one["rule"] < 3e6 for one in steps), steps
