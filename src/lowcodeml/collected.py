@@ -38,22 +38,28 @@ FEWEST = 30  # answers of one kind before a share of them says anything
 
 
 def known_outcomes(store: Store, model: str) -> pl.DataFrame:
-    """What happened to the rows that any version of a model answered: `k`, the checksum of an id, and `what`, the
-    outcome in the words of the model. The one that was told last counts."""
+    """The rows that any version of a model answered, once per day: `k`, the checksum of an id, `at` the day, `t` the
+    first moment of it, and `what`, the outcome in the words of the model, or blank. The one that was told last counts."""
     parts = []
     for path in _versions(store, model):
         folder = watch.live_folder(path)
         if not folder.is_dir():
             continue
         scorer, lines = Scorer(path, f"{model}@{path.name}"), watch.with_silence(store, model, path)
-        lines = lines.filter(pl.col("real").is_not_null())
         if lines.height:
             what = _in_words(lines["real"].cast(pl.Float64), scorer.spec)
             when = pl.coalesce("told", pl.lit(0.0))
-            parts.append(lines.select("k", when.alias("told")).with_columns(what.alias("what")))
+            parts.append(lines.select("k", "at", "t", when.alias("told")).with_columns(what.alias("what")))
     if not parts:
-        return pl.DataFrame(schema={"k": pl.String, "told": pl.Float64, "what": pl.String})
-    return pl.concat(parts).sort("told", maintain_order=True).unique("k", keep="last", maintain_order=True)
+        texts = dict.fromkeys(("k", "at", "what"), pl.String)
+        return pl.DataFrame(schema={**texts, "t": pl.Float64, "told": pl.Float64})
+    return _once_a_day(pl.concat(parts), "k")
+
+
+def _once_a_day(lines: pl.DataFrame, by: str) -> pl.DataFrame:
+    lines = lines.with_columns(pl.col("t").min().over(by, "at"))
+    lines = lines.sort(pl.col("what").is_not_null(), "told", maintain_order=True)
+    return lines.unique([by, "at"], keep="last", maintain_order=True)
 
 
 def _versions(store: Store, model: str) -> list[Path]:
@@ -125,12 +131,15 @@ def train_again(
     save: str | None = None,
     by: str = "",
     progress: Progress = silent,
+    asked_on: str | None = None,
 ) -> dict:
     """Train a registered model again, with the rows of `source` whose outcome is known.
 
-    `source` is a table or a file with the inputs and the id of each row. The outcome comes from the record of use, and
-    for rows that are not in it from the column `actual` of the source, if it has one. Rows that the model has learned
-    from are not added twice. `save` names the table with all rows. The result is a new version, not in production."""
+    `source` is a table or a file with the inputs and the id of each row. The outcome comes from the column
+    `actual` of the source, or from its target, where a row has one, and otherwise from the record of use. When the same
+    id was asked about on several days, `asked_on` is the column with the day of each row, or one day for all. Rows that
+    the model has learned from are not added twice. `save` names the table with all rows. The result is a new version,
+    not in production."""
     path, name = registry.resolve(store, model), model.partition("@")[0]
     scorer = Scorer(path, model)
     run, split = _origin(store, scorer, name)
@@ -138,19 +147,28 @@ def train_again(
     known = known_outcomes(store, name)
     base = _learned_rows(store, split)
     with registry.rows_for(store, scorer, source, options) as lf:
-        fresh, counts = _new_rows(store, scorer, split, base, lf, known, key, actual)
+        fresh, counts = _new_rows(store, scorer, split, base, lf, known, key, actual, asked_on)
     if not fresh.height:
-        raise PipelineError(_none(counts, known.height, source, name), "empty")
+        raise PipelineError(_none(counts, known["what"].count(), source, name), "empty")
     table = _free_name(store, save, split["table"])
     progress(f"Adding {plural(fresh.height, 'row')} to those of {split['table']}", None)
     _keep_table(store, table, split, base, fresh, name, source)
+    notes, ids = [], _role(store, split, "id")
+    if split["settings"]["strategy"] in ("random", "stratified") and (
+        again := _ids_again(split, ids, base, fresh)
+    ):
+        split = {**split, "settings": {**split["settings"], "strategy": "group"}}
+        notes.append(
+            f"{again:,} of the new rows have an id that another row has as well, such as a customer who came back. So "
+            f"the split keeps all rows of one {ids} together: they are either to learn from or test rows."
+        )
     made, _ = training.repeat_split(store, table, split)
     from .renewal import training_again
 
     new = training_again(store, run, progress, training.get_split(store, made["id"]))
     progress("Registering the new version", None)
     version = registry.register(store, new, name)
-    notes = [n for n in (one_sided(store, model),) if n]
+    notes += [n for n in (one_sided(store, model),) if n]
     out = {
         "model": f"{name}@{version['version']}",
         "version": version["version"],
@@ -173,6 +191,15 @@ def train_again(
         **({"by": by} if by else {}),
     )
     return out
+
+
+def _ids_again(split: dict, ids: str, base: pl.LazyFrame, fresh: pl.DataFrame) -> int:
+    """How many new rows share their id with another row."""
+    ids, target = _in_file(split, ids), _answer_in_file(split)
+    there = (
+        base.filter(pl.col(target).is_not_null()).select(pl.col(ids).cast(fresh.schema[ids])).collect()[ids]
+    )
+    return int((fresh[ids].is_duplicated() | fresh[ids].is_in(there.implode())).sum())
 
 
 def _origin(store: Store, scorer: Scorer, name: str) -> tuple[dict, dict]:
@@ -246,6 +273,7 @@ def _new_rows(
     known: pl.DataFrame,
     key: str | None,
     actual: str | None,
+    asked_on: str | None = None,
 ) -> tuple[pl.DataFrame, dict[str, int]]:
     """The rows with a known outcome that the version has not seen, in the columns and types of its table, and how many
     were left out for which reason."""
@@ -279,7 +307,10 @@ def _new_rows(
             f"The rows have no column {listed(missing)}. They need the id and all columns that the model reads.",
             "column_missing",
         )
-    named = lf.select(ROW, core.cast_expr(key, types[ids], schema[key]).cast(pl.String).alias("id")).collect()
+    day = watch.day_said(lf, asked_on, split["steps"]) if asked_on else pl.lit(None, pl.String)
+    named = lf.select(
+        ROW, core.cast_expr(key, types[ids], schema[key]).cast(pl.String).alias("id"), day.alias("on")
+    ).collect()
     counts = {"without an id": named["id"].null_count()}
     named = named.filter(pl.col("id").is_not_null())
     told = named.join(_told(store, scorer, named, known), on=ROW, how="left", maintain_order="left")
@@ -291,18 +322,30 @@ def _new_rows(
         own = watch.outcome_rows(scorer, lf, key, of_file, strange)
         own = own.select(ROW, _in_words(own["a"], spec).alias("own"))
         told = told.join(own, on=ROW, how="left", maintain_order="left")
-        told = told.with_columns(what=pl.coalesce("what", "own")).drop("own")
+        # What the file says about a row is about that very row. The record can only go by the id.
+        told = told.with_columns(what=pl.coalesce("own", "what")).drop("own")
         counts["with an outcome the model does not know"] = sum(strange.values())
+    unclear = pl.col("what").is_null() & pl.col("unclear").fill_null(False)
+    counts[
+        "with an id that was asked about on several days, so that nobody knows which outcome is meant (say the day of "
+        "the question: --asked-on)"
+    ] = told.filter(unclear).height
+    told = told.filter(~unclear)
     counts["without a known outcome"] = told["what"].null_count()
     told = told.filter(pl.col("what").is_not_null())
-    once = told.unique("id", keep="last", maintain_order=True)
+    once = told.unique(["id", "on"], keep="last", maintain_order=True)
     counts["with an id that comes again later"] = told.height - once.height
-    seen = base.select(pl.col(ids).cast(pl.String).alias("id"), there=pl.col(target).is_not_null())
-    seen = seen.filter("there").select("id").unique().collect()
-    new = once.join(seen, on="id", how="anti", maintain_order="left")
+    there = {c: types[c] for c in types if c in schema and c not in (target, ids)}
+    # A row was learned from when its id and all that the model reads are the same: a customer can come back.
+    read = [c for c in there if c in wanted]
+    seen = base.filter(pl.col(target).is_not_null()).select(pl.col(ids).cast(pl.String).alias("id"), *read)
+    now_ = lf.join(once.lazy().select(ROW, "id"), on=ROW, how="inner")
+    now_ = now_.select(ROW, "id", *(_as_kept(c, there[c], schema[c]).alias(c) for c in read)).collect()
+    seen = _alike(seen.join(now_.lazy().select("id").unique(), on="id", how="semi").collect())
+    unlike = _alike(now_).join(seen, on=["id", *read], how="anti", nulls_equal=True)
+    new = once.filter(pl.col(ROW).is_in(unlike[ROW].implode()))
     counts["that the model has learned from or was tested on"] = once.height - new.height
 
-    there = {c: types[c] for c in types if c in schema and c not in (target, ids)}
     picked = lf.join(new.lazy().select(ROW), on=ROW, how="semi", maintain_order="left")
     lost = core.cast_failures(picked, {c: t for c, t in there.items() if c in wanted})
     columns = [_as_kept(c, t, schema[c]) for c, t in there.items()]
@@ -339,14 +382,26 @@ def _new_rows(
     return rows.drop(ROW, "what"), {k: n for k, n in counts.items() if n}
 
 
+def _alike(rows: pl.DataFrame) -> pl.DataFrame:
+    """Decimals as other programs write them, so that the same row is not taken for a new one."""
+    return rows.with_columns(pl.col(pl.Float32, pl.Float64).cast(pl.Float64).round_sig_figs(6))
+
+
 def _told(store: Store, scorer: Scorer, named: pl.DataFrame, known: pl.DataFrame) -> pl.DataFrame:
     """What is known about the rows, by their place. Each id is tried under every secret of the record, because a row can
-    have been answered on another computer. The outcome that was told last counts."""
-    lines = named.select(ROW, record_keys.plain(named["id"]))
+    have been answered on another computer. `unclear` is a row whose id was asked about on several days, without a word on
+    which day is meant."""
+    lines = named.select(ROW, "on", record_keys.plain(named["id"]))
     secrets = record_keys.of(watch.live_folder(scorer.folder)) if known.height else []
     under = [lines.with_columns(record_keys.sealed(lines["k"], secret)) for secret in secrets]
-    found = pl.concat([lines, *under]).join(known, on="k", how="inner").sort("told", maintain_order=True)
-    return found.unique(ROW, keep="last", maintain_order=True).select(ROW, "what")
+    found = _once_a_day(pl.concat([lines, *under]).join(known, on="k", how="inner"), ROW)
+    ends = {d: watch.day_ends(d) for d in found["on"].unique() if d}
+    until = pl.col("on").replace_strict(ends, default=None, return_dtype=pl.Float64)
+    # With a day, the last question up to its end is meant.
+    found = found.filter(until.is_null() | (pl.col("t") < until)).sort("t", maintain_order=True)
+    several = pl.col("on").is_null() & (pl.len().over(ROW) > 1)
+    found = found.with_columns(unclear=several, what=pl.when(~several).then("what"))
+    return found.unique(ROW, keep="last", maintain_order=True).select(ROW, "what", "unclear")
 
 
 def _keep_table(

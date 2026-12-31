@@ -54,6 +54,10 @@ FILES = {
 }
 # Functions that group rows and leave the counting to another one, by the reason why that is enough.
 ELSEWHERE = {
+    "it finds the last answer about each row in the record of use": {
+        "collected._once_a_day",
+        "collected._told",
+    },
     "the function that calls it has left small groups out before": {
         *("charts._by_group", "charts._boxes", "charts._levels", "describe._one_each"),
         *(

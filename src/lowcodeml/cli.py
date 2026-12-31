@@ -68,6 +68,7 @@ from .words import listed, plural
 
 SYSTEMS = ("systemd", "task", "winsw")
 
+ASKED_ON = "the day of the question, for ids that were asked about on several days: a column, or one day such as 2025-01-31"
 EXIT = {
     "usage": 2,
     "gate": 4,
@@ -982,9 +983,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="such as value=test; value=no for one measure",
     )
 
-    p = command("steps", "Show the table steps, or replace them from a JSON file")
+    p = command("steps", "Show the table steps, or replace them or add to them from a JSON file")
     p.add_argument("table")
-    p.add_argument("file", nargs="?")
+    p.add_argument("file", nargs="?", help="JSON file with a list of steps; without it they are shown")
+    p.add_argument(
+        "--add",
+        action="store_true",
+        help="keep the steps that are there, and put those of the file after them",
+    )
 
     p = command("near", "Find rows that are nearly the same, such as a person who is there twice")
     p.add_argument("table")
@@ -2264,6 +2270,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--key", help="column with the ids in the outcomes (default: the id column of the model)")
     p.add_argument("--actual", help="column with the real outcome (default: the target)")
     p.add_argument("--time", help="for the time until something happens: column with how long it took")
+    p.add_argument("--asked-on", metavar="DAY", help=ASKED_ON)
     p.add_argument(
         "--complete-until",
         dest="complete",
@@ -2414,7 +2421,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("model", help="name, or name@version (default: the one in production)")
     p.add_argument("--rows", dest="source", required=True, help="table or file with the ids and the inputs")
     p.add_argument("--key", help="column with the id of each row (default: as in training)")
-    p.add_argument("--actual", help="column with what happened, for rows that are not in the record of use")
+    p.add_argument(
+        "--actual", help="column with what happened; rows where it is blank take it from the record of use"
+    )
+    p.add_argument("--asked-on", metavar="DAY", help=ASKED_ON)
     p.add_argument("--save", help="name of the table with the old and the new rows")
     p.add_argument(
         "--compare",
@@ -2839,10 +2849,19 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             return outcomes.rename(store, args.table, {**kept, **given}), 0
         return outcomes.look(store, args.table), 0
     if name == "steps":
+        if args.add and not args.file:
+            raise PipelineError("--add needs a file with the steps to add.", "usage")
         if args.file:
-            return data.set_steps(
-                store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
-            ), 0
+            before = store.table_entry(args.table)["steps"]
+            new = json.loads(Path(args.file).read_text(encoding="utf-8"))
+            if args.add and not isinstance(new, list):
+                raise PipelineError(f"{args.file} does not hold a list of steps.", "usage")
+            done = data.set_steps(store, args.table, [*before, *new] if args.add else new)
+            kept = store.table_entry(args.table)["steps"]
+            if gone := [report.step_words(s) for s in before if s not in kept]:
+                text = f"{plural(len(gone), 'step')} that {args.table} had {'are' if len(gone) > 1 else 'is'} gone: "
+                print(f"{text}{'; '.join(gone)}. To keep them, use --add.", file=sys.stderr)
+            return done, 0
         return store.table_entry(args.table)["steps"], 0
     if name == "near":
         return _near(store, args), 0
@@ -3230,6 +3249,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             project.collect_live_use(args.model, args.collect)
         if args.outcomes:
             told = {"key": args.key, "actual": args.actual, "time": args.time, "options": _file_options(args)}
+            told["asked_on"] = args.asked_on
             added = project.add_outcomes(args.model, args.outcomes, **told)
             print(
                 f"{added['added']:,} outcomes matched, {added['not_answered']:,} belong to no answer.",
@@ -3670,6 +3690,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         from .collected import train_again
 
         asked = {"key": args.key, "actual": args.actual, "options": _file_options(args), "save": args.save}
+        asked["asked_on"] = args.asked_on
         made = train_again(store, args.model, args.source, **asked, by=args.by)
         if not args.compare:
             return made, 0
@@ -5711,7 +5732,10 @@ def show_similar(result: dict) -> str:
     if result["more"]:
         lines.append(f"  and {result['more']:,} more")
     step = [{"op": "replace", "column": result["column"], "values": pairs}]
-    lines += ["To replace them, keep what is right of this and add it with ithax-ml steps:"]
+    lines += [
+        "To replace them, keep what is right of this in a file, such as same.json, and add it to the other steps with "
+        "ithax-ml steps TABLE same.json --add:"
+    ]
     return "\n".join([*lines, json.dumps(step, ensure_ascii=False)])
 
 
@@ -5945,7 +5969,7 @@ def show_live(result: dict) -> str:
             f"{last['promised']:.0%} were promised."
         )
     lines += [result[k]["words"] for k in ("waiting", "question") if result[k]]
-    lines += [result["counted_same"]] if result["counted_same"] else []
+    lines += [result[k] for k in ("expected_note", "asked_again", "counted_same") if result[k]]
     if result["question"]:
         lines.append("Say what that means: --silence no (it did not happen) or --silence unknown.")
     if result["silent"]:

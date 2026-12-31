@@ -2638,13 +2638,13 @@ def _projects_and_data(app: Server) -> None:
                 question = (
                     f"Take away {_all(len(entry['steps']), 'cleaning step')} of '{table}'? "
                     + (question[0] if question else ""),
-                    f"ithax-ml steps {table} --file steps.json",
+                    f"ithax-ml steps {table} steps.json",
                 )
             if near.judged_in(entry, entry["steps"]) != near.judged_in(entry, steps):
                 question = (
                     f"Change which rows of {table} are the same person or thing? A person answered that before. "
                     + (question[0] if question else ""),
-                    f"ithax-ml steps {table} --file steps.json",
+                    f"ithax-ml steps {table} steps.json",
                 )
         except PipelineError as error:
             raise ToolError(_words(error)) from error
@@ -5278,14 +5278,20 @@ def _operations(app: Server) -> None:
         key: Annotated[str | None, Field(description="Id column; the one of the model if left out")] = None,
         actual: Annotated[
             str | None,
-            Field(description="Column with the outcome, for rows that are not in the record of use"),
+            Field(description="Column with the outcome; where it is blank, the record of use says it"),
+        ] = None,
+        asked_on: Annotated[
+            str | None,
+            Field(
+                description="For ids that were asked about on several days: column with the day of the question, or one "
+                "day such as 2025-01-31"
+            ),
         ] = None,
     ) -> dict:
         """Trains with the same settings on the old rows and those whose outcome is known by now, and registers the
         next version. It does not go live. Then use compare_versions. Report `words` and `notes`."""
-        return await app.job(
-            ctx, project, "train_again", model=model, source=table, key=key, actual=actual, by="an assistant"
-        )
+        about = {"model": model, "source": table, "key": key, "actual": actual, "asked_on": asked_on}
+        return await app.job(ctx, project, "train_again", **about, by="an assistant")
 
     def may_renew(
         project: str,
@@ -5717,9 +5723,17 @@ def _operations(app: Server) -> None:
             str | None,
             Field(description="Only for survival: column with how long it took; the target if left out"),
         ] = None,
+        asked_on: Annotated[
+            str | None,
+            Field(
+                description="For ids that were asked about on several days: column with the day of the question, or one "
+                "day such as 2025-01-31"
+            ),
+        ] = None,
     ) -> dict:
         """Tell what really happened to rows that a watched model answered, to see its accuracy in use."""
         about = {"model": model, "source": table, "key": key, "actual": actual, "time": time}
+        about["asked_on"] = asked_on
         return await app.job(ctx, project, "add_outcomes", **about)
 
     @app.tool("Say where a column comes from", reads=True)

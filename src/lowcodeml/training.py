@@ -138,6 +138,8 @@ def make_split(
     task = manifest["task"]
     roles = store.table_entry(table)["roles"]
     by_role = {r: c for c, r in roles.items()}
+    if strategy == "group" and "id" in by_role:  # without a group column, the rows of one id stay together
+        by_role.setdefault("group", by_role["id"])
     target = by_role.get("target")
     if not target:
         raise PipelineError("Choose the target column first: the column you want to predict.", "no_target")
