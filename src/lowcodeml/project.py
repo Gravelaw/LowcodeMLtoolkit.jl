@@ -45,6 +45,7 @@ from .portable import FIRST_TYPES, PipelineError
 
 # Who does what happens now, when it is not a person: "an assistant". The logs of the project say so.
 ACTOR: contextvars.ContextVar[str | None] = contextvars.ContextVar("ACTOR", default=None)
+ASSISTANT = "an assistant"
 
 
 class Threads(ThreadPoolExecutor):
