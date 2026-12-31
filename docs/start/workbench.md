@@ -23,6 +23,10 @@
 
 In a narrow window the menu is a line of icons. Ctrl+B opens it over the page.
 
+## Folding what you don't need
+
+Every part of a page folds: click its heading, or the arrow before it. A folded part keeps one line that says what is in it, and it stays folded the next time you come. Long pages have a bar that stays at the top while you scroll, with a link to each part and **Fold all**.
+
 ## Three ideas
 
 - **A project is a folder.** To move or back up your work, copy the folder.

@@ -12,8 +12,10 @@ A project made with one version opens in every later one. It may not open in an 
 - **Summaries in one line per column:** Combine tables suggests what fits each column, and a menu has the others. New are percentiles, the middle half, range, share above or below a limit, ever and never, days between, and how many values there are. First, last, change and trend now also work without matching by time.
 - **Your own summary in SQL,** checked while you type and tried on a few groups before you use it. You can save it for all projects.
 - **A new column from an equation** on the combined table, such as `last_weight / height ** 2`. Updates, pipelines and predictions work it out again.
-- **Summarize one table:** one row for each value, range of a number or step of time, or several of them together, such as each machine and 15 minutes. With the same summaries. Under Combine tables, or `ithax-ml group-by`, `p.group_by`, and for assistants: see [Summarize one table](https://gravelaw.github.io/ithax-ml/data/summarize/).
 - **Assistants can propose both.** A person sees the text and says yes before anything is saved.
+- **Summarize one table:** one row for each value, range of a number or step of time, or several of them together, such as each machine and 15 minutes. With the same summaries. Under Combine tables, or `ithax-ml group-by`, `p.group_by`, and for assistants: see [Summarize one table](https://gravelaw.github.io/ithax-ml/data/summarize/).
+- **Folding is easy to see and to use:** a larger arrow stands before each heading, a click anywhere on that line folds the part, and a folded part keeps one line that says what is in it.
+- **Long pages have a bar that stays at the top,** with a link to each part and **Fold all**. On a large monitor, Combine tables shows your choices and the result beside each other.
 - **The picture of Combine tables keeps its height** when you add tables, and scrolls to the new one.
 - **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
 - **A model you can read:** LightGBM and XGBoost can learn one curve per column (`curves=yes`). The page draws the whole model, and says which pairs of columns act together. `ithax-ml curves 1` prints it. Assistants read it with the tool `model_curves`.

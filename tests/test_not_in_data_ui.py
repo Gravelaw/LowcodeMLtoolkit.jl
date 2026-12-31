@@ -66,6 +66,10 @@ def test_a_list_from_a_file_or_by_hand_never_moves_a_name(page, workbench, tmp_p
     expect(box).to_contain_text("2 names differ from what is here.")
     differs = box.get_by_role("region", name="Names that differ")
     expect(differs.get_by_role("rowheader")).to_have_text(["1", "3"])
+    page.mouse.move(0, 0)
+    colour = "e => getComputedStyle(e).backgroundColor"
+    head = differs.get_by_role("columnheader").first
+    assert differs.evaluate(colour) == head.evaluate(colour)  # one background, no patches
     differs.get_by_label("Name for 3").select_option("mine")
     box.get_by_role("button", name="All from the file").click()
     expect(differs.get_by_label("Name for 3")).to_have_value("theirs")
