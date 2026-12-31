@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import itertools
 import json
 import re
 import shlex
@@ -21,7 +22,7 @@ from typing import Any
 import polars as pl
 
 from . import by_place as by_place_
-from . import data
+from . import data, reading
 from . import portable as core
 from .portable import NUMERIC_TYPES, ROW, PipelineError, names_after
 from .project import ACTOR, Store
@@ -1281,6 +1282,20 @@ def way_out(store: Store, table: str, column: str | None = None) -> str:
     )
 
 
+_COPY = re.compile(r" \(\d+\)$")  # what `data.column_names` puts behind a name that a file has twice
+
+
+def _alike(name: object) -> str:
+    """A name without capital letters and spaces around it: `Income ` is `income`."""
+    return " ".join(unicodedata.normalize("NFKC", str(name or "")).split()).casefold()
+
+
+def spelled(names: Iterable[object], shut: Iterable[str]) -> set[str]:
+    """Those of these names that are a closed one, also in another spelling or as its second column."""
+    known = {_alike(c) for c in shut}
+    return {str(n) for n in names if n and not known.isdisjoint((_alike(n), _alike(_COPY.sub("", str(n)))))}
+
+
 def closed(store: Store) -> set[str]:
     """The columns that a person closed to assistants, by every name that they have in a table of this project."""
     never = set((store.manifest().get("assistants") or {}).get("never") or [])
@@ -1294,7 +1309,7 @@ def closed(store: Store) -> set[str]:
             return found[table]
         found[table] = set()  # a table can be made from an older one of the same name
         meta, steps = data.table_meta(store, table), tables[table]["steps"]
-        out = never & {*meta["types"], *data.derived_columns(store, table)}
+        out = spelled([*meta["types"], *data.derived_columns(store, table)], never)
         for column, made in (meta["source"].get("made") or {}).items():
             if any(t in tables and t != table and c in of(t) for t, c in made["from"]):
                 out.add(column)
@@ -1304,7 +1319,8 @@ def closed(store: Store) -> set[str]:
         now = dict.fromkeys(meta["types"]) | names_after(steps, meta["types"])
         for number in range(len(steps) + 1):  # also a name that lies between the first and the last
             then = names_after(steps[:number], meta["types"])
-            out |= {now[c] for c in meta["types"] if then.get(c, c) in never or c in out}
+            shut = spelled((then.get(c, c) for c in meta["types"]), never)
+            out |= {now[c] for c in meta["types"] if then.get(c, c) in shut or c in out}
         found[table] = out
         return out
 
@@ -1314,18 +1330,26 @@ def closed(store: Store) -> set[str]:
 def renamed(manifest: dict, old: dict[str, str], new: dict[str, str]) -> None:
     """A closed column stays closed under its new name. `old` and `new`: {name in the file: name}."""
     never = (manifest.get("assistants") or {}).get("never") or []
-    more = [new[c] for c, name in old.items() if name in never and new.get(c, name) not in never]
+    shut = spelled(old.values(), never)
+    more = [new[c] for c, name in old.items() if name in shut and new.get(c, name) not in never]
     if more:
         manifest["assistants"]["never"] = [*never, *dict.fromkeys(more)]
 
 
 def check_closed(
-    store: Store, source: dict, columns: Collection[str], options: dict, path: str | Path | None = None
+    store: Store,
+    source: dict,
+    columns: Collection[str],
+    options: dict,
+    path: str | Path | None = None,
+    top: Iterable = (),
 ) -> None:
     """Refuse to read a file for an assistant in a way that hides a closed column: with other names for the columns, or
     with a query, its values would be there under a name that nobody closed. `source` says the `name` of the file and its
-    `sha256`, which is only worked out from `path` where it is needed."""
+    `sha256`, which is only worked out from `path` where it is needed. `top` has the first rows as they stand in the file."""
     path = Path(path).resolve() if path else None
+    if (never := closed(store)) and _is_hidden(path, columns, options, top, never):
+        raise _hides(source)
     for file in sorted([*store.path.parent.glob("*/project.toml"), store.path.parent / "project.toml"]):
         try:
             if not file.is_file():
@@ -1338,7 +1362,7 @@ def check_closed(
                 was = data.table_meta(other, name)
                 now = names_after(entry["steps"], was["types"])
                 mine = {c for c in was["types"] if {c, now.get(c, c)} & shut}
-                if not mine - {*columns}:
+                if not mine - spelled(mine, columns):
                     continue
                 if "sha256" not in source and path:
                     source = {**source, "sha256": core.sha256_file(path)}
@@ -1362,11 +1386,7 @@ def check_closed(
                         *columns
                     }:  # a newer file that no longer has the column
                         continue
-                raise _Closed(
-                    f"{source.get('name') or 'This file'} has a column that is closed to assistants, and it would not be "
-                    "found under its name. Read the file as it was read before. A person can import it in another way.",
-                    "closed",
-                )
+                raise _hides(source)
         except _Closed:
             raise
         except (PipelineError, OSError, KeyError, ValueError):  # a project that cannot be read
@@ -1375,6 +1395,50 @@ def check_closed(
 
 class _Closed(PipelineError):
     """Told apart from the faults of other projects, which are passed over."""
+
+
+def _hides(source: dict) -> _Closed:
+    return _Closed(
+        f"{source.get('name') or 'This file'} has a column that is closed to assistants, and it would not be found "
+        "under its name. Read the file in the usual way, or as it was read before. A person can import it in another "
+        "way.",
+        "closed",
+    )
+
+
+def _may_be_names(rows: Iterable[Sequence]) -> set[str]:
+    """What the first rows of a file could call its columns: each cell, and two rows that make the names together."""
+    rows = [list(row) for row in rows]
+    found = {str(v) for row in rows for v in row if v is not None}
+    return found.union(*(reading.joined_names(two) for two in itertools.pairwise(rows)))
+
+
+def _is_hidden(
+    path: Path | None, columns: Collection[str], options: dict, top: Iterable, never: set[str]
+) -> bool:
+    """Whether a file has a closed name somewhere that its columns, as they were read, do not have. The rule for every
+    file: an assistant gets it only if the names it has can be told with certainty."""
+    from . import look
+
+    if spelled((a for a, b in (options.get("same") or {}).items() if not spelled([b], never)), never):
+        return True
+    inside = _may_be_names(top)
+    if path and any(options.get(k) is not None for k in _WAYS):
+        token = by_place_.SEEN.set(None)  # these names are not those of the answer
+        try:
+            usual = look.names_inside(path, options.get("sheet"), bool(options.get("sql")))
+        finally:
+            by_place_.SEEN.reset(token)
+        if usual is None and options.get("encoding"):  # then the rows above can be unreadable, too
+            return True
+        names, rows = usual or ((), ())
+        inside |= {*names} | _may_be_names(rows)
+    known = {_alike(c) for c in columns}
+    return any(_alike(n) not in known for n in spelled(inside, never))
+
+
+# Settings with which the names can come from another place than usual.
+_WAYS = ("header_row", "name_rows", "separator", "encoding", "sql", "quote", "escape", "comment")
 
 
 def take_over(store: Store, table: str) -> list[str]:
@@ -1404,7 +1468,7 @@ def take_over(store: Store, table: str) -> list[str]:
                 shut, now = closed(other), names_after(entry["steps"], was["types"])
                 for column in columns:
                     called = now.get(column, column)
-                    if {column, called} & shut:
+                    if spelled((column, called), shut):
                         never.add(column)
                     if (role := entry["roles"].get(called)) in WHO:
                         roles.setdefault(column, role)

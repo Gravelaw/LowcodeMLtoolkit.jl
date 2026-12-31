@@ -391,7 +391,8 @@ def add_table(
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
             if ACTOR.get() and not {"inputs", "copied", "files"} & meta["source"].keys():
-                counted.check_closed(store, meta["source"], columns, options, (place or {}).get("path"))
+                path = (place or {}).get("path")
+                counted.check_closed(store, meta["source"], columns, options, path, meta.get("top", ()))
             types = by_place.meant(types, columns)
             own_types, accept_blanks = (by_place.meant(one, columns) for one in (own_types, accept_blanks))
             if source.suffix == ".csv":  # often not the bytes of the given file, such as an Excel file
@@ -470,6 +471,7 @@ def add_table(
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"], meta["first_rows"]
         meta.pop("count", None)
+        meta.pop("top", None)
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
         if sides := locked.sides(store, meta):
             meta["source"]["sides"] = sides
@@ -1553,7 +1555,7 @@ def _copy_text(
         raw = target.read_bytes() if size <= CHUNK else _some_letters(target)
         if (likely := reading.likely_letters(raw)) != encoding:
             raise reading.ask_letters(raw, likely)
-    if encoding != "utf-8" or damaged:
+    if encoding != "utf-8" or damaged or options["encoding"]:  # what somebody chose may not fit the file
         _transcode(target, encoding, damaged=bool(damaged))
         if damaged:
             notes.append(
@@ -1610,6 +1612,7 @@ def _copy_text(
         with open(target, encoding="utf-8", newline="") as handle:
             head = handle.read(256 << 10)
     shown = {"likely_header": likely, "first_rows": _first_rows(by_separator[best], likely)}
+    shown["top"] = [row for rows in by_separator for row in rows]
     if "header_row" in asks and options.get("name_rows") is None and not dropped:
         _ask_two_rows(by_separator[best], shown, header_row)
     dialect, header = _csv_dialect(head, separator, header_row, notes, name_rows)
@@ -2116,6 +2119,10 @@ def _copy_excel(
                 f"Row {options['header_row']} is empty, so there are no column names.", "empty"
             )
         read = cells
+        above = cells.head(50).rows()
+        if options["header_row"] > 1 and ACTOR.get():
+            whole = book.load_sheet(sheet, header_row=None, n_rows=options["header_row"], dtypes="string")
+            above += whole.to_polars().rows()
         cells = _all_digits(book, sheet, max(options["header_row"] - 1, 0), cells)
         exact = not cells.equals(read)
     except fastexcel.FastExcelError as error:
@@ -2165,7 +2172,7 @@ def _copy_excel(
     meta = new_meta(original.name, sha, size, dialect, notes)
     first = _first_rows(cells.head(50).rows(), likely, max(options["header_row"], 1))
     found = {"sheet": sheet, "header_row": options["header_row"]}
-    meta |= {"header": header, "likely_header": likely, "first_rows": first, "found": found}
+    meta |= {"header": header, "likely_header": likely, "first_rows": first, "found": found, "top": above}
     meta["source"]["part"] = sheet
     if exact:  # Versions before 2026-12-27 kept 9 decimals. Rows that they stored are not used for this file.
         meta["source"]["exact"] = True
