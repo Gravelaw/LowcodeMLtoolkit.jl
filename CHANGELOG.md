@@ -26,12 +26,19 @@ A project made with one version opens in every later one. It may not open in an 
 - **Comparing many runs:** a difference is only called clear when it holds for all compared runs together. Say how small a difference still matters (`--matters 0.01`), and smaller ones are named as such.
 - **The best value at the edge of its range** is now also named on the command line and to assistants.
 - **A model can answer over HTTPS:** `ithax-ml serve` takes `--certificate` and `--certificate-key`. For other computers it warns when it answers without: see [For other computers](https://gravelaw.github.io/ithax-ml/use/serve/#for-other-computers).
+- **Assistants put charts and forecasts into the report.** The page draws them when you open it. In Python: `p.add_to_report("", "forecast", table="sales", run="0003")`.
+- **Assistants can choose the groups** of a survival table and how sure a sample size has to be, and read shorter descriptions of the tools, which leaves more room for your questions.
 
 **Repaired**
 
 - **Security:** folders that repeat a report, projects behind links, the project's own Python code, workbooks and the first page in the browser are checked more strictly.
 - **A list to check** from the command line and from Python is an Excel file now, as in the app, because a spreadsheet can run texts in a CSV file as formulas. For CSV, add `--kind csv`. The answer says if there are such texts.
 - **"The table the model gets"** opened with an error for groups and unusual rows if the table had a step in Python.
+- **An assistant finds its tests again:** with "Results only", the list of tests now gives their number, so that it can run one again, and the p-values of its own tests where the rules of the project allow it.
+- **The command that allows a table** for assistants kept only the new table. It now names those you allowed before as well.
+- **Rules of a table** are told to assistants without the values you typed, unless the project sends rows.
+- **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
+- **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
 
 **Do again**
 
