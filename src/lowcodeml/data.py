@@ -4453,7 +4453,7 @@ class _As(Store):
         super().__init__(store.path)
         self._manifest["tables"][table] = entry
 
-    def manifest(self) -> dict:
+    def _shared(self) -> dict:
         return self._manifest
 
 

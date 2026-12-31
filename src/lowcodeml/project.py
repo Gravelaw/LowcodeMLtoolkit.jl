@@ -482,8 +482,13 @@ class Store:
     # ---- manifest
 
     def manifest(self) -> dict:
+        return copy.deepcopy(self._shared())
+
+    def _shared(self) -> dict:
+        """The one in memory, for reading alone: whoever gives a part of it away copies that part. A kind of project
+        with settings of its own, such as a draft, replaces this and nothing else."""
         try:
-            return copy.deepcopy(_parsed(read_kept(self.path / "project.toml")))
+            return _parsed(read_kept(self.path / "project.toml"))
         except tomllib.TOMLDecodeError as error:
             raise PipelineError(f"project.toml cannot be read: {error}") from error
 
@@ -514,11 +519,13 @@ class Store:
         """Stored rows are put in place next. A `Draft` writes that down first, in case the program is stopped."""
 
     def table_entry(self, table: str) -> dict:
-        tables = self.manifest()["tables"]
+        tables = self._shared()["tables"]
         if table not in tables:
             known = ", ".join(tables) or "none yet"
             raise PipelineError(f"No table named '{table}'. Tables: {known}.", "not_found")
-        return tables[table]
+        return copy.deepcopy(
+            tables[table]
+        )  # one table alone: a project can have hundreds, and this is asked often
 
     # ---- immutable folders
 

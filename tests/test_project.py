@@ -7,8 +7,10 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+import lowcodeml as lc
 from lowcodeml import project
 from lowcodeml.actions import run_action
+from lowcodeml.draft import Draft
 from lowcodeml.project import Store
 
 
@@ -99,3 +101,17 @@ def test_the_log_has_trainings_predictions_and_a_new_purpose(split, csv, tmp_pat
     assert events["model trained"]["run"] == "0001" and events["model trained"]["model"] == "logistic"
     assert (events["rows scored"]["model"], events["rows scored"]["rows"]) == ("run 0001", 400)
     assert events["purpose changed"]["before"] == "classification"
+
+
+def test_what_is_read_of_a_project_can_be_changed_without_changing_the_project(tmp_path):
+    (tmp_path / "t.csv").write_text("a,b\n1,x\n2,y\n")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "t.csv", "t")
+    p.roles("t", a="id")
+    for store in (p.store, draft := Draft(p.store)):
+        store.table_entry("t")["roles"]["b"] = "target"
+        store.manifest()["tables"].clear()
+        assert store.table_entry("t")["roles"] == store.manifest()["tables"]["t"]["roles"] == {"a": "id"}
+    draft.update(lambda manifest: manifest["tables"]["t"]["roles"].update(b="target"))
+    assert draft.table_entry("t")["roles"] == {"a": "id", "b": "target"}
+    assert p.store.table_entry("t")["roles"] == {"a": "id"}

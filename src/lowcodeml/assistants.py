@@ -160,7 +160,10 @@ def _write(store: Store, entry: dict) -> None:
     path = store.path / FILE
     with file_lock(store.path / ".assistant.lock"):
         lines = read_lines(path)
-        limit = (datetime.now(UTC) - timedelta(days=settings(store)["keep_days"])).isoformat()
+        keep = (store.manifest().get(SECTION) or {}).get(
+            "keep_days", KEEP
+        )  # `settings` looks through all tables
+        limit = (datetime.now(UTC) - timedelta(days=keep)).isoformat()
         if lines and json.loads(lines[0]).get("time", "") < limit:
             gone = {e["id"] for e in map(json.loads, lines) if e.get("time", limit) < limit}
             kept = [line for line in lines if json.loads(line)["id"] not in gone]
