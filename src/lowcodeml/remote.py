@@ -27,7 +27,7 @@ from . import data as tables
 from . import store_files as files
 from .folds import kill_tree
 from .portable import PipelineError
-from .project import Progress, Store, silent, size_words
+from .project import Progress, Store, fit_name, silent, size_words
 from .sources import KINDS, OPS, UNITS, Rule, in_words, is_value, looks_personal, meant, period
 
 IDLE = 300  # seconds without work after which the helper of a connection ends
@@ -443,6 +443,7 @@ def copy_table(
     """
     place = split_name(connection, table, version)
     full = f"{place['schema']}.{place['name']}"
+    name = name or tables.free_name(store, fit_name(place["name"]), f"{connection}: {full}")
     if consent:
         connections.allow(store, connection, [full])
     connections.require(store, connection, [full])
@@ -574,7 +575,7 @@ def copy_table(
     }
     made = tables.add_table(
         store,
-        name or _free_name(place["name"]),
+        name,
         fetch,
         like=like,
         options={"remote": {k: v for k, v in recipe.items() if v is not None}},
@@ -607,11 +608,6 @@ def update(
         progress=progress,
         **fits,
     )
-
-
-def _free_name(name: str) -> str:
-    kept = "".join(c if c.isascii() and (c.isalnum() or c in " _-") else "_" for c in name)[:64].lstrip(" _-")
-    return kept or "table"
 
 
 # ---- how the other doors ask

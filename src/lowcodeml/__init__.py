@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, Any
 
 from . import extras, own_code, portable, store_files
 from .portable import PipelineError
-from .project import Store
+from .project import Store, check_name
+from .words import plural
 
 if TYPE_CHECKING:
     import polars as pl
@@ -73,14 +74,60 @@ class Project:
 
     # ---- data
 
-    def look(self, path: str | Path, **options: Any) -> dict:
+    def look(
+        self,
+        path: str | Path,
+        name: str | None = None,
+        *,
+        parts: bool | list[str] | None = None,
+        as_one: bool = False,
+        **options: Any,
+    ) -> dict:
         """A file as it would arrive: names, types, the first rows, and questions where something is in doubt, each with
-        the setting that answers it. Nothing is added. Takes the options of `add` that say how to read a file."""
+        the setting that answers it. Nothing is added. Takes the options of `add` that say how to read a file. `tables`
+        has the names that `add` would give with this `name`, `parts` and `as_one`, and a warning says why it would
+        refuse them."""
+        from .data import table_meta
         from .look import look
 
-        return look(
+        seen = look(
             path, folder=self.store.path / ".tmp" if (self.store.path / ".tmp").is_dir() else None, **options
         )
+        try:
+            asked = {"parts": parts, "as_one": as_one, "sheet": options.get("sheet")}
+            names, taken = self._names(path, name, **asked), []
+        except PipelineError as error:
+            if error.code != "exists":
+                raise
+            names, taken = [], [str(error)]
+        for one in names:
+            if one in self.store.manifest()["tables"]:
+                taken.append(
+                    f"Adding it replaces {plural(table_meta(self.store, one)['rows'], 'row')} of '{one}'."
+                )
+        return {**seen, "tables": names, "warnings": [*seen["warnings"], *taken]}
+
+    def _names(
+        self,
+        path: str | Path,
+        name: str | None = None,
+        *,
+        parts: bool | list[str] | None = None,
+        as_one: bool = False,
+        sheet: str | None = None,
+    ) -> list[str]:
+        """The names of the tables that `add` would make of a file. Refuses what `add` would refuse."""
+        from . import parts as several
+        from .data import free_name, table_name
+
+        path = Path(path)
+        if parts is not None and not as_one:
+            chosen = several.parts_of([path], parts if isinstance(parts, list) else None)
+            return several.free_names(self.store, chosen, name)
+        if name:
+            return [check_name(name, "table name")]
+        source = path.name or path.resolve().name
+        return [free_name(self.store, table_name(path), source, path, sheet=sheet, together=as_one)]
 
     def add(
         self,
@@ -116,7 +163,7 @@ class Project:
         """
         from . import parts as several
         from . import places
-        from .data import add_rows, import_table, table_name
+        from .data import add_rows, import_table
 
         if isinstance(path, str) and ":" in path:
             from . import remote
@@ -147,6 +194,7 @@ class Project:
         named = parts if isinstance(parts, list) else None
         chosen = several.parts_of(paths, named)
         if as_one:
+            [name] = self._names(first, name, as_one=True)
             if first.is_dir():
                 place = places.of_folder(first, paths, files, named)
             elif named:
@@ -154,9 +202,16 @@ class Project:
             else:
                 place = places.of_files(self.store, [{"path": p} for p in paths])
             return several.import_together(
-                self.store, chosen, name or table_name(first), source=first.name, place=place, **options
+                self.store,
+                chosen,
+                name,
+                source=first.name or first.resolve().name,
+                place=place,
+                **options,
             )
-        return several.import_each(self.store, chosen, several.names_for(chosen, name), **options)
+        return several.import_each(
+            self.store, chosen, several.free_names(self.store, chosen, name), **options
+        )
 
     def refresh(self, table: str, **options: Any) -> dict:
         """Read the file or the folder of a table once more. `fresh` says whether anything was new, and `said` what. Then
@@ -1896,7 +1951,7 @@ def _run_id(run: dict | str | int) -> str | int:
 
 def create(path: str | Path, task: str = "analysis", name: str | None = None) -> Project:
     """Start a project in a new folder. Task: analysis, classification, regression, survival or
-    forecasting."""
+    forecasting. Without a name it is called like the folder, with _ for signs that a name can't have."""
     Store.create(path, task, name)
     return Project(path)
 

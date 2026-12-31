@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { aged, button, chain, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, problem, range, save, section, select, split, table, tell, tick, when, isType, toast } from "./core.js";
+import { aged, button, chain, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, jumps, list, madeDates, namesRows, notice, num, pct, problem, range, save, section, select, split, table, tell, tick, when, isType, toast } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
@@ -593,12 +593,14 @@ function answer({ app, name, holder, log }, r, drawn, ...more) {
   const keep = () => app.keep({ ...shared, ...finding });
   for (const f of figures) if (!f.here) f.keep = (extra) => app.keep({ ...shared, title: f.title, text: r.question, ...extra });
   aged(holder);
-  holder.replaceChildren(
+  const parts = [
     section(r.question, button("Add to report", keep), h("p", { class: "lead" }, r.sentence), r.verdict && h("p", null, h("b", null, r.verdict)), compared(r),
       facts([r.effect?.value != null && [r.effect.name, `${num(r.effect.value, 3)}${r.effect.interval ? ` (${range(r.effect.interval)})` : ""}`],
         r.r_squared != null && ["R² (variation explained)", num(r.r_squared, 3)], ["Rows", r.scope.note]]),
       failed.length > 0 && notice("warn", "Check before you rely on it:", list(failed.map((c) => `${c.check}: ${c.detail}`)))),
-    ...figures.map((f) => section(f.title, null, chart(f))), ...more,
+    ...figures.map((f) => section(f.title, null, chart(f))), ...more];
+  const folding = parts.filter((part) => part && part.querySelector?.(":scope > header > .folder"));
+  holder.replaceChildren(folding.length > 3 ? jumps(folding.map((part, i) => [i ? part.querySelector("h2").textContent : "Answer", part])) : "", ...parts.filter(Boolean),
     fold("Method, checks and code", h("p", null, method), h("p", null, `What is estimated: ${r.estimand}`), list(r.checks.map((c) => `${c.ok ? "OK" : "Look"}: ${c.check}. ${c.detail}`)), r.quantile_plot && quantiles(r.quantile_plot), h("pre", null, r.code), h("p", null, button("Copy code", () => copyText(r.code), "text"))));
   tell([r.sentence, r.verdict].filter(Boolean).join(" "));
   log();

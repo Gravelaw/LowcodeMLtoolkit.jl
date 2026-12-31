@@ -1,5 +1,5 @@
 // Adding data: choose one or several files, look into them, name the tables, and add them one after another or as one.
-import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, post, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
+import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, post, problem, select, size, start, tableName, tell, tick, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 import { databases } from "./pages-connect.js";
 import { asOneMoment } from "./pages-clean.js";
@@ -29,7 +29,7 @@ export function addData(app, { as = null, file: first = null, from = "file" } = 
 
   /** A table name that nothing else here has. */
   function free(words) {
-    const wanted = words.replace(/[^A-Za-z0-9 _-]+/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64) || "table";
+    const wanted = tableName(words);
     const taken = new Set(files.flatMap((f) => [f.name, ...f.view.parts.map((p) => p.name)]).map((n) => n.value.trim().toLowerCase()));
     let name = wanted;
     for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${wanted.slice(0, 60)}_${i}`;

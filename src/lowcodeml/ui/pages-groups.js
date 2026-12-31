@@ -1,5 +1,5 @@
 // One table, summarized: what one row stands for, how the other columns become one value, and what comes out.
-import { ApiError, button, byProject, checkbox, closer, dialog, empty, field, fold, form, h, input, notice, num, plural, problem, section, select, split, step, table, tell, tick, toast } from "./core.js";
+import { ApiError, button, byProject, checkbox, closer, dialog, empty, field, fold, form, h, input, jumps, notice, num, plural, problem, section, select, split, step, table, tell, tick, toast, withOutcome } from "./core.js";
 import { equationDialog, equationList } from "./equations.js";
 import { wants } from "./pages-combine.js";
 import { sqlFrom } from "./pages-sql.js";
@@ -188,7 +188,8 @@ export function groupsPage(app) {
     const free = all().filter((c) => !used.includes(c) || dates.includes(c)); // a date can give the month and the weekday
     const more = select([["", state.by.length ? "Group by another column…" : "Choose a column…"], ...free], "", (c) => c && change({ by: [...state.by, { column: c, ...(used.includes(c) && { way: "weekday" }) }] }, true), { "aria-label": state.by.length ? "Group by another column" : "Group by this column" });
     const per = known?.groups?.by.map((b) => b.per), title = state.by.length ? `One row for each ${joined(per?.length === state.by.length ? per : used)}` : "What does one row stand for?";
-    grouping.replaceChildren(section(title, null, h("p", null, `From the table ${state.table}, ${plural(tables[state.table].rows, "row")}.`),
+    const told = state.by.map(({ column, way, number: n, unit, limits }) => (way === "every" ? `every ${n > 1 ? `${n} ${unit}s` : unit}` : way === "limits" ? `${column} ${(limits ?? []).join(", ")}` : column)).join(" · ");
+    grouping.replaceChildren(section({ title, key: state.by.length ? "One row for each" : title, brief: told }, null, h("p", null, `From the table ${state.table}, ${plural(tables[state.table].rows, "row")}.`),
       state.by.length > 0 && h("table", { class: "summaries groupings", "aria-label": "What one row stands for" }, h("thead", null, h("tr", null, ["Column", "What it is", "Groups"].map((t) => h("th", { scope: "col" }, t)))), h("tbody", null, state.by.map(line))),
       !state.by.length && h("p", null, "Such as each machine, each hour, or ranges of an age. Several columns together give one row for each combination."), h("div", { class: "grouping-ways" }, more)));
   }
@@ -226,7 +227,7 @@ export function groupsPage(app) {
       const whole = number && rows.every((r) => r[k] == null || Number.isInteger(r[k])), moment = rows.some((r) => MOMENT.test(r[k] ?? ""));
       return { key: k, num: number, render: whole ? (r) => plain(r[k]) : moment ? (r) => plain(r[k]?.replace(MOMENT, "$1")) : null };
     });
-    return [section("The result", [button("New column from an equation…", () => equation())], h("p", null, about), equationList(found.equations ?? found.preview.equations ?? [], { change: (at) => equation({ at }), remove: (at) => setEquations(state.equations.toSpliced(at, 1)) }), notes.map((n) => notice("warn", n)), rows.length > 0 && table(cells, rows, { label: "Preview of the result" })),
+    return [section({ title: "The result", brief: `${plural(found.rows ?? rows.length, "row")}, ${plural(columns.length, "column")}` }, [button("New column from an equation…", () => equation())], h("p", null, about), equationList(found.equations ?? found.preview.equations ?? [], { change: (at) => equation({ at }), remove: (at) => setEquations(state.equations.toSpliced(at, 1)) }), notes.map((n) => notice("warn", n)), rows.length > 0 && table(cells, rows, { label: "Preview of the result" })),
       fold("For experts: the SQL behind this", h("pre", null, found.sql), h("p", null, button("Change it as SQL", () => sqlFrom(app, found.sql), "text")))];
   }
 
@@ -272,5 +273,5 @@ export function groupsPage(app) {
       change({ ...FRESH, table: name }, true);
     }))),
     keepAs,
-  ], [grouping, status, answer, adding, first]);
+  ], [jumps([["Groups", grouping], ["Summaries", adding], ["Result", first]]), withOutcome([grouping, adding], [status, answer, first])]);
 }

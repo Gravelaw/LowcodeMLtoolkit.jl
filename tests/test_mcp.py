@@ -685,6 +685,13 @@ async def test_one_table_is_summarized_by_groups(home):
         found = await call("try_combine", project="demo", recipe=recipe)
         assert found["recipe"]["by"] == [{"column": "city", "way": "each"}]
         assert found["groups"]["by"][0]["name"] == "city" and "rows" in found["preview"]["columns"]
+        ranges = recipe | {"by": [{"column": "age", "way": "equal", "parts": 3, "name": "ages"}]}
+        first = await call("try_combine", project="demo", recipe=ranges)
+        again = await call("try_combine", project="demo", recipe=first["recipe"])
+        assert again["recipe"] == first["recipe"] and again["rows"] == first["rows"]
+        wrong = recipe | {"by": [{"column": "age", "widht": 10}]}
+        said = await call.refused("try_combine", project="demo", recipe=wrong)
+        assert "has no setting widht" in said
         own = await call("try_own_summary", project="demo", recipe=recipe, sql="count(DISTINCT city)")
         assert own.get("kind") == "number", own
         saved = await call("save_combine", project="demo", recipe=found["recipe"], table="cities")

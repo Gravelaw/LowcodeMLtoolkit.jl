@@ -1,6 +1,6 @@
 // The first view of Explore: what stands out in a table, every column at a glance, and all questions in sight.
 // The server finds and words everything (overview.py). Here it is only shown, and each finding leads on.
-import { button, byProject, empty, fold, h, input, more, notice, num, plural, room, problem, progress, s, section, select, table, tell, toast } from "./core.js";
+import { button, byProject, empty, fold, h, input, jumps, more, notice, num, plural, room, problem, progress, s, section, select, table, tell, toast } from "./core.js";
 import { blankBar, valuesOf } from "./column-list.js";
 import { short } from "./chart-plot.js";
 import { mayName, meaningOf, namesOf, openNames, saidOf, titleOf } from "./pages-codes.js";
@@ -214,7 +214,7 @@ function findingsPart(app, name, r, redraw, show) {
   holder.append(...all.slice(0, AT_FIRST).map((f) => card(app, name, r, f, facts, redraw)));
   const notes = [compared && `${compared[0].toUpperCase()}${compared.slice(1)}.`, ...r.notes, "What goes together is not always a cause."].filter(Boolean).join(" ");
   const waiting = r.exact && r.exact.findings.length - all.length;
-  return section("Worth a look", null, r.exact && h("div", { class: "row" }, h("span", null, waiting ? `Now from all rows, with ${plural(waiting, "more finding")}.` : "Now from all rows."), button("Show the final order", () => show(r.exact), "text")), all.length ? holder : h("p", { class: "lead" }, r.nothing), all.length > AT_FIRST && rest,
+  return section({ title: "Worth a look", brief: plural(all.length, "finding") }, null, r.exact && h("div", { class: "row" }, h("span", null, waiting ? `Now from all rows, with ${plural(waiting, "more finding")}.` : "Now from all rows."), button("Show the final order", () => show(r.exact), "text")), all.length ? holder : h("p", { class: "lead" }, r.nothing), all.length > AT_FIRST && rest,
     r.asleep && h("p", null, h("a", { href: app.address("model") }, "Set test rows aside"), `, then see what goes with ${r.target}.`), h("p", null, h("small", null, notes)));
 }
 
@@ -248,7 +248,7 @@ function columnsPart(app, name, find) {
   };
   find.oninput = draw;
   update(null);
-  const node = section("Columns", null, all.length >= 12 && h("div", { class: "row" }, find, said), from, holder);
+  const node = section({ title: "Columns", brief: plural(all.length, "column") }, null, all.length >= 12 && h("div", { class: "row" }, find, said), from, holder);
   return { node, update };
 }
 
@@ -256,7 +256,7 @@ function linksPart(app, name, r) {
   const { families = [] } = r, best = r.links.slice(0, 8);
   if (!best.length) return null;
   const to = ([a, b]) => app.address("explore", { table: name, q: "relate", a, b });
-  return section("Go together", h("a", { href: app.address("explore", { table: name, q: "chart", kind: "together" }) }, "Open the clustermap"), table([
+  return section({ title: "Go together", brief: `${plural(best.length, "pair")}, first ${best[0].columns.join(" and ")}` }, h("a", { href: app.address("explore", { table: name, q: "chart", kind: "together" }) }, "Open the clustermap"), table([
     { key: "pair", label: "Columns", head: true, render: (k) => h("a", { href: to(k.columns) }, `${k.columns[0]} and ${k.columns[1]}`) },
     { key: "word", label: "Link", render: (k) => k.word },
     { key: "strength", label: "Strength, 0 to 1", num: true, render: (k) => Math.abs(k.strength).toFixed(2) },
@@ -271,7 +271,7 @@ function predictPart(app, name, r) {
   if (!r.could_predict?.length) return null;
   const explores = app.view.task === "analysis";
   const go = (c) => (explores ? h("a", { href: app.address("explore", { table: name, understand: c }) }, `See what goes with ${c}`) : button("Predict it…", () => targetDialog(app, name), "text", { "aria-label": `Predict ${c}…` }));
-  return section("What could you predict?", null, h("ul", { class: "found" }, r.could_predict.map((c) => h("li", null, h("div", null, h("b", null, c.column), h("small", null, `${c.why} ${c.task === "regression" ? "A number." : "A label."}`)), h("div", { class: "tools" }, go(c.column))))),
+  return section({ title: "What could you predict?", brief: r.could_predict.map((c) => c.column).join(", ") }, null, h("ul", { class: "found" }, r.could_predict.map((c) => h("li", null, h("div", null, h("b", null, c.column), h("small", null, `${c.why} ${c.task === "regression" ? "A number." : "A label."}`)), h("div", { class: "tools" }, go(c.column))))),
     h("p", null, h("small", null, explores ? ["This project explores. To train a model, choose another purpose in the ", h("a", { href: app.address("project") }, "project settings"), "."] : "These are guesses from names and links. Only you know what is worth knowing in advance.")));
 }
 
@@ -324,7 +324,8 @@ export function overviewPart(app, name, dates) {
   const show = (r, ...above) => {
     const at = document.activeElement, card_ = at?.closest?.(".finding"), place = card_ ? [...card_.querySelectorAll("a, button")].indexOf(at) : -1;
     columns.update(r);
-    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show), !r.first && !r.old && sincePart(app, name, params)], [...measuresPart(app, name, r, make), linksPart(app, name, r), predictPart(app, name, r)]);
+    const found = findingsPart(app, name, r, load, show), measured = measuresPart(app, name, r, make), together = linksPart(app, name, r), predicts = predictPart(app, name, r);
+    around([jumps([["Worth a look", found], ["Columns", columns.node], ["Measures", measured[0]], ["Go together", together], ["What to predict", predicts]]), ...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), found, !r.first && !r.old && sincePart(app, name, params)], [...measured, together, predicts]);
     // The keyboard stays where it was when the exact numbers replace the first ones.
     if (card_) holder.querySelector(`[data-id="${card_.dataset.id}"]`)?.querySelectorAll("a, button")[place]?.focus();
   };

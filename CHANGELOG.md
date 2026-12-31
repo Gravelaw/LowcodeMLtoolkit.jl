@@ -12,8 +12,10 @@ A project made with one version opens in every later one. It may not open in an 
 - **Summaries in one line per column:** Combine tables suggests what fits each column, and a menu has the others. New are percentiles, the middle half, range, share above or below a limit, ever and never, days between, and how many values there are. First, last, change and trend now also work without matching by time.
 - **Your own summary in SQL,** checked while you type and tried on a few groups before you use it. You can save it for all projects.
 - **A new column from an equation** on the combined table, such as `last_weight / height ** 2`. Updates, pipelines and predictions work it out again.
-- **Summarize one table:** one row for each value, range of a number or step of time, or several of them together, such as each machine and 15 minutes. With the same summaries. Under Combine tables, or `ithax-ml group-by`, `p.group_by`, and for assistants: see [Summarize one table](https://gravelaw.github.io/ithax-ml/data/summarize/).
 - **Assistants can propose both.** A person sees the text and says yes before anything is saved.
+- **Summarize one table:** one row for each value, range of a number or step of time, or several of them together, such as each machine and 15 minutes. With the same summaries. Under Combine tables, or `ithax-ml group-by`, `p.group_by`, and for assistants: see [Summarize one table](https://gravelaw.github.io/ithax-ml/data/summarize/).
+- **Folding is easy to see and to use:** a larger arrow stands before each heading, a click anywhere on that line folds the part, and a folded part keeps one line that says what is in it.
+- **Long pages have a bar that stays at the top,** with a link to each part and **Fold all**. On a large monitor, Combine tables shows your choices and the result beside each other.
 - **The picture of Combine tables keeps its height** when you add tables, and scrolls to the new one.
 - **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
 - **A model you can read:** LightGBM and XGBoost can learn one curve per column (`curves=yes`). The page draws the whole model, and says which pairs of columns act together. `ithax-ml curves 1` prints it. Assistants read it with the tool `model_curves`.
@@ -64,10 +66,15 @@ A project made with one version opens in every later one. It may not open in an 
 - **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
 - **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
 - **Replacing a table by its file** says so in fewer words.
+- **File names with signs such as `+`, `(`, `&` or `ä`** can be added from the command line and Python: `sales (1).csv` becomes the table `sales_1`. The app uses the same names. A folder for a new project can have such signs, too, and `ithax-ml create` takes `--name`.
+- **A file no longer replaces the table of another file** when both names come out the same, such as `sales_2024.csv` and `sales.2024.csv`. The command line and Python stop and ask for a name. Adding the same file again still updates its table.
+- **Several files at once:** all names are checked before the first file is added. `--look` shows the names that the tables would get, and says when one can't be used or would replace a table.
+- **The same file twice in one table:** the message now says to leave one out, instead of a way that counts its rows twice.
 
 **Do again**
 
 - **You add outcomes for a model that is asked about the same ids again and again:** the accuracy is right as soon as you open Watch. Add the outcomes that it names as not used once more, with `--asked-on`. If you trained such a model with "Train again" or `model renew`, train it again from the last version before that.
+- **You added files from the command line or Python whose names differ only in a dot and `_`, or after 64 letters:** the last one replaced the others without a question. Look at `ithax-ml log`, and add the missing ones with `--name`.
 - **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
 
 ## 0.2.0b4
