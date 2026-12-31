@@ -87,26 +87,48 @@ def refuse_wrong(found: list[dict]) -> None:
             raise PipelineError(f"The new column {one['name']}: {one['wrong']}", "formula")
 
 
+def _recipe_names(store: Store, table: str, steps: list[dict]) -> dict[str, str]:
+    """What the columns are called after these steps, and what the recipe called them when the table was saved."""
+    meta = data.table_meta(store, table)
+    made = meta["source"].get("made") or {}
+    return {
+        now: made.get(c, {}).get("called", c) for c, now in core.names_after(steps, meta["columns"]).items()
+    }
+
+
 def of_table(store: Store, table: str) -> list[dict]:
-    """The equations of a saved table, as its steps say today."""
-    steps = store.table_entry(table)["steps"]
-    return [{"name": s["name"], "formula": s["formula"]} for s in steps if s.get("made_in") == "combine"]
+    """The equations of a saved table, as its steps say today, with the names that its recipe gave to the columns."""
+    steps, out = store.table_entry(table)["steps"], []
+    for i, step in enumerate(steps):
+        if step.get("made_in") == "combine":
+            names = {a: b for a, b in _recipe_names(store, table, steps[:i]).items() if a != b}
+            out.append({"name": step["name"], "formula": core.rename_in_formula(step["formula"], names)})
+    return out
 
 
 def keep(store: Store, table: str, equations: list[dict]) -> list[str]:
     """Make the equations the steps of a table that was just saved, in place of those from before. Says how many
-    results are blank."""
+    results are blank. A column can have another name in the table than in the recipe, and its steps use that one."""
+
+    def here(formula: str, before: list[dict]) -> str:
+        names = {b: a for a, b in _recipe_names(store, table, before).items() if a != b}
+        return core.rename_in_formula(formula, names)
+
     steps, new = [], {e["name"]: e for e in equations}
     for step in store.table_entry(table)["steps"]:
         if step.get("made_in") != "combine":
             steps.append(step)
         elif one := new.pop(step["name"], None):  # where it was, because later steps may need it
-            steps.append({**step, "formula": one["formula"]})
+            steps.append({**step, "formula": here(one["formula"], steps)})
     in_order = [e["name"] for e in equations]
     kept = [s["name"] for s in steps if s.get("made_in") == "combine"]
     if kept != [n for n in in_order if n not in new]:  # another order: one may use the other
         steps, new = [s for s in steps if s.get("made_in") != "combine"], {e["name"]: e for e in equations}
-    steps += [{"op": "derive", "name": e["name"], "formula": e["formula"], **MARK} for e in new.values()]
+    before = list(steps)
+    steps += [
+        {"op": "derive", "name": e["name"], "formula": here(e["formula"], before), **MARK}
+        for e in new.values()
+    ]
     if steps != store.table_entry(table)["steps"]:
         data.set_steps(store, table, steps)
     return blanks(store, table)

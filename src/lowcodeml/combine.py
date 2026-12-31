@@ -665,7 +665,28 @@ def saved(store: Store, name: str) -> dict | None:
     if not recipe or not {*_names(recipe)} <= store.manifest()["tables"].keys():
         return recipe
     now = _by_new_names(store, {k: v for k, v in recipe.items() if k != "named"}, renames.kept_by(recipe))
-    return now | ({"equations": made} if (made := new_columns.of_table(store, name)) else {})
+    if made := new_columns.of_table(store, name):
+        names = _result_names(store, name, recipe)
+        made = [e | {"formula": core.rename_in_formula(e["formula"], names)} for e in made]
+    return now | ({"equations": made} if made else {})
+
+
+def _result_names(store: Store, name: str, recipe: dict) -> dict[str, str]:
+    """The new columns that the recipe calls otherwise today, because a column behind them got a new name: average_speed is
+    average_pace then."""
+    kept = renames.kept_by(recipe) or {}
+    new, out = {t: renames.since(store, t, kept.get(t)) for t in _names(recipe)}, {}
+    for column, made in (data.table_meta(store, name)["source"].get("made") or {}).items():
+        old = now = made.get("called", column)
+        for table, source in made["from"]:
+            if (later := new.get(table, {}).get(source, source)) != source:
+                now = re.sub(
+                    rf"(?<![^\W_]){re.escape(source)}(?![^\W_])", lambda _, to=later: to, now, count=1
+                )
+                break
+        if now != old:
+            out[old] = now
+    return out
 
 
 def _by_new_names(store: Store, recipe: dict, named: dict | None = None) -> dict:

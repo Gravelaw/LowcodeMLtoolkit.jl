@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 from test_known_by_then import project, read
 
-from lowcodeml import own_summary, summaries, try_summary
+from lowcodeml import combine, own_summary, summaries, try_summary
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -279,6 +279,24 @@ def test_equations_come_with_the_table(two, tmp_path):
     # An event in the log names them, without a value of the data.
     event = next(e for e in p.log() if e.get("table") == "all" and "equations" in e)
     assert event["equations"][1] == "double from ratio"
+
+
+def test_an_equation_follows_a_new_name_of_a_column_behind_it(two):
+    """The table keeps the name that it stored and gives it the new one in a step. An update works before and after."""
+    p = two
+    equations = [{"name": "twice", "formula": "average_pulse * 2"}, {"name": "more", "formula": "twice + 1"}]
+    p.combine("people", "visits", on="id", measures={"pulse": ["average"]}, equations=equations, save="all")
+    was = read(p, "all")["more"].to_list()
+    for new in ("beat", "rate"):
+        old = "pulse" if new == "beat" else "beat"
+        p.steps("visits", [*p.store.table_entry("visits")["steps"], {"op": "rename", "names": {old: new}}])
+        recipe = combine.saved(p.store, "all")
+        assert recipe["equations"][0]["formula"] == f"average_{new} * 2"
+        for _ in range(2):
+            combine.save(p.store, "all", **{k: v for k, v in recipe.items() if k != "named"})
+            assert read(p, "all")["more"].to_list() == was
+            recipe = combine.saved(p.store, "all")
+        assert f"average_{new}" in read(p, "all").columns
 
 
 @pytest.mark.parametrize(
