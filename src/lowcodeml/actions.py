@@ -159,11 +159,12 @@ def look_at_file(
         options = data.settings_like(store, like, Path(path)) | given
         before = lambda found: data.types_like(store, entry, found)  # noqa: E731
     say = progress or training.silent
-    seen = look.look(path, folder=store.work_folder(), before=before, progress=say, **options)
+    top: list = []
+    seen = look.look(path, folder=store.work_folder(), before=before, progress=say, top=top, **options)
     if ACTOR.get():
         names = [c["name"] for c in seen["columns"]]
         read = {**options, "sheet": options.get("sheet") or next((p["name"] for p in seen["parts"]), None)}
-        counted.check_closed(store, {"name": Path(path).name}, names, read, path)
+        counted.check_closed(store, {"name": Path(path).name}, names, read, path, top)
     of = data.prepared_of(store, like) if like else None
     if of and not locked.known_file(store, sha256_file(path)):
         seen["warnings"] = [data.not_known_again(of, "would not be")]
