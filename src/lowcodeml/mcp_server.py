@@ -827,7 +827,7 @@ class Link(InTime, Summaries):
     ] = False
 
 
-class Grouping(BaseModel):
+class Grouping(Settings):
     """One part of what a row of the summary stands for."""
 
     column: str
