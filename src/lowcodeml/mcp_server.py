@@ -338,6 +338,10 @@ def rows_view(result: dict) -> dict:
     return {**result, "rows": [[row[n] for n in names] for row in result["rows"]]}
 
 
+def _given(recipe: BaseModel) -> dict:
+    return {k: v for k, v in recipe.model_dump().items() if v is not None}
+
+
 def _link_view(link: dict) -> dict:
     return {k: link[k] for k in ("tables", "to", "linked", "sentence", "own") if k in link}
 
@@ -433,6 +437,11 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
             )
             if k in r
         }
+        | (
+            {"equations": [prune(e, "examples", "looked_at", "blank") for e in r["equations"]]}
+            if r.get("equations")
+            else {}
+        )
         | ({"links": [_link_view(x) for x in r["links"]]} if len(r.get("links", [])) > 1 else {})
         | ({"preview": rows_view(r["preview"])} if "preview" in r else {"options": r.get("options")})
     ),
@@ -639,7 +648,54 @@ Prep = Annotated[
         'as "customers@3", or {"saved": "customers", "groups": 0} to change some. Left out: those kept with the table'
     ),
 ]
-SavedKind = Literal["fixes", "preparation", "search", "block", "report"]
+SavedKind = Literal["fixes", "preparation", "search", "block", "report", "summary"]
+OwnSql = Annotated[
+    str,
+    Field(
+        description="One DuckDB SQL expression that gives one value for each group of rows, such as max(hb) - min(hb), "
+        "avg(dose / nullif(weight, 0)) or count(*) FILTER (WHERE hb > 12). It reads the columns of the added table and "
+        "nothing else"
+    ),
+]
+
+
+class OwnSummary(BaseModel):
+    """A summary that is not on the list."""
+
+    name: Annotated[str, Field(description="Name of the new column")]
+    sql: OwnSql
+
+
+class Equation(BaseModel):
+    """A new column of the result."""
+
+    name: str
+    formula: Annotated[
+        str,
+        Field(
+            description="In the language of check_formula, such as weight / height ** 2. It sees one row of the result: its "
+            "columns, the new summaries and the equations before it. A blank part or a division by zero gives a blank"
+        ),
+    ]
+
+
+class Summaries(BaseModel):
+    """What goes with `measures`."""
+
+    order: Annotated[
+        str | None,
+        Field(
+            description="With summary: the date or number of the other table that says which row came first, for first, "
+            "last, change, first_to_last and slope. Left out, it is suggested; `recipe` in the answer has it"
+        ),
+    ] = None
+    own: Annotated[
+        list[OwnSummary] | None,
+        Field(
+            description="With summary: summaries of your own, if none of `measures` says it. Try each with try_own_summary. "
+            "The user has to agree to them before they are saved"
+        ),
+    ] = None
 
 
 class InTime(BaseModel):
@@ -692,7 +748,7 @@ class InTime(BaseModel):
     ] = None
 
 
-class Link(InTime):
+class Link(InTime, Summaries):
     """How one added table, or several of one kind, is matched."""
 
     tables: Annotated[
@@ -721,7 +777,7 @@ class Link(InTime):
     ] = False
 
 
-class Recipe(InTime):
+class Recipe(InTime, Summaries):
     """How to put tables together."""
 
     how: Annotated[
@@ -761,8 +817,10 @@ class Recipe(InTime):
         dict[str, list[str]] | None,
         Field(
             description=f"With summary, column to a list of: {', '.join(combine.SUMMARIES)}. For the share of "
-            "one label write share=LABEL. days_since belongs to the date itself. last, rows_back, first, slope (change per "
-            "day), change (the last value minus the one before), average_of and days_since need known_by and dated"
+            "one label write share=LABEL, and likewise ever=LABEL, never=LABEL, share_above=100, share_below=100 and "
+            "percentile=90. filled is how many values there are, iqr the middle half, days_between the days from the first "
+            "to the last date. last, first, slope (change per day), change (the last value minus the one before) and "
+            "first_to_last go by `order` or by dated. rows_back, average_of and days_since (of the date itself) need known_by and dated"
         ),
     ] = None
     columns: Annotated[list[str] | None, Field(description="With each: columns to add; all if left out")] = (
@@ -801,6 +859,20 @@ class Recipe(InTime):
             description="True: the added tables are of one kind although their columns differ. Ask the user"
         ),
     ] = None
+    equations: Annotated[
+        list[Equation] | None,
+        Field(
+            description="New columns of the result, worked out for each row. The user has to agree to them"
+        ),
+    ] = None
+
+    def written(self) -> list[str]:
+        """Each summary and each equation that somebody wrote, as a person has to see it before saying yes."""
+        own = [o for one in (self, *(self.links or [])) for o in one.own or []]
+        return [
+            *(f"{one_line(o.name, 100)} = {one_line(o.sql, 2000)} (DuckDB SQL)" for o in own),
+            *(f"{one_line(e.name, 100)} = {one_line(e.formula, 2000)}" for e in self.equations or []),
+        ]
 
 
 class Shape(BaseModel):
@@ -2763,12 +2835,14 @@ def _projects_and_data(app: Server) -> None:
         table: Annotated[str | None, Field(description="Also say which columns this table lacks")] = None,
     ) -> dict:
         """What the user keeps for all projects: fixes with new columns, preparations, values to try, blocks of
-        networks and reports as patterns. Use fixes with use_saved_fixes, a preparation by its name as `prep`, values
+        networks, reports as patterns and summaries in SQL for `own` of a combination. Use fixes with use_saved_fixes, a preparation by its name as `prep`, values
         to try as `search` {"saved": name}, and a report with report_from_saved. A project keeps its own copy of what it uses."""
         if name is None:
             return app.act(project, "saved", kind=kind, table=table)
         if kind is None:
-            raise PipelineError("Say which kind it is: fixes, preparation, search, block or report.", "usage")
+            raise PipelineError(
+                "Say which kind it is: fixes, preparation, search, block, report or summary.", "usage"
+            )
         return app.act(project, "saved_one", kind=kind, name=name, table=table)
 
     def may_keep_values(
@@ -2780,8 +2854,15 @@ def _projects_and_data(app: Server) -> None:
         which: list[int] | None = None,
         run: str | None = None,
         values_seen: bool = False,
+        sql: str | None = None,
     ) -> Approval | Elicit[Approval]:
-        """Values that were typed into fixes only go to other projects with the user's own yes."""
+        """Values that were typed into fixes only go to other projects with the user's own yes, and so does a summary
+        that an assistant wrote."""
+        if kind == "summary":
+            question = f"Save the summary '{one_line(name, 80)}' for all projects? {one_line(sql or '', 2000)} (DuckDB SQL)"
+            return ask(
+                ctx, question, "save it in the workbench, in the menu of a column under Combine tables."
+            )
         if not values_seen or kind == "report" or (kind != "search" and table is None):
             return ALREADY
         try:
@@ -2810,10 +2891,13 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Save for all projects")
     def save_for_all_projects(
         project: Project,
-        kind: Literal["fixes", "preparation", "search", "report"],
+        kind: Literal["fixes", "preparation", "search", "report", "summary"],
         name: Annotated[str, Field(description="A name that is there already gets a new version")],
         answer: Annotated[Answered, Resolve(may_keep_values)],
-        table: Annotated[str | None, Field(description="For fixes and a preparation")] = None,
+        table: Annotated[
+            str | None, Field(description="For fixes, a preparation and a summary, whose columns it has")
+        ] = None,
+        sql: Annotated[OwnSql | None, Field(description="For a summary: its text")] = None,
         which: Annotated[
             list[int] | None, Field(description="Only the fixes with these numbers, from 1")
         ] = None,
@@ -2833,6 +2917,12 @@ def _projects_and_data(app: Server) -> None:
             given = {}
         elif kind == "search":
             given = reuse.search_of_run(app.store(project), run or "")
+        elif kind == "summary":
+            approved(answer)
+            if not table or not sql:
+                raise PipelineError("A summary needs its text and the table whose columns it reads.", "usage")
+            made = app.act(project, "save_for_all", kind=kind, name=name, note=note, table=table, sql=sql)
+            return {k: made[k] for k in ("name", "version", "unchanged") if k in made}
         elif table is None:
             raise PipelineError("Say from which table.", "usage")
         else:
@@ -2960,6 +3050,21 @@ def _projects_and_data(app: Server) -> None:
         rows = sample.model_dump() if sample else None
         return await app.job(ctx, project, "combine", **recipe.model_dump(), sample=rows)
 
+    @app.tool("Try a summary in SQL", reads=True)
+    def try_own_summary(
+        project: Project,
+        recipe: Recipe,
+        sql: OwnSql,
+        of: Annotated[
+            str | None, Field(description="With several added tables: the one that is meant")
+        ] = None,
+    ) -> dict:
+        """Check a summary of your own before it goes into `own` of a combination: the kind of value it gives and the
+        columns it reads, or `wrong` with what to change. Nothing is saved. An expression without a summary
+        answers `each_row`: put it into `equations`. In the workbench the user can also see it for a few groups."""
+        found = app.act(project, "try_own_summary", text=sql, of=of, **_given(recipe))
+        return {k: found[k] for k in ("kind", "reads", "wrong", "each_row") if k in found}
+
     @app.tool("Find names that nearly match", reads=True)
     async def suggest_names(
         project: Project,
@@ -3001,18 +3106,36 @@ def _projects_and_data(app: Server) -> None:
         approved(answer)
         return await app.job(ctx, project, "save_alone", name=table, side=side, of=of, **recipe.model_dump())
 
+    def may_combine(
+        project: str,
+        recipe: Recipe,
+        table: str,
+        replace: bool,
+        ctx: Context,
+        accept_blanks: list[str] | None = None,
+        own_types: list[str] | None = None,
+    ) -> Approval | Elicit[Approval]:
+        """An assistant only proposes what it wrote itself. A person has to agree to it."""
+        asked = app.replacing(project, table, replace, ctx)
+        if written := recipe.written():
+            first = f"{asked.message} " if isinstance(asked, Elicit) else ""
+            question = f"{first}Save the table '{one_line(table, 80)}' with what an assistant wrote for it? {'; '.join(written)}"
+            asked = ask(ctx, question, "write it in the workbench, under Combine tables (ithax-ml ui).")
+        return lost_too(ctx, asked, accept_blanks, own_types, "save it in the workbench (ithax-ml ui).")
+
     @app.tool("Save a combination as a table", risky=True)
     async def save_combine(
         project: Project,
         recipe: SameRecipe,
         table: Annotated[str, Field(description="Name for the new table")],
         ctx: Context,
-        answer: Annotated[Answered, Resolve(may_keep)],
+        answer: Annotated[Answered, Resolve(may_combine)],
         replace: Replace = False,
         accept_blanks: Accept = None,
         own_types: OwnTypes = None,
     ) -> dict:
-        """Keep a combination as a table. Use try_combine first and pass on its warnings."""
+        """Keep a combination as a table. Use try_combine first and pass on its warnings. The user is asked first if it
+        has summaries in `own` or new columns in `equations`."""
         approved(answer)
         fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump(), **fits)

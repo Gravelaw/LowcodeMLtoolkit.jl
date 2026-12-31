@@ -10,7 +10,7 @@ import lowcodeml as lc
 
 pytest.importorskip("playwright")
 from playwright.sync_api import expect
-from test_ui import page, step, take, workbench  # noqa: F401
+from test_ui import page, step, summarize, take, workbench  # noqa: F401
 
 
 @pytest.fixture
@@ -92,6 +92,7 @@ def test_results_are_matched_in_time_by_choices_alone(page, workbench, line):  #
     expect(lead).to_contain_text(
         re.compile("[0-9]+ of the 400 rows of log are not used, because they come after")
     )
+    page.get_by_role("button", name=re.compile("^Details of log")).click()
     expect(page.get_by_text("Not at that time").first).to_be_visible()
     expect(page.get_by_label("How much time before")).to_have_value(re.compile("hours"))
     assert not [p for p in problems if "400" not in p]
@@ -107,8 +108,8 @@ def test_the_last_rows_of_a_log_are_put_side_by_side(page, workbench, line):  # 
     page.get_by_label("Start from").select_option("lab")
     page.get_by_role("checkbox", name=re.compile("^log")).check()
     take(page, "Which rows count", "A summary of the time before")
-    page.get_by_role("checkbox", name="average of speed").uncheck()
-    page.get_by_role("checkbox", name="the last ones of speed").check()
+    page.get_by_role("button", name="Remove average of speed").click()
+    summarize(page, "speed", "the last ones side by side")
     many = page.get_by_label("How many side by side")
     expect(many).to_have_value("20")
     many.fill("5")

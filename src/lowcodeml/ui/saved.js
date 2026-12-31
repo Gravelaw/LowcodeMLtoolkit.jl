@@ -8,11 +8,12 @@ const KINDS = {
   preparation: { title: "Saved preparations", none: "No preparation is saved yet.", use: "Use", all: "Save this preparation for all projects", start: "Save these settings…", gone: "Tables and runs that use it keep their own copy." },
   search: { title: "Saved values to try", none: "No values to try are saved yet.", use: "Use", all: "Save these values for all projects", start: "Save these values…", gone: "Runs that used them keep their own copy." },
   report: { title: "Saved report patterns", none: "No report is saved as a pattern yet.", use: "Use…", all: "Save this report for all projects", start: "Save this report as a pattern…", gone: "Reports that were made from it stay." },
+  summary: { title: "Saved summaries", none: "No summary is saved yet.", use: "Use", all: "Save this summary for all projects", start: "Save this summary…", gone: "Tables that use it keep their own copy." },
   block: { title: "Your saved blocks", none: "No block is saved yet. Choose several blocks on a drawing and press Make one block.", gone: "Networks that use it keep their own copy." },
 };
 const HOLDS = { number: "a number", text: "text", "yes/no": "yes or no", date: "a date", time: "a date with time", any: "any column" };
 /** What stands before the names of columns, or for a report of tables, that a saved thing is about. */
-const about = { fixes: "Needs", report: "Asks about" };
+const about = { fixes: "Needs", summary: "Reads", report: "Asks about" };
 const day = (iso) => new Date(iso).toLocaleDateString([], { dateStyle: "medium" });
 export const stampOf = ({ name, version, checksum }) => ({ name, version, checksum });
 /** Such as "customers, version 3". */

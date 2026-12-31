@@ -26,6 +26,14 @@ SWAPS = [TREE, "custom_network"]
 T = {"project": "demo", "table": "staff"}
 P = {"project": "demo"}
 CITY = {"across": "city"}
+OWN = {
+    "base": "staff",
+    "tables": ["long"],
+    "on": [["id", "id"]],
+    "repeats": "summary",
+    "own": [{"name": "swing", "sql": "max(score) - min(score)"}],
+    "equations": [{"name": "half", "formula": "swing / 2"}],
+}
 RULES = [
     {"column": "income", "max": 900_000},
     {"formula": "age > 22"},
@@ -124,6 +132,9 @@ RIGHT = [
     ),
     ("profile_table", {**P, "table": "blown"}),
     ("try_combine", {**P, "recipe": {"base": "staff", "tables": ["long"], "on": [["id", "id"]]}}),
+    ("try_combine", {**P, "recipe": OWN}),
+    ("try_own_summary", {**P, "recipe": OWN, "sql": "max(score) - min(score)"}),
+    ("save_combine", {**P, "recipe": OWN, "table": "summed"}),
     ("save_combine", {**P, "recipe": {"how": "rows", "tables": ["staff", "most"]}, "table": "both"}),
     ("suggest_names", {**P, "recipe": {"base": "staff", "tables": ["most"], "on": [["email", "email"]]}}),
     (

@@ -216,8 +216,11 @@ def test_a_summary_of_another_table_has_them_too(tmp_path):
         "share_ok"
         in p.combine("people", "visits", on="who", measures={"ok": ["share"]})["preview"]["columns"]
     )
-    with pytest.raises(PipelineError, match="which row came last"):
-        p.combine("people", "visits", on="who", measures={"x": ["slope"]})
+    # Without the moment of each row, the one date of the visits gives their order, and all visits count.
+    found = p.combine("people", "visits", on="who", measures={"x": ["slope", "change"]})
+    assert found["recipe"]["order"] == "at" and found["preview"]["rows"][0]["change_x"] == 96
+    with pytest.raises(PipelineError, match="up to the moment of each row"):
+        p.combine("people", "visits", on="who", measures={"at": ["days_since"]})
 
 
 def test_numbers_can_say_what_came_first(tmp_path):

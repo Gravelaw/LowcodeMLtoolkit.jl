@@ -124,6 +124,15 @@ def report_of(store: Store, texts: str | list[str] | None = None) -> dict:
     return found
 
 
+def summary_of(store: Store, sql: str, table: str | None = None, tables_: list[str] | None = None) -> dict:
+    """A summary in SQL of the rows of a table, as it can be saved."""
+    kinds: dict[str, str] = {}
+    for name in tables_ or [table or ""]:
+        found = tables.scoped_scan(store, name)[0].collect_schema()
+        kinds |= {c: kind_of(t) for c, t in found.items() if c != ROW}
+    return {"sql": sql, "columns": kinds}
+
+
 def drawing(graph: dict) -> str:
     """The same for two drawings with the same blocks and arrows, wherever the blocks stand."""
 
@@ -136,6 +145,7 @@ def drawing(graph: dict) -> str:
 
 def content_of(store: Store, kind: str, **given: Any) -> dict:
     ways = {"fixes": fixes_of, "preparation": preparation_of, "search": search_of, "report": report_of}
+    ways["summary"] = summary_of
     if kind not in ways:
         raise PipelineError("Blocks are saved from the drawing they are in. Choose them there.", "usage")
     return ways[kind](store, **given)
@@ -182,6 +192,8 @@ def told(kind: str, content: dict) -> dict:
         words = [f"{k}: {_said(v)}" for k, v in (search.get("space") or {}).items()]
         words += [f"{k}: {_said(v)}" for k, v in search.items() if k != "space"]
         words += [f"{k} stays {_said(v)}" for k, v in content["params"].items()]
+    elif kind == "summary":
+        words = [content["sql"]]
     elif kind == "report":
         asked = {t: ANY for t in several.tables_of(content)}
         return {"words": several.in_words(content), "needs": asked}
@@ -216,7 +228,7 @@ def listed(kind: str | None = None, store: Store | None = None, table: str | Non
         line = {k: one[k] for k in keep if k in one}
         if not one.get("damaged"):
             line |= told(one["kind"], one)
-            if store and table and one["kind"] in ("fixes", "preparation"):
+            if store and table and one["kind"] in ("fixes", "preparation", "summary"):
                 line["missing"] = missing(store, table, one)
         out.append(line)
     return out

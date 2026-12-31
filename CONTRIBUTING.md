@@ -87,7 +87,12 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
+| `summaries.py` | the summaries beside average and total, which of them fit a column, and what is doubtful |
+| `own_summary.py` | summaries that somebody writes in SQL: read by DuckDB's parser, let through piece by piece, written anew |
+| `try_summary.py` | such a summary while it is written: mistakes, and its value for a few groups |
+| `new_columns.py` | new columns of a combined table from equations, kept as steps of it |
 | `matches.py` | the columns two tables were last matched on, and whether that still holds |
+| `link_notes.py` | what is said about a match, short enough for the note beside its table, and how serious it is |
 | `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `past_rows.py` | the earlier rows of the same table: figures that need to know which row came last |
 | `past_answers.py` | which splits keep the answers of earlier rows apart, followed through copies, queries and combined tables |
@@ -178,6 +183,9 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/pages-survival.js` | time until something happens, on Explore and on Model |
 | `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
 | `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |
+| `ui/table-notes.js` | the note beside each added table in that diagram |
+| `ui/summaries.js` | the list of summaries, one line per column, its menu and the box for one's own |
+| `ui/equations.js` | the dialog and the chips for new columns from an equation |
 | `ui/network-canvas.js` | the canvas for networks: boxes, arrows, moving, zoom, keys, and its picture |
 | `ui/pages-network.js` | the page around the canvas, and what the Model page shows about a network |
 | `ui/pages-sql.js` | "Query with SQL": `builder.js` has the choices, `pad.js` the text field, `sql-text.js` where names land, suggestions and layout |

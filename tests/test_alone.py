@@ -164,6 +164,7 @@ def test_two_ticks_on_the_page(page, workbench, shop):  # noqa: F811
     page.get_by_label("Column of sales, match 1").select_option("customer")
     main_ = page.locator("main")
     expect(main_).to_contain_text("10 of the 30 rows of sales find a match")
+    page.get_by_role("button", name="Details of customers").click()
     page.get_by_role("button", name="Look for nearly the same names…").click()
     dialog = page.get_by_role("dialog", name="Nearly the same names")
     acme = dialog.get_by_label("Acme Ltd. (5 rows) is perhaps Acme Ltd")

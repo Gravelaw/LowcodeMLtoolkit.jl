@@ -190,7 +190,9 @@ def _moments(settings: dict, first: str) -> list[dict]:
     for link in _links(settings):
         whole = {"rows_back", "average_of"}  # these count a blank too
         side = [
-            c for c, m in (link.get("measures") or {}).items() if {"last", "first", "change", *whole} & {*m}
+            c
+            for c, m in (link.get("measures") or {}).items()
+            if {"last", "first", "change", "first_to_last", *whole} & {*m}
         ]
         if not link.get("dated") or (link["repeats"] == "summary" and not side):
             continue

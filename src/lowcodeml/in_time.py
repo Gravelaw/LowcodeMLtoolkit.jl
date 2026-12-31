@@ -12,6 +12,7 @@ import math
 import re
 from typing import TYPE_CHECKING
 
+from .link_notes import LOOK, Note
 from .portable import PipelineError
 from .portable_sources import same_moment
 from .store_files import quoted
@@ -144,7 +145,8 @@ def place(how: str | None) -> int:
 
 def ordered(added: list) -> bool:
     """Whether a summary asks which row came last. Then the order in the file decides between equal moments."""
-    return any(how in ("last", "first", "change", "average_of") or place(how) for *_, how in added)
+    ask = ("last", "first", "change", "first_to_last", "average_of")
+    return any(how in ask or place(how) for *_, how in added)
 
 
 def _with_moments(added: list) -> bool:
@@ -242,7 +244,9 @@ def _compared(same: str, number: str, column: str) -> str:
     )
 
 
-from . import past_rows  # noqa: E402  it uses the names above
+from . import past_rows, summaries  # noqa: E402  they use the names above
+
+_BY_PAIRS = ("most_common", *summaries.BY_PAIRS)
 
 
 class InTime:
@@ -602,7 +606,9 @@ class InTime:
         """One line for each row of the first table that has something in the time before it."""
         added = self.link.added if added is None else added
         # DuckDB counts the most common value anew for each row, unless it may choose between equal ones by chance.
-        if (reach := self._reach()) is None or any(how == "most_common" for *_, how in added):
+        if (reach := self._reach()) is None or any(
+            how in _BY_PAIRS or (how or "").startswith("own ") for *_, how in added
+        ):
             return self._before_by_pairs(first, source, added)
         return self._before_in_order(first, source, added, reach)
 
@@ -1105,9 +1111,11 @@ class InTime:
         gaps = facts.get("gaps")
         if self.how == "latest" and gaps and facts["older"] and recipe["back"] is None:
             usual, long = gaps["words"]
-            out.append(
+            most = in_words(gaps["suggest"], self.dates)
+            text = (
                 f"Rows of {other} usually come {usual} apart, and 9 of 10 within {long}. {counted(facts['older'])} of "
-                f"{self.link.base} would get one that is older than {in_words(gaps['suggest'], self.dates)}. You can set how "
-                "old a value may be."
+                f"{self.link.base} would get one that is older than {most}. You can set how old a value may be."
             )
+            short = f"{counted(facts['older'])} would get an old value"
+            out.append(Note(text, short, f"It is older than {most}.", LOOK, "old"))
         return out
