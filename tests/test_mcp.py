@@ -1145,3 +1145,66 @@ async def test_an_assistant_cannot_say_by_itself_what_a_column_means(home, reply
         )
     assert "New models follow it" in asked[0]
     assert "Ada (asked by an assistant)" in {e.get("by") for e in p.store.audit_log()}
+
+
+async def test_what_an_assistant_writes_for_a_combination_needs_a_yes(home):
+    """Own summaries and equations are proposals. A person sees their text before they are kept."""
+    app = server(home)
+    days = "SELECT id, unnest([1, 2, 2]) AS day, age + unnest([0, 3, 5]) AS weight FROM people WHERE id < 50"
+    recipe = {
+        "base": "people",
+        "tables": ["visits"],
+        "on": [["id", "id"]],
+        "repeats": "summary",
+        "measures": {"weight": ["last", "percentile=90", "share_above=40"]},
+        "own": [{"name": "swing", "sql": "max(weight) - min(weight)"}],
+        "equations": [{"name": "part", "formula": "swing / last_weight"}],
+    }
+    for reply in (None, NO, YES):
+        client, asked = connect(app.mcp, reply)
+        async with client:
+            call = Assistant(client, asked)
+            if reply is None:
+                await load(call)
+                await call("save_query", project="demo", sql=days, table="visits")
+                found = await call(
+                    "try_own_summary", project="demo", recipe=recipe, sql="max(weight) - min(day)"
+                )
+                assert found == {"kind": "number", "reads": ["weight", "day"]}
+                for sql, says in {
+                    "max(wait)": "Did you mean weight?",
+                    "max(getenv('HOME'))": "not available",
+                }.items():
+                    found = await call("try_own_summary", project="demo", recipe=recipe, sql=sql)
+                    assert says in found["wrong"] and "kind" not in found
+                assert (await call("try_own_summary", project="demo", recipe=recipe, sql="weight * 2"))[
+                    "each_row"
+                ]
+                found = await call("try_combine", project="demo", recipe=recipe)
+                assert found["recipe"]["order"] == "day" and found["recipe"]["own"][0]["by"] == "assistant"
+                assert {"last_weight", "percentile_90_weight", "swing", "part"} <= set(
+                    found["preview"]["columns"]
+                )
+                assert found["equations"][0]["name"] == "part"
+                [ties] = [w for w in found["warnings"] if "two rows with the same day" in w]
+                assert ties.startswith("Some values of id have") and not any(c.isdigit() for c in ties)
+            keep = {"project": "demo", "recipe": recipe, "table": "wide"}
+            if reply is not YES:
+                said = await call.refused("save_combine", **keep)
+                assert "swing = max(weight) - min(weight) (DuckDB SQL)" in (asked[-1] if asked else said)
+                assert "part = swing / last_weight" in (asked[-1] if asked else said)
+                assert "wide" not in app.store("demo").manifest()["tables"]
+                continue
+            assert (await call("save_combine", **keep))["rows"] == found["rows"]
+            done = [c["result"] for c in assistants.log(app.store("demo")) if c["tool"] == "save_combine"]
+            assert done == ["refused", "declined", "done"]  # the question is no call of its own
+            [event] = [e for e in app.store("demo").audit_log() if e["event"] == "tables combined"]
+            assert event["own"][0]["by"] == "assistant" and event["equations"] == [
+                "part from last_weight, swing"
+            ]
+            swing = {"kind": "summary", "name": "swing", "table": "visits", "sql": recipe["own"][0]["sql"]}
+            assert (await call("save_for_all_projects", project="demo", **swing))["version"] == 1
+            assert "Save the summary 'swing' for all projects?" in asked[-1]
+            found = await call("saved_things", project="demo", kind="summary")
+            [one] = found["saved"]
+            assert one["name"] == "swing"

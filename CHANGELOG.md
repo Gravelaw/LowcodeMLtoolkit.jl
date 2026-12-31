@@ -8,6 +8,12 @@ A project made with one version opens in every later one. It may not open in an 
 
 **New**
 
+- **Combine tables, all in one picture:** each added table has a note beside it that says what needs a look, how many rows match and what you can do about it. **Details** opens the rest. The notes and buttons that stood in several places below are gone.
+- **Summaries in one line per column:** Combine tables suggests what fits each column, and a menu has the others. New are percentiles, the middle half, range, share above or below a limit, ever and never, days between, and how many values there are. First, last, change and trend now also work without matching by time.
+- **Your own summary in SQL,** checked while you type and tried on a few groups before you use it. You can save it for all projects.
+- **A new column from an equation** on the combined table, such as `last_weight / height ** 2`. Updates, pipelines and predictions work it out again.
+- **Assistants can propose both.** A person sees the text and says yes before anything is saved.
+- **The picture of Combine tables keeps its height** when you add tables, and scrolls to the new one.
 - **Models that leave out weak columns:** ridge and logistic regression, and ridge forecasts, have the setting "Drop columns". The run names the columns that were dropped.
 - **A model you can read:** LightGBM and XGBoost can learn one curve per column (`curves=yes`). The page draws the whole model, and says which pairs of columns act together. `ithax-ml curves 1` prints it. Assistants read it with the tool `model_curves`.
 - **Order within lists:** which horse of a race, which product of a search comes first? Name the column with the lists under "Put rows in order within lists" (`--within race`). The run gets scores for the order and a picture of how often a right row is near the top, and predictions tell the place of each row. It works with every kind of model.
@@ -46,6 +52,11 @@ A project made with one version opens in every later one. It may not open in an 
 **Do again**
 
 - **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
+
+**Repaired**
+
+- **Combining with a table called "other"** and one more table stopped with "There is no column". It works now.
+- **Replacing a table by its file** says so in fewer words.
 
 ## 0.2.0b4
 

@@ -162,6 +162,7 @@ def _linked(
         raise PipelineError("Tables under each other match no rows. Add columns instead.")
     given = {k: recipe.pop(k) for k in ("base", "how", "alike", "links") if k in recipe}
     recipe.pop("sample", None)
+    recipe.pop("equations", None)
     named = recipe.pop("named", None)
     own = combine._link(store, **recipe)
     asked = combine._by_new_names(

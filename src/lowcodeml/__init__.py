@@ -219,6 +219,11 @@ class Project:
         both have, whose blanks are filled), and alike=True for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
         sets those one by one, see `combine.check`.
 
+        measures={"hb": ["average", "last", "percentile=90"], "result": ["share=late"]} says how several rows become one;
+        order names the date or number that puts them in order. own={"swing": "max(hb) - min(hb)"} adds summaries of your
+        own in DuckDB SQL, see `try_summary`. equations={"bmi": "weight / height ** 2"} adds new columns, worked out for
+        each row of the result as in `check_formula`. Both are kept with the table, so an update works them out again.
+
         `same` pairs names that are spelled differently: same={"Acme Ltd.": "Acme Ltd"}, the name in `base` and the one
         in the other table. `suggest_names` finds such pairs, and `unmatched` shows the rows without a match.
 
@@ -251,8 +256,23 @@ class Project:
                 if save
                 else combine.check(self.store, **recipe, **sample)
             )
+        for key, text in (("own", "sql"), ("equations", "formula")):
+            if isinstance(options.get(key), dict):
+                options[key] = [{"name": n, text: t} for n, t in options[key].items()]
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
+
+    def try_summary(
+        self, base: str, tables: str | list[str], sql: str, on: Any = None, groups: int = 5, **options: Any
+    ) -> dict:
+        """What a summary of your own gives for a few groups, beside the rows that went in, or `wrong` with what to change:
+        p.try_summary("patients", "visits", "max(hb) - min(hb)", on="patient"). Nothing is saved. With several
+        `tables`, `of` names the one that is meant."""
+        from . import combine, try_summary
+
+        others = [tables] if isinstance(tables, str) else tables
+        recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
+        return try_summary.check(self.store, sql, groups=groups, **recipe)
 
     def unmatched(
         self,
@@ -584,7 +604,7 @@ class Project:
 
     def saved(self, kind: str | None = None, table: str | None = None) -> list[dict]:
         """What you keep for all projects on this computer: "fixes" (with new columns), "preparation", "search" (values
-        to try), "block" and "report" (a pattern). With a table, `missing` names the columns it lacks."""
+        to try), "block", "report" (a pattern) and "summary" (in SQL, for `own` of `combine`). With a table, `missing` names the columns it lacks."""
         from .reuse import listed
 
         return listed(kind, self.store, table)
@@ -595,6 +615,7 @@ class Project:
         - `save_for_all("fixes", "bills", table="orders", which=[1, 3])`: all fixes, or those with these numbers
         - `save_for_all("preparation", "customers", table="orders")`: the one of the table, or `prep=...`
         - `save_for_all("search", "wide", model="lightgbm", search={...}, params={...})`
+        - `save_for_all("summary", "swing", table="visits", sql="max(hb) - min(hb)")`
         - `save_for_all("report", "monthly")`: headings, texts and questions of the open report, without its numbers
 
         Use them with `use_fixes`, `prep`, `train(prep="customers@3", search="wide")` or `report().from_saved(name)`."""

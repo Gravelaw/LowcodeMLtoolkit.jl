@@ -312,7 +312,7 @@ export function databases(app, { done, gone }) {
     let fits = null, large = false, timer = 0, asked = 0;
     const replaces = () => {
       const old = app.view.tables[name.value.trim()];
-      nameHint.textContent = old ? `Replaces the ${plural(old.original.rows, "row")} of ${name.value.trim()}. Its fixes, types and uses stay.` : "";
+      nameHint.textContent = old ? `Replaces the ${plural(old.original.rows, "row")} of ${name.value.trim()}.` : "";
       nameHint.className = old ? "warn" : "";
     };
     replaces();

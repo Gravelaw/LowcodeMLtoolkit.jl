@@ -160,7 +160,10 @@ def _write(store: Store, entry: dict) -> None:
     path = store.path / FILE
     with file_lock(store.path / ".assistant.lock"):
         lines = read_lines(path)
-        limit = (datetime.now(UTC) - timedelta(days=settings(store)["keep_days"])).isoformat()
+        keep = (store.manifest().get(SECTION) or {}).get(
+            "keep_days", KEEP
+        )  # `settings` looks through all tables
+        limit = (datetime.now(UTC) - timedelta(days=keep)).isoformat()
         if lines and json.loads(lines[0]).get("time", "") < limit:
             gone = {e["id"] for e in map(json.loads, lines) if e.get("time", limit) < limit}
             kept = [line for line in lines if json.loads(line)["id"] not in gone]
@@ -179,9 +182,14 @@ def record(store: Store) -> list[dict]:
     for call in calls.values():
         if "tool" not in call:
             continue
-        # A question to the person ends the call, and the same call comes back with the answer.
+        # A question to the person ends the call, and the same call comes back with the answer. By then it can also name
+        # the table that it made.
         before = out[-1] if out else {}
-        if before.get("result") == "asked" and all(before.get(k) == call.get(k) for k in ("tool", *_NAMES)):
+        if (
+            before.get("result") == "asked"
+            and before["tool"] == call["tool"]
+            and all({*before.get(k, ())} <= {*call.get(k, ())} for k in _NAMES)
+        ):
             out.pop()
         out.append(call)
     return out
