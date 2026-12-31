@@ -517,7 +517,7 @@ def _each(task: str, params: dict, search: dict) -> tuple:
     plan = tuning.plan("auto", task, params, search, 0)
     stays = {kind: _full(kind, task, plan.own.get(kind, {})) for kind in plan.models}
     limits = plan.trials, plan.minutes, plan.trial_seconds, plan.no_better
-    return *limits, plan.stack, sorted(plan.models), plan.space, stays
+    return *limits, plan.prefer, plan.stack, sorted(plan.models), plan.space, stays
 
 
 def _full(model: str, task: str, params: dict) -> dict:

@@ -72,6 +72,16 @@ ithax-ml train lightgbm --answer-range 90
 
 To write the range into a file, add `--output range` when you [predict](../use/predict.md). It needs at least 50 validation rows, and holds on average, not for each kind of row.
 
+## Likely classes
+
+With outcomes, a model can name every class that is still likely instead of only one. Choose it under **More**, **Likely classes**, or:
+
+```
+ithax-ml train lightgbm --answer-range 90
+```
+
+A row gets one class if the model is sure, and several if it isn't. They hold the real one for about 90% of the rows of each class, also of a rare one. **How many classes are likely?** shows how often the model is sure. With `--output range`, predictions get one more column, such as `medal_likely`: "gold, silver".
+
 ## Put rows in order
 
 Some questions are about an order within a list: which horse of a race, which product of a search, which patient of a ward first. Open **Put rows in order within lists** and choose the column that names the list:

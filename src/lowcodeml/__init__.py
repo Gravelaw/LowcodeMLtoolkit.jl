@@ -1149,6 +1149,8 @@ class Project:
         minutes: float | None = None,
         trial_seconds: float | None = None,
         no_better: int | None = None,
+        together: int | None = None,
+        prefer: str | None = None,
         start_from: dict | str | int | None = None,
         space: dict[str, Any] | None = None,
         models: list[str] | None = None,
@@ -1163,7 +1165,9 @@ class Project:
         without a better one. `start_from=12` tries the best settings of run 12 first, which can be about another table.
         `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
         The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
-        `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
+        `stack` also tries the best ones together. With one kind of model `together=5` also tries its five best trials
+        together, each with a learned share. `prefer="fast"` takes the fastest trial that is about as good as the best
+        one: within one standard error of it, in less than half the time. `usual_space` shows where each setting is looked for.
 
         `continue_from=12` goes on with the search of run 12, or with one that was cut off, by the name of its file in
         the folder `searches`. Then `trials` and `minutes` say how much more, and `space` may try other values.
@@ -1179,6 +1183,8 @@ class Project:
             "space": space,
             "models": models,
             "stack": stack or None,
+            "together": together,
+            "prefer": prefer,
         }
         wanted = {k: v for k, v in wanted.items() if v is not None}
         if continue_from is not None:

@@ -302,7 +302,7 @@ class Recorder:
             lists = core.alike(rows, core.as_names(spec["within"]))
             lists = record_keys.sealed(record_keys.plain(lists), record_keys.of(self.folder)[0])
             found, more = found.with_columns(g=lists), [*more, "g"]
-        if "around" in self.scorer.fitted:
+        if "around" in self.scorer.fitted and spec["task"] == "regression":
             low, high = (result[c] for c in core.range_columns(spec))
             found, more = found.with_columns(l=low, u=high), [*more, "l", "u"]
         found = found.filter(pl.col("k").is_not_null())
@@ -1231,7 +1231,7 @@ def _accuracy(
         return out
     some = known[core.some_rows(known.height, SCORED_ROWS, 0)]
     said, real, weight = _said(some, spec), some["real"].cast(pl.Float64).to_numpy(), _counts(some)
-    if around := scorer.fitted.get("around"):
+    if (around := scorer.fitted.get("around")) and spec["task"] == "regression":
         whole = some.filter(pl.col("l").is_not_null() & pl.col("u").is_not_null())
         if whole.height >= MIN_KNOWN:
             happened, much = whole["real"].cast(pl.Float64), whole["w"].fill_null(1.0)
@@ -1314,9 +1314,10 @@ def _with_range(
             gap, size = np.abs(said[use] - real[use]), float(np.abs(real[use]).sum())
             return float(gap.mean()) if metric == "mae" else float(gap.sum()) / size if size else None
         much = None if weight is None else weight[use]
-        return core.score_metrics(
-            real[use], said[use], spec["task"], spec["threshold"], own=own, weight=much
-        ).get(metric)
+        limit = (
+            None if said.ndim == 2 else spec["threshold"]
+        )  # of three or more classes the answer itself is kept
+        return core.score_metrics(real[use], said[use], spec["task"], limit, own=own, weight=much).get(metric)
 
     whole = score(np.arange(len(real)))
     if whole is None or len(real) < MIN_KNOWN:

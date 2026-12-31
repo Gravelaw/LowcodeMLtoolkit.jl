@@ -43,7 +43,25 @@ A new search can begin where an earlier run was good, also with another table of
 ithax-ml train lightgbm --search --start-from 12
 ```
 
-If a trial is nearly as good and much faster, take that one: **Train trial 7**, or `ithax-ml train --from-trial 12:7`.
+## Weigh score against speed
+
+**Score and speed** shows every trial by its seconds. If one is nearly as good and much faster, take that one: **Train trial 7**, or `ithax-ml train --from-trial 12:7`.
+
+To have it taken by itself, choose **The fastest one that is about as good** under **More limits**:
+
+```
+ithax-ml train lightgbm --search --prefer fast
+```
+
+About as good means within one standard error of the best score over the [folds](../start/first-project.md#3-set-test-rows-aside), in less than half the time. It needs 3 folds. Seconds differ, so another computer may choose another trial.
+
+## Put the best trials together
+
+```
+ithax-ml train xgboost --search --together 5
+```
+
+The five best trials also answer as one, each with a learned share. The mix is only kept if it scores better. It's slower to train, to answer and to explain, so look at the gain first. The trials must prepare the columns alike, so fewer may join.
 
 ## Save time
 

@@ -8,6 +8,7 @@ import lowcodeml as lc
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
+from lowcodeml.report import finding_of
 
 QUICK = {"n_estimators": 100, "learning_rate": 0.1, "curves": "yes"}
 
@@ -95,6 +96,25 @@ def test_refused_in_words(houses, capsys):
     run = p.train("lightgbm", params=QUICK)
     assert main(["curves", run["id"], "-p", str(p.store.path)]) == 0
     assert "every answer starts at" in capsys.readouterr().out
+
+
+def test_the_report_takes_the_curves_and_names_columns_that_add_nothing(tmp_path):
+    rng = np.random.default_rng(2)
+    x = {c: rng.normal(size=600) for c in ("size", "noise", "other")}
+    pay = 1e4 * np.sign(x["size"]) + rng.normal(size=600)
+    pl.DataFrame({**x, "same": [1.0, 2.0] * 300, "pay": pay}).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "t.csv", "t")
+    p.roles("t", pay="target")
+    p.split("t", folds=3)
+    run = p.train("lightgbm", params={**QUICK, "n_estimators": 3, "min_split_gain": 1e6, "pairs": 3})
+    found = p.curves(run)
+    assert [c["size"] > 0 for c in found["curves"]] == [True, False, False, False]
+    assert all(q["adds"] == 0 for c in found["curves"][1:] for q in c["points"])
+    kept = finding_of(p.store, "model_curves", {"run": run["id"]})
+    [row] = kept["rows"]
+    assert row["column"] == "size" and row["lowest"] < 0 < row["highest"] and "whole model" in kept["text"]
+    assert "noise" in kept["notes"][0] and kept["request"]["action"] == "model_curves"
 
 
 def test_without_a_pair_that_acts_together_none_is_made_up():

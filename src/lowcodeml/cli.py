@@ -124,6 +124,8 @@ def _search(args: argparse.Namespace) -> dict | None:
         "no_better": args.no_better,
         "start_from": args.start_from,
         "models": args.models,
+        "together": args.together,
+        "prefer": args.prefer,
     }
     wanted |= {"space": space or None, "stack": args.stack or None}
     wanted = {k: v for k, v in wanted.items() if v is not None}
@@ -1593,6 +1595,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     hunt.add_argument("--search-from", metavar="NAME", help="start from saved values to try, such as wide@2")
     hunt.add_argument("--stack", action="store_true", help="with auto: also try the best ones together")
+    hunt.add_argument(
+        "--together",
+        type=int,
+        metavar="TRIALS",
+        help="with one kind of model: also try so many of the best trials together, each with a learned share: 2 to 10",
+    )
+    hunt.add_argument(
+        "--prefer",
+        choices=["score", "fast"],
+        help="fast: take the fastest trial that is about as good as the best one (score)",
+    )
     p.add_argument(
         "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
     )
@@ -1626,7 +1639,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--answer-range",
         metavar="PERCENT",
-        help="how many of the real values should lie in the range around a predicted number: 50 to 99, or off (80)",
+        help="how many of the real values should lie in the range around a predicted number: 50 to 99, or off (80). For "
+        "outcomes: how often the likely classes should hold the real one (off)",
     )
     p.add_argument(
         "--answer-range-width",
@@ -1645,7 +1659,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--threshold",
         type=_value,
         help="from which chance the answer is yes: a number, or best: the best one for the chosen score "
-        "(default: 0.5, or where the weights of the outcomes balance)",
+        "(default: 0.5, or where the weights of the outcomes balance). With three or more classes, cheapest: the class "
+        "whose mistakes should cost least",
     )
     p.add_argument(
         "--handle",
