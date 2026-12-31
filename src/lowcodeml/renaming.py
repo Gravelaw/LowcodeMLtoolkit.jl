@@ -108,11 +108,18 @@ def _free(folder: Path, name: str) -> Path:
     if target.is_dir() and not target.samefile(folder):
         removal.finish(target)  # an earlier project of this name whose deletion was cut off
     for other in folder.parent.iterdir():
-        if other.name.casefold() == name.casefold() and not other.samefile(folder):
+        if other.name.casefold() == name.casefold() and not _same(other, folder):
             raise PipelineError(
                 f"There is already something called {other.name} in {folder.parent}.", "exists"
             )
     return target
+
+
+def _same(one: Path, other: Path) -> bool:
+    try:
+        return one.samefile(other)
+    except OSError:  # a link that leads nowhere
+        return False
 
 
 def _move(source: Path, target: Path) -> None:

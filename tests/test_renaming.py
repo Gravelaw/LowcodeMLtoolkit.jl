@@ -129,6 +129,14 @@ def test_a_name_that_is_taken(project):
     assert other.store.manifest()["name"] == "Other"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="making such a link needs an administrator there")
+def test_a_name_of_a_link_that_leads_nowhere(project):
+    project.store.path.with_name("gone").symlink_to(project.store.path.with_name("nowhere"))
+    with pytest.raises(PipelineError, match="already something called gone"):
+        project.rename_project("gone")
+    assert project.frame("people").height
+
+
 def test_only_capital_letters_change(project):
     project.rename_project("Demo")
     assert [p.name for p in project.store.path.parent.glob("*/project.toml") if p] == ["project.toml"]
