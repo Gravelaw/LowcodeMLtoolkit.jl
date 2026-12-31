@@ -32,6 +32,7 @@ import shutil
 import tempfile
 import time
 import tomllib
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -103,6 +104,19 @@ def check_name(name: str, what: str = "name") -> str:
             f"'{name}' is not a usable {what}. Use letters, digits, spaces, - and _ (up to 64)."
         )
     return name
+
+
+def fit_name(words: str, instead: str = "table") -> str:
+    """The nearest usable name to the words of a file, a sheet or a folder. Every door names tables with it, and
+    `tableName` in ui/core.js does the same. A name that always worked stays as it is."""
+    name = words.replace(".", "_").strip()[:64].strip()
+    if not _NAME.fullmatch(name):
+        letters = unicodedata.normalize("NFKD", words.replace("ß", "ss"))
+        plain = "".join(c for c in letters if not unicodedata.category(c).startswith("M"))
+        name = (
+            re.sub(r"[ _-]*(?:[^A-Za-z0-9 _-]+[ _-]*)+", "_", plain).strip("_- ")[:64].strip("_- ") or instead
+        )
+    return f"{name}_{instead}" if name.lower() in _RESERVED else name
 
 
 def is_link(path: Path) -> bool:
@@ -454,7 +468,7 @@ class Store:
     @classmethod
     def create(cls, path: str | Path, task: str = "analysis", name: str | None = None):
         path = Path(path).resolve()
-        name = check_name(name or path.name, "project name")
+        name = check_name(name, "project name") if name else fit_name(path.name, "project")
         if task not in TASKS:
             raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
         if path.exists() and any(path.iterdir()):

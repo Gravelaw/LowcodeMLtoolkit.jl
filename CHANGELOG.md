@@ -49,9 +49,14 @@ A project made with one version opens in every later one. It may not open in an 
 - **A run of several models** is read by assistants in half the space, so that more room is left for your questions.
 - **Advice to assistants that led nowhere:** after a query with "Results only", when a report file exists already, and when past forecasts can't be shown.
 - **`ithax-ml mcp --setup` with a folder that doesn't exist** printed a text that could not work. It now says which folder is missing.
+- **File names with signs such as `+`, `(`, `&` or `ä`** can be added from the command line and Python: `sales (1).csv` becomes the table `sales_1`. The app uses the same names. A folder for a new project can have such signs, too, and `ithax-ml create` takes `--name`.
+- **A file no longer replaces the table of another file** when both names come out the same, such as `sales_2024.csv` and `sales.2024.csv`. The command line and Python stop and ask for a name. Adding the same file again still updates its table.
+- **Several files at once:** all names are checked before the first file is added. `--look` shows the names that the tables would get, and warns when one can't be used.
+- **The same file twice in one table:** the message now says to leave one out, instead of a way that counts its rows twice.
 
 **Do again**
 
+- **You added files from the command line or Python whose names differ only in a dot and `_`, or after 64 letters:** the last one replaced the others without a question. Look at `ithax-ml log`, and add the missing ones with `--name`.
 - **Your workspace has a link to a project in another folder:** the app names it at the start and no longer opens it. Start with `--root` and that folder.
 
 **Repaired**

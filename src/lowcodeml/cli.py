@@ -61,7 +61,7 @@ from .portable import (
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import TASKS, Store, held, no_place, size_words
+from .project import TASKS, Store, fit_name, held, no_place, size_words
 from .sources import KINDS
 from .watched import UNITS
 from .words import listed, plural
@@ -420,6 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--task", choices=TASKS, default="analysis", help="what the project is for (default: analysis)"
     )
+    p.add_argument("--name", help="name of the project (default: the name of the folder)")
 
     p = command("practice", "Start or open a project with made-up customers and orders", project=False)
     p.add_argument("path", nargs="?", default="practice")
@@ -2659,8 +2660,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         found = pack.repeat(args.pack, args.files, args.keep, progress=_say)
         return (found if args.json else pack.in_words(found)), 0 if found["ok"] else 3
     if name == "create":
-        store = Store.create(args.path, args.task)
-        return {"project": str(store.path), "task": args.task}, 0
+        store = Store.create(args.path, args.task, args.name)
+        called = {"name": n} if (n := store.manifest()["name"]) != store.path.name else {}
+        return {"project": str(store.path), **called, "task": args.task}, 0
     if name == "practice":
         from .made_up import start
 
@@ -4098,14 +4100,46 @@ def _stop_signals() -> Iterator[threading.Event]:
             signal.signal(kind, handler)
 
 
+ONE_NAME = "--name is for one file. Several files are named after their files."
+
+
+def _same_name(files: list[str]) -> str | None:
+    """What to say when two files would get one name, so that one of them would be lost."""
+    from . import remote
+
+    names: dict[str, str] = {}
+    for file in files:
+        there = remote.named(file)
+        name = fit_name(there[1].rpartition(".")[2]) if there else table_name(file)
+        if first := names.get(name.lower()):
+            return f"{first} and {file} would both become the table '{name}'. Add one of them with --name."
+        names[name.lower()] = file
+    return None
+
+
+def _look_into(project: Project, args: argparse.Namespace, of_file: dict) -> dict | list[dict]:
+    """What each file holds, the tables that would be made, and why a name would be refused."""
+    seen, name, parts = [], args.name, args.part or (True if args.all_sheets else None)
+    if name and len(args.files) > 1 and not args.as_one:
+        raise PipelineError(ONE_NAME)
+    for file in args.files:
+        seen.append(project.look(file, name, parts=parts, as_one=args.as_one, **of_file))
+        if args.as_one:  # the first file names the table of all
+            name = name or table_name(file)
+    if not args.as_one and (clash := _same_name(args.files)):
+        seen[0]["warnings"].append(clash)
+    return seen[0] if len(seen) == 1 else seen
+
+
 def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     """One table per file. A file that cannot be read stops the rest, and the message says how far it came."""
+    from . import remote
+
     of_file = {k: v for k, v in _file_options(args).items() if v is not None}
     if args.type:
         of_file["types"] = dict(args.type)
     if args.look:
-        seen = [project.look(file, **of_file) for file in args.files]
-        return seen[0] if len(seen) == 1 else seen
+        return _look_into(project, args, of_file)
     fits = {"like": args.like, **_fits(args)}
     of_table = {"where": args.where or None, "since": args.since, "large": args.large or None}
     of_table["columns"] = "all" if args.columns == "all" else _names(args.columns or "") or None
@@ -4114,8 +4148,6 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
         of_table["version"] = args.version
 
     def add(source: str, name: str | None = None) -> dict:
-        from . import remote
-
         if not (found := remote.named(source)):
             if of_table:
                 raise PipelineError(
@@ -4147,10 +4179,12 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     if len(args.files) == 1:
         return add(args.files[0], args.name)
     if args.name:
-        raise PipelineError("--name is for one file. Several files are named after their files.")
-    stems = [table_name(f).strip().lower() for f in args.files]
-    if twice := next((s for s in stems if stems.count(s) > 1), None):
-        raise PipelineError(f"Two files would both become the table '{twice}'. Add one of them with --name.")
+        raise PipelineError(ONE_NAME)
+    if clash := _same_name(args.files):
+        raise PipelineError(clash)
+    for file in args.files:  # before the first one is added
+        if not remote.named(file):
+            project._names(file, sheet=args.sheet)
     added = []
     for file in args.files:
         try:
@@ -6200,6 +6234,8 @@ def show_found(seen: dict) -> str:
             for p in seen["parts"][:20]
         ]
         lines.append(f"holds {len(seen['parts'])}: {', '.join(sizes)}. Shown is {seen['parts'][0]['name']}.")
+    if seen.get("tables"):
+        lines.append(f"would become: {', '.join(seen['tables'])}")
     lines += [f"question: {q['text']}" for q in seen["questions"]]
     width = max(len(c["name"]) for c in seen["columns"])
     for column in seen["columns"]:
@@ -6240,6 +6276,8 @@ def show_line(item: Any) -> str:
         if item.get("damaged"):
             return f"{head}  cannot be read: {item['why']}"
         return "  ".join([head, item["created"][:10], *([item["note"]] if item["note"] else [])])
+    if "rows_in_file" in item:
+        return show_found(item)
     if "summary" in item:
         score = item["summary"][item["metric"]]
         about = item["about"]

@@ -21,7 +21,7 @@ import polars as pl
 from . import data, reading, statfiles
 from . import portable as core
 from .portable import ROW, PipelineError
-from .project import Progress, Store, digest, silent, size_words
+from .project import Progress, Store, digest, fit_name, silent, size_words
 
 PACKED = {".gz", ".zip"}
 MOST_UNPACKED = 50 << 30
@@ -285,15 +285,26 @@ def names_for(parts: list[Part], prefix: str | None = None) -> list[str]:
     """A free table name for each part."""
     out: list[str] = []
     for part in parts:
-        own = PurePosixPath(part.name.replace("\\", "/")).name if part.name else part.path.name
-        own = re.sub(r"\.[A-Za-z0-9]{1,8}$", "", own) if not part.name or "." in own else own
-        base = " ".join(filter(None, (prefix, own)))
-        base = re.sub(r"[^A-Za-z0-9 _-]+", "_", base).strip("_- ")[:60] or "table"
+        if part.name is None:
+            own = data.table_name(part.path)
+        elif part.path.suffix.lower() == ".zip":
+            own = data.table_name(PurePosixPath(part.name.replace("\\", "/")).name)
+        else:  # a sheet, or a table of a database
+            own = fit_name(part.name)
+        base = fit_name(f"{prefix} {own}") if prefix else own
         name, copy = base, 2
         while name.lower() in {n.lower() for n in out}:
-            name, copy = f"{base}_{copy}", copy + 1
+            name, copy = f"{base[:60]}_{copy}", copy + 1
         out.append(name)
     return out
+
+
+def free_names(store: Store, parts: list[Part], prefix: str | None = None) -> list[str]:
+    """The same, and refused when a table from something else has one of them. With a `prefix`, somebody chose them."""
+    names = names_for(parts, prefix)
+    for name, part in zip(names, parts, strict=True) if not prefix else ():
+        data.free_name(store, name, part.path.name, part.path, sheet=part.name, part=True)
+    return names
 
 
 # ---- several parts as one table
@@ -476,6 +487,13 @@ def _ask_differ(found: list[dict], twice: list[list[str]], renamed: dict[str, st
             else []
         )
         said.append(f"{one['part']} {' and '.join(words)}")
+    if not found:
+        return PipelineError(
+            f"{'; '.join(said)}, so their rows would count twice. Leave one of them out. Only if every row should count "
+            "once for each file, say so (differ = keep).",
+            "parts_differ",
+            [{"same_file": labels} for labels in twice],
+        )
     more = f"; and {len(found) - 3} more differ" if len(found) > 3 else ""
     hint = (
         f" Perhaps the same: {', '.join(f'{a} and {b}' for a, b in renamed.items())} (same)."
@@ -484,7 +502,12 @@ def _ask_differ(found: list[dict], twice: list[list[str]], renamed: dict[str, st
     )
     return PipelineError(
         f"The parts are not alike. {'; '.join(said)}{more}.{hint} Put them together all the same, with blanks where a "
-        "part has no such column (differ = keep), or leave a part out.",
+        "part has no such column (differ = keep), or leave a part out."
+        + (
+            " The rows of the same file would then count twice, so leave one of these out first."
+            if twice
+            else ""
+        ),
         "parts_differ",
         [*found, *({"same_file": labels} for labels in twice), *([{"renamed": renamed}] if renamed else [])],
     )
@@ -537,6 +560,7 @@ def _under_each_other(
         notes += [
             f"{one['part']} has no {', '.join(one['lacks'])}. Blank there." for one in found if one["lacks"]
         ]
+    notes += [f"{' and '.join(labels)} are the same file, so their rows count twice." for labels in twice]
     notes += other_kinds(columns) + marks["notes"]
     for r in read:
         notes += [f"{r.part.label}: {n}" for n in r.meta["notes"] if not n.startswith("Read sheet")]

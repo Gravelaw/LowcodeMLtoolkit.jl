@@ -19,6 +19,11 @@ def mark(paths: Iterable[Path]) -> str:
     return digest([[p.name, about.st_size, about.st_mtime_ns] for p, about in found])
 
 
+def name_of(place: dict | None) -> str | None:
+    """The file or folder that a table is named after."""
+    return Path(place.get("path") or place["sources"][0]["path"]).name if place else None
+
+
 def _ours(store: Store, path: Path) -> bool:
     """An upload, or something the app unpacked. It is gone after the import."""
     return path.resolve().is_relative_to(store.path / ".tmp")
