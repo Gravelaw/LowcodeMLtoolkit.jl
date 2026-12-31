@@ -2522,6 +2522,7 @@ def _overview(gate: Gate, asked: dict, result: dict) -> dict:
 
 def _summary(gate: Gate, asked: dict, result: dict) -> dict:
     """A pivot table: lines of small groups go, and as many others as it takes that they cannot be worked out."""
+    result = _only_how_many(gate, result)
     keys, names = result["by"], result["columns"]
     small = gate.judge.groups(asked["table"], keys, asked.get("where"), asked.get("value"))
     rare = gate.judge.about(asked["table"])["rare"]
@@ -2635,6 +2636,29 @@ _CHARTS: dict[str, Callable] = {
 }
 
 
+def _only_how_many(gate: Gate, result: dict) -> dict:
+    """A table or a chart without the listed categories that no row has: which they are is a count of 0."""
+    if not (absent := result.get("absent")):
+        return result
+    gate.held += 1
+    away, by = {*absent["names"]}, result.get("by")
+    by = by[0] if isinstance(by, list) else by
+    out = {k: v for k, v in result.items() if k != "absent"} | {"categories_without_rows": len(away)}
+
+    def stays(line: Any) -> bool:
+        label = line[0] if isinstance(line, list) else line.get(by, line.get("name"))
+        return label not in away
+
+    for part in ("rows", "groups"):
+        if isinstance(result.get(part), list):
+            out[part] = [line for line in result[part] if stays(line)]
+    if isinstance(result.get("groups"), int) and "rows" in out:
+        out["groups"] -= len(result["rows"]) - len(out["rows"])
+    if "notes" in out:
+        out["notes"] = [n for n in out["notes"] if not n.startswith("Without rows: ")]
+    return out
+
+
 def _chart(gate: Gate, asked: dict, result: dict) -> dict:
     kind, chosen = result.get("kind"), gate._as_made.get("settings") or {}
     labels = [chosen["across"]] if gate.is_label(result["table"], chosen.get("across") or "") else []
@@ -2647,10 +2671,7 @@ def _chart(gate: Gate, asked: dict, result: dict) -> dict:
         {k: v for k, v in chosen.items() if k in ("across", "colour", "panels", "up", "where")},
         table=result["table"],
     )
-    drawn = {k: v for k, v in result["result"].items() if k != "absent"}
-    if "absent" in result["result"]:  # which categories have no row is a count of 0
-        gate.held += 1
-        drawn["notes"] = [n for n in drawn.get("notes", []) if not n.startswith("Without rows: ")]
+    drawn = _only_how_many(gate, result["result"])
     return {**result, "result": _drawn(gate, asked, kind, drawn)}
 
 

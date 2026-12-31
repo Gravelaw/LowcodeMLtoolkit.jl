@@ -39,6 +39,8 @@ A project made with one version opens in every later one. It may not open in an 
 **Repaired**
 
 - **Assistants combining tables** hear when a setting has a name that does not exist, instead of an answer without it, and get the names of the new columns, which an equation needs. You are no longer asked about a summary or an equation that can't work.
+- **Assistants adding a category that no row has** keep the names of the others, and hear at once when a rule can't work. In a table or a chart with such categories they hear only how many there are.
+- **"Answer like another category"** needs one with rows. Before, the usual rule took its place without a word.
 - **A table that was removed and imported again,** or replaced by a newer file, has its old test rows locked. Setting test rows aside anew now says how many of the old ones models learn from after that, also on the command line, in Python and to assistants. With the same file and settings they stay the same rows.
 - **Names of columns that the app makes from a label,** such as `ever_<label>_drug`, follow the same rules for assistants as the label itself. Give such a column another name, and an assistant can use it.
 - **Your own summary under Combine tables** is no longer said to calculate with a column that only chooses its rows. The page also says when a summary is left out because the added table has one row for each match.

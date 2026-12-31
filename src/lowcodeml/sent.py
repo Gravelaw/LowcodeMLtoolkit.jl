@@ -121,7 +121,7 @@ SENT: dict[str, dict[str, str]] = {
     },
     "stands_out": {GROUPS: "**"},
     "compare_tables": {ALL: "**"},
-    "summarize": {GROUPS: f"{SCOPE} rows overall groups total"},
+    "summarize": {GROUPS: f"{SCOPE} rows overall groups total", SETTING: "categories_without_rows"},
     "chart": {GROUPS: "result.** pairs.**", SETTING: "settings.** rules left_out"},
     "list_borders": {SETTING: "**"},
     "saved_charts": {SETTING: "**"},

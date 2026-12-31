@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import polars as pl
 
-from . import codes, counted, store_files
+from . import advice, codes, counted, store_files
 from . import data as tables
 from . import portable as core
 from .portable import FOLD, ROW, PipelineError
@@ -223,6 +223,11 @@ def try_known(store: Store, run_id: str | int, column: str, progress: Progress =
     own = (spec.get("prep") or {}).get("columns", {}).get(column, {})
     if run["task"] not in ("classification", "regression"):
         raise PipelineError("This trial needs a model that predicts a number or an outcome.", "usage")
+    if column not in spec["features"]:
+        raise PipelineError(
+            f"Run {run['id']} has no input {column}.{advice.near([column], spec['features'])}",
+            "column_missing",
+        )
     if "expected" not in own or "order" not in own:
         raise PipelineError(
             f"Run {run['id']} has no rule for steps of {column}. Say on the Data page that it holds steps in an order, "

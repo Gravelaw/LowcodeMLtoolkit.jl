@@ -2473,7 +2473,10 @@ async def test_categories_without_rows_are_counted_and_never_named(tmp_path, kin
         ("suggest_cleaning", t),
         ("train_model", {**P, "model": kind, "prep": {"outliers": "far"}}),
         ("compare_runs", {**P, "runs": ["1", "2"]}),
+        ("summarize", {**t, "by": ["level"], "without_rows": True}),
+        ("chart", {**t, "across": "level", "options": {"without_rows": True}}),
     ]
+    p.names("stays", level={"names": names | {"2": "Mild"}, "expected": {"0": rule}})  # an ordinary word
     found = await ask(server(tmp_path), calls)
     # Names of codes that enough rows have are shown, as before. These have none or a few, or say why.
     unseen = re.compile("zq(0|2|5|9|13|77|88)w")
@@ -2483,6 +2486,9 @@ async def test_categories_without_rows_are_counted_and_never_named(tmp_path, kin
     said = {tool: text for tool, _, text in found}
     assert "3 of 7 categories have no training rows" in said["get_run"]
     assert "3 categories without training rows" in said["model_card"]
+    shown = json.loads(said["summarize"]), json.loads(said["chart"])["result"]
+    for one in shown:
+        assert one["categories_without_rows"] == 3 and len(one["rows"]) == 4 and "Mild" not in json.dumps(one)
     assert {"rule", "average", "known"} <= set(json.loads(said["try_known_step"])["steps"][0])
 
 

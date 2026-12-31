@@ -103,6 +103,7 @@ from .portable import (
     PREP_LIMITS,
     SCORE_FUNCTIONS,
     PipelineError,
+    check_expected,
     missing_part,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
@@ -2446,6 +2447,8 @@ def _projects_and_data(app: Server) -> None:
             known = codes.codes_of(app.store(project), table)
         except PipelineError as error:
             raise ToolError(_words(error)) from error
+        if without_rows:
+            check_expected(without_rows, "")
         asked, ways = [], []
         for column, given in (names or {}).items():
             if given is None:
@@ -2458,7 +2461,8 @@ def _projects_and_data(app: Server) -> None:
                     ways.append(f"ithax-ml names {table} {column} --clear")
                 continue
             if meant := kind or (order and "steps"):
-                steps = order or (list(given) if meant == "steps" and len(given) > 1 else [])
+                whole = known.get(column, {}).get("names", {}) | given if given else given
+                steps = order or (list(whole) if meant == "steps" and len(whole) > 1 else [])
                 if not order and all(
                     re.fullmatch(r"[+-]?\d+", v) for v in steps
                 ):  # codes have an order already
@@ -2498,8 +2502,8 @@ def _projects_and_data(app: Server) -> None:
         names: Annotated[
             dict[str, dict[str, str] | None] | None,
             Field(
-                description='Column to names by code: {"phase": {"2": "Phase II"}}. null takes the names of a column '
-                "away. Use only names that the user or a data dictionary gives, never guesses"
+                description='Column to names by code: {"phase": {"2": "Phase II"}}. Codes that you leave out keep their '
+                "name; null takes all names of a column away. Use only names that the user or a data dictionary gives, never guesses"
             ),
         ] = None,
         kind: Annotated[
@@ -2588,18 +2592,23 @@ def _projects_and_data(app: Server) -> None:
             if without_rows:
                 old = codes.codes_of(store, table).get(next(iter(names)), {}).get("expected", {})
                 said["expected"] = old | {c: r | {"by": person} if r else r for c, r in without_rows.items()}
-            ready = {c: n and {"names": n, **said} for c, n in names.items()}
+            before = codes.codes_of(store, table)
+            ready = {
+                c: n and {"names": before.get(c, {}).get("names", {}) | n, **said} for c, n in names.items()
+            }
             ready |= {c: said for c, n in names.items() if n == {} and said}
             done = codes.set_names(store, table, ready, by=by)
             if notes := [*dict.fromkeys([*out.get("notes", ()), *done.get("notes", ())])]:
                 out["notes"] = notes
+        kept = codes.codes_of(store, table)
+        away = codes.none_have(data.scoped_scan(store, table)[0], kept)
         # These hold values of a column, also rare ones, so at most their number is said.
         known = {
             c: {k: v for k, v in e.items() if k not in ("order", "reasons", "middle", "compared", "expected")}
             | ({"ordered": len(e["order"])} if "order" in e else {})
             | ({"blanks": len(e["reasons"])} if e.get("reasons") else {})
-            | ({"without_rows": len(e["expected"])} if e.get("expected") else {})
-            for c, e in codes.codes_of(store, table).items()
+            | ({"without_rows": len(away[c])} if c in away else {})
+            for c, e in kept.items()
         }
         return out | {"codes": known}
 

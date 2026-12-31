@@ -493,3 +493,29 @@ async def test_old_test_rows_of_a_removed_table_are_told_when_models_learn_from_
         assert "until you set test rows aside again" in str(p.add(home / "people.csv", "people")["notes"])
         p.roles("people", left="target", id="id")
         assert any(old in w for w in p.split("people")["warnings"])  # the same settings, but another order
+
+
+@pytest.mark.anyio
+async def test_a_category_that_no_row_has_is_added_beside_the_others(home):
+    """The names from before went without a word, and a rule that cannot hold was kept or ended in an unclear error."""
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        p = lc.open(home / "work" / "demo")
+        counted.as_it_looks(p.store)
+        cities = p.frame("people")["city"].drop_nulls().unique().sort().to_list()
+        await call("name_codes", **T, names={"city": {c: f"Town {c}" for c in cities}}, kind="labels")
+        new = {"names": {"city": {"Bergen": "Town Bergen"}}}
+        before = len(asked)
+        said = await call.refused("name_codes", **T, **new, without_rows={"Bergen": {"do": "refused"}})
+        assert "must be one of: between, average, refuse, same" in said and len(asked) == before
+        lost = {"Bergen": {"do": "same", "like": "Turin"}}
+        assert "cannot be answered like Turin" in await call.refused(
+            "name_codes", **T, **new, without_rows=lost
+        )
+        found = await call(
+            "name_codes", **T, **new, without_rows={"Bergen": {"do": "same", "like": cities[0]}}
+        )
+        assert found["codes"]["city"]["without_rows"] == 1
+        assert p.names("people")["codes"]["city"]["names"].keys() == {*cities, "Bergen"}
