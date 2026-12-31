@@ -232,6 +232,7 @@ SENT: dict[str, dict[str, str]] = {
     "explain_prediction": {},
     "try_row": {ALL: "**"},
     "column_effect": {GROUPS: "**"},
+    "model_curves": {GATE: "**"},
     "rows_to_handle": {GATE: "**"},
     "largest_errors": {},
     "backtest": {ALL: "**"},

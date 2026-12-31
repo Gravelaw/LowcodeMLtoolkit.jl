@@ -161,6 +161,9 @@ def _fitting(model: str, space: dict, params: dict, table: Table) -> dict:
             to("num_leaves", min(space["num_leaves"][1], 2 ** int(depth)))
             if depth <= 2:  # nearly nothing to choose
                 del space["num_leaves"]
+    if params.get("curves") == "yes":  # a tree of one column needs few leaves
+        to("num_leaves", min(space["num_leaves"][1], 16) if "num_leaves" in space else 16)
+        to("max_depth", 4)
     if model == "random_forest" and columns and columns > WIDE:
         space["colsample_bynode"] = (0.03, *space["colsample_bynode"][1:])
     if model == "svm":

@@ -4,9 +4,12 @@ Say what the values of a column mean, work out new ones, and have them checked.
 
 ## Names for codes
 
-A table often holds 1, 2 and 3 for "Phase I", "Phase II" and "Phase III". On **Data**, open the names below the column and write one beside each code. Charts, tests and models then show the names.
+A table often holds 1, 2 and 3 for "Phase I", "Phase II" and "Phase III".
 
-Values don't change: filters, formulas and SQL still use the code, such as `phase == 3`. **Names from a file** names many columns at once, from a table with `column`, `code` and `name`, or a REDCap data dictionary.
+1. On **Data**, open the names below the column.
+2. Write a name beside each code. **Names from a file** names many columns at once, from a table with `column`, `code` and `name`, or a REDCap data dictionary.
+
+Charts, tests and models then show the names. Values don't change: filters, formulas and SQL still use the code, such as `phase == 3`.
 
 ```
 ithax-ml names trial phase 1="Phase I" 2="Phase II" 3="Phase III"
@@ -15,12 +18,13 @@ ithax-ml names trial --from codes.csv
 
 ## What the values mean
 
-On **Data**, open a column and press **What … means**. Say whether its values are steps in an order, labels, yes or no, amounts or counts, and move the steps into place. The app suggests an answer, but nothing follows it until you save.
+1. On **Data**, open a column and press **What … means**.
+2. Say whether its values are steps in an order, labels, yes or no, amounts or counts. Move steps into place.
+3. Save. The app suggests an answer, but nothing follows it until you do.
 
 - Charts and tables keep your order, not that of the alphabet.
 - **Compare groups** compares steps by their ranks and amounts by their averages.
-- New trainings read the column that way, with every kind of model. Models trained before stay as they are.
-- A code with only a name is still read as a number, and the run says so.
+- New trainings read the column that way, with every kind of model. Earlier models stay as they are.
 - **Counts as** makes a value a blank with a reason: not known, refused, or does not apply.
 
 ```
@@ -33,13 +37,14 @@ p.names("visits", level={"kind": "steps", "order": ["low", "medium", "high"]})
 p.train("lightgbm", meanings={"level": "labels"})
 ```
 
-Older versions of the app refuse a model that follows a meaning, because they would answer wrongly.
-
 ## Categories that no row has
 
 A data dictionary may list seven severities while your table has only four of them. Keep all seven, so that names never slip to the wrong code and a model knows what to do when the others turn up.
 
-Under **What … means**, choose **Add a category**, **Names from a file** or **Paste a list**. Where the file and the table have different names for a code, both stand side by side and you choose. Then say what a model does **when it meets** such a category:
+1. On **Data**, open the column and press **What … means**.
+2. Choose **Add a category**, **Names from a file** or **Paste a list**. Where the file and the table have different names for a code, both stand side by side and you choose.
+3. Beside each category without rows, choose under **When a model meets it**.
+4. Save, and train again.
 
 | Rule | What the model answers | Standard for |
 | --- | --- | --- |
@@ -73,15 +78,16 @@ Results such as `<12` are below the limit of measurement. On **Clean this table*
 
 ## Formulas
 
-**Write a formula…** suggests columns and functions while you type, and shows the result for the first rows. **Functions** lists all of them with an example from your table.
+On **Clean this table**, choose **Write a formula…**. It suggests columns and functions while you type, and shows the result for the first rows. **Functions** lists all of them, with an example from your table.
 
 | Formula | Gives |
 | --- | --- |
 | `SibSp + Parch + 1` | a sum |
+| `[Total due] / 100` | a column whose name has spaces |
+| `total(pain_1, pain_2)` | a total of the row; also `average`, `min`, `max` and `filled` (how many aren't blank) |
 | `years_between(born, admitted)` | the age in full years |
 | `wave(month(day), 12)` | the time of year, with December next to January |
 | `distance_km(lat1, lon1, lat2, lon2)` | the kilometres between two places, in a straight line |
-| `[Total due] / 100` | a column whose name has spaces |
 | `part(name, ", ", 1)`, `rest(name, ", ", 2)` | the first part of a text; the second and all after it |
 | `part_by(name, "[,;] *", 1)`, `cut(code, 1, 3)` | the first part by a pattern; the first three letters |
 | `inside(name, "(", ")")`, `number_in(dose, 1)` | what stands between two marks; the first number |
@@ -94,17 +100,19 @@ ithax-ml formula people "years_between(born, admitted)"
 ithax-ml formula people                                  # lists the functions
 ```
 
-A latitude beyond 90 or a longitude beyond 180 is no place, so the distance is blank there, and the page counts these rows. If most latitudes can only be longitudes, it asks whether the two are swapped.
-
 ## Numbers with units
 
 For a column such as `52 kg` and `10 lb`, choose **Numbers with units…** and the unit you want. In a formula: `in_unit(weight, "kg")`. A number without a unit becomes blank, unless you name one: `in_unit(weight, "kg", "kg")`.
 
-Values that can't be read become blanks in your table, and the app counts them. When you predict new rows, such a value stops the scoring and names the row.
+In new rows to predict, a value that can't be read stops the scoring, and the message names the row.
 
 ## Rules
 
-A rule says what must be true, such as an age between 0 and 120. Choose **Keep or remove rows…**, then **Only warn: set a rule**. The page shows which rows break it. A rule set to stop makes a check fail, and a model gives no answer for such a row.
+A rule says what must be true, such as an age between 0 and 120.
+
+1. On **Clean this table**, choose **Keep or remove rows…**, then **Only warn: set a rule**.
+2. Write the condition. The page shows which rows break it.
+3. Choose whether it warns or stops. A rule that stops makes a check fail, and a model gives no answer for such a row.
 
 ```python
 p.rules(

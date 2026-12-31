@@ -17,6 +17,7 @@ import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
 import { pairPart } from "./pages-pair.js";
 import { answerRules } from "./answer-rules.js";
+import { modelCurves } from "./model-curves.js";
 import { cardFields } from "./model-card.js";
 import { tryParts } from "./pages-try.js";
 import { fits, noteButton, star, tagsOf, written } from "./run-notes.js";
@@ -172,7 +173,7 @@ async function outcomes(app, name, info, box) {
 export const SETTINGS = {
   alpha: "Penalty for large weights", reg_lambda: "Penalty for large weights", C: "Freedom to fit the rows", max_iter: "Steps, at most", n_estimators: "Trees", max_trees: "Trees, at most", max_depth: "Depth, -1 for any", num_leaves: "Leaves per tree", min_child_samples: "Rows per leaf, at least",
   colsample_bynode: "Share of columns per split", colsample_bytree: "Share of columns per tree", subsample: "Share of rows per tree", kernel: "Shape of the border", gamma: "Reach of one row", layers: "Layers", units: "Units per layer",
-  l1_share: "Drop columns, 0 to 1", extra_trees: "Borders at random", reg_alpha: "Penalty that empties leaves", min_split_gain: "Gain of a split, at least", min_split_loss: "Gain of a split, at least", cat_smooth: "Care with rare labels", min_child_weight: "Weight per leaf, at least", max_leaves: "Leaves per tree, 0 for any",
+  l1_share: "Drop columns, 0 to 1", extra_trees: "Borders at random", reg_alpha: "Penalty that empties leaves", min_split_gain: "Gain of a split, at least", min_split_loss: "Gain of a split, at least", cat_smooth: "Care with rare labels", min_child_weight: "Weight per leaf, at least", max_leaves: "Leaves per tree, 0 for any", curves: "One curve per column", pairs: "Pairs that may act together, at most",
   learning_rate: "Size of a step", max_epochs: "Rounds, at most", device: "Runs on", combine: "Weights", ...TRAINING,
 };
 
@@ -273,6 +274,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box, standard]) => [p, field(SETTINGS[p] ?? p, box, [h("span", { class: "mono" }, p), HINTS[p], p === "n_estimators" && standard === "auto" && ": auto stops in time"])]));
     const of = Object.fromEntries(boxes), tidy = () => {
       if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd";
+      if (fields.pairs) fields.pairs.hidden = of.curves.value !== "yes";
       if (fields.second_memory) fields.second_memory.hidden = of.optimizer.value === "sgd";
       for (const p of ["noise", "noise_kind"]) if (fields[p]) fields[p].hidden = of.rebuild_first.value.trim() === "0"; // only then is anything hidden
     };
@@ -280,11 +282,13 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     for (const [p, follows] of Object.entries(app.info.models[key].usual ?? {})) for (const [other, values] of Object.entries(follows)) {
       let before = of[other].value;
       of[other].addEventListener("change", () => {
-        if (Number(of[p].value) === values[before]) of[p].value = values[of[other].value];
+        const usual = (v) => values[v] ?? all[p];
+        if (Number(of[p].value) === usual(before)) of[p].value = usual(of[other].value);
         before = of[other].value;
       });
     }
     of.optimizer?.addEventListener("change", tidy);
+    of.curves?.addEventListener("change", tidy);
     of.rebuild_first?.addEventListener("input", tidy);
     tidy();
     const goalsOf = boxes.some(([p]) => SETTING[p]) ? h("div", { class: "form" }, goals(boxes.filter(([p]) => SETTING[p]), !front && made, () => (besides.parentElement.hidden = alone))) : "", absent = app.info.models[key].missing;
@@ -384,10 +388,12 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       tip.hidden = searching;
       if (searching) part.show();
       else for (const one of Object.values(own.fields)) one.hidden = false;
+      own.tidy();
       recount();
     });
     tip.hidden = false;
     for (const one of Object.values(own.fields)) one.hidden = false;
+    own.tidy();
     read = () => {
       const asked = plain();
       if (way.value === "own") return asked;
@@ -523,7 +529,7 @@ export function countFits(box, folds, grid, search = () => null) {
 const RARE = ["max_trees", "patience"];
 /** Settings that seldom need a change. They stand together below the others. */
 const FINE = ["reg_alpha", "min_split_gain", "min_split_loss", "min_child_weight", "max_leaves", "cat_smooth", "extra_trees"];
-const HINTS = { l1_share: ": 0 keeps all, 1 drops the most", extra_trees: ": faster and calmer, sometimes less exact", cat_smooth: ": higher trusts labels with few rows less" };
+const HINTS = { curves: ": the whole model can be read, often a little less exact", pairs: ": 0 to 20, only those that clearly do", l1_share: ": 0 keeps all, 1 drops the most", extra_trees: ": faster and calmer, sometimes less exact", cat_smooth: ": higher trusts labels with few rows less" };
 /** The settings of a model below each other, with the fine ones folded. `fields`: by name, `away`: names that stand elsewhere. */
 export function inTwo(fields, away = []) {
   const shown = Object.entries(fields).filter(([p]) => !away.includes(p)), fine = shown.filter(([p]) => FINE.includes(p));
@@ -692,6 +698,7 @@ function detail(app, run) {
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
   const fair = names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups);
+  const curved = learned && modelCurves(app, run, keep, { unit: (scale) => unitOf(run, scale), named: (column, v) => nameOf(run, column, v), classes: several(run) ? run.spec.classes.map((c) => [c, nameOf(run, run.spec.target, c)]) : [] });
   const tried = triedSteps(app, run), found = searchFound(app, run, keep), enough = learned && moreRows(app, run), ruled = ["classification", "regression"].includes(run.task) && learned && app.view.tables[run.table] && answerRules(app, run), net = run.network && h("div", { class: "pair" }, networkSection(app, run, keep), howItLearned(app, run, keep));
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
@@ -705,8 +712,8 @@ function detail(app, run) {
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),
-    jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["Rules for the answers", ruled], ["Would more rows help?", enough], ["Categories without rows", tried], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
-    found, net, figures, fair, ruled, enough, tried,
+    jumps([["What the search found", found], ["The network", net], ["The curves", curved], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["Rules for the answers", ruled], ["Would more rows help?", enough], ["Categories without rows", tried], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
+    found, net, curved, figures, fair, ruled, enough, tried,
     run.model !== "baseline" && h("div", { class: "pair" }, many, measures(app, run)),
     run.model !== "baseline" && h("div", { class: "pair" }, one, column),
     run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from", run.id), { app, run, member: m.model }))),

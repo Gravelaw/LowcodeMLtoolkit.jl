@@ -370,6 +370,35 @@ _IMPORT_CUT = (
     "compared.labels",
     "compared.misfits",
 )
+
+
+def _curves_view(r: dict) -> dict:
+    """At most nine places of each curve, and columns that add nothing as names only.
+
+    Numbers are written as amounts such as 47.0: they are places along a range, not a group of rows with that value."""
+    told = [c for c in r["curves"] if c["points"] and c["size"]][:30]
+    curves = []
+    for one in told:
+        points = one["points"]
+        if one["kind"] == "label":
+            points = sorted(points, key=lambda p: -abs(p["adds"]))[:12]
+        elif (last := len(points) - 1) > 8:
+            points = [points[round(i * last / 8)] for i in range(9)]
+        values = [p.get("label", p["value"]) for p in points]
+        if one["kind"] == "number":
+            values = [float(v) for v in values]
+        curves.append(
+            {k: one[k] for k in ("column", "kind", "size", "missing")}
+            | {"values": values, "adds": [p["adds"] for p in points]}
+        )
+    names = {c["column"] for c in told}
+    return r | {
+        "curves": curves,
+        "other_columns": [c["column"] for c in r["curves"] if c["column"] not in names],
+        "pairs": [{"columns": p["columns"], "size": p["size"]} for p in r["pairs"]],
+    }
+
+
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
     "copy_table": lambda r: prune(r, *_IMPORT_CUT),
@@ -433,6 +462,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "preview_prep": lambda r: {
         k: r[k] for k in ("model", "rows", "columns", "matrix_columns", "notes", "suggested")
     },
+    "model_curves": _curves_view,
     "train": run_view,
     "find_groups": run_view,
     "find_unusual": run_view,
@@ -5010,6 +5040,15 @@ def _models(app: Server) -> None:
     def column_effect(project: Project, run: Run, column: str, outcome: Outcome = None) -> dict:
         """The average prediction as one column changes and the others stay the same (partial dependence)."""
         return app.act(project, "partial_dependence", run_id=run, column=column, outcome=outcome)
+
+    @app.tool("Read a model with one curve per column", reads=True)
+    def model_curves(project: Project, run: Run, outcome: Outcome = None) -> dict:
+        """The whole model, for LightGBM or XGBoost trained with the setting curves=yes: what the `values` of each
+        column add to the answer (`adds`). `start` and one value of every curve make up an answer, on the scale that
+        `scale` names. `size` is how far a column moves the answer on average; `pairs` are columns that act together,
+        `other_columns` add nothing, or too few people are behind them. Any other model: column_effect, one column at a
+        time."""
+        return app.act(project, "model_curves", run_id=run, outcome=outcome)
 
     @app.tool("Show what a limit would find", reads=True)
     def rows_to_handle(

@@ -2131,6 +2131,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--threshold", type=float, help="or the chance from which the answer is yes")
     p = command("importance", "Show what a run relies on, measured in several ways")
     p.add_argument("run")
+    p = command("curves", "Show what each column adds, for a model with one curve per column")
+    p.add_argument("run")
+    p.add_argument("--outcome", help="with three or more classes: the class to follow")
     p = command("effect", "Show how the average prediction changes with one column")
     p.add_argument("run")
     p.add_argument("column")
@@ -3222,6 +3225,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.time_pattern(
             args.table, args.value, args.time, **{k: getattr(args, k) for k in names}
         ), 0
+    if name == "curves":
+        return project.curves(args.run, args.outcome), 0
     if name == "effect":
         return project.partial_dependence(args.run, args.column, outcome=args.outcome), 0
     if name == "export":
@@ -5087,6 +5092,8 @@ def show(result: Any) -> str:
         return "\n".join(answer_rules.lines(result))
     if "answer_rules" in result and "words" in result:
         return "\n".join(result["words"]) or "No rules are set for the answers of this table."
+    if "curves" in result and "scale" in result:
+        return show_curves(result)
     if "groups_tried" in result:
         return "\n".join(weak.lines(result))
     if "groups" in result and "all" in result:
@@ -5143,6 +5150,20 @@ def show_origin(result: dict) -> str:
         lines.append(f"  test rows by {split['strategy']}, seed {split['seed']}, opened {tests} times")
     lines += [f"  {e['event']} on {e['time']} by {e.get('by', 'nobody named')}" for e in result["approvals"]]
     lines += [] if result["audit_log_intact"] else ["warning: the audit log was changed by hand"]
+    return "\n".join(lines)
+
+
+def show_curves(result: dict) -> str:
+    """How far each column moves the answer, and between which of its values."""
+    lines = [f"Run {result['run']}: every answer starts at {result['start']:.4g} ({result['scale']})."]
+    for one in result["curves"]:
+        told = f"  {one['column']:24} ±{one['size']:<8.3g}"
+        if one["points"] and one["size"]:
+            low, high = (f(one["points"], key=lambda p: p["adds"]) for f in (min, max))
+            said = [f"{p.get('label', p['value'])} ({p['adds']:+.3g})" for p in (low, high)]
+            told += f" from {said[0]} to {said[1]}"
+        lines.append(told)
+    lines += [f"  {' and '.join(p['columns']):24} ±{p['size']:<8.3g} together" for p in result["pairs"]]
     return "\n".join(lines)
 
 

@@ -2541,7 +2541,8 @@ def _with_ends(plan: tuning.Plan | None, trials: list[dict]) -> list[dict]:
 def _usual_label(model: str, spec: dict) -> str:
     """What a run is called when the user gives it no name."""
     if model != "custom_network":
-        return core.MODELS[model]["label"]
+        curved = spec["params"].get("curves") == "yes"
+        return core.MODELS[model]["label"] + (", one curve per column" if curved else "")
     name, _, version = spec["params"]["network"].rpartition("@")
     return model_names.network(name, version)
 

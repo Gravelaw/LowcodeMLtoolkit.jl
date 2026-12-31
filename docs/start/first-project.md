@@ -63,7 +63,7 @@ Logistic regression comes first, but beside the other run it says *could be chan
 
 ## 7. Score the test rows, once
 
-Open run 0001 and press **Score test rows**.
+Open run 0001 and press **Score test rows…**.
 
 ![The app asks for your name before it opens the test rows.](../images/ask-light.png)
 
@@ -81,26 +81,4 @@ The page also says that the model finds only 11% of those who leave. It says yes
 - Try to beat it: [Find good settings](../model/tune.md)
 - Bring your own file: [Add files](../data/import.md)
 - Delete the folder `practice` when you no longer need it.
-
-## The same on the command line
-
-```
-ithax-ml practice
-cd practice
-ithax-ml overview customers
-ithax-ml roles customers left=target customer_id=id closing_fee=ignore
-ithax-ml split customers
-ithax-ml train logistic
-ithax-ml train lightgbm
-ithax-ml compare 1 2
-ithax-ml evaluate 1
-```
-
-`compare` answers in one line for each run:
-
-```
-0001  Ithax-ML - Logistic regression       log_loss 0.3422 ± 0.018
-0002  LightGBM - Gradient-boosted trees    log_loss 0.3567 ± 0.012  difference +0.01449, better in 1 of 5, within noise
-```
-
-Every command takes `--help`, and with `--json` it prints the full result for a script. If you did the steps in the browser first, use another folder: a project remembers its split and its runs, whichever way you made them.
+- Do the same with [nine commands](command-line.md#the-first-five-minutes). Use another folder for it: a project remembers its split and its runs, whichever way you made them.

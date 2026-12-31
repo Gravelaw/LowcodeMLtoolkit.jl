@@ -1505,6 +1505,13 @@ class Project:
 
         return largest_errors(self.store, _run_id(run), limit)
 
+    def curves(self, run: dict | str | int, outcome: str | None = None) -> dict:
+        """The whole model as pictures, for a run trained with `curves="yes"`: what each value of each column adds to
+        the answer, on the scale on which the parts add up. `pairs` has what two columns add only together."""
+        from .insight import curves
+
+        return curves(self.store, _run_id(run), outcome=outcome)
+
     def partial_dependence(self, run: dict | str | int, column: str, **options: Any) -> dict:
         """The average prediction as one column changes and the others stay the same."""
         from .insight import partial_dependence

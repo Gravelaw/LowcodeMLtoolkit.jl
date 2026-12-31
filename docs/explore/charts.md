@@ -1,6 +1,10 @@
 # Charts
 
-On **Explore**, choose **Make a chart** and say what goes across, and if you like what goes up and a colour. The chart that fits is drawn at once. **Kind of chart** shows the others as small pictures with their usual names.
+1. On **Explore**, choose **Make a chart**.
+2. Choose what goes **Across** and, if you like, **Up** and a **Colour**. The chart that fits is drawn at once.
+3. To change it, open **Kind of chart**. It shows the others as small pictures with their usual names.
+
+![A box plot of support_calls for each contract, with the settings Across, Up, Summary and Colour beside it.](../images/chart-light.png)
 
 | Chosen | You get | Also |
 | --- | --- | --- |
@@ -13,9 +17,9 @@ On **Explore**, choose **Make a chart** and say what goes across, and if you lik
 | Two numbers | A scatter plot, or a 2D histogram from 20,000 rows | Regression plot, LOWESS plot, hexbin plot, contour plot, bubble chart |
 | Two labels | A grouped bar chart, or a heatmap | Stacked bar chart, 100% stacked bar chart, treemap, Likert chart |
 
-Point at a picture, or go to it with the arrow keys, to read what the chart shows, which question it answers and what it needs. On a phone, tap the button beside the name.
-
-Know a chart by another program's name? Type it into the search above the pictures: boxenplot, px.violin and mark_rect all work. **All** also shows the charts that don't fit your columns yet. Choose one, and the first columns that fit are filled in.
+- Point at a picture, or go to it with the arrow keys, to read what the chart shows and needs.
+- The search above the pictures knows names from other programs: boxenplot, px.violin and mark_rect all work.
+- **All** also shows charts that don't fit your columns yet. Choose one, and the first columns that fit are filled in.
 
 ## Read and zoom
 
@@ -33,7 +37,7 @@ Know a chart by another program's name? Type it into the search above the pictur
 
 ## Notes on a chart
 
-Under **Adjust**, write a note and say where it stands: at a bar, at a point, along a line, or over a stretch such as March to May. A note stays at its value when you zoom, and appears in images, in the report and on dashboards. When new data no longer has its place, the chart says so. A chart can have up to 20 notes.
+Under **Adjust**, write a note and say where it stands: at a bar, at a point, along a line, or over a stretch such as March to May. It also appears in images, in the report and on dashboards.
 
 ```python
 p.chart("trips", "start:month", notes=[{"text": "Strike", "x": "2024-03", "x_to": "2024-05"}])
@@ -52,8 +56,7 @@ Choose a label under **A chart for each**. Up to 12 charts appear side by side w
 - Large tables draw a sample of 2,000 points. Zoom in to load all rows of that area.
 - Curves and violins are smoothed. Change the smoothing before you trust a small peak.
 - The band around a straight line is the range of the line, not of the points.
-- A pie or doughnut chart shows the five largest shares, and puts the rest together. Small differences are easier to see in a bar chart, one click away.
-- Averages can't be stacked, because they don't add up.
+- A pie or doughnut chart shows the five largest shares, and puts the rest together. Small differences are easier to see in a bar chart.
 - An unfinished first or last month is drawn hollow.
 
 ## Save and reuse

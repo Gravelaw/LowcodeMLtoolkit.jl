@@ -701,3 +701,14 @@ def test_a_step_without_a_place_in_the_order_is_asked_for(tmp_path):
     assert "Storm is answered like gale, the nearest step" in said[0]
     p.names("t", wind={"order": ["calm", "breeze", "gale"], "expected": {"storm": {"do": "average"}}})
     assert "no place" not in str(p.train("linear")["expected"])  # somebody chose it
+
+
+@pytest.mark.parametrize("model", ["lightgbm", "xgboost"])
+def test_the_curves_of_a_model_show_only_steps_it_learned_from_and_the_rule_still_holds(of, model):
+    p = of("y")
+    run = p.train(model, params={"curves": "yes", "n_estimators": 40})
+    curve = next(c for c in p.curves(run)["curves"] if c["column"] == "grade")
+    assert [str(one["value"]) for one in curve["points"]] == [str(g) for g in THERE]
+    scorer = scoring.Scorer(p.store.path / "runs" / run["id"])
+    low, new, high = core.predict_pipeline(scorer.fitted, ask([1, 2, 3]))[0]
+    assert new == pytest.approx((low + high) / 2, abs=1e-6)

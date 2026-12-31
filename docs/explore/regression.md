@@ -1,6 +1,6 @@
 # Regression
 
-A regression shows what goes with an outcome while the other factors are held equal. On **Explore**, choose **What goes with an outcome?**
+A regression shows what goes with an outcome while the other factors are held equal. On **Explore**, choose **What goes with an outcome, all else equal?**, then the outcome and the factors.
 
 ```python
 p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])
@@ -48,4 +48,4 @@ Rows with a blank are left out. `fill_blanks=True` fills the blanks in the facto
 
 ## Labels with too few rows
 
-A label with a single row is left out and named, and so is one whose rows all lie in one cluster. Nobody can say how sure a number for it would be. Join it with another label, or collect more rows.
+A label with a single row is left out and named, and so is one whose rows all lie in one cluster. Join it with another label, or collect more rows.

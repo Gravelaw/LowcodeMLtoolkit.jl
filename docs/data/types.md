@@ -6,7 +6,7 @@ A type says how a column is kept, such as whole number or date. The app works it
 
 You see the types before a file is added, and later on **Data**. Each has its name in Polars, such as `Int64`.
 
-How the file writes a value is a question of its own. Choose **Date**, and the app takes the way of writing that fits all values, such as 31/12/2024. If two ways fit, as with 01/02/2024, you choose under **Written as**.
+Choose **Date**, and the app takes the way of writing that fits all values, such as 31/12/2024. If two ways fit, as with 01/02/2024, you choose under **Written as**.
 
 ```
 ithax-ml types trips paid=decimal_2 left=time seen=datetime:Europe/Berlin
@@ -37,7 +37,7 @@ p.steps(
 )
 ```
 
-The app reads 16:55, 16:55:52 and 4:55 PM as times of day. If 12:30 says how long something took, choose a length of time instead. Charts, models, formulas and the limits of a rule use hours since midnight, so `left > 22` works. When you replace, correct or fill a value, write 16:55.
+The app reads 16:55, 16:55:52 and 4:55 PM as times of day. If 12:30 says how long something took, choose a length of time instead. Charts, models, formulas and rules use hours since midnight, so `left > 22` works. When you replace or fill a value, write 16:55.
 
 ## Time zones
 
@@ -55,7 +55,7 @@ A usual decimal number keeps about 15 digits, and ten times 0.10 is 0.9999999999
 
 - A value with more places than the type is never cut off. It counts as one that doesn't fit.
 - Tables, SQL and files keep the exact values. Models, tests and charts read usual numbers.
-- A step that can't stay exact, such as filling blanks with an average, makes a usual decimal number. The list of changes says so.
+- A step that can't stay exact, such as filling blanks with an average, makes a usual decimal number.
 - Excel keeps 15 digits, so longer decimals are written there as text.
 
 ## Rows in Python
@@ -67,4 +67,4 @@ p.frame("trips", exact=True)  # Decimal, Time, and moments with their zone
 
 ## Types beside a CSV file
 
-A CSV file holds only text. So a table saved as `trips.csv` gets a small file `trips.csv.types.json` with its types and the meaning of its values. Choose or drop both files to get them back. A type is taken over only if every value fits. Models follow a meaning from such a file once you have opened the column and saved it.
+A CSV file holds only text. So a table saved as `trips.csv` gets a small file `trips.csv.types.json` with its types and the meaning of its values. Choose or drop both files to get them back. Models follow a meaning from such a file once you have opened the column and saved it.
