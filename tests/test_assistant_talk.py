@@ -462,3 +462,34 @@ async def test_a_recipe_says_what_it_does_not_know_and_which_columns_come(home):
         before = len(asked)
         assert "random()" in await call.refused("save_for_all_projects", **P, **bad)
         assert len(asked) == before
+
+
+@pytest.mark.anyio
+async def test_old_test_rows_of_a_removed_table_are_told_when_models_learn_from_them(home):
+    """With the same settings the same rows are set aside again. With others, a note says what became of the old ones."""
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        p = lc.open(home / "work" / "demo")
+
+        def roles():
+            p.roles("people", left="target", id="id")
+            counted.as_it_looks(p.store)
+
+        roles()
+        first = p.split("people")
+        p.train("logistic")
+        old = "test rows set aside in people are now among the rows to learn from"
+        for seed in (42, 7):
+            await call("remove_table", **T)
+            await call("import_file", **T, folder="shared", file="people.csv")
+            roles()
+            made = await call("split_data", **T, seed=seed)
+            assert (made["id"] == first["id"]) == (seed == 42)
+            assert any(old in w for w in made["warnings"]) == (seed == 7)
+        run_action(p.store, "remove_table", {"table": "people"})
+        people(400).sample(fraction=1, shuffle=True, seed=3).write_csv(home / "people.csv")
+        assert "until you set test rows aside again" in str(p.add(home / "people.csv", "people")["notes"])
+        p.roles("people", left="target", id="id")
+        assert any(old in w for w in p.split("people")["warnings"])  # the same settings, but another order

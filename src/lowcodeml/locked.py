@@ -1645,7 +1645,7 @@ def words(name: str, found: dict | None) -> list[str]:
             )
         elif f.get("ended") and f["found"]:
             said.append(
-                f"Test rows of {whose} from before are in this table too: {f['found']:,}. They stay locked. Rows with "
+                f"Test rows of {whose} from before are in this table too: {f['found']:,}. They stay locked until you set test rows aside again. Rows with "
                 "changed values are only recognised by an id."
             )
         elif not f["related"]:
