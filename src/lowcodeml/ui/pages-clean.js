@@ -605,12 +605,12 @@ const wordsOf = (step, full) => {
 
 // ---- what was found, for the page for cleaning, the Clean step and the next step
 
-// Looking through a large table takes a while, so the answer is kept until the table changes.
+// Looking through a large table takes a while, so the answer is kept until the table or the lists of its categories change.
 const looked = byProject(new Map()), looking = byProject(new Map()), seen = byProject(new Set());
 export const lookedAt = (app, name) => {
   if (!app.view.tables[name]) return null; // removed while somebody looked through it
   const { rows, counted, log, ...info } = app.view.tables[name]; // these are only known once the steps have run
-  return JSON.stringify([app.id, name, info, app.view.split?.id, app.view.split?.stale, app.view.task]);
+  return JSON.stringify([app.id, name, info, app.view.codes[name], app.view.split?.id, app.view.split?.stale, app.view.task]);
 };
 /** Look through a table once, however many parts of the page ask. Resolves with undefined when it was stopped. */
 export async function lookThrough(app, name, say = () => {}) {

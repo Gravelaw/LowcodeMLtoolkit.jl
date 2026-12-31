@@ -118,6 +118,10 @@ def test_a_pasted_list_and_a_value_outside_of_it(page, workbench, tmp_path, prob
         ward={"names": {"North": "North ward", "South": "South ward", "West": "West ward"}, "kind": "labels"},
     )
     page.reload()
+    page.get_by_role("button", name="Clean this table").click()
+    page.get_by_role("button", name=re.compile(r"^Found \(")).click()
+    expect(page.get_by_text("They may be mistakes, or categories that the list lacks.")).to_be_visible()
+    page.get_by_role("link", name="Back to stays").click()  # what was found is kept, until the list changes
     box = opened(page, "ward")
     expect(box).to_contain_text("1 value is not in the list, in 5 rows. That may be right or a mistake.")
     expect(box).to_contain_text("Not in the list. Close to North ward.")
