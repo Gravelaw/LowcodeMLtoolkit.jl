@@ -176,7 +176,7 @@ SENT: dict[str, dict[str, str]] = {
         ALL: f"{TEST} terms.** references.** at.** together.** usual_watch",
         SETTING: "number",
     },
-    "test_log": {GROUPS: "**"},
+    "test_log": {GATE: "p p_adjusted p_holm note", SETTING: "number repeat_of"},
     "test_again": {},  # the answer counts as that of the test that is done again
     "set_question": {ALL: "**"},
     "clustermap": {

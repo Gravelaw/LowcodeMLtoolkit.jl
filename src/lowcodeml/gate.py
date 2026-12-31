@@ -17,6 +17,7 @@ import functools
 import itertools
 import json
 import re
+import shlex
 import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -49,10 +50,10 @@ from . import (
     training,
 )
 from . import portable as core
-from .assistants import settings
+from .assistants import allowed, settings
 from .explore import _key, filtered, period_name, with_parts
 from .portable import ROW, ROW_REMOVING, PipelineError
-from .project import Store
+from .project import ASSISTANT, Store
 from .words import listed
 
 ALLOW = "A person can allow it in the project settings."
@@ -403,9 +404,10 @@ _OWN_ANSWER = {
     ),
     *("survival_curves", "survival_table", "survival_factors"),
 }
-_WRITTEN = {"formula", "where", "filter", "code", "sql", "only_where"}
+_WRITTEN = {"formula", "where", "filter", "code", "sql", "only_where", "when"}  # `when` of a rule
 _TYPED = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
 _FILTERED = re.compile(r"(?<= rows, where ).*?(?=; groups of fewer than |$)", re.S)
+_RULED = re.compile(r"(?<= of the rows where ).*?(?= get (?:the answer|at (?:least|most)|-?\d))", re.S)
 _GONE_NOTE = re.compile(r"The note “.*?” stands at .*?, which is not in this chart\.", re.S)
 _READING_STEPS = {"filter", "dedupe", "drop_missing", "rename"}
 _GROUPING = ("by", "split", "group", "segments", "series", "within", "colour")
@@ -468,6 +470,7 @@ SAVES = {"import_file", "import_together", "refresh_table", "do_again", "copy_da
 ROWS_OF: dict[str, str] = {
     "explain_prediction": "Why one row got its answer shows the values of that row.",
     "largest_errors": "The largest errors are single rows.",
+    "backtest": "What happened in each period are values of single rows. get_run has the average error of each series.",
     "check_answer_rules": "Such a rule can be about a single person. A person can look on the Model page.",
     "suggest_names": "Names without a match are values of single rows. A person can compare them under Combine tables.",
 }
@@ -611,10 +614,11 @@ class Gate:
         if asks := self._asks(asked, wrong):
             raise PipelineError(counted.question(self.judge.store, asks), "not_sent")
         if wrong:
+            before = [t for t in allowed(self.judge.store) if t not in wrong]  # the command replaces the list
             raise PipelineError(
                 f"{listed(wrong)} was made in a way that does not show how many people are behind a number. "
                 "Only its columns and its number of rows are sent. A person can allow it in the project "
-                f"settings, or with: ithax-ml assistants --allow {' '.join(wrong)}. Say that answers can then show values of one "
+                f"settings, or with: ithax-ml assistants --allow {' '.join(shlex.quote(t) for t in [*before, *wrong])}. Say that answers can then show values of one "
                 "person.",
                 "not_sent",
             )
@@ -1144,7 +1148,7 @@ class Gate:
         if isinstance(node, str) and (
             key in _WRITTEN or (tool == "column_origin" and key in ("sentence", "words"))
         ):
-            text = self._masked(node)
+            text = node if _MOMENT.fullmatch(node) else self._masked(node)
             if text != node:
                 self.held += 1
                 self._typed[node] = text
@@ -1158,6 +1162,8 @@ class Gate:
             return _GONE_NOTE.sub("The place of a note is not in this chart.", node)
         if isinstance(node, str) and " rows, where " in node:  # the note of a chart says its filter
             return _FILTERED.sub(lambda found: self._masked(found[0]), node)
+        if isinstance(node, str) and " of the rows where " in node:  # a rule that answers must meet
+            return _RULED.sub(lambda found: self._masked(found[0]), node)
         return node
 
     def _note(self, _note: Any) -> dict:
@@ -1260,6 +1266,7 @@ class Gate:
         )  # the engine may name a value
         # A day that the assistant did not name can be that of one row, such as the latest in a table.
         text = _DAY.sub(lambda d: d[0] if set(d[0].split("-")) <= self.said else "YYYY-MM-DD", text)
+        text = _RULED.sub(lambda found: self._masked(found[0]), text)
         said = self._caught(self._sentences(_OF_ONE_ROW.sub("", self._without_twins(text))))
         return (
             said or f"This did not work. The reason names a value from a table, and it is not sent. {ALLOW}"
@@ -1766,7 +1773,8 @@ def _query(gate: Gate, asked: dict, result: dict) -> dict:
     return {
         "columns": result["columns"],
         "rows": said,
-        "next": "Save it with save_query, then use summarize, describe_groups or chart on that table for totals.",
+        "next": "For totals, use summarize, describe_groups or chart on the table itself, with `where` for a part of the "
+        "rows. To join tables use save_combine: a table saved from SQL sends no numbers until the user allows it.",
     }
 
 
@@ -2704,11 +2712,97 @@ def _two_tables(gate: Gate, asked: dict, result: dict) -> dict:
     return out | {"text": " ".join([first, *more])}
 
 
+# Of a logged test: figures of the rows, and chances, which say little about any one of them.
+_FIGURES = {"estimate", "interval", "statistic", "df", "effect", "rows"}
+_ADJUSTED = ("p_holm", "p_adjusted")
+_FILTERS = {"where", "before", "after"}
+# What a test was told that is a word of the program. All else names a column or a label.
+_WAYS = {"model", "method", "kind", "weights", "one_row", "every", "combine"}
+
+
 def _tests_of(gate: Gate, asked: dict, result: list) -> list:
-    """The tests of tables whose people can be counted."""
-    kept = [one for one in result if one.get("table") not in gate.judge.unsure]
-    gate.held += len(result) - len(kept)
+    """The tests of tables whose people can be counted. The p-value of a test that an assistant made under the rules of
+    today goes along: groups of a few people were left out of it. An adjusted one goes along only if that holds for
+    each test it was adjusted for, because it can be a multiple of the p-value of another. The other figures stay
+    here, because nobody counts again who is behind them. `test_again` does."""
+    store = gate.judge.store
+    whole = testlog.test_log(store)
+    fair = {one["number"] for one in whole if _counted_as_today(gate, one)}
+    known = {one["repeat_of"] or one["number"] for one in whole if one["number"] in fair}
+
+    def beside(tests: list[dict], question: str = "") -> set[int]:
+        """The tests that an adjustment counts."""
+        those = [t for t in tests if t["p"] is not None and t["repeat_of"] is None]
+        return {t["number"] for t in those if not question or t["family"] == question}
+
+    kept = []
+    for one in result:
+        if one.get("table") in gate.judge.unsure:
+            gate.held += 1
+            continue
+        left = {k: v for k, v in one.items() if k not in _FIGURES}
+        others = {"p_holm": beside(result), "p_adjusted": beside(whole, one["family"])}
+        for key in _ADJUSTED:
+            if one["number"] not in fair or not known.issuperset(others[key]):
+                left.pop(key)
+        if one["number"] not in fair:
+            left.pop("p")
+        elif one["p"] is not None and "p_adjusted" not in left:
+            left["note"] = f"{one['note'] or ''} " + (
+                f"The adjustment counts {len(others['p_adjusted'])} tests, and some of them are not sent, so only the "
+                "p-value before the adjustment is here. Say so, and that the test log of the app shows the adjusted one."
+            )
+            left["note"] = left["note"].strip()
+        gate.held += any(one.get(k) is not None for k in one.keys() - left.keys())
+        kept.append(left | {"variables": _told_to(gate, one)})
     return kept
+
+
+def _counted_as_today(gate: Gate, one: dict) -> bool:
+    """Whether a logged test left out the groups that would be left out now."""
+    table, how = one.get("table"), one.get("counted") or {}
+    if one.get("by") != ASSISTANT or table not in gate.judge.tables or table in gate.judge.unsure:
+        return False
+    if (how.get("smallest") or 0) < gate.judge.smallest:
+        return False
+    if how.get("people") != sorted(counted.people(gate.judge.store, table)):
+        return False
+    try:
+        return gate._enough_behind({**((one.get("asked") or {}).get("settings") or {}), "table": table})
+    except PipelineError:  # such as a filter on a column that is gone
+        return False
+
+
+def _told_to(gate: Gate, one: dict) -> dict:
+    """What a logged test was asked, without the labels that only a few people share."""
+    table = one["table"]
+    there = table in gate.judge.tables
+    shared = gate.judge.about(table)["shared"] if there else set()
+    columns = gate.judge.columns(table) if there else set()
+
+    def is_known(text: str) -> bool:
+        return text in columns or text in shared or text.rpartition(":")[0] in columns
+
+    def told(key: str, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k if is_known(k) else WITHHELD: told(key, v) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return [told(key, v) for v in value]
+        if value is None or isinstance(value, bool):
+            return value
+        if key in _FILTERS and isinstance(value, str):
+            return gate._masked(value)
+        text = _text(value)
+        if is_known(text) or (key in _WAYS and _all_known(text, ())):
+            return value
+        for between in (", ", " x ", " = "):  # several columns, or a column and its label
+            parts = text.split(between)
+            if len(parts) > 1:
+                return between.join(p if is_known(p) else WITHHELD for p in parts)
+        gate.held += 1
+        return WITHHELD
+
+    return {k: told(k, v) for k, v in one["variables"].items()}
 
 
 def _halves(gate: Gate, asked: dict, result: dict) -> dict:
@@ -3075,7 +3169,6 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "survival_curves": _halves,
     "survival_table": _halves,
     "time_from_dates": _without("begin", "older"),
-    "backtest": _without("windows", "history", "actual", "points", "values"),
     "forecast": _without("history", "actual"),
     "kept_forecasts": _without("happened"),
     "correct_forecast": _without("happened"),

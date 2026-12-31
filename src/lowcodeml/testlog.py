@@ -163,7 +163,7 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
     another one is not a test of its own: the other one is written down."""
     if PART_OF_ANOTHER.get():
         return result
-    from . import overview  # it uses this file
+    from . import counted, overview  # they use this file
     from .stats import _check
 
     n, scope, family = result["n"], result["scope"], (family or "").strip()
@@ -203,6 +203,11 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
         }
         if actor := ACTOR.get():
             entry["by"] = actor
+            # Under which rule its groups were counted. None: rows were allowed, so one person can be a group.
+            entry["counted"] = {
+                "smallest": counted.least(store),
+                "people": sorted(counted.people(store, table)),
+            }
         if "terms" in result:
             entry["factor_p_values"] = sum(t["term"] != "(intercept)" for t in result["terms"])
         entry = json.loads(json.dumps(entry, ensure_ascii=False, default=str))
