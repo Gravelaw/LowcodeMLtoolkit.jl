@@ -137,7 +137,8 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         and _scale(spec, spec) == _scale(spec, how)
         and ("settings_from" not in how or further.chosen_in(run) == how["settings_from"])
         and ("range" not in how or run["task"] != "regression" or _ranges(spec, how))
-        and (not core.is_survival(spec) or _same_times(run, how))
+        and _same_times(run, how)
+        and spec.get("top") == how.get("top")
     )
 
 
@@ -152,9 +153,12 @@ def _ranges(spec: dict, how: dict) -> bool:
 
 
 def _same_times(run: dict, how: dict) -> bool:
-    """Whether the chances of a survival model are about the time that is asked for, within the same groups."""
+    """Whether rows are compared within the same groups or lists, and the chances of a survival model are about the
+    time that is asked for."""
     if core.as_names(run["spec"].get("within")) != core.as_names(how.get("within")):
         return False
+    if not core.is_survival(run["spec"]):
+        return True
     if how.get("at") is None:
         return run.get("at") is None
     return run["spec"]["times"][0] == how["at"]

@@ -140,6 +140,12 @@ SETUPS = {
         "random",
     ),
     "one curve per column": ("numbers", {"params": {"curves": "yes", "pairs": 2, "n_estimators": 60}}, "random"),
+    "order within lists, learned from the differences": (
+        "numbers",
+        {"within": "client", "top": 3, "target_scale": {"scale": "lists", "answer": "middle"}},
+        "group",
+    ),
+    "yes first within lists": ("two", {"within": ["client"], "metric": "first_right"}, "group"),
     "trees that stop by themselves": ("numbers", {"params": {"n_estimators": "auto", "max_trees": 60}}, "random"),
     "limits, powers and a number of columns": (
         "numbers",

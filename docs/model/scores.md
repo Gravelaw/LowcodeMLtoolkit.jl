@@ -8,6 +8,7 @@ A score says how good a model is. Choose it under **Choose by**, or with `--metr
 | 3 or more classes | `log_loss`, `f1_macro` | `roc_auc_macro`, `accuracy`, `balanced_accuracy`, `f1_weighted`, `top_2_accuracy`, `brier`, `mcc` |
 | a number | `rmse` for the average, `mae` for the middle | `median_ae`, `max_error`, `mape`, `r2`, `rmsle`, `quantile_90`, `poisson`, `tweedie` |
 | the next periods | `mae`, `mase` | `rmse`, `wape`, `smape`, `bias`, `quantile_90` |
+| an order within lists | `ndcg` | `first_right`, `hit_rate`, with `--within` and `--top`: see [Put rows in order](train.md#put-rows-in-order) |
 | groups | `silhouette` | `davies_bouldin`, `calinski_harabasz`, `bic` |
 
 `ithax-ml metric list` shows all that fit your project.

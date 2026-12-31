@@ -86,6 +86,7 @@ Prices, sales and views have many small values and a few very large ones. The ap
 | `log` | values above 0 |
 | `both_sides` | values on both sides of 0, such as profits and losses |
 | `share` | values between 0 and 1 |
+| `lists` | the order [within lists](train.md#put-rows-in-order), when whole lists are high or low |
 
 Predictions stay in the units of the target. A model on a logarithm finds the middle, not the average, so its sums come out too low. If you need sums, use `--answer average`, which is standard when you choose by RMSE or R².
 

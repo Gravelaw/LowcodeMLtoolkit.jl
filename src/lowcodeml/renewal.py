@@ -237,6 +237,7 @@ def _how(run: dict) -> dict:
             "handle": run["spec"].get("handle"),
             "at": _time_of(run),
             "within": run["spec"].get("within"),
+            "top": run["spec"].get("top"),
         },
     }
 

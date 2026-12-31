@@ -188,7 +188,11 @@ def asked_of(run: dict) -> dict:
         if k in spec
     }
     out["meanings"] = "off"  # what it followed is in its preparation
-    out |= {"learn_weight": spec.get("learn_weight", True), "within": spec.get("within")}
+    out |= {
+        "learn_weight": spec.get("learn_weight", True),
+        "within": spec.get("within"),
+        "top": spec.get("top"),
+    }
     if run["task"] == "classification" and rule != "handle":
         out["threshold"] = None if rule == "weights" else rule or spec.get("threshold")
     if run["task"] == "regression":  # older runs had none

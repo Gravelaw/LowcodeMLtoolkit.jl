@@ -7621,9 +7621,10 @@ def is_survival(spec: dict) -> bool:
 
 
 def answer_columns(spec: dict) -> list[str]:
-    """The columns that hold the real answer: the target, and for survival also the event and the groups."""
+    """The columns that hold the real answer: the target, for survival also the event, and the groups or lists whose
+    rows are compared with each other."""
     if not is_survival(spec):
-        return [spec["target"]]
+        return list(dict.fromkeys([spec["target"], *as_names(spec.get("within"))]))
     return list(dict.fromkeys([spec["target"], spec["event"]["column"], *as_names(spec.get("within"))]))
 
 
@@ -7638,12 +7639,83 @@ def outcome_numbers(column: pl.Series, event: dict) -> np.ndarray:
     return column.cast(pl.String).replace_strict(named, default=0, return_dtype=pl.Int64).to_numpy()
 
 
+FIRST_ROWS = 5  # the places at the top of a list that its scores look at
+
+
+class InLists(np.ndarray):
+    """Real values whose rows are compared within lists, such as the products of one search. `lists` numbers the list of
+    each row and stays right when rows are chosen; `top` is how many places at the top count. Whatever is worked out from
+    the values is a plain array again."""
+
+    lists: np.ndarray | None = None
+    top: int = FIRST_ROWS
+
+    def __array_finalize__(self, source: Any) -> None:
+        self.lists, self.top = None, getattr(source, "top", FIRST_ROWS)
+
+    def __array_wrap__(self, out: Any, context: Any = None, return_scalar: bool = False) -> Any:
+        plain = np.asarray(out)
+        return plain[()] if return_scalar or plain.ndim == 0 else plain
+
+    def __getitem__(self, rows: Any) -> Any:
+        out = super().__getitem__(rows)
+        if isinstance(out, InLists) and self.lists is not None:
+            out.lists = self.lists[rows]
+        return out
+
+    def __reduce__(self) -> tuple:
+        return in_lists, (np.asarray(self), self.lists, self.top)
+
+
+def in_lists(values: np.ndarray, lists: np.ndarray | None, top: int | None = None) -> np.ndarray:
+    """These values with the list that each row belongs to."""
+    out = np.asarray(values).view(InLists)
+    out.lists, out.top = lists, top or FIRST_ROWS
+    return out
+
+
+def list_numbers(rows: pl.DataFrame, spec: dict) -> np.ndarray:
+    """A number for each row that says to which list it belongs. A row that names none is a list of its own."""
+    names = as_names(spec["within"])
+    lists = np.unique(alike(rows, names).to_numpy(), return_inverse=True)[1]
+    alone = np.flatnonzero(rows.select(pl.all_horizontal(pl.col(names).is_null())).to_series().to_numpy())
+    if len(alone):
+        lists[alone] = lists.max() + 1 + np.arange(len(alone))
+    return np.unique(lists, return_inverse=True)[1]
+
+
+def _apart_from_lists(y: np.ndarray, lists: np.ndarray, weight: np.ndarray | None) -> np.ndarray:
+    """Every value as if its list were an average one, so that only the differences within a list are left."""
+    much = np.ones(len(y)) if weight is None else weight
+    held = np.bincount(lists, much)
+    usual = np.bincount(lists, much * y) / np.where(held > 0, held, 1.0)
+    return y - usual[lists] + np.average(y, weights=much)
+
+
+def places_in_lists(values: np.ndarray, lists: np.ndarray) -> np.ndarray:
+    """The place of each row in its list, 1 for the highest value. Rows with the same value stand in an order that is
+    drawn, always the same way, so a model that says the same for all rows does as well as chance."""
+    drawn = np.random.default_rng(0).permutation(len(values))
+    order = np.lexsort((drawn, -np.asarray(values), lists))
+    count = np.bincount(lists)
+    start = np.cumsum(count) - count
+    out = np.empty(len(values), dtype=np.int64)
+    out[order] = np.arange(len(values)) - start[lists[order]] + 1
+    return out
+
+
 def real_values(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> np.ndarray:
     """The target of the chosen rows as numbers, see `encode_target`; for survival a table with a column for the
-    time, for whether it happened and for the groups."""
+    time, for whether it happened and for the groups. Rows that are compared within lists know theirs, see `InLists`."""
     rows = df if mask is None else df.filter(pl.Series(mask))
     if not is_survival(spec):
-        return encode_target(rows[spec["target"]], spec)
+        values = encode_target(rows[spec["target"]], spec)
+        if not spec.get("within"):
+            return values
+        lists = list_numbers(rows, spec)
+        if (spec.get("scaled") or {}).get("scale") == "lists":
+            values = _apart_from_lists(values, lists, row_weights(rows, spec))
+        return in_lists(values, lists, spec.get("top"))
     within = np.full(rows.height, np.nan)
     if spec.get("within"):
         names = alike(rows, as_names(spec["within"]))
@@ -8401,12 +8473,13 @@ def decode(values: np.ndarray, spec: dict, model: dict | None = None) -> np.ndar
 
 # ---- a target on another scale
 
-SCALES = ["none", "log", "both_sides", "share"]
+SCALES = ["none", "log", "both_sides", "share", "lists"]
 SCALE_WORDS = {
     "none": "as it is",
     "log": "logarithm",
     "both_sides": "both sides of 0",
     "share": "share between 0 and 1",
+    "lists": "differences within each list",
 }
 ANSWERS = ["average", "middle"]
 FEW_TO_CORRECT = 100  # rows below which the average of the real values is itself a guess
@@ -8429,6 +8502,8 @@ def check_target_scale(asked: Any, metric: str = "rmse") -> dict | None:
         raise PipelineError(f"The answer must be one of: {', '.join(ANSWERS)}.")
     if scale == "none" and (answer == "middle" or not asked.get("answer")):
         return None
+    if scale == "lists":  # only the order counts, so there is no sum to put right
+        answer = "middle"
     return {"scale": scale, "answer": answer}
 
 
@@ -8528,7 +8603,7 @@ def _fit_on_scale(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, state: 
     So one number is added on the learned scale. It comes from rows of the training part that the model had not seen:
     on its own training rows a tree looks better than it is. The rows a run is scored on never take part."""
     wanted = spec["target_scale"]
-    y = real_values(df, spec, mask)
+    y = np.asarray(real_values(df, spec, mask))
     target = learn_scale(y, wanted["scale"])
     inner = {**spec, "scaled": target}
     held: list[tuple] = []
@@ -8661,7 +8736,7 @@ def _fit_part(
     matters."""
     if spec.get("target_scale") and "scaled" not in spec and spec["model"] != "baseline":
         return _fit_on_scale(df, spec, mask, state)
-    y = real = real_values(df, spec, mask)
+    y = real = np.asarray(real_values(df, spec, mask))
     if is_survival(spec):
         if not y[:, 1].any():
             raise PipelineError(
@@ -9834,6 +9909,44 @@ def _score_numbers(
     return out | _count_errors(actual, predicted, weight)
 
 
+LIST_SCORES = ("ndcg", "first_right", "hit_rate")
+
+
+def _score_lists(
+    actual: np.ndarray, predicted: np.ndarray, lists: np.ndarray, top: int, weight: np.ndarray | None = None
+) -> dict[str, float]:
+    """How well the rows of each list are put in order, averaged over the lists. The best rows of a list are those with
+    the highest real value: for yes and no, every yes. A list whose rows are all the same says nothing and is left out."""
+    if not len(actual):
+        return {}
+    lists = np.unique(lists, return_inverse=True)[1]
+    count = lists.max() + 1
+    most, least = np.full(count, -np.inf), np.full(count, np.inf)
+    np.maximum.at(most, lists, actual)
+    np.minimum.at(least, lists, actual)
+    known = most > least
+    if not known.any():
+        return {}
+    said, ideal = places_in_lists(predicted, lists), places_in_lists(actual, lists)
+    worth = actual - least[lists]
+
+    def gained(places: np.ndarray) -> np.ndarray:
+        return np.bincount(
+            lists, np.where(places <= top, worth / np.log2(places + 1.0), 0.0), minlength=count
+        )
+
+    first = np.full(count, np.inf)
+    best = actual == most[lists]
+    np.minimum.at(first, lists[best], said[best])
+    # A list counts as much as its rows do on average.
+    much = None if weight is None else (np.bincount(lists, weight) / np.bincount(lists))[known]
+    return {
+        "ndcg": _mean(gained(said)[known] / gained(ideal)[known], much),
+        "first_right": _mean(1 / first[known], much),
+        "hit_rate": _mean((first[known] <= top).astype(float), much),
+    }
+
+
 def score_metrics(
     actual: np.ndarray,
     predicted: np.ndarray,
@@ -9851,6 +9964,10 @@ def score_metrics(
     do not allow is left out too. `own` holds the user's own scores, see `own_scores`.
     With `weight`, each row counts as many cases as it stands for, see `row_weights`."""
     own = own or {}
+    lists, top = getattr(actual, "lists", None), getattr(actual, "top", FIRST_ROWS)
+    actual = np.asarray(actual)
+    if only in LIST_SCORES:
+        return {} if lists is None else {only: _score_lists(actual, predicted, lists, top, weight).get(only)}
     if only in own:
         value = own[only](actual, predicted, threshold, weight)
         return {} if value is None else {only: value}
@@ -9863,6 +9980,8 @@ def score_metrics(
     else:
         out = _score_yes_no(actual, predicted, threshold, only, weight)
     if only is None:
+        if lists is not None:
+            out |= _score_lists(actual, predicted, lists, top, weight)
         found = {name: score(actual, predicted, threshold, weight) for name, score in own.items()}
         out |= {name: value for name, value in found.items() if value is not None}
     return out
@@ -10002,10 +10121,17 @@ def checked_range(
 
 
 def test_blocks(
-    df: pl.DataFrame, split: dict, weight: np.ndarray | None = None
+    df: pl.DataFrame,
+    split: dict,
+    weight: np.ndarray | None = None,
+    metric: str | None = None,
+    real: np.ndarray | None = None,
 ) -> tuple[str, np.ndarray | None]:
     """The blocks of rows to leave out for a range, by how the rows were split: whole groups, neighbouring moments or
-    random rows. Rows that belong together must leave together, or the range is far too narrow. None: too few."""
+    random rows. Rows that belong together must leave together, or the range is far too narrow. None: too few.
+    A score within lists is an average over the lists that the `real` values know, so whole lists leave."""
+    if metric in LIST_SCORES and getattr(real, "lists", None) is not None:
+        return "lists", list_blocks(real.lists)
     rng = np.random.default_rng(0)
     if split["strategy"] == "group":
         columns = [split["group"]] if isinstance(split["group"], str) else split["group"]
@@ -10021,6 +10147,13 @@ def test_blocks(
     return "rows", rng.permutation(df.height) % BLOCKS
 
 
+def list_blocks(lists: np.ndarray) -> np.ndarray | None:
+    """The block of each row, where the rows of a list stay together. None: too few lists."""
+    codes = np.unique(lists, return_inverse=True)[1]
+    count = int(codes.max()) + 1 if len(codes) else 0
+    return np.random.default_rng(0).permutation(count)[codes] % BLOCKS if count >= BLOCKS else None
+
+
 test_blocks.__test__ = False  # not a pytest test
 LEAST_ROWS = 30
 NO_RANGE = {"median_ae", "max_error"}  # leaving rows out says nothing about how far these can be off
@@ -10030,6 +10163,7 @@ LABEL_SCORES = {
     *("f1", "f2", "f05", "mcc", "kappa"),
 }
 HIGHER_IS_BETTER = {
+    *("ndcg", "first_right", "hit_rate"),
     *LABEL_SCORES,
     *("roc_auc", "pr_auc", "r2", "roc_auc_macro", "f1_macro", "f1_weighted", "f1_micro"),
     *("precision_macro", "recall_macro", "top_2_accuracy", "top_3_accuracy", "top_5_accuracy"),
@@ -10463,7 +10597,21 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label", ref
         # A number without end is no answer. It stays blank, and whoever writes the table says so.
         for name, some in zip([target, *range_columns(spec)], (values, *ends), strict=False):
             columns.append(pl.Series(name, np.where(np.isfinite(some), some, np.nan)).fill_nan(None))
+    if spec.get("within") and not is_survival(spec):
+        columns += _place_columns(df, spec, values)
     return pl.DataFrame(columns), unseen
+
+
+def _place_columns(df: pl.DataFrame, spec: dict, values: np.ndarray) -> list[pl.Series]:
+    """The list of each row and its place in there, 1 for the row that should come first."""
+    names = [c for c in as_names(spec["within"]) if c != spec.get("id")]
+    known = np.isfinite(values)
+    place = places_in_lists(np.where(known, values, -np.inf), list_numbers(df, spec)) if df.height else []
+    place = pl.Series(f"{spec['target']}_place", place, dtype=pl.Int64)
+    return [
+        *(df[c] for c in names),
+        pl.select(pl.when(pl.Series(known)).then(place).alias(place.name)).to_series(),
+    ]
 
 
 def beyond_the_scale(fitted: dict, df: pl.DataFrame) -> dict[str, int]:

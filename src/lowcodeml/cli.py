@@ -1610,7 +1610,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-scale",
         choices=SCALES,
         help="learn a target of numbers on another scale: log for a long tail above 0, both_sides with zeros or values "
-        "below 0, share between 0 and 1. --grid target.scale=none,log tries both",
+        "below 0, share between 0 and 1, lists for only the differences within each list (--within). --grid "
+        "target.scale=none,log tries both",
+    )
+    p.add_argument(
+        "--within",
+        type=_names,
+        metavar="a,b",
+        help="put rows in order within the lists that these columns name, such as the products of one search: adds scores "
+        "within lists and the place of each row. Survival projects: also compare rows only within these groups",
+    )
+    p.add_argument(
+        "--top", type=int, metavar="N", help="how many first places of each list count for its scores (5)"
     )
     p.add_argument(
         "--answer-range",
@@ -1700,12 +1711,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--label", default="", help="a name for the run")
     group = p.add_argument_group("survival projects")
     group.add_argument("--at", type=float, help="the time that chances are about, such as 365")
-    group.add_argument(
-        "--within",
-        type=_names,
-        metavar="a,b",
-        help="also compare rows only within the groups of these columns",
-    )
 
     for name, task, text in (
         ("groups", "clustering", "Put similar rows together. No target is needed"),
@@ -2997,6 +3002,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 search=_search(args),
                 at=args.at,
                 within=args.within,
+                top=args.top,
                 beside=args.beside,
                 advice_from=args.advice_from,
                 from_trial=args.from_trial,

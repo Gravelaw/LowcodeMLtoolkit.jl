@@ -4652,7 +4652,6 @@ def test_made_up_rows_from_the_form_to_the_comparison(page, workbench, tmp_path)
     p.split("calls", folds=3)
     page.goto(workbench)
     page.evaluate("location.hash = '#/calls/model'")
-    page.reload()
     form = page.locator("#main form").first
     take(page, "Model", "Logistic regression")
     how, about = (
