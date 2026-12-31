@@ -179,6 +179,8 @@ def test_the_command_checks_all_names_first(tmp_path, monkeypatch, capsys):
     assert "'s_1' already" in capsys.readouterr().err
     assert main(["add", clash, "--look"]) == 0
     assert "note: The project has a table 's_1' already" in capsys.readouterr().out
+    assert main(["add", clash, "--look", "--name", "s_1"]) == 0
+    assert "note: Adding it replaces 1 row of 's_1'" in capsys.readouterr().out
     assert main(["add", clash, "--look", "--name", "b+c"]) == 3
     assert main(["add", clash, "--look", "--name", "b", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["tables"] == ["b"]

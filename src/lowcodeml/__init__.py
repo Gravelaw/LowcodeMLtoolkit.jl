@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from . import extras, own_code, portable, store_files
 from .portable import PipelineError
 from .project import Store, check_name
+from .words import plural
 
 if TYPE_CHECKING:
     import polars as pl
@@ -86,6 +87,7 @@ class Project:
         the setting that answers it. Nothing is added. Takes the options of `add` that say how to read a file. `tables`
         has the names that `add` would give with this `name`, `parts` and `as_one`, and a warning says why it would
         refuse them."""
+        from .data import table_meta
         from .look import look
 
         seen = look(
@@ -98,6 +100,11 @@ class Project:
             if error.code != "exists":
                 raise
             names, taken = [], [str(error)]
+        for one in names:
+            if one in self.store.manifest()["tables"]:
+                taken.append(
+                    f"Adding it replaces {plural(table_meta(self.store, one)['rows'], 'row')} of '{one}'."
+                )
         return {**seen, "tables": names, "warnings": [*seen["warnings"], *taken]}
 
     def _names(
