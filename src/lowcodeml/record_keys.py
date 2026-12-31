@@ -88,5 +88,6 @@ def sealed(keys: pl.Series, secret: bytes) -> pl.Series:
 def under_each(folder: Path, lines: pl.DataFrame) -> pl.DataFrame:
     """Each line under every secret of the record, because nobody knows on which computer its row was answered. `row`
     tells which lines are the same one."""
-    lines = lines.with_columns(row="k")
+    day = pl.concat_str(pl.lit("|"), "o").fill_null("") if "o" in lines.columns else pl.lit("")
+    lines = lines.with_columns(row=pl.col("k") + day)
     return pl.concat([lines.with_columns(sealed(lines["k"], secret)) for secret in of(folder)])

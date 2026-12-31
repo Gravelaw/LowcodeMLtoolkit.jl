@@ -18,10 +18,10 @@ from typing import NamedTuple
 
 import polars as pl
 
-from . import data, reading, statfiles
+from . import counted, data, reading, statfiles
 from . import portable as core
 from .portable import ROW, PipelineError
-from .project import Progress, Store, digest, fit_name, silent, size_words
+from .project import ACTOR, Progress, Store, digest, fit_name, silent, size_words
 
 PACKED = {".gz", ".zip"}
 MOST_UNPACKED = 50 << 30
@@ -360,6 +360,9 @@ def import_together(
     def fetch(work: Path) -> tuple[Path, dict]:
         with tempfile.TemporaryDirectory(dir=work.parent, ignore_cleanup_errors=True) as place:
             read = _read_all(parts, Path(place), settings, progress)
+            for r in read if ACTOR.get() else ():
+                how = {**settings, **(r.part.settings or {}), "sheet": r.part.name}
+                counted.check_closed(store, r.meta["source"], list(r.types), how, r.part.path)
             file, meta, answered = _under_each_other(
                 read,
                 work,

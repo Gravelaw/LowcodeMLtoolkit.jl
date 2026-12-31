@@ -1,6 +1,7 @@
 """A live model learns again, from the rows whose outcome has become known since."""
 
 import shlex
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 from test_against import people
 
 import lowcodeml as lc
-from lowcodeml import collected, data, store_files, training
+from lowcodeml import collected, data, store_files, training, watch
 from lowcodeml.portable import PipelineError
 
 
@@ -37,10 +38,19 @@ def march(shop, tmp_path):
     return rows
 
 
-def _ask(p, table):
+def _ask(p, table, model="churn"):
     from lowcodeml.actions import run_action
 
-    run_action(p.store, "score", {"model": "churn", "source": table, "name": f"{table}.csv", "live": True})
+    run_action(
+        p.store,
+        "score",
+        {
+            "model": model,
+            "source": table,
+            "name": f"{table}.csv",
+            "live": True,
+        },
+    )
 
 
 def test_the_new_version_learns_from_the_old_rows_and_the_new_ones(shop, march, tmp_path):
@@ -143,17 +153,24 @@ def test_the_lines_of_the_guide_for_every_month_run(shop, tmp_path, monkeypatch,
     from lowcodeml.cli import main
 
     rows = people(300, 1000, 5)
-    rows.drop("y").write_csv(tmp_path / "new.csv")
-    rows.select("id", "y").write_csv(tmp_path / "outcomes.csv")
+    rows.drop("y").write_csv(tmp_path / "january.csv")
+    rows.select("id", "y").write_csv(tmp_path / "january_outcomes.csv")
+    people(300, 1000, 6).drop("y").write_csv(tmp_path / "february.csv")  # the same people, a month later
     shop.register(1, "titanic")
     shop.promote("titanic", 1, by="Ada", reason="first", waive=True)
     guide = (Path(__file__).parents[1] / "docs" / "use" / "watch.md").read_text(encoding="utf-8")
     block = guide.partition("## Every month, by itself")[2].split("```")[1]
     monkeypatch.chdir(tmp_path)
     lines = [shlex.split(line) for line in block.strip().splitlines()]
+    on = lambda month, day: datetime(2025, month, day, 12, tzinfo=UTC).timestamp()  # noqa: E731
+    monkeypatch.setattr(watch, "clock", lambda: on(1, 30))
+    shop.add(tmp_path / "january.csv")
+    _ask(shop, "january", "titanic")
+    monkeypatch.setattr(watch, "clock", lambda: on(2, 27))
     assert [line[0] for line in lines] == ["ithax-ml"] * 4
     codes = [main(line[1:]) for line in lines]
     assert codes[:3] == [0, 0, 0] and codes[3] in (0, 4)
-    said = capsys.readouterr().out
+    said, words = capsys.readouterr()
+    assert "300 outcomes matched, 0 belong to no answer." in words
     assert "titanic@2 learned from 300 new rows" in said and "titanic@1" in said.splitlines()[-1]
     assert shop.models()[-1]["production"] == 1

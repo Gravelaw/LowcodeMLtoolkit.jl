@@ -226,6 +226,6 @@ def test_the_service_matches_answers_it_gave_before(churn, tmp_path):  # noqa: F
     file, seen = folder / "answers-2026-03-02-aa.jsonl", watch.Answered()
     line = lambda key: json.dumps({"k": key, "at": "2026-03-02", "t": 1.0, "a": "0.5"}) + "\n"  # noqa: E731
     file.write_text(line("one") + line("two")[:20])
-    assert seen.among(folder, ["one", "two"]) == {"one"}
+    assert set(seen.among(folder, ["one", "two"])) == {"one"}
     file.write_text(line("one") + line("two"))
-    assert seen.among(folder, ["one", "two", "three"]) == {"one", "two"}
+    assert set(seen.among(folder, ["one", "two", "three"])) == {"one", "two"}

@@ -39,6 +39,7 @@ MAY_ASK = {
         "_kind", "_equals", "_without_values", "__init__", "_comparable", "_suggest_measures", "_pair_up", "_would_match",
         "_under_each_other", "compared", "_maybe_codes", "by_dates", "orders", "_settle_order", "what",
     },
+    "grouping.py families of types of DuckDB": {"_check_settings", "__init__", "_suggest", "_settle_every", "_clock", "kind_of"},
     "summaries.py families of types of DuckDB, from combine._kind": {"check", "same"},
     "own_summary.py types of DuckDB, of which it makes the families": {"gives"},
     "in_time.py families of types of DuckDB": {"__init__"},

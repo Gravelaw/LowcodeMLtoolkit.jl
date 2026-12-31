@@ -102,6 +102,13 @@ def _checked(store: Store, meta: dict, spec: dict) -> dict:
 def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
     """What is kept beside the model, and the import of each table that it learned from."""
     query, inputs = meta["options"]["sql"], meta["source"]["inputs"]
+    if (meta["options"].get("combine") or {}).get("how") == "groups":
+        base = meta["options"]["combine"]["base"]
+        raise PipelineError(
+            f"A row of this table was made from several rows of {base}. Summarize the new rows of {base} the same way, and "
+            "predict from that table.",
+            "sources",
+        )
     known, parts, versions = store.manifest()["tables"], {}, {}
     for name, was in inputs.items():
         if name not in known:

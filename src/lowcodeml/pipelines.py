@@ -1287,11 +1287,11 @@ def _boxes(store: Store, table: str) -> list[dict]:
     out = []
     for t in chain(store, table):
         entry, meta, way = store.table_entry(t), tables.table_meta(store, t), _way(store, t)
-        log = tables.step_log(store, t)
+        log, made = tables.step_log(store, t), meta["options"].get("combine") or {}
         out.append(
             {
                 "table": t,
-                "way": way,
+                "way": "groups" if way == "combine" and made["how"] == "groups" else way,
                 "from": _parents(meta),
                 "source": meta["source"]["name"],
                 "connection": meta["source"].get("remote", {}).get("connection")
@@ -1350,6 +1350,8 @@ def in_words(
             later.append(t)
         elif way == "reshape":
             out.append(f"Turn the rows and columns of {_and(_parents(meta))} into {t}")
+        elif way == "combine" and meta["options"]["combine"]["how"] == "groups":
+            out.append(f"Summarize {_and(_parents(meta))} as {t}")
         elif way == "combine":
             out.append(f"Combine {_and(_parents(meta))} as {t}")
         if entry["steps"]:

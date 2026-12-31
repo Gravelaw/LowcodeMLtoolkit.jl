@@ -68,6 +68,7 @@ from .words import listed, plural
 
 SYSTEMS = ("systemd", "task", "winsw")
 
+ASKED_ON = "the day of the question, for ids that were asked about on several days: a column, or one day such as 2025-01-31"
 EXIT = {
     "usage": 2,
     "gate": 4,
@@ -880,6 +881,63 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     fit_options(p, "with --save: ")
 
+    p = command("group-by", "Summarize one table: one row for each value, range of a number or step of time")
+    p.add_argument("table")
+    p.add_argument(
+        "by",
+        nargs="*",
+        metavar="column=HOW",
+        help="what one row stands for; several give one row for each combination. HOW: each, 'width 10', 'equal 4', limits "
+        "such as 18,40,65, a length of time such as '15 minutes' or week, weekday, 'hour of the day' (default: suggested)",
+    )
+    p.add_argument(
+        "--keep-empty",
+        action="append",
+        default=[],
+        metavar="COLUMN",
+        help="also steps or ranges of this column without rows, with blanks",
+    )
+    p.add_argument(
+        "--leave-blanks",
+        action="append",
+        default=[],
+        metavar="COLUMN",
+        help="leave out rows without a value in this column (default: they are a group)",
+    )
+    p.add_argument(
+        "--measure",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="column=average,last",
+        help="how to summarize a column, as for combine (default: suggested)",
+    )
+    p.add_argument(
+        "--order",
+        metavar="COLUMN",
+        help="the date or number that says which row came first (default: suggested)",
+    )
+    p.add_argument(
+        "--own",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=SQL",
+        help="a summary of your own in DuckDB SQL, such as 'swing=max(speed) - min(speed)'",
+    )
+    p.add_argument(
+        "--equation",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=FORMULA",
+        help="a new column of the result, such as 'per_row=total_cost / rows'",
+    )
+    p.add_argument("--like", metavar="TABLE", help="do it as for this saved table, with a new table")
+    p.add_argument("--rows", type=int, help="rows of the preview, up to 10000 (default: 20)")
+    p.add_argument("--save", metavar="NAME", help="keep the result as a table")
+    fit_options(p, "with --save: ")
+
     p = command("reshape", "Columns to rows (visit_1 to visit_40), one column per value, swap, open lists")
     p.add_argument("table")
     p.add_argument(
@@ -1034,9 +1092,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="such as value=test; value=no for one measure",
     )
 
-    p = command("steps", "Show the table steps, or replace them from a JSON file")
+    p = command("steps", "Show the table steps, or replace them or add to them from a JSON file")
     p.add_argument("table")
-    p.add_argument("file", nargs="?")
+    p.add_argument("file", nargs="?", help="JSON file with a list of steps; without it they are shown")
+    p.add_argument(
+        "--add",
+        action="store_true",
+        help="keep the steps that are there, and put those of the file after them",
+    )
 
     p = command("near", "Find rows that are nearly the same, such as a person who is there twice")
     p.add_argument("table")
@@ -2337,6 +2400,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--key", help="column with the ids in the outcomes (default: the id column of the model)")
     p.add_argument("--actual", help="column with the real outcome (default: the target)")
     p.add_argument("--time", help="for the time until something happens: column with how long it took")
+    p.add_argument("--asked-on", metavar="DAY", help=ASKED_ON)
     p.add_argument(
         "--complete-until",
         dest="complete",
@@ -2487,7 +2551,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("model", help="name, or name@version (default: the one in production)")
     p.add_argument("--rows", dest="source", required=True, help="table or file with the ids and the inputs")
     p.add_argument("--key", help="column with the id of each row (default: as in training)")
-    p.add_argument("--actual", help="column with what happened, for rows that are not in the record of use")
+    p.add_argument(
+        "--actual", help="column with what happened; rows where it is blank take it from the record of use"
+    )
+    p.add_argument("--asked-on", metavar="DAY", help=ASKED_ON)
     p.add_argument("--save", help="name of the table with the old and the new rows")
     p.add_argument(
         "--compare",
@@ -2851,6 +2918,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 return alone.save(store, args.save, side=args.unmatched, **_fits(args), **recipe), 0
             return combine.save(store, args.save, **_fits(args), **recipe), 0
         return combine.check(store, **recipe, sample=sample), 0
+    if name == "group-by":
+        return _group(store, args), 0
     if name == "reshape":
         return _reshape(store, args), 0
     if name == "types":
@@ -2925,10 +2994,19 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             return outcomes.rename(store, args.table, {**kept, **given}), 0
         return outcomes.look(store, args.table), 0
     if name == "steps":
+        if args.add and not args.file:
+            raise PipelineError("--add needs a file with the steps to add.", "usage")
         if args.file:
-            return data.set_steps(
-                store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
-            ), 0
+            before = store.table_entry(args.table)["steps"]
+            new = json.loads(Path(args.file).read_text(encoding="utf-8"))
+            if args.add and not isinstance(new, list):
+                raise PipelineError(f"{args.file} does not hold a list of steps.", "usage")
+            done = data.set_steps(store, args.table, [*before, *new] if args.add else new)
+            kept = store.table_entry(args.table)["steps"]
+            if gone := [report.step_words(s) for s in before if s not in kept]:
+                text = f"{plural(len(gone), 'step')} that {args.table} had {'are' if len(gone) > 1 else 'is'} gone: "
+                print(f"{text}{'; '.join(gone)}. To keep them, use --add.", file=sys.stderr)
+            return done, 0
         return store.table_entry(args.table)["steps"], 0
     if name == "near":
         return _near(store, args), 0
@@ -3318,6 +3396,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             project.collect_live_use(args.model, args.collect)
         if args.outcomes:
             told = {"key": args.key, "actual": args.actual, "time": args.time, "options": _file_options(args)}
+            told["asked_on"] = args.asked_on
             added = project.add_outcomes(args.model, args.outcomes, **told)
             print(
                 f"{added['added']:,} outcomes matched, {added['not_answered']:,} belong to no answer.",
@@ -3760,6 +3839,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         from .collected import train_again
 
         asked = {"key": args.key, "actual": args.actual, "options": _file_options(args), "save": args.save}
+        asked["asked_on"] = args.asked_on
         made = train_again(store, args.model, args.source, **asked, by=args.by)
         if not args.compare:
             return made, 0
@@ -5694,11 +5774,15 @@ def show_split(split: dict) -> str:
 def show_combined(result: dict) -> str:
     """What a combination would give: how rows match, what to watch and the first rows."""
     recipe, lines = result["recipe"], [result["sentence"]]
+    lines += [f"{b['column']}: {b['says']}" for b in result.get("groups", {}).get("by", []) if b["says"]]
+    if fewest := result.get("groups", {}).get("fewest"):
+        few = "; ".join(f"{g['group']} ({g['rows']:,})" for g in fewest)
+        lines.append(f"Smallest groups: {few}")
     several = "links" in recipe
     for link, facts in zip(recipe.get("links", [recipe]), result.get("links", []), strict=False):
         if several and "sentence" in facts:
             lines += ["", facts["sentence"]]
-        if link["on"]:
+        if link.get("on"):
             pairs = ", ".join(a if a == b else f"{a} = {b}" for a, b in link["on"])
             lines.append(f"Matched on: {pairs}{', as last time' if facts.get('before') else ''}")
         for side in filter(None, (facts.get("left"), facts.get("right"))):
@@ -5741,6 +5825,44 @@ def show_remote(result: dict) -> str:
             f"  {name}:{t['schema']}.{t['name']}  {rows}" + (f"  {t['about']}" if t.get("about") else "")
         )
     return "\n".join(lines) or "No table like this."
+
+
+def _group(store: Store, args: argparse.Namespace) -> dict:
+    """What a summary of one table would give, or the saved one."""
+    from . import combine, grouping
+
+    if args.like:
+        if any(v for k, v in vars(args).items() if k in ("by", "keep_empty", "leave_blanks", "measure", "order", "own", "equation")):  # fmt: skip
+            raise PipelineError(
+                "With --like, the settings come from the saved table. Leave out the others.", "usage"
+            )
+        recipe = combine.again(store, args.like, args.table, [])
+    else:
+        by = [
+            one
+            for text in args.by
+            for one in grouping.written(dict([text.split("=", 1)]) if "=" in text else text)
+        ]
+        for column in (*args.keep_empty, *args.leave_blanks):
+            if column not in [k["column"] for k in by]:
+                raise PipelineError(f"Name {column} among the columns to group by, too.", "usage")
+        for key in by:
+            key |= {"empty": True} if key["column"] in args.keep_empty else {}
+            key |= {"blanks": False} if key["column"] in args.leave_blanks else {}
+        recipe = {
+            "how": "groups",
+            "base": args.table,
+            "by": by,
+            "measures": {c: m.split(",") for c, m in args.measure} or None,
+            "order": args.order,
+            "own": [{"name": n, "sql": text} for n, text in args.own] or None,
+            "equations": [{"name": n, "formula": text} for n, text in args.equation] or None,
+        }
+    if not args.save:
+        return combine.check(store, **recipe, sample={"rows": args.rows} if args.rows else None)
+    if args.rows:
+        raise PipelineError("A saved table has all rows. Leave out --rows.", "usage")
+    return combine.save(store, args.save, **_fits(args), **recipe)
 
 
 def _stacking(args: argparse.Namespace) -> dict:
@@ -5857,7 +5979,10 @@ def show_similar(result: dict) -> str:
     if result["more"]:
         lines.append(f"  and {result['more']:,} more")
     step = [{"op": "replace", "column": result["column"], "values": pairs}]
-    lines += ["To replace them, keep what is right of this and add it with ithax-ml steps:"]
+    lines += [
+        "To replace them, keep what is right of this in a file, such as same.json, and add it to the other steps with "
+        "ithax-ml steps TABLE same.json --add:"
+    ]
     return "\n".join([*lines, json.dumps(step, ensure_ascii=False)])
 
 
@@ -6122,7 +6247,7 @@ def show_live(result: dict) -> str:
             f"{last['promised']:.0%} were promised."
         )
     lines += [result[k]["words"] for k in ("waiting", "question") if result[k]]
-    lines += [result["counted_same"]] if result["counted_same"] else []
+    lines += [result[k] for k in ("expected_note", "asked_again", "counted_same") if result[k]]
     if result["question"]:
         lines.append("Say what that means: --silence no (it did not happen) or --silence unknown.")
     if result["silent"]:
