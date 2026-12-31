@@ -18,6 +18,8 @@ The app says in words what happened and what to try. If that doesn't help, [repo
 
 **A newer version made my project. Can I open it in the older one?** Maybe not, and the app then says so. [Update](start/install.md#update) the older one.
 
+**The assistant doesn't see my projects.** [If it doesn't work](assistants.md#if-it-doesnt-work) lists what to try.
+
 **My project is busy.** Another window, script or assistant is working on it. Wait for it to finish, or stop it under **Jobs**.
 
 **The disk is filling up.** [Free up disk space](data/storage.md#free-up-disk-space) shows what can go.

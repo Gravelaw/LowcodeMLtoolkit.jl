@@ -34,7 +34,7 @@ ithax-ml limit 3 --handle 50/1000
 
 The run says what that brings: "You would handle 80 of 4,000 rows, find 5 of the 50 with yes, and 75 would be false alarms."
 
-Under **How much outcomes count** you can also make the rare outcome count more (`class_weight=balanced`) or add made-up rows (`--smote`). Try weights first: made-up rows seldom help. Both make chances too high, so the app corrects them afterwards.
+Under **How much outcomes count** you can also make the rare outcome count more (`class_weight=balanced`) or add made-up rows (`--smote`). Try weights first: made-up rows seldom help.
 
 The app says yes from a chance of 50%. `--threshold best_f1` moves that to where F1 is best. With a score of yes and no, such as `f1`, `mcc` or your own costs, `--threshold best` does the same for that score.
 

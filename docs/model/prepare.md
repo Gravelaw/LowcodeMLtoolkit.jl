@@ -2,7 +2,11 @@
 
 Blanks are filled, labels encoded and numbers scaled without asking. Everything is learned from the training rows only, and repeated for every new row.
 
-To do more, let the app decide, or set it yourself:
+To do more:
+
+1. On **Data**, press step 4, **Prepare for models**. For one run only, open **Preparation** on **Model** instead.
+2. Let the app decide, or set it yourself.
+3. Train, and compare with a run without it.
 
 ```python
 p.preview_prep("logistic")  # what automatic preparation would do
@@ -13,8 +17,6 @@ b = p.train("logistic", prep={"outliers": "iqr", "columns": {"Fare": {"transform
 ```
 ithax-ml train logistic --auto-prep --prep Fare:bins=5
 ```
-
-In the browser: **Data**, step 4, **Prepare for models**, or **Preparation** on the page Model. Always compare with a run without it.
 
 ## Settings
 
@@ -47,7 +49,7 @@ A column of free text must be used as [Input](test-rows.md#say-what-each-column-
 
 - `words` counts words, for sentences.
 - `answers` splits a cell such as "asthma; diabetes" into one column per answer.
-- `pieces` compares pieces of letters, so "Jonson" is close to "Johnson". Good for names and product codes. The model file then holds pieces of real names.
+- `pieces` compares pieces of letters, so "Jonson" is close to "Johnson". Good for names and product codes. The model file then holds pieces of the real values.
 
 ## Compare a number within its group
 
@@ -62,8 +64,8 @@ ithax-ml train logistic --prep hb:against=hospital
 ```
 
 - The averages are learned from the training rows only, and kept in the run. **Show what this does** shows them.
-- Small groups are drawn to the average of all, as if 10 more rows of each had that one. `against_rows` changes the 10.
-- A hospital that the model never saw gets the average of all. If all rows of a hospital stay on one side of the split, every hospital in the test is new, and the column only repeats the number. The run says so.
+- Small groups are drawn towards the average of all. `against_rows` says how strongly; 10 unless you change it.
+- A hospital that the model never saw gets the average of all.
 
 ## Keep the settings, or try several
 

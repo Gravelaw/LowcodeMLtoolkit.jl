@@ -1,16 +1,18 @@
 # Add files
 
-Press **Add data…** and choose, drop or tick any number of files. Or on the command line:
+1. Press **Add data…** in the menu.
+2. Drop files, or press **Choose files…**. **Paste a table…** takes cells from Excel or a web page.
+3. Look at the first rows of each file. Change a type below a column's name, or choose **Leave out**. **Settings of the file** has the rest, such as the separator.
+4. Answer what the app asks, and press **Add table**.
+
+![Add data shows the first rows of visits.csv with a type below each name, and asks whether the day or the month comes first.](../images/add-light.png)
+
+Or on the command line; `--look` only shows what would be added:
 
 ```
 ithax-ml add passengers.csv orders.xlsx
+ithax-ml add titanic.csv --look
 ```
-
-Separator, encoding and types are worked out from every row, and the app lists what it guessed. Your file is copied, so the original can move or change.
-
-## Look before you add
-
-In the browser, you see the first rows of each file. Change a type below its name, or choose **leave out**. **Settings of the file** has the rest, such as the separator.
 
 ```python
 seen = p.look("titanic.csv", types={"ticket": "text"})
@@ -18,22 +20,11 @@ seen["questions"]  # each with the setting that answers it
 p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
 ```
 
-`ithax-ml add titanic.csv --look` prints the same.
+Separator, encoding and types are worked out from every row, and the app lists what it guessed. Your file is copied, so the original can move or change.
 
-## What it reads
-
-CSV, Excel, JSON, Parquet (also partitioned folders), SQLite and DuckDB files, and files from SAS, SPSS and Stata, also packed as `.gz` or zip. **Paste a table…** takes cells from Excel or a web page; Excel copies only the digits it shows.
-
-From a database, take what you need with a query:
-
-```
-ithax-ml add shop.db --name orders --sql "SELECT id, region, total FROM orders"
-ithax-ml add "sales/year=*/*.parquet" --name sales
-```
+**It reads** CSV, Excel, JSON, Parquet (also partitioned folders), SQLite and DuckDB files, and files from SAS, SPSS and Stata, also packed as `.gz` or zip. For servers, see [Databases](databases.md).
 
 ## When it asks
-
-Some guesses could give wrong numbers later, so the app asks:
 
 | Question | Answer on the command line |
 | --- | --- |
@@ -42,19 +33,19 @@ Some guesses could give wrong numbers later, so the app asks:
 | Lines with too many values | `--long-lines leave_out` |
 | Is 05/04/2024 in April or May? | column type `date_dmy` or `date_mdy` |
 
-Some things are only told, in the notes of the import: a code such as `NA` that became a blank, `1E5` or `3.10` that became a number, and dates in several ways of writing. Choose the type **Text** if the value is a name or a code.
+In Python and on the command line, the file is refused until you answer, and the message names the setting. Unclear dates stay text there. Lines that are left out are kept in `left_out.csv`, beside the import.
 
-Lines that are left out are kept in `left_out.csv`, beside the import.
-
-In the browser, you choose the answer. In Python and on the command line, the file is refused, and the message names the setting. Only unclear dates don't stop it there: they stay text.
+**Read the notes of the import.** They tell of a code such as `NA` that became a blank, or of `1E5` or `3.10` that became a number. If the value is a name or a code, choose the type **Text**.
 
 ## Many sheets or files at once
 
-Tick the sheets of a workbook, or the tables of a database or zip. **Make one table** puts them under each other. The column `from_file` says where each row came from.
+Tick the sheets of a workbook, or the tables of a database or zip. **Make one table** puts them under each other, and the column `from_file` says where each row came from.
 
 ```
 ithax-ml add year.xlsx --all-sheets --as-one
 ithax-ml add sales/ --as-one --match "*.csv"
+ithax-ml add "sales/year=*/*.parquet" --name sales
+ithax-ml add shop.db --name orders --sql "SELECT id, region, total FROM orders"
 ```
 
 ```python
@@ -63,20 +54,6 @@ p.add("sales/", as_one=True, files="*.csv", same={"Quantity": "Qty"}, differ="ke
 ```
 
 `same` joins columns that have another name in some files.
-
-## Files from SAS, SPSS and Stata
-
-Names for codes come along: charts show "low", calculations keep the 1. Codes marked as missing become blanks. For SAS, choose the `.sas7bcat` file with the names together with the data.
-
-## Rows from your own script
-
-Hand over a Polars, pandas or Arrow table, for example from a web service:
-
-```python
-p.add(frame, "orders", origin="orders of June, from the shop database")
-```
-
-`origin` stands where the file name would. Keep passwords out of it.
 
 ## Files that need a hint
 
@@ -91,10 +68,6 @@ p.add(frame, "orders", origin="orders of June, from the shop database")
 | Prices such as `1.200,50`, or dates such as 03/04/2024 | a [type](types.md) that says how they are written |
 | Next month's file with the same layout | `like="passengers"` |
 
-The words "none" and "NA" are read as blanks. If one is an answer, such as no other illness, a note says how to get it back.
-
-To change a type, use the list below its name, or see [Types of columns](types.md).
-
 These need a [table step](clean.md#in-python) with a formula:
 
 | Situation | Formula |
@@ -104,6 +77,20 @@ These need a [table step](clean.md#in-python) with a formula:
 | Date and time in two columns | `with_time(day, clock)`, which the app [offers](types.md#a-date-and-a-time-in-two-columns) |
 | Computer time, such as 1504210000000 | `from_unix(created_at)` |
 | Weights such as 52 kg and 10 lb | `in_unit(weight, "kg")` |
-| Prices in several currencies | `amount(price)`, and `extract(price, "([$€])")` for the sign. Nothing is converted. |
+| Prices in several currencies | `amount(price)`, and `extract(price, "([$€])")` for the sign. Nothing is converted |
+
+## Files from SAS, SPSS and Stata
+
+Names for codes come along: charts show "low", calculations keep the 1. Codes marked as missing become blanks. For SAS, choose the `.sas7bcat` file with the names together with the data.
+
+## Rows from your own script
+
+Hand over a Polars, pandas or Arrow table:
+
+```python
+p.add(frame, "orders", origin="orders of June, from the shop database")
+```
+
+`origin` stands where the file name would. Keep passwords out of it.
 
 If the file grows or a new one comes every month, see [When next month's file comes](new-file.md).
