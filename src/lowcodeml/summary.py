@@ -122,6 +122,13 @@ def in_plain_words(run: dict) -> str:
             return text
         return f"{text} Always guessing {training.simplest(run, _way(run, 'mae'))} is {num(base['mae']['mean'], 3)} off."
     if curves.get("classes"):
+        if run.get("threshold_rule") == "cheapest":  # then the simple guess is the cheapest answer too
+            rows = [c["rows"] for c in curves["classes"]]
+            return (
+                f"The answer is the one that should cost least, and it is right for "
+                f"{pct(summary['accuracy']['mean'], 0)} of the rows. Always the most common one would be right for "
+                f"{pct(max(rows) / sum(rows), 0)}, but its mistakes can cost more."
+            )
         return (
             f"The answer is right for {pct(summary['accuracy']['mean'], 0)} of the rows. Always the most common one "
             f"would be right for {pct(base['accuracy']['mean'], 0)}."

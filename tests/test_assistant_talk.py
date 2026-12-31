@@ -302,6 +302,33 @@ async def test_an_order_within_lists(home):
 
 
 @pytest.mark.anyio
+async def test_several_models_and_the_cheapest_answer(home):
+    """A run of several models fits in an answer, and the most common class is not called what it is not."""
+    r = np.random.default_rng(3)
+    speed = r.normal(size=600)
+    said = speed + r.normal(size=600) * 0.8
+    medal = ["gold" if s > 1.5 else "silver" if s > 0.6 else "other" for s in said]
+    pl.DataFrame({"speed": speed.round(3), "medal": medal}).write_csv(home / "shared" / "medals.csv")
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "medals.csv", "medals")
+    p.roles("medals", medal="target")
+    counted.as_it_looks(p.store)
+    p.split("medals", folds=3)
+    pairs = {"gold": {"other": 10, "silver": 2}, "silver": {"other": 4, "gold": 1}}
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await call("add_metric", **P, name="cost", costs={"pairs": pairs})
+        run = await call("train_model", **P, model="logistic", metric="cost", threshold="cheapest")
+        share = max(c["rows"] for c in run["classes"]) / run["rows"]
+        assert "should cost least" in run["in_words"]
+        assert f"most common one would be right for {share:.0%}" in run["in_words"]
+        mixed = p.train("stack", params={"models": ["logistic", "random_forest"]})
+        found = await call("get_run", **P, run=mixed["id"])
+        assert len(found["members"]) == 2 and set(found["members"][0]) == {"model", "label", "share", "score"}
+
+
+@pytest.mark.anyio
 async def test_advice_leads_on(home):
     client, asked = connect(server(home).mcp, YES)
     async with client:
