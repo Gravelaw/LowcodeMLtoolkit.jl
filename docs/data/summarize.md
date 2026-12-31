@@ -10,7 +10,7 @@ Turn many rows into few: a log into one row per machine and hour, orders into on
 6. Look at how many rows come out, the smallest groups and the first rows.
 7. Give the table a name and press **Save as a new table**.
 
-![Orders with one row for each product and month: how many rows come out, and how each column is summarized.](../images/summarize-light.png)
+![Orders with one row for each product and month: how many rows come out, the smallest groups, and a note about time.](../images/summarize-light.png)
 
 When the table changes, press **Update this table**.
 
