@@ -159,8 +159,9 @@ def yes_label(spec: dict) -> str:
 
 
 def all_the_same(run: dict) -> tuple[bool, str] | None:
-    """Whether a model gives nearly all rows the same answer, with the reason. None: there is no yes and no."""
-    if not (found := (run.get("curves") or {}).get("confusion")):
+    """Whether a model gives nearly all rows the same answer, with the reason. None: there is no yes and no, or
+    only the order within lists counts."""
+    if run.get("metric") in core.LIST_SCORES or not (found := (run.get("curves") or {}).get("confusion")):
         return None
     called = found["true_positive"] + found["false_positive"]
     yes = found["true_positive"] + found["false_negative"]
