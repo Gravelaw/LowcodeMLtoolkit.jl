@@ -1011,6 +1011,7 @@ class Sample(BaseModel):
     values: Annotated[list[str] | None, Field(description="With chosen: the values to look for")] = None
 
 
+NEW_TABLE = "Name for the new table: letters, digits, spaces, - and _"
 Sheet = Annotated[
     str | None,
     Field(description="Sheet of a workbook (the first if left out), table of a database or file in a zip"),
@@ -1866,7 +1867,7 @@ def _projects_and_data(app: Server) -> None:
         project: Project,
         folder: Annotated[str, Field(description="Name of a folder from list_projects")],
         file: Annotated[str, Field(description="Path of the file, relative to that folder")],
-        table: Annotated[str, Field(description="Name for the new table")],
+        table: Annotated[str, Field(description=NEW_TABLE)],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_import)],
         like: Annotated[
@@ -2167,7 +2168,7 @@ def _projects_and_data(app: Server) -> None:
         path: Annotated[
             str, Field(description="A workbook, database, zip or subfolder, relative to that folder")
         ],
-        table: Annotated[str, Field(description="Name for the new table")],
+        table: Annotated[str, Field(description=NEW_TABLE)],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_import_together)],
         parts: Annotated[
@@ -3133,7 +3134,7 @@ def _projects_and_data(app: Server) -> None:
     async def save_query(
         project: Project,
         sql: str,
-        table: Annotated[str, Field(description="Name for the new table")],
+        table: Annotated[str, Field(description=NEW_TABLE)],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_keep)],
         like: Annotated[str | None, Field(description="Reuse types, roles and steps of this table")] = None,
@@ -3197,7 +3198,7 @@ def _projects_and_data(app: Server) -> None:
     async def save_unmatched(
         project: Project,
         recipe: SameRecipe,
-        table: Annotated[str, Field(description="Name for the new table")],
+        table: Annotated[str, Field(description=NEW_TABLE)],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_save)],
         side: Annotated[
@@ -3234,7 +3235,7 @@ def _projects_and_data(app: Server) -> None:
     async def save_combine(
         project: Project,
         recipe: SameRecipe,
-        table: Annotated[str, Field(description="Name for the new table")],
+        table: Annotated[str, Field(description=NEW_TABLE)],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_combine)],
         replace: Replace = False,
@@ -3257,7 +3258,7 @@ def _projects_and_data(app: Server) -> None:
     async def save_reshape(
         project: Project,
         shape: SameShape,
-        table: Annotated[str, Field(description="Name for the new table")],
+        table: Annotated[str, Field(description=NEW_TABLE)],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_keep)],
         replace: Replace = False,
@@ -4351,7 +4352,7 @@ def _questions(app: Server) -> None:
     async def save_result(
         project: Project,
         run: RunId,
-        table: Annotated[str, Field(description="Name for the new table")],
+        table: Annotated[str, Field(description=NEW_TABLE)],
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_save)],
         replace: Replace = False,
