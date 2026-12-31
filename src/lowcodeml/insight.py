@@ -15,7 +15,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import as_shown, cluster, codes, counted, patterns, store_files
+from . import as_shown, cluster, codes, counted, not_in_data, patterns, store_files
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -863,9 +863,50 @@ class Explained:
 
 
 def _explain(scorer: Scorer, frame: pl.DataFrame, center: dict) -> Explained:
-    fitted, spec = scorer.fitted, scorer.spec
-    if _estimated(fitted):
-        return _estimate(fitted, frame, center)
+    """The reasons for every row. One with a category that was answered as a mix of others gets the mix of their reasons,
+    where those add up to its answer, and else the reasons of the nearer one."""
+    fitted = scorer.fitted
+    said = not_in_data.notes(fitted, frame, scorer.codes)[0]
+    if _estimated(fitted):  # those are made from the answers themselves, so a mix is in them already
+        why = _estimate(fitted, frame, center)
+        why.notes[:0] = said
+        return why
+    mixed = core._mixed_rows(fitted, frame)
+    if mixed is None:
+        why = _exactly(scorer, frame, center)
+        why.notes[:0] = said
+        return why
+    alone = np.setdiff1d(np.arange(frame.height), mixed.rows)
+    parts = _exactly(scorer, mixed.frame, center)
+    pushes = np.zeros((frame.height, *parts.pushes.shape[1:]))
+    notes = [n for n in parts.notes if len(mixed.rows)]
+    if len(alone):
+        others = _exactly(scorer, frame[alone], center)
+        pushes[alone], notes = others.pushes, list(dict.fromkeys([*others.notes, *notes]))
+    predicted = core.predict_pipeline(fitted, frame)[0]
+    pushes[mixed.rows] = mixed.mean(parts.pushes)
+    adds = _answers(fitted, parts.start + pushes[mixed.rows].sum(axis=2))
+    fits = np.isclose(adds, _to_compare(fitted, predicted[mixed.rows]), rtol=1e-3, atol=1e-6).all(axis=1)
+    if not fits.all():
+        order = np.lexsort((-mixed.weight, mixed.back))
+        first = order[np.unique(mixed.back[order], return_index=True)[1]]  # the nearer step of each row
+        pushes[mixed.rows[~fits]] = parts.pushes[first[~fits]]
+        said.append(
+            "The reasons of a mixed answer are those of the nearer category here. They add up to its answer, not to the "
+            "mixed one."
+        )
+    return Explained(pushes, parts.start, predicted, [*said, *notes])
+
+
+def _to_compare(fitted: dict, predicted: np.ndarray) -> np.ndarray:
+    """Predictions in the form of `_answers`: rows by classes."""
+    if core.is_survival(fitted["spec"]):
+        return _risk(predicted)[:, None]
+    return predicted[:, fitted["model"]["seen"]] if core.is_multiclass(fitted["spec"]) else predicted[:, None]
+
+
+def _exactly(scorer: Scorer, frame: pl.DataFrame, center: dict) -> Explained:
+    fitted = scorer.fitted
     x, unseen = core.apply_prep(frame, fitted["prep"])
     predicted = core.predict_pipeline(fitted, frame)[0]
     classes = len(fitted["model"].get("seen", [0]))
@@ -875,11 +916,8 @@ def _explain(scorer: Scorer, frame: pl.DataFrame, center: dict) -> Explained:
     ]
     start = parts[0][0, :, -1] if len(x) else np.zeros(classes)
     pushes = np.concatenate([_by_feature(fitted, p[:, :, :-1]) for p in parts])
-    if core.is_survival(spec):
-        expected = _risk(predicted)[:, None]
-    else:
-        expected = predicted[:, fitted["model"]["seen"]] if core.is_multiclass(spec) else predicted[:, None]
-    if not np.allclose(_answers(fitted, start + pushes.sum(axis=2)), expected, rtol=1e-3, atol=1e-6):
+    said = _to_compare(fitted, predicted)
+    if not np.allclose(_answers(fitted, start + pushes.sum(axis=2)), said, rtol=1e-3, atol=1e-6):
         raise PipelineError(
             "The parts do not add up to the prediction. The model file is damaged.", "integrity"
         )

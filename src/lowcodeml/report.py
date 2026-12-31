@@ -30,6 +30,7 @@ from . import (
     figures,
     holds,
     more_rows,
+    not_in_data,
     scores,
     sql,
     training,
@@ -1159,7 +1160,7 @@ def _importance(store: Store, run_id: str | int) -> dict:
         "run": run["id"],
         "text": f"When shuffled: how much worse {scores.name_of(found['metric'])} gets on validation rows. "
         f"Average push{' and gain are shares' if trees else ' is the share'} of the total.",
-        "notes": run["notes"],
+        "notes": run["notes"] + not_in_data.sentences(run.get("expected")),
         "method": run["label"],
         "columns": [{"key": k, "label": v, "num": k != "feature"} for k, v in names.items()],
         "rows": [{k: f[k] for k in names} for f in found["features"]],
@@ -1320,7 +1321,7 @@ def _groups(store: Store, run_id: str | int) -> dict:
         "text": groups_words(run),
         "scope": run["scope"],
         "method": run["label"],
-        "notes": run["notes"],
+        "notes": run["notes"] + not_in_data.sentences(run.get("expected")),
         "columns": [
             {"key": "group", "label": "Group", "num": False},
             {"key": "rows", "label": "Rows", "num": True},

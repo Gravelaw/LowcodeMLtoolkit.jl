@@ -222,6 +222,7 @@ SENT: dict[str, dict[str, str]] = {
         ALL: "rows relative groups_tried findable.** findable_words",
         SETTING: "asked.**",
     },
+    "try_known_step": {GATE: "steps.**", ALL: "words left_out", SETTING: "fewest"},
     "would_more_rows_help": {
         ALL: "steps.** verdict sentence gain apart.** simple",
         SETTING: "asked.** metric higher_is_better kept",

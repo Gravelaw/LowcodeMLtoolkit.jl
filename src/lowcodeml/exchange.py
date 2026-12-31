@@ -531,6 +531,13 @@ def _meaning(fitted: dict) -> str:
 def _after(fitted: dict) -> list[str]:
     """What the app does with the answers of the network, which the file leaves out."""
     model, spec, out = fitted["model"], fitted["spec"], []
+    if core.expected_of(fitted):
+        out.append(
+            "A row with a category that was expected but had no training rows is asked once for each category that stands "
+            "in for it, and the answers are mixed by their shares: `expected` in the preparation says which"
+            + (", on the scale of the log-odds" if model["link"] == "logit" else "")
+            + "."
+        )
     if model.get("chances"):
         out.append(f"It corrects the chances: {json.dumps(model['chances'])}")
     if spec.get("log_target"):

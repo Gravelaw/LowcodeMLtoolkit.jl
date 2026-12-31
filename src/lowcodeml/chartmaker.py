@@ -93,6 +93,9 @@ OPTIONS: dict[str, tuple[str, ...]] = {
     "violin": ("smoothing", "order", "groups"),
     "ridges": ("smoothing", "order", "groups"),
 } | {kind: ("order", "groups") for kind in ORDERED if kind not in ("averages", "lean")}
+# Kinds with a place for each label, so that a category of the list without rows can have one too.
+WITH_PLACES = ("bars", "beside", "stacked", "share", "box", "averages")
+OPTIONS |= {kind: (*OPTIONS[kind], "without_rows") for kind in WITH_PLACES}
 
 __all__ = ["chart", "chart_kinds", "delete_chart", "find_kind", "open_chart", "save_chart", "saved_charts"]
 
@@ -308,6 +311,8 @@ def chart(
     result = _draw(store, table, chosen, s, where, columns, kept, turn=kind is None)
     if chosen == "map":  # a file of borders that is added later never changes this chart
         kept |= {"borders": result["borders"], "names_in": result["names_in"]}
+    if chosen in WITH_PLACES:
+        _without_rows(store, table, where, chosen, result, kept.get("without_rows"))
     _arrange(result, order, most)
     result.setdefault("notes", [])
     if panels:
@@ -520,11 +525,52 @@ def _same_places(one: dict, whole: dict, kind: str) -> None:
             one["series"] = wanted
         known = {g["name"]: g for g in one["groups"]}
         count = len(one.get("series", []))
-        none = {
-            "box": charts._NO_ROWS,
-            "averages": {"start": None, "rows": 0, **dict.fromkeys(("mean", "sd", "low", "high"))},
-        }.get(kind, {"values": [None] * count, "rows": [0] * count, "total": 0})
+        none = _no_rows(kind, count)
         one["groups"] = [known.get(g["name"], none | {"name": g["name"]}) for g in whole["groups"]]
+
+
+def _no_rows(kind: str, series: int) -> dict:
+    """What a group without rows holds: 0 where rows are counted, nothing where a figure needs one."""
+    return {
+        "box": charts._NO_ROWS,
+        "averages": {"start": None, "rows": 0, **dict.fromkeys(("mean", "sd", "low", "high"))},
+    }.get(kind, {"values": [None] * series, "rows": [0] * series, "total": 0})
+
+
+def _without_rows(
+    store: Store, table: str, where: str | None, kind: str, result: dict, show_them: bool | None
+) -> None:
+    """Say which categories of the list have no row here, and give them a place when that is asked. They count 0, and an
+    average of none stays empty."""
+    if show_them not in (None, True, False):
+        raise PipelineError("without_rows must be true or false.", "usage")
+    column = result.get("by")
+    column = column[0] if isinstance(column, list) and len(column) == 1 else column
+    entry = codes.codes_of(store, table).get(column) if isinstance(column, str) else None
+    if not entry:
+        return
+    named, _ = explore.filtered(store, table, where, names=[column])
+    if not (found := codes.not_there(entry, named, column)):
+        return
+    order = {name: i for i, name in enumerate(found.pop("order"))}
+    result["absent"] = found
+    if not show_them:
+        return
+    if "sentence" not in result:
+        result["sentence"] = _sentence(kind, result)
+    result.setdefault("notes", []).append(
+        f"Without rows: {', '.join(found['names'][:12])}{' and more' if len(found['names']) > 12 else ''}. "
+        f"{'They count 0' if kind != 'averages' and kind != 'box' else 'They have no figure'}."
+    )
+    if kind == "bars":
+        result["rows"] += explore.none_of(found["names"], column, result["measure"], result["columns"])
+        if result["ordered_by_number"]:
+            result["rows"].sort(key=lambda r: order.get(r[column], len(order)))
+        return
+    none = _no_rows(kind, len(result.get("series", [])))
+    result["groups"] += [none | {"name": name} for name in found["names"]]
+    if entry["kind"] in ("steps", "yes_no"):
+        result["groups"].sort(key=lambda g: order.get(g["name"], len(order)))
 
 
 def _arrangement(options: dict) -> tuple[str, int]:

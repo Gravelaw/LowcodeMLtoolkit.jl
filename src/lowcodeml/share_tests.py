@@ -82,7 +82,7 @@ def compare_shares(
         result, lost = _same_people(store, df, people, moment, chosen, known, outcome, said, n, checks)
         result["code"] = _paired_code(stored, people, moment, result.pop("__order"))
     else:
-        checks += stats._repeated_check(store, table, [outcome], where)
+        checks += stats._row_checks(store, table, [outcome], where)
         result = _one(df["__yes"], outcome, said, expected)
         result["code"] = _one_code(stored, expected)
     if others > 1:

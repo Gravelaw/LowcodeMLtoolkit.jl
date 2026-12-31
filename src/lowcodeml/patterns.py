@@ -1000,6 +1000,10 @@ def _falls(fitted: dict, rows: pl.DataFrame, usual: dict) -> tuple[list[str], np
     """How much the score of each row falls when one column gets its usual value: rows by columns. Also gives the
     usual values, a list for each column. Among neighbours, usual is what the nearest averages have. Among several
     kinds of rows, it is what goes best with the other columns of the row."""
+    if (nearest := core._mixed_rows(fitted, rows, most=0)) is not None:  # for steps that no training row had
+        rows = rows.with_row_index("_at").update(
+            nearest.frame.with_columns(_at=pl.Series(nearest.rows[nearest.back], dtype=pl.UInt32)), on="_at"
+        )
     x, _ = core.apply_prep(rows, fitted["prep"])
     model = fitted["model"]
     before = core.predict_patterns(model, x)

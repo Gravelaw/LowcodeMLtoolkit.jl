@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import counted, formulas, renames, store_files
+from . import codes, counted, formulas, renames, store_files
 from . import data as tables
 from . import portable as core
 from .measures import LIMIT
@@ -216,7 +216,7 @@ def suggest(
     if blanks:
         found.append(_blanks(lf, blanks, total) | {"unused": unused})
     kinds = {c: _kind(schema[c]) for c in names}
-    found = _broken_rules(store, table) + _per_family(found)
+    found = _broken_rules(store, table) + _not_listed(store, table, lf, fixed) + _per_family(found)
     if about:
         found = [f for f in found if about in f["columns"]]
     return {
@@ -242,6 +242,48 @@ def _needed_for(column: str, names: list[str], facts: dict[str, dict]) -> tuple[
         return needed, set()
     counts = {facts[n]["missing"] for n in needed} - {0}
     return needed, {n for n in names if facts[n]["missing"] in counts}
+
+
+def _not_listed(store: Store, table: str, lf: pl.LazyFrame, fixed: list[str]) -> list[dict]:
+    """Values that the list of a column does not have. A mistake only where somebody said that the list is complete.
+    Without that, a few names given by hand are no list: then only one that knows more than the rows, or most of them,
+    says something."""
+    found = []
+    schema = lf.collect_schema()
+    for column, entry in codes.codes_of(store, table).items():
+        if column not in schema or entry["kind"] in codes.NUMBERS or not codes.listed(entry):
+            continue
+        counts = codes.rows_of(lf, column)
+        away, whole = codes.outside(entry, counts), entry.get("complete")
+        few = 2 * len(away) > len(counts) and not codes.without_rows(entry, counts)
+        if not away or (few and not whole):
+            continue
+        rows, one = sum(v["rows"] for v in away), len(away) == 1
+        some = listed([f'"{v["value"]}"' for v in away[:4]]) + (
+            f" and {len(away) - 4} more" if len(away) > 4 else ""
+        )
+        close = {v["value"]: v["closest"] for v in away if v["closest"]}
+        told = [f'"{v}" is close to "{codes.name_of(entry, c)}"' for v, c in [*close.items()][:3]]
+        why = (
+            "Somebody said that the list is complete, so these are mistakes."
+            if whole
+            else "They may be mistakes, or categories that the list lacks. Add them to it, or correct them."
+        )
+        step = {"op": "replace", "column": column, "values": close}
+        found.append(
+            {
+                "kind": "not in the list",
+                "columns": [column],
+                "rows": rows,
+                "text": f"{column} has {len(away)} value{'' if one else 's'} that {'is' if one else 'are'} not in its list of "
+                f"categories, in {rows:,} row{'' if rows == 1 else 's'}: {some}",
+                "why": " ".join([why, *([f"{listed(told)}."] if told else [])]),
+                **(
+                    {"steps": [step]} if close and column not in fixed and schema[column] == pl.String else {}
+                ),
+            }
+        )
+    return found
 
 
 def _broken_rules(store: Store, table: str) -> list[dict]:

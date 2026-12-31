@@ -195,7 +195,7 @@ def _answer(scorer: Scorer, rows: list[dict]) -> tuple[dict, list[dict]]:
 CODES = [
     *MESSAGES,
     *("wrong_type", "unreadable", "rule_broken"),
-    *("new_label", "far_outside", "unused_column"),
+    *("new_label", "expected_label", "far_outside", "unused_column"),
 ]  # what single values can have; a row that fails in another way has the code of that error
 ERROR = {
     "type": "object",

@@ -605,12 +605,12 @@ const wordsOf = (step, full) => {
 
 // ---- what was found, for the page for cleaning, the Clean step and the next step
 
-// Looking through a large table takes a while, so the answer is kept until the table changes.
+// Looking through a large table takes a while, so the answer is kept until the table or the lists of its categories change.
 const looked = byProject(new Map()), looking = byProject(new Map()), seen = byProject(new Set());
 export const lookedAt = (app, name) => {
   if (!app.view.tables[name]) return null; // removed while somebody looked through it
   const { rows, counted, log, ...info } = app.view.tables[name]; // these are only known once the steps have run
-  return JSON.stringify([app.id, name, info, app.view.split?.id, app.view.split?.stale, app.view.task]);
+  return JSON.stringify([app.id, name, info, app.view.codes[name], app.view.split?.id, app.view.split?.stale, app.view.task]);
 };
 /** Look through a table once, however many parts of the page ask. Resolves with undefined when it was stopped. */
 export async function lookThrough(app, name, say = () => {}) {
@@ -639,7 +639,7 @@ export function foundIn(app, name) {
   }
   return each;
 }
-export const CARD_WORDS = { rule: "rows that break a rule", spelling: "different spellings", "perhaps the same": "different spellings", "broken letters": "broken letters", unknown: "codes for “not known”", "numbers as text": "numbers kept as text", "beyond the limit": "results beyond the limit of measurement", dates: "dates or times to put right", units: "numbers with units", currencies: "several currencies" };
+export const CARD_WORDS = { rule: "rows that break a rule", "not in the list": "values that are not in the list of categories", spelling: "different spellings", "perhaps the same": "different spellings", "broken letters": "broken letters", unknown: "codes for “not known”", "numbers as text": "numbers kept as text", "beyond the limit": "results beyond the limit of measurement", dates: "dates or times to put right", units: "numbers with units", currencies: "several currencies" };
 /** What was found in a few words, or nothing. Blanks and columns without content are told elsewhere on the page. */
 export const foundWords = (app, name) => (foundParts(app, name).length ? `Found: ${foundParts(app, name).join(", ")}.` : "");
 export function foundParts(app, name) {

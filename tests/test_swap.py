@@ -48,6 +48,14 @@ MEANT = {
         "plan": {"meaning": "steps", "order": ["free", "pro"], "steps": "columns"},
     }
 }
+EXPECTED = {
+    "city": {"meaning": "labels", "expected": {"Bern": {}, "Turin": {"do": "same", "like": "Rome"}}},
+    "plan": {
+        "meaning": "steps",
+        "order": ["trial", "free", "basic", "pro"],
+        "expected": {"trial": {}, "basic": {}},
+    },
+}
 COSTS = {"missed": 5, "false_alarm": 1}  # of the score "Cost 5:1"
 STEPS = [
     {"op": "tidy", "columns": ["city"], "case": "upper"},
@@ -94,6 +102,8 @@ SETUPS = {
     "what columns mean": ("two", {"prep": {"rare_from": 5}}, "meant"),
     "steps as one number": ("three", {"meanings": {"plan": "place"}}, "meant"),
     "meanings of the run itself": ("numbers", {"prep": MEANT}, "random"),
+    "categories that no row has": ("three", {"prep": {"columns": EXPECTED}}, "random"),
+    "categories that no row has, numbers": ("numbers", {"prep": {"columns": EXPECTED}}, "group"),
     "steps of the run as one number": (
         "numbers",
         {"prep": {"columns": {"plan": {**MEANT["columns"]["plan"], "steps": "place"}}}},

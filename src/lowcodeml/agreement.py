@@ -71,7 +71,7 @@ def check_agreement(
             "Weights are for two raters. With three or more every disagreement counts the same."
         )
     df, n, checks, scope = stats._rows(store, table, columns, where, counts=[] if numbers else columns)
-    checks += stats._repeated_check(store, table, columns, where)
+    checks += stats._row_checks(store, table, columns, where)
     if numbers:
         result, more = _of_numbers(
             stats._numeric(df, columns[0]), stats._numeric(df, columns[1]), columns, counted.least(store)

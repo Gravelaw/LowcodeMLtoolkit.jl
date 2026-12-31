@@ -45,6 +45,9 @@ FORMAT = 1
 MEANT = (
     3  # the format of a model that follows what its columns mean, or reads types that older apps do not know
 )
+LISTED = (
+    4  # the format of a model with an answer for categories that only the dictionary knew when it was trained
+)
 CORRECTED = 2  # the format of a model with a step that older apps do not know: they would give wrong answers
 ROW = "__row"
 FOLD = "__fold"
@@ -2778,6 +2781,16 @@ PREP_LIMITS = {
     "squeeze_rounds": (1, 10_000),
     "against_rows": (0, 10_000),
 }
+# What a model does with a category that somebody listed and no training row has. Without a word: a step goes between its
+# neighbours, a label counts as the average.
+EXPECTED = ("between", "average", "refuse", "same")
+EXPECTED_WORDS = {
+    None: "the usual rule",
+    "between": "between the steps beside it",
+    "average": "the average effect",
+    "refuse": "refuse such rows",
+    "same": "the same as",
+}
 COLUMN_PREP = (
     "numeric_missing",
     "label_missing",
@@ -2789,6 +2802,7 @@ COLUMN_PREP = (
     "text",
     "meaning",  # labels | steps: what the values stand for, also when they are written as numbers
     "order",  # the steps from the lowest to the highest
+    "expected",  # categories of the dictionary: {label: {} or one of `EXPECTED`}. Those without training rows get an answer
     "steps",  # columns (one for each step) | place (1, 2, 3 as one number). Trees split along the order in any case
     *(name for name in MORE_PREP if name not in ("copies", "alike") and not name.startswith("squeeze")),
     "against",  # another column: also how far the value is from the average of the rows with the same label there
@@ -2876,6 +2890,9 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 right = isinstance(value, list) and 2 <= len(value) == len({str(v) for v in value})
                 words = "a list of at least two different steps"
                 settings = {**settings, name: [str(v) for v in value]} if right else settings
+            elif name == "expected":
+                settings = {**settings, name: _check_expected(value, where)}
+                continue
             elif name == "separator":
                 right, words = isinstance(value, str) and len(value) <= 10, "up to 10 signs, or empty"
             else:
@@ -2892,6 +2909,8 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
             raise PipelineError(
                 f"Steps{where} need meaning=steps and an order, the steps from the lowest to the highest."
             )
+        if "expected" in settings and "meaning" not in settings:
+            raise PipelineError(f"Expected categories{where} need a meaning: labels or steps.")
         if settings.get("text") == "answers" and settings.get("categories") == "target":
             raise PipelineError(
                 f"A cell with several answers{where} cannot also be replaced by one average. Use either text=answers or "
@@ -2912,6 +2931,25 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
             raise PipelineError(f"Preparation settings for '{column}' must be names with values.")
         single[column] = check(own, COLUMN_PREP, f" for '{column}'")
     return {**DEFAULT_PREP, **prep, "columns": single}
+
+
+def _check_expected(value: Any, where: str) -> dict:
+    """The listed categories of a column, each with what a model does while it has no training rows."""
+    if not isinstance(value, dict) or not all(isinstance(rule, dict) for rule in value.values()):
+        raise PipelineError(f"Preparation setting expected{where} must give each category its settings.")
+    out = {}
+    for label, rule in value.items():
+        label, rule = str(label), {k: v for k, v in rule.items() if v not in (None, "")}
+        if unknown := set(rule) - {"do", "like", "why", "by"}:
+            raise PipelineError(f"Unknown setting of the category {label}: {', '.join(sorted(unknown))}.")
+        if rule and rule.get("do") not in EXPECTED:
+            raise PipelineError(
+                f"What to do with the category {label} must be one of: {', '.join(EXPECTED)}."
+            )
+        if (rule.get("do") == "same") != ("like" in rule) or str(rule.get("like")) == label:
+            raise PipelineError(f"The category {label} needs do=same with another category in like.")
+        out[label] = {k: str(v) for k, v in rule.items()}
+    return out
 
 
 def scale_of(prep: dict) -> str:
@@ -3180,6 +3218,35 @@ def _mark(label: str) -> str:
     return hashlib.sha256(label.encode()).hexdigest()[:10]
 
 
+def _expect(own: dict, present: set[str]) -> dict[str, dict]:
+    """The listed categories that no training row has, and how each is answered. `like` says as which trained ones, with
+    their shares: a step between two others is a mix of both, by its place in the order."""
+    if "expected" not in own:  # a run from before there was a rule, or a column without a list
+        return {}
+    order, rules = own.get("order") or [], own["expected"]
+    trained = [i for i, v in enumerate(order) if v in present]
+
+    def settle(label: str) -> dict:
+        rule = rules.get(label) or {}
+        do = rule.get("do") or ("between" if label in order else "average")
+        if do == "same":
+            if rule["like"] in present:
+                return {"do": "same", "like": {rule["like"]: 1.0}}
+            do = "between" if label in order else "average"  # the named one has no training rows in this fold
+        if do != "between" or label not in order or not trained:
+            return {"do": "average" if do == "between" else do}
+        at = order.index(label)
+        below, above = [i for i in trained if i < at], [i for i in trained if i > at]
+        if not below or not above:
+            return {"do": "nearest", "like": {order[above[0] if above else below[-1]]: 1.0}}
+        low, high = below[-1], above[0]
+        share = (at - low) / (high - low)
+        return {"do": "between", "like": {order[low]: 1 - share, order[high]: share}}
+
+    listed = dict.fromkeys([*order, *rules])
+    return {label: settle(label) for label in listed if label not in present}
+
+
 def _rare(labels: pl.Series, own: dict) -> dict:
     """What a new row needs to tell a label that is counted under "(other)" from one that training never had."""
     most = math.inf if own.get("new_labels") == "refuse" else MOST_RARE
@@ -3187,8 +3254,11 @@ def _rare(labels: pl.Series, own: dict) -> dict:
 
 
 def _new_labels(column: pl.Series, code: np.ndarray, s: dict) -> int:
-    """How many values have a label that training never had, also when it is answered as "(other)"."""
+    """How many values have a label that training never had, also when it is answered as "(other)". Categories that were
+    expected are told apart, see `expected_rows`."""
     strange = code == 0
+    if s.get("expected") and strange.any():
+        strange &= ~column.cast(pl.String).is_in([*s["expected"]]).fill_null(False).to_numpy()
     if not s["other"]:
         return int(strange.sum())
     if "rare" not in s or not strange.any():
@@ -3825,6 +3895,13 @@ def fit_prep(
         s["had_blanks"] = bool(told or (s["kind"] != "number" and rows_of(s["name"]).null_count()))
         if "levels" in s and own_of(s["name"]).get("new_labels") == "refuse":
             s["refuses"] = True
+    listed = {c: own_of(c) for c in features if "expected" in own_of(c)}
+    listed = {
+        c: _expect(own, {*rows_of(c).drop_nulls().cast(pl.String).unique()}) for c, own in listed.items()
+    }
+    for s in state + away:
+        if found := listed.get(s["of"][1] if s["kind"] == "against" else s["name"]):
+            s["expected"] = found
     same = prep.get("copies") == "drop"
     if (
         prep["select"] == "all"
@@ -3889,6 +3966,8 @@ def _fit_order(column: pl.Series, own: dict, seen: pl.Series, tree: bool, model:
         }
     if own.get("steps") == "place" and levels:
         places = np.arange(1.0, len(levels) + 1)
+        if "expected" in own:  # counted in the whole list, so a step without rows leaves its gap
+            places = np.array([own["order"].index(v) + 1.0 for v in levels])
         middle = float(places[code[code > 1] - 2].mean())  # what is no step says nothing about the place
         values = np.array([middle, middle, *places])[:, None]
         center, spread = _unit(values[code], scale_of(own))
@@ -4620,6 +4699,8 @@ def rows_with_new_labels(fitted: dict, df: pl.DataFrame, refused: bool = False) 
         if state.get("common") is not None:
             column = column.cast(pl.String).fill_null(state["common"])
         new = _label_codes(column, known) == 0
+        if state.get("expected") and new.any():
+            new &= ~column.cast(pl.String).is_in([*state["expected"]]).fill_null(False).to_numpy()
         if state.get("other") and new.any():
             texts = column.cast(pl.String).to_list()
             rare = set(state["rare"])
@@ -4629,6 +4710,101 @@ def rows_with_new_labels(fitted: dict, df: pl.DataFrame, refused: bool = False) 
     return out
 
 
+def expected_of(fitted: dict) -> dict[str, dict[str, dict]]:
+    """By column, the categories that the dictionary knows and no training row had, with how each is answered."""
+    parts = members_of(fitted) or [fitted]
+    states = [s for part in parts for s in part.get("prep") or [] if s.get("expected")]
+    return {s["name"]: s["expected"] for s in states if s["kind"] != "against"}
+
+
+def expected_rows(fitted: dict, df: pl.DataFrame) -> dict[str, dict[str, np.ndarray]]:
+    """By column and category, which rows have one that was expected but had no training rows."""
+    out: dict[str, dict[str, np.ndarray]] = {}
+    for name, rules in expected_of(fitted).items():
+        texts = df[name].cast(pl.String)
+        for label in rules:
+            rows = (texts == label).fill_null(False).to_numpy()
+            if rows.any():
+                out.setdefault(name, {})[label] = rows
+    return out
+
+
+class Mixed(NamedTuple):
+    """Rows with a category that no training row had, written again with the trained ones that stand for it. The answer to
+    `rows[i]` is the mean of those of the `frame` where `back` is i, by `weight`."""
+
+    frame: pl.DataFrame
+    rows: np.ndarray
+    back: np.ndarray
+    weight: np.ndarray
+
+    def mean(self, values: np.ndarray) -> np.ndarray:
+        weight = self.weight.reshape(-1, *[1] * (values.ndim - 1))
+        out = np.zeros((len(self.rows), *values.shape[1:]))
+        np.add.at(out, self.back, weight * values)
+        return out
+
+    def ends(self, low: np.ndarray, high: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """From the lowest of the lower ends to the highest of the upper ones, for each of the rows."""
+        lowest, highest = np.full(len(self.rows), np.inf), np.full(len(self.rows), -np.inf)
+        np.minimum.at(lowest, self.back, low)
+        np.maximum.at(highest, self.back, high)
+        return lowest, highest
+
+    def put(self, into: np.ndarray, values: np.ndarray, means: np.ndarray) -> np.ndarray:
+        """All answers with those of the mixed rows. A row that one trained row stands for gets that very answer."""
+        alone = self.weight == 1
+        means[self.back[alone]] = values[alone]
+        out = np.array(into)
+        out[self.rows] = means
+        return out
+
+
+MOST_MIXED = 4  # columns of a row whose neighbours are mixed in all pairs. From the fifth on the nearest step stands in
+
+
+def in_place_of(df: pl.DataFrame, state: list[dict], most: int = MOST_MIXED) -> Mixed | None:
+    """The rows that need trained categories in the place of expected ones, or None when there are none. With `most` 0 no
+    row is mixed: the nearest trained step stands in, the lower one when both are as near."""
+    ways, codes = {}, []
+    for s in state:
+        found = {label: rule["like"] for label, rule in s.get("expected", {}).items() if "like" in rule}
+        if not found or s["kind"] == "against" or s["name"] in ways:
+            continue
+        code = _label_codes(df[s["name"]], [*found]) - 2
+        if (code >= 0).any():
+            ways[s["name"]] = [[*like.items()] for like in found.values()]
+            codes.append(np.maximum(code, -1))
+    if not ways:
+        return None
+    codes = np.column_stack(codes)
+    rows = np.flatnonzero((codes >= 0).any(axis=1))
+    patterns, which = np.unique(codes[rows], axis=0, return_inverse=True)
+    which, backs, weights = which.ravel(), [], []
+    labels: dict[str, list[np.ndarray]] = {c: [] for c in ways}
+    for number, pattern in enumerate(patterns):
+        here, left, choices = np.flatnonzero(which == number), most, []
+        for c, k in zip(ways, pattern, strict=True):
+            likes = ways[c][k] if k >= 0 else [(None, 1.0)]
+            if len(likes) > 1:
+                likes = likes if left > 0 else [(max(likes, key=lambda one: round(one[1], 9))[0], 1.0)]
+                left -= 1
+            choices.append(likes)
+        for together in itertools.product(*choices):
+            backs.append(here)
+            weights.append(np.full(len(here), math.prod(share for _, share in together)))
+            for c, (label, _) in zip(ways, together, strict=True):
+                labels[c].append(np.full(len(here), label, dtype=object))
+    back = np.concatenate(backs)
+    frame = df[rows[back]]
+    new = {
+        c: pl.Series(c, np.concatenate(v).tolist(), dtype=pl.String).cast(df.schema[c])
+        for c, v in labels.items()
+    }
+    frame = frame.with_columns(value.fill_null(frame[c]) for c, value in new.items())
+    return Mixed(frame, rows, back, np.concatenate(weights))
+
+
 def refusing(fitted: dict) -> list[str]:
     """The columns for which somebody chose to refuse rows with a new label."""
     states = [s for part in members_of(fitted) or [fitted] for s in part.get("prep") or []]
@@ -4636,23 +4812,83 @@ def refusing(fitted: dict) -> list[str]:
 
 
 NEW_LABEL = "has a label that was never seen in training"
+EXPECTED_LABEL = "has a category that was expected but had no training rows"
+
+
+def how_answered(do: str, like: list[tuple[str, float]]) -> str:
+    """How a category without training rows is answered, such as: answered as between Mild and Severe."""
+    if do == "between":
+        (first, much), (second, less) = like
+        nearer = "" if abs(much - less) < 1e-9 else f", nearer to {first if much > less else second}"
+        return f"answered as between {first} and {second}{nearer}"
+    if do == "nearest":
+        return (
+            f"answered like {like[0][0]}, the nearest step with training rows. Nothing was learned beyond it"
+        )
+    if do == "same":
+        return f"answered like {like[0][0]}, as somebody chose"
+    return "refused" if do == "refuse" else "answered with the average effect"
+
+
+def expected_notes(
+    fitted: dict, df: pl.DataFrame, names: dict[str, dict[str, str]] | None = None
+) -> list[str]:
+    """What to say about rows with a category that was expected but had no training rows. `names` holds, by column, what
+    the codes are called."""
+    rules, out, mixes = expected_of(fitted), [], 0
+    for column, found in expected_rows(fitted, df).items():
+        called, two = (names or {}).get(column, {}), False
+        for code, rows in found.items():
+            rule, many = rules[column][code], int(rows.sum())
+            like = [(called.get(c, c), share) for c, share in rule.get("like", {}).items()]
+            two |= len(like) == 2
+            out.append(
+                f"{column}: {many:,} row{'' if many == 1 else 's'} with {called.get(code, code)}, which had no training "
+                f"rows, {'was' if many == 1 else 'were'} {how_answered(rule['do'], like)}."
+            )
+        mixes += two
+    if mixes > MOST_MIXED and fitted["spec"]["task"] != "clustering":
+        out.append(
+            f"In rows with more than {MOST_MIXED} such columns, the nearest step stands in from the {MOST_MIXED + 1}th on."
+        )
+    if mixes and fitted["spec"]["task"] == "clustering":
+        out.append("Groups cannot be mixed, so such a row belongs to the group of the nearest step.")
+    return out
+
+
+def refused_expected(fitted: dict, df: pl.DataFrame) -> dict[str, np.ndarray]:
+    """By column, which rows have an expected category without training rows that somebody chose to refuse."""
+    rules, out = expected_of(fitted), {}
+    for column, found in expected_rows(fitted, df).items():
+        for label, rows in found.items():
+            if rules[column][label]["do"] == "refuse":
+                out[column] = out.get(column, False) | rows
+    return out
 
 
 def refuse_new_labels(fitted: dict, df: pl.DataFrame) -> None:
-    """Stop when rows have a new label in a column for which somebody chose that. Else such a label counts as the
-    average, and a note says so."""
-    if not (found := rows_with_new_labels(fitted, df, refused=True)):
+    """Stop when rows have a new label, or an expected category without training rows, and somebody chose to refuse it.
+    Else such a label counts as the average, and a note says so."""
+    new, expected = rows_with_new_labels(fitted, df, refused=True), refused_expected(fitted, df)
+    if not new and not expected:
         return
     row = (df[ROW] if ROW in df.columns else pl.Series(range(df.height), dtype=pl.Int64)) + 1
-    details = [
-        {"row": r, "column": c, "message": NEW_LABEL, "code": "new_label"}
-        for c, rows in found.items()
-        for r in row.filter(pl.Series(rows)).to_list()
-    ]
-    told = "; ".join(f"{c}: {int(rows.sum()):,}" for c, rows in found.items())
+    details, told = [], []
+    kinds = (
+        (new, NEW_LABEL, "new_label", "a label that was never seen in training"),
+        (expected, EXPECTED_LABEL, "expected_label", "a category that was expected but had no training rows"),
+    )
+    for found, message, code, words in kinds:
+        details += [
+            {"row": r, "column": c, "message": message, "code": code}
+            for c, rows in found.items()
+            for r in row.filter(pl.Series(rows)).to_list()
+        ]
+        if found:
+            told.append(f"{words} ({'; '.join(f'{c}: {int(rows.sum()):,}' for c, rows in found.items())})")
     raise PipelineError(
-        f"Some rows have a label that was never seen in training ({told}). This model refuses such rows.",
-        "new_label",
+        f"Some rows have {' or '.join(told)}. This model refuses such rows.",
+        "new_label" if new else "expected_label",
         sorted(details, key=lambda one: one["row"]),
     )
 
@@ -9694,6 +9930,19 @@ def range_ends(
     found, spec = fitted["around"], fitted["spec"]
     if found["width"] == LEARNED:
         return tuple(range_of(fitted, df).T)
+    if (mixed := _mixed_rows(fitted, df)) is not None:
+        low, high = _ends_around(fitted, df, said, values)
+        others = _said(fitted, spec, mixed.frame)[0]
+        ends = _ends_around(fitted, mixed.frame, others, decode(others, spec, fitted["model"]))
+        low[mixed.rows], high[mixed.rows] = mixed.ends(*ends)
+        return np.minimum(low, values), np.maximum(high, values)
+    return _ends_around(fitted, df, said, values)
+
+
+def _ends_around(
+    fitted: dict, df: pl.DataFrame, said: np.ndarray, values: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    found, spec = fitted["around"], fitted["spec"]
     size = np.ones(len(said))
     if found["width"] == "row":
         size = np.maximum(_answer(found["size"], _error_size(spec), df)[0], found["least"])
@@ -9718,6 +9967,8 @@ def format_of(fitted: dict) -> int:
     """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
     parts = members_of(fitted) or [fitted]
     states = [s for p in parts for s in p.get("prep") or []]
+    if any(s.get("expected") for s in states):
+        return LISTED
     if any(s.get("ordered") or s.get("in_order") or s.get("refuses") or s.get("place") for s in states):
         return MEANT
     if any(t not in FIRST_TYPES for t in fitted["spec"].get("inputs", {}).values()):
@@ -9748,11 +9999,28 @@ def _answer(
     """What a fitted model says, before a log target is turned back. Also reports unseen labels.
 
     `made` holds the prepared rows of these same rows, for the next model with the very same preparation."""
+    values, unseen = _said(part, spec, df, mask, made)
+    if (mixed := _mixed_rows(part, df, mask)) is not None:
+        others = _said(part, spec, mixed.frame)[0]
+        values = mixed.put(values, others, mix_answers(mixed, others, part["model"], spec))
+    return values, unseen
+
+
+def _mixed_rows(part: dict, df: pl.DataFrame, mask: np.ndarray | None = None, **options: Any) -> Mixed | None:
+    """See `in_place_of`. The members of a stack learned from the same rows, so the same rules hold for each."""
+    parts = [part, *part["model"].get("members", [])]
+    if not (states := [s for p in parts for s in p.get("prep") or [] if "expected" in s]):
+        return None
+    return in_place_of(df if mask is None else df.filter(pl.Series(mask)), states, **options)
+
+
+def _said(part: dict, spec: dict, df: pl.DataFrame, mask: np.ndarray | None = None, made: dict | None = None):
+    """The answers with every category as it stands, so an expected one counts as the average."""
     model = part["model"]
     if model["kind"] == "stack":
         total, unseen = 0.0, {}
         for member in model["members"]:
-            values, new = _answer(member, spec, df, mask)
+            values, new = _said(member, spec, df, mask)
             total, unseen = total + member["share"] * values, unseen | new
         return total, unseen
     prep = part["prep"]
@@ -9764,6 +10032,23 @@ def _answer(
     else:
         values, unseen = _in_turn(df, prep, mask, lambda x: predict_model(model, x))
     return as_answer(model, values, spec), unseen
+
+
+def mix_answers(mixed: Mixed, values: np.ndarray, model: dict, spec: dict) -> np.ndarray:
+    """The mean of answers on the scale on which the parts of a model add up. So it lies between them for every kind of
+    model, and a linear one gives a step halfway between two others the effect halfway between theirs.
+
+    Chances of three or more outcomes and curves over time are mixed as they are: their logarithms could end outside."""
+    if is_survival(spec) or is_multiclass(spec) or spec["task"] not in ("classification", "regression"):
+        return mixed.mean(values)
+    if spec["task"] == "classification":
+        chance = np.clip(values, 1e-300, 1 - 1e-16)
+        return 1 / (1 + np.exp(-mixed.mean(np.log(chance) - np.log1p(-chance))))
+    if model.get("link") == "log" or (
+        model["kind"] in BOOSTED and spec["params"].get("objective") in LOG_OBJECTIVES
+    ):
+        return np.exp(mixed.mean(np.log(np.maximum(values, 1e-300))))
+    return mixed.mean(values)
 
 
 def as_answer(model: dict, values: np.ndarray, spec: dict) -> np.ndarray:
@@ -9802,7 +10087,14 @@ def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = N
     Without a target: how well each row fits each group, or how unusual each row is.
     """
     if fitted["spec"]["task"] in PATTERN_TASKS:
-        return _in_turn(df, fitted["prep"], mask, lambda x: predict_patterns(fitted["model"], x))
+        ask = lambda x: predict_patterns(fitted["model"], x)  # noqa: E731
+        values, unseen = _in_turn(df, fitted["prep"], mask, ask)
+        # A group cannot be mixed from two others, so there the nearest step stands in.
+        most = 0 if fitted["spec"]["task"] == "clustering" else MOST_MIXED
+        if (mixed := _mixed_rows(fitted, df, mask, most=most)) is not None:
+            others = _in_turn(mixed.frame, fitted["prep"], None, ask)[0]
+            values = mixed.put(values, others, mixed.mean(others))
+        return values, unseen
     values, unseen = _answer(fitted, fitted["spec"], df, mask)
     return decode(values, fitted["spec"], fitted["model"]), unseen
 
@@ -9813,7 +10105,10 @@ def range_of(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = None) -> 
     if model["kind"] != "graph" or not network_engine().gives_range(model):
         return None
     ends = lambda x: network_engine().predict(model, x, whole=True)[:, [0, 2]]  # noqa: E731
-    return np.sort(decode(_in_turn(df, fitted["prep"], mask, ends)[0], spec, model), axis=1)
+    said = np.sort(decode(_in_turn(df, fitted["prep"], mask, ends)[0], spec, model), axis=1)
+    if (mixed := _mixed_rows(fitted, df, mask)) is not None:
+        said[mixed.rows] = np.column_stack(mixed.ends(*range_of(fitted, mixed.frame).T))
+    return said
 
 
 def held_in(
@@ -10571,7 +10866,7 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
         values = _answer(member, spec, df, valid, made)[0]
         answers = (0.0 if answers is None else answers) + member["share"] * values
         members.append((member["share"], decode(values, spec, fitted["model"])))
-    if answers is None:
+    if answers is None or _mixed_rows(fitted, df, valid) is not None:  # a stack is mixed as a whole
         answers = _answer(fitted, spec, df, valid)[0]
     gaps = None
     if spec.get("range") and spec["task"] == "classification":

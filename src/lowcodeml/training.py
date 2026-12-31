@@ -35,6 +35,7 @@ from . import (
     measures,
     model_names,
     networks,
+    not_in_data,
     notes,
     originals,
     outcomes,
@@ -2106,6 +2107,15 @@ def train(
                 f"Count on the second number, or ask for a {'larger' if held_range['held'] < wanted else 'smaller'} share."
             )
 
+    naming = codes.kept_for(store, split["table"], [*spec["inputs"], *core.answer_columns(spec)])
+    away = (
+        not_in_data.missing_outcomes(naming.get("codes", {}).get(target), df[target])
+        if split["classes"]
+        else []
+    )
+    if away:
+        notes.append(not_in_data.outcome_note(target, len(away), len(split["classes"])))
+
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
         (work / "portable.py").write_bytes(engine)
@@ -2139,7 +2149,8 @@ def train(
                 "snapshot": split["snapshot"],
                 "source_sha256": split["source_sha256"],
                 "spec": spec,
-                **codes.kept_for(store, split["table"], [*spec["inputs"], *core.answer_columns(spec)]),
+                **naming,
+                **not_in_data.of_run(best["spec"], fitted, naming.get("codes", {}), away),
                 "summary": summary,
                 **({"weights": _about_weights(spec, judge.weight, df.height, plain)} if plain else {}),
                 **({"made_up": made_up} if made_up else {}),

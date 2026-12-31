@@ -26,9 +26,16 @@ class Answers:
         self.parts = [_Part(p, rows) for p in core.members_of(fitted) or [fitted]]
         self._usual = [self._said(p, p.x) for p in self.parts]
         self.usual = self._together(self._usual)
+        self.fitted, self._mixes = fitted, bool(core.expected_of(fitted))
+        if self._mixes and core._mixed_rows(fitted, rows) is not None:
+            self.usual = core.predict_pipeline(fitted, rows)[0]
 
     def with_other(self, columns: list[pl.DataFrame]) -> list[np.ndarray]:
         """The answers for each of these tables, which hold new values for the same few columns."""
+        if self._mixes:  # rows with a category that is answered as a mix of others go the whole way
+            tables = [self.rows.with_columns(other.get_columns()) for other in columns]
+            if any(core._mixed_rows(self.fitted, table) is not None for table in tables):
+                return [core.predict_pipeline(self.fitted, table)[0] for table in tables]
         said = [self._changed(p, usual, columns) for p, usual in zip(self.parts, self._usual, strict=True)]
         return [self._together(list(values)) for values in zip(*said, strict=True)]
 
