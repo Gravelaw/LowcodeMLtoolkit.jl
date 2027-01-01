@@ -321,11 +321,28 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
     by_name.sort(key=lambda f: (roles.get(f["column"]) != "id", -len(f["steady"]), -f["different"]))
     alike = [f for f in found if f["column"] not in named and len(f["steady"]) >= 2]
     alike.sort(key=lambda f: (f["column"] in numbers, -len(f["steady"]), -f["different"]))
+    if alike and alike[0]["column"] in numbers and not by_name:
+        # A class lies inside one school. Rows of a school then share more than those of a class, so the school is asked.
+        around = [
+            f
+            for f in alike[1:]
+            if f["different"] < alike[0]["different"]
+            and 2 * len(f["steady"]) >= len(alike[0]["steady"])
+            and _inside(lf, alike[0]["column"], f["column"])
+        ]
+        # What is known of a school, such as its size, holds its classes as well, but has no more values than schools.
+        alike = [max(around, key=lambda f: f["different"])] if around else alike
     return [
         _ask(f, f["column"] in numbers)
         for f in [*by_name, *(alike[:1] if not by_name else [])]
         if f["column"] not in said
     ]
+
+
+def _inside(lf: pl.LazyFrame, inner: str, outer: str) -> bool:
+    """Whether all rows of one value of `inner` have the same value of `outer`."""
+    each = lf.select(a=pl.col(inner), b=pl.col(outer)).drop_nulls().group_by("a").agg(pl.col("b").n_unique())
+    return bool(each.select((pl.col("b") == 1).all()).collect(engine="streaming").item())
 
 
 def _says_when(value: pl.Expr) -> pl.Expr:
@@ -479,7 +496,16 @@ def _later(
     ]
     if any(c in said for c in rising):
         return []
+    # In a file that is sorted by the number of a school, the numbers of its pupils rise too.
+    sorted_by = [c for c in things if schema[c].is_numeric() and _rises(lf, c)]
+    if sorted_by:
+        rising = [c for c in rising if _TIMES.search(c)]
     return [_when(rising[0], rising, f"{rising[0]} rises with the rows, as time does.")] if rising else []
+
+
+def _rises(lf: pl.LazyFrame, column: str) -> bool:
+    step = lf.select(pl.col(column).cast(pl.Float64).diff().alias("d"))
+    return bool(step.select((pl.col("d") < 0).mean() < 0.01).collect().item())
 
 
 def _when(column: str, choices: list[str], seen: str) -> dict:

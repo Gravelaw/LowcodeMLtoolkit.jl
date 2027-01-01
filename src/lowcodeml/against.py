@@ -54,6 +54,8 @@ def compare_versions(
     from . import registry
 
     new, old = _version(store, first), _version(store, second or f"{first.partition('@')[0]}@production")
+    if new.name == old.name:
+        raise PipelineError(f"Both are {new.name}. Choose two different versions to compare.", "usage")
     _comparable(new, old)
     out: dict[str, Any] = {
         "first": new.name,

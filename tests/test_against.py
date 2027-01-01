@@ -49,6 +49,8 @@ def test_the_new_version_is_compared_on_its_test_rows_and_the_check_follows(shop
     assert gate(shop) == gate(shop) | {"passed": True, "detail": found["words"]}
     log = [e for e in shop.store.audit_log() if e["event"] in ("test rows opened", "versions compared")]
     assert [e["event"] for e in log] == ["test rows opened", "versions compared"] and log[-1]["test_rows"]
+    with pytest.raises(PipelineError, match=r"Both are churn@1\. Choose two different versions"):
+        shop.compare_versions("churn@1", "churn@1")
     back = shop.compare_versions("churn@1", "churn@2")
     assert back["verdict"] in ("worse", "unknown")
 

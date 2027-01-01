@@ -824,3 +824,193 @@ def test_dates_in_both_orders_are_still_called_mixed(tmp_path):
     p = _stamped(tmp_path, ["25/04/2024 10:00:00", "04/26/2024 11:00:00"] * 150)
     [note] = [n for n in data.table_meta(p.store, "t")["notes"] if n.startswith("'stamp'")]
     assert "written in several ways" in note
+
+
+# ---- faults of the second study
+
+
+def test_moments_with_slashes_are_read(tmp_path):
+    for i, form in enumerate(("%Y/%m/%d %H:%M", "%Y/%m/%d %H:%M:%S")):
+        p = _stamped(tmp_path / str(i), _moments(form))
+        assert data.table_types(p.store, "t")["stamp"] == "datetime"
+        assert p.frame("t")["stamp"][1] == datetime(2008, 7, 19, 18, 55)
+
+
+def test_a_log_without_names_is_asked_about(tmp_path):
+    (tmp_path / "log.txt").write_text(
+        "".join(
+            f"Nov {1 + i // 24} {i % 24:02}:02:34 web: user{i} came, by door {i % 3}x\n" for i in range(60)
+        )
+    )
+    p = lc.create(tmp_path / "p", task="regression")
+    with pytest.raises(PipelineError, match="Are these the names of the columns") as error:
+        p.add(tmp_path / "log.txt", "log")
+    assert error.value.code == "names_or_data"
+    assert p.add(tmp_path / "log.txt", "log", header_row=0)["rows"] == 60
+
+
+def test_text_files_with_names_raise_no_question(tmp_path):
+    p = lc.create(tmp_path / "p", task="regression")
+    # The names of the first file stand in the middle again, because two files were put together.
+    lines = ["open,city", *(f"0{i % 9}:30,town {i}" for i in range(20))]
+    (tmp_path / "a.csv").write_text("\n".join(lines + lines))
+    (tmp_path / "b.csv").write_text("colour,size\n" + "red,small\nblue,large\n" * 10)
+    p.add(tmp_path / "a.csv", "a")
+    p.add(tmp_path / "b.csv", "b")
+    assert [*data.table_types(p.store, "b")] == ["colour", "size"]
+
+
+def test_a_second_row_with_the_names_is_asked_about(tmp_path):
+    (tmp_path / "t.csv").write_text(
+        "X1,X2,Y\nlimit,age,left\n" + "".join(f"{i * 10},{i},{i % 2}\n" for i in range(30))
+    )
+    p = lc.create(tmp_path / "p", task="regression")
+    with pytest.raises(PipelineError, match="limit, age, left") as error:
+        p.add(tmp_path / "t.csv", "t")
+    assert error.value.code == "title_rows" and error.value.details[0] == {"header_row": 2}
+    was = ACTOR.set("assistant")
+    try:
+        with pytest.raises(PipelineError) as error:
+            p.add(tmp_path / "t.csv", "t")
+        assert "limit" not in str(error.value)
+    finally:
+        ACTOR.reset(was)
+    assert p.add(tmp_path / "t.csv", "t", header_row=2)["rows"] == 30
+    assert set(data.table_types(p.store, "t").values()) == {"integer"}
+
+
+def test_too_many_periods_are_refused_before_the_season_is_looked_for(tmp_path, monkeypatch):
+    import statsmodels.tsa.seasonal as seasonal
+
+    monkeypatch.setattr(seasonal, "STL", None)
+    monkeypatch.setattr(seasonal, "MSTL", None)
+    p = _stamped(tmp_path, [f"{datetime(2020, 1, 1) + timedelta(hours=i)}" for i in range(3_200)])
+    with pytest.raises(PipelineError, match="3,200 periods, and this looks at up to 3,000") as error:
+        p.time_trend("t", "b", "stamp", every="hour")
+    assert error.value.code == "too_many"
+
+
+def test_a_place_measured_in_summer_only_is_not_called_short(tmp_path):
+    days = [f"{year}-{month:02}-15" for year in range(2010, 2020) for month in range(4, 10)]
+    p = _stamped(tmp_path, days)
+    [season] = [
+        c["detail"]
+        for c in p.time_trend("t", "b", "stamp", every="month")["checks"]
+        if "season" in c["detail"] and "could pass" in c["detail"]
+    ]
+    assert "have no value" in season and "Less than two" not in season
+
+
+def test_measures_without_a_summary_are_refused(tmp_path):
+    p = lc.create(tmp_path / "p", task="regression")
+    pl.DataFrame({"shop": range(20), "size": range(20)}).write_csv(tmp_path / "shops.csv")
+    pl.DataFrame({"shop": [i % 20 for i in range(60)], "paid": range(60)}).write_csv(tmp_path / "sales.csv")
+    p.add(tmp_path / "shops.csv", "shops")
+    p.add(tmp_path / "sales.csv", "sales")
+    with pytest.raises(PipelineError, match=r"measures need repeats='summary'.*paid would not be summarized"):
+        p.combine("shops", "sales", on="shop", repeats="each", measures={"paid": ["total"]}, save="both")
+    p.combine("shops", "sales", on="shop", repeats="summary", measures={"paid": ["total"]}, save="both")
+
+
+def test_text_as_the_only_input_says_what_to_do(tmp_path):
+    rng = np.random.default_rng(0)
+    words = ["rent", "term", "court", "notice", "fee", "party"]
+    clauses = [f"{' '.join(rng.choice(words, 5))} {i}" for i in range(200)]
+    p = _project(
+        tmp_path, pl.DataFrame({"clause": clauses, "kind": rng.choice(["x", "y"], 200)}), kind="target"
+    )
+    p.split("t")
+    with pytest.raises(
+        PipelineError, match=r"'clause' is free text and was left out. Give it the role 'feature'"
+    ):
+        p.train("logistic")
+
+
+def test_figures_of_rows_with_weights_say_that_they_count_once(tmp_path):
+    rng = np.random.default_rng(0)
+    df = _rows().with_columns(
+        w=pl.Series(rng.uniform(1, 5, 300).round(2)), k=pl.Series(rng.choice(["u", "v"], 300))
+    )
+    p = _project(tmp_path, df, w="weight")
+    for made in (
+        p.averages("t", "a", "y"),
+        p.boxes("t", "a", "y"),
+        p.grouped_bars("t", "y", "k"),
+        p.histogram("t", "a"),
+        p.summarize("t", ["y"], value="a", how="mean"),
+    ):
+        assert any("Each row counts once here. The weights in w" in note for note in made["notes"])
+    assert not any("counts once" in note for note in p.histogram("t", "w")["notes"])
+    p.roles("t", w=None)
+    assert not any("counts once" in note for note in p.averages("t", "a", "y")["notes"])
+
+
+def test_the_sentence_on_averages_speaks_for_the_groups_that_are_shown(tmp_path):
+    rng = np.random.default_rng(0)
+    teachers = [f"t{i}" for i in range(40) for _ in range(5 + i % 7)]
+    p = _project(
+        tmp_path, pl.DataFrame({"teacher": teachers, "mark": rng.normal(size=len(teachers)).round(3)})
+    )
+    assert p.averages("t", "mark", "teacher")["sentence"].startswith(
+        "Among the 30 values of teacher with the most rows, the average of mark is highest"
+    )
+    assert "Among the 30" in p.boxes("t", "mark", "teacher")["sentence"]
+
+
+def test_what_holds_the_count_behind_a_target_is_no_input_and_no_weak_group(tmp_path):
+    rng, n = np.random.default_rng(0), 900
+    years = rng.uniform(0.3, 1, n).round(3)
+    claims = rng.poisson(years)
+    p = lc.create(tmp_path / "p", task="regression")
+    pl.DataFrame({"policy": range(n), "area": rng.choice(list("abcd"), n), "years": years}).write_csv(
+        tmp_path / "policies.csv"
+    )
+    sizes = {"policy": np.repeat(np.arange(n), claims), "amount": rng.gamma(2, 500, claims.sum()).round()}
+    pl.DataFrame(sizes).write_csv(tmp_path / "claims.csv")
+    p.add(tmp_path / "policies.csv", "policies")
+    p.add(tmp_path / "claims.csv", "claims")
+    p.combine(
+        "policies", "claims", on="policy", repeats="summary", save="book", measures={"amount": ["total"]}
+    )
+    p.roles("book", number_of_claims="target", policy="id")
+    table = p.regression("book", "number_of_claims", ["area"], model="poisson", exposure="years")
+    assert not any("counts once" in c["detail"] for c in table["checks"])
+    p.count_over("book", "years")
+    p.split("book")
+    run = p.train("glm", metric="poisson", params={"family": "poisson"})
+    assert run["spec"]["features"] == ["area"]
+    p.roles("book", total_amount="ignore")
+    assert p.weak_spots(run)["columns"] == ["area"]
+    table = p.regression("book", "number_of_claims", ["area"], model="poisson", exposure="years")
+    assert not any("counts once" in c["detail"] for c in table["checks"])
+
+
+def test_the_school_is_asked_and_not_the_class_or_a_time(tmp_path):
+    rng, rows = np.random.default_rng(0), []
+    for school in range(40):
+        beds, fee = rng.integers(100, 900), rng.integers(1, 99)
+        for _ in range(1 + (school % 5 == 0)):
+            number = int(rng.integers(1, 10_000))
+            rows += [(school * 3 + 1, number, beds, fee, round(rng.normal(), 3)) for _ in range(12)]
+    df = pl.DataFrame(rows, schema=["schoolNR", "classNR", "size", "fee", "mark"], orient="row")
+    p = _project(tmp_path, df, task="regression", mark="target")
+    found = related.related_rows(p.store, "t")["questions"]
+    assert [(q["column"], q["use"]) for q in found] == [("schoolNR", "group")]
+
+
+def test_a_round_of_a_survey_is_no_layer(tmp_path):
+    rng = np.random.default_rng(0)
+    shops = np.repeat(np.arange(15), 20)
+    level = rng.normal(0, 30, 15)[shops]
+    df = pl.concat(
+        pl.DataFrame(
+            {"round": [name] * 300, "shop": shops, "y": (level + rng.normal(size=300) + more).round(2)}
+        )
+        for name, more in (("first", 0), ("second", 30))
+    )
+    p = _project(tmp_path, df, task="regression")
+    wrong = p.survey_estimates("t", "y", by="round", units="shop", layers="round")
+    [check] = [c for c in wrong["checks"] if "round is no layer" in c["detail"]]
+    assert not check["ok"]
+    right = p.survey_estimates("t", "y", by="round", units="shop")
+    assert not any("no layer" in c["detail"] for c in right["checks"])

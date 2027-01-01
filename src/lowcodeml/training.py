@@ -1026,7 +1026,8 @@ def feature_choice(
             continue
         chosen.append(column)
     if not chosen:
-        raise PipelineError("There are no feature columns left to train on.", "no_features")
+        why = "".join(f" {note}" for note in notes[:3])
+        raise PipelineError(f"There are no feature columns left to train on.{why}", "no_features")
     return chosen, notes + _found_notes([c for c in chosen if c in found])
 
 

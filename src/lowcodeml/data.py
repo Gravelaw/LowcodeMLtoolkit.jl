@@ -427,9 +427,9 @@ def add_table(
             if offsets := _offsets(lf, meta["types"]):
                 meta["offsets"] = offsets
                 notes += [_NO_ZONE.format(c) for c in offsets if not core.zone_of((types or {}).get(c, ""))]
-            header = meta.pop("header", None)
-            if ask and header and _header_is_data(header, meta["types"]):
-                raise _ask_names(header)
+            if ask and (doubt := doubt_names(lf, meta, meta["types"])):
+                raise doubt
+            meta.pop("header", None)
             if ACTOR.get() and "inputs" not in meta["source"] and not keep_test_rows:
                 _person_says(store, like or name, [d for d in doubts if d["note"] not in settled], columns)
             notes += _nones(lf, meta["types"])
@@ -1319,6 +1319,65 @@ def like_data(names: list[str]) -> list[bool]:
 
 def _all_text(types: dict[str, str]) -> bool:
     return {*types.values()} <= core.WORD_TYPES | core.YES_NO_TYPES
+
+
+_CLOCK = re.compile(r"(?<!\d)\d{1,2}:[0-5]\d(?!\d)")
+FIRST_LINES = 200  # of a file, to see whether its names are one row of its data
+
+
+def doubt_names(lf: pl.LazyFrame, meta: dict, types: dict[str, str]) -> PipelineError | None:
+    """The question whether the row taken as the names has the names of the columns, for a file that leaves it open."""
+    header = meta.get("header")
+    if not header:
+        return None
+    if _header_is_data(header, types):
+        return _ask_names(header)
+    first = lf.select(*types).head(FIRST_LINES).collect().cast(pl.String)
+    if below := _names_below(first, types):
+        row = (meta.get("found") or {}).get("header_row") or 1
+        shown = "" if ACTOR.get() else f": {', '.join(below[:5])}"  # an assistant gets no cells
+        return PipelineError(
+            f"The row below the names looks like the names{shown}. If it is, set 'Row with the column names' "
+            f"(header_row) to {row + 1}. If not, set it to {row}.",
+            "title_rows",
+            [{"header_row": row + 1}, *meta.get("first_rows", [])],
+        )
+    if not ACTOR.get() and _all_text(types) and _among_values(header, first):
+        return _ask_names(header)
+    return None
+
+
+def _names_below(first: pl.DataFrame, types: dict[str, str]) -> list[str] | None:
+    """The first row of data, if it has the names: words above numbers in half of the columns or more."""
+    texts = [c for c, kind in types.items() if kind in core.WORD_TYPES]
+    if first.height < 4 or len(texts) < 2 or 2 * len(texts) < len(types):
+        return None
+    names = [str(v or "").strip() for v in first.row(0)]
+    if not all(names) or len({*names}) < len(names) or any(map(reading.looks_like_data, names)):
+        return None
+    numbers = [
+        c
+        for c in texts
+        if all(map(reading.looks_like_data, first[c][1:].drop_nulls())) and first[c][1:].count()
+    ]
+    return names if len(numbers) >= 2 and 2 * len(numbers) >= len(types) else None
+
+
+def _among_values(header: list, first: pl.DataFrame) -> bool:
+    """Whether the names of a file full of text come again as values, as in a log: a time of day above times of day, or
+    half of the names among the values of their own columns. Names that stand in the file again as a whole row, as where
+    several files were put together, are names."""
+    names = [str(raw or "").strip() for raw in header]
+    rows = [r for r in first.iter_rows() if [str(v or "").strip() for v in r] != names]
+    if len(rows) < 4:
+        return False
+    again = 0
+    for name, values in zip(names, zip(*rows, strict=True), strict=True):
+        said = [v.strip() for v in values if v]
+        if _CLOCK.search(name) and 2 * sum(bool(_CLOCK.search(v)) for v in said) > len(said):
+            return True
+        again += bool(name) and name in said
+    return 2 * again >= len(names)
 
 
 def _ask_names(header: list) -> PipelineError:
@@ -2528,7 +2587,7 @@ _FORMS = {
     "date": rf"^[+-]?\d{{4}}[-/][^:]*$|{_MONTH}",
     "date_dmy": r"^\d{1,2}[-/.]\s*(0?[1-9]|1[0-2])\s*[-/.]|^[+-]?\d{4}-[^:]*$",
     "date_mdy": r"^(0?[1-9]|1[0-2])[-/]|^[+-]?\d{4}-[^:]*$",
-    "datetime": r"^[+-]?\d{4}-",
+    "datetime": r"^[+-]?\d{4}[-/]",
     "time": r"^\d{1,2}:\d{2}",
     "amount": r"\d",
     "amount_comma": r"\d",
@@ -3536,16 +3595,28 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     # "Stack" writes which table a row came from. A file with new rows does not say that.
     source = meta["source"].get("made", {})
     out |= {now.get(c, c): "table name" for c, one in source.items() if one.get("how") == ["name"]}
-    if recipe := meta["options"].get("combine"):
-        from .combine import summarised_together
-
-        # The recipe gives its columns names of its own, which a table that was made again does not store.
-        made = meta["source"].get("made", {})
-        was = {n: made.get(c, {}).get("called", c) for c, n in now.items()}
-        together = summarised_together(recipe, was.get(target, target), [was.get(c, c) for c in columns])
-        called = {b: a for a, b in was.items()}
-        out |= dict.fromkeys((called.get(c, c) for c in together), "same rows")
+    out |= dict.fromkeys(from_same_rows(store, table, target), "same rows")
     return {c: why for c, why in out.items() if c != target and c not in roles}
+
+
+def from_same_rows(store: Store, table: str, target: str | None) -> list[str]:
+    """The columns that "Combine tables" summarised from the rows that the target was summarised from. A count for
+    each year holds what the count itself does."""
+    from .combine import summarised_together
+
+    meta, now = table_meta(store, table), names_now(store, table)
+    if not (recipe := meta["options"].get("combine")):
+        return []
+    per = counted_over(store.table_entry(table))
+    if per and per["target"] == target:
+        target = per["count"]
+    # The recipe gives its columns names of its own, which a table that was made again does not store.
+    made = meta["source"].get("made", {})
+    was = {n: made.get(c, {}).get("called", c) for c, n in now.items()}
+    columns = [*table_types(store, table), *derived_columns(store, table)]
+    together = summarised_together(recipe, was.get(target, target), [was.get(c, c) for c in columns])
+    called = {b: a for a, b in was.items()}
+    return [c for c in (called.get(c, c) for c in together) if c != target]
 
 
 _NOT_YET = re.compile(
