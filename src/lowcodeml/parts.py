@@ -424,8 +424,8 @@ def _read_all(parts: list[Part], place: Path, settings: dict, progress: Progress
             comma = meta["dialect"].get("separator") == ";"
             doubts: list[dict] = []
             types, _ = data.infer_types(first.lazy(), first.height, prefer_comma=comma, doubts=doubts)
-            if "header_row" not in own and meta.get("header") and data._header_is_data(meta["header"], types):
-                raise data._ask_names(meta["header"])
+            if "header_row" not in own and (doubt := data.doubt_names(rows, meta, types)):
+                raise doubt
             count = rows.select(pl.len()).collect(engine="streaming").item()
         except PipelineError as error:
             raise PipelineError(f"{part.label}: {error}", error.code, error.details) from error

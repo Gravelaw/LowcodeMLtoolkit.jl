@@ -932,18 +932,16 @@ def _computer_time(lf: pl.LazyFrame, name: str) -> list[dict]:
     )
 
 
-def _odd_date(lf: pl.LazyFrame, name: str, schema: pl.Schema) -> list[dict]:
-    """A column whose every value is a date in one of DATE_FORMS. Several forms can fit, such as 24.01.02."""
-    if schema[name].is_float():
-        return []
+def forms_of_dates(lf: pl.LazyFrame, name: str) -> tuple[list[str], pl.DataFrame, int]:
+    """The DATE_FORMS in which every value of a text column is a sensible date, with the different values ("v") and how
+    many rows have one. Several forms can fit, such as 24.01.02."""
+    none = [], pl.DataFrame(schema={"v": pl.String}), 0
     first = _first(lf, name, 1)
     if first.is_empty():
-        return []
+        return none
     one = first.select(pl.col(name).cast(pl.String).str.strip_chars()).item()
-    if quarter := re.fullmatch(QUARTER, one):
-        return _quarters(lf, name, quarter)
     if not (forms := [f for f in DATE_FORMS if re.fullmatch(_shape(f), one)]):
-        return []
+        return none
     values = lf.select(pl.col(name).drop_nulls().cast(pl.String).str.strip_chars().alias("v")).collect()
     rows, values = values.height, values.unique()
     fitting = []
@@ -954,6 +952,20 @@ def _odd_date(lf: pl.LazyFrame, name: str, schema: pl.Schema) -> list[dict]:
         sensible = pl.col("d").cast(pl.Date).dt.year().is_between(1900, 2100)
         if values.height > 1 and read["v"].all() and read.select(sensible.fill_null(False).all()).item():
             fitting.append(form)
+    return fitting, values, rows
+
+
+def _odd_date(lf: pl.LazyFrame, name: str, schema: pl.Schema) -> list[dict]:
+    """A column whose every value is a date in one of DATE_FORMS, or a quarter."""
+    if schema[name].is_float():
+        return []
+    first = _first(lf, name, 1)
+    if first.is_empty():
+        return []
+    one = first.select(pl.col(name).cast(pl.String).str.strip_chars()).item()
+    if quarter := re.fullmatch(QUARTER, one):
+        return _quarters(lf, name, quarter)
+    fitting, values, rows = forms_of_dates(lf, name)
     if len(fitting) == 1:
         return _as_date(
             [name],

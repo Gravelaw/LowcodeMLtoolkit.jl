@@ -35,11 +35,11 @@ def time_trend(
 ) -> dict:
     """Does a number rise or fall over time, more than chance gives? The rows are put together for each period, as in
     `time_pattern`, which describes the same periods."""
-    from .forecasting import time_pattern
+    from .forecasting import pattern_of
 
     if group and series is None:
         raise PipelineError(f"Choose one series of {group}. Together they would hide each other's trend.")
-    found = time_pattern(
+    found = pattern_of(
         store,
         table,
         value,
@@ -50,12 +50,8 @@ def time_trend(
         combine=combine,
         gaps=gaps,
         where=where,
+        most=MOST,
     )
-    if found["periods"] > MOST:
-        raise PipelineError(
-            f"There are {found['periods']:,} periods, and this looks at up to {MOST:,}. Choose a longer period.",
-            "too_many",
-        )
     from .forecasting import _periods_of
 
     if gaps == "zero" and counted.least(store) and any("are left out." in note for note in found["notes"]):
@@ -115,6 +111,11 @@ def time_trend(
         checks.append(stats._check("season", True, text))
     elif found["season"] > 1:
         text = f"Less than two full seasons of {found['season']} {many}, so a season could pass for a trend."
+        if len(y) >= 2 * found["season"]:
+            text = (
+                f"Some parts of the season of {found['season']} {many} have no value, so the season could not be taken out and "
+                "could pass for a trend."
+            )
         checks.append(stats._check("season", False, text))
     if known.sum() < 20:
         text = f"{known.sum()} periods are few, so only a strong trend can be seen."

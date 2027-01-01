@@ -1938,6 +1938,26 @@ def time_pattern(
     Data that comes in bursts leaves most short periods empty. Without `every`, a longer period is then chosen. With
     it, the values are shown without a trend or a season, because those would describe the gaps.
     """
+    how = {"group": group, "series": series, "every": every, "combine": combine, "gaps": gaps, "where": where}
+    return pattern_of(store, table, value, time, **how)
+
+
+def pattern_of(
+    store: Store,
+    table: str,
+    value: str,
+    time: str,
+    *,
+    group: str | None,
+    series: str | None,
+    every: str | None,
+    combine: str | None,
+    gaps: str,
+    where: str | None,
+    most: int | None = None,
+) -> dict:
+    """What `time_pattern` gives. More periods than `most` are refused before the season is looked for, which takes
+    minutes with many."""
     from statsmodels.tsa.seasonal import STL
     from statsmodels.tsa.stattools import acf
 
@@ -2005,6 +2025,10 @@ def time_pattern(
     n = len(raw)
     if n < 8:
         raise PipelineError(f"{n} {_periods_of(settings['every'])} are too few to see a pattern.", "too_few")
+    if most and n > most:
+        raise PipelineError(
+            f"There are {n:,} periods, and this looks at up to {most:,}. Choose a longer period.", "too_many"
+        )
     known = ~np.isnan(raw)
     share = float(known.mean())
     # Each period has one row, or its rows were put together. Then the words must say how.

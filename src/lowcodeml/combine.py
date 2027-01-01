@@ -689,6 +689,12 @@ def _link(
         raise PipelineError(
             f"An own summary needs repeats='summary'. With '{repeats}' there is nothing to summarize."
         )
+    if repeats not in (None, "summary") and (idle := [c for c, m in (measures or {}).items() if m]):
+        way = "takes every row" if repeats == "each" else "takes one row of the other table"
+        raise PipelineError(
+            f"measures need repeats='summary'. repeats='{repeats}' {way}, so {_and(idle)} would not be summarized. Leave "
+            "measures out, or choose summary."
+        )
     if repeats == "summary" and fill:
         raise PipelineError("A summary cannot fill blanks. Use repeats='each' or 'latest' with fill.")
     return {
@@ -1781,6 +1787,7 @@ class _Link:
         self.suggested = self.repeated = self.before = False
         self.disagree: list[str] = []  # rows of the two tables that do not say the same
         self.unused: list[str] = []  # own summaries where nothing is summarized
+        self.idle: list[str] = []  # measures there
         self.unclear: list[str] = []  # summaries that stay blank, and rows that two could be the last of
         self.ahead, self.dates = 0, ("", "")  # rows that get something dated later, and the two dates
         self.fills: dict[str, str] = {}  # columns that both tables have, by their name in the first one
@@ -2250,6 +2257,11 @@ class _Link:
         summary = self.recipe["repeats"] == "summary"
         if self.recipe.get("renew"):
             self._renew()
+        if not summary and (idle := [c for c, m in (self.recipe["measures"] or {}).items() if m]):
+            self.idle = [
+                f"The measures of {_and(idle)} are left out, because the rows of {self.other.label} are not summarized here: "
+                f"repeats is {self.recipe['repeats']}. Set repeats to summary to have them."
+            ]
         self.recipe["measures"] = self._valid_measures(self.recipe["measures"]) if summary else None
         if not summary:
             self.recipe.pop("order", None)
@@ -2595,10 +2607,11 @@ class _Link:
             out += [Note(text, weight=KNOW) for text in self._fill_words()]
         out += self._unfit()
         if self.time:
+            out += self.idle
             return out + [w if isinstance(w, Note) else Note(w, weight=KNOW) for w in self.time.notes()]
         if left["blank"]:
             out.append(f"{_count(left['blank'])} of {self.base} have no {key}, so they cannot match.")
-        return out + self.disagree + self.unclear + self.unused
+        return out + self.disagree + self.unclear + self.unused + self.idle
 
     def _not_ended(self) -> list[str]:
         """The hour of a row matched to the average of that hour, which nobody knew before it was over."""

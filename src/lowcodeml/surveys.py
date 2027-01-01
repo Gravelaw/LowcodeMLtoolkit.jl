@@ -85,7 +85,7 @@ def survey_estimates(
         factors=factors or [],
     )
     coded = [f for f in factors or [] if df.schema[f] == pl.String != schema[f]]
-    design, more = _design(store, table, names, weight, layers, units, join_single)
+    design, more = _design(store, table, names, weight, layers, units, join_single, [by, *(factors or [])])
     checks += more
     inside = _inside(
         store, table, names, where, df.select(c for c in asked if not df.schema[c].is_numeric() or c == by)
@@ -205,7 +205,7 @@ def _inside(store: Store, table: str, names: list[str], where, labels: pl.DataFr
 
 
 def _design(
-    store: Store, table: str, names: list[str], weight, layers, units, join_single: bool
+    store: Store, table: str, names: list[str], weight, layers, units, join_single: bool, compared: list
 ) -> tuple[Design, list[dict]]:
     lf = stats.filtered(store, table)[0].with_row_index("__place")
     schema = lf.collect_schema()
@@ -247,7 +247,14 @@ def _design(
         unit = both.select(pl.struct("l", "u").rank("dense") - 1).to_series().cast(pl.Int64).to_numpy()
         if both["u"].n_unique() < len(np.unique(unit)):
             text = f"Some values of {units} occur in several layers. They count as different units in each."
-            checks.append(stats._check("units in several layers", True, text))
+            again = both.group_by("u").agg(pl.col("l").n_unique() > 1)["l"].mean()
+            asked_again = layers in compared and again >= 0.5
+            if asked_again:
+                text = (
+                    f"Most values of {units} occur in several values of {layers}, which are compared here. Were the same {units} "
+                    f"asked again in each? Then {layers} is no layer. Leave it out of the layers, or the range is far too wide."
+                )
+            checks.append(stats._check("units in several layers", not asked_again, text))
     else:
         unit = np.arange(len(w))
     if len(np.unique(unit)) < 2:

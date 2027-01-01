@@ -1,7 +1,7 @@
 """A live model learns again, from the rows whose outcome has become known since."""
 
 import shlex
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -135,6 +135,41 @@ def test_numbers_and_steps_come_back_as_they_were(tmp_path):
     table = store_files.read(data.view_path(p.store, "all_homes"))
     assert out["rows"] == table.height == 350
     assert np.allclose(table.tail(50)["price"], fresh["price"]) and "both" in table.columns
+
+
+def _with_step(tmp_path, step, split=None, **roles):
+    """A live model of a table with a step, and new rows with their outcome."""
+    days = pl.Series("stamp", [datetime(2020, 1, 1, 10) + timedelta(days=i) for i in range(900)])
+    days = days.dt.strftime("%d/%m/%Y %H:%M:%S")
+    p = lc.create(tmp_path / "stamps", task="classification")
+    people(600, 0, 1).with_columns(days[:600]).write_csv(tmp_path / "old.csv")
+    people(300, 1000, 5).with_columns(days[600:]).write_csv(tmp_path / "new.csv")
+    p.add(tmp_path / "old.csv")
+    p.steps("old", [step])
+    p.roles("old", y="target", **roles)
+    p.split("old", split)
+    p.register(p.train("logistic"), "churn", meant_for="calls", contact="Ada")
+    p.promote("churn", 1, by="Ada", reason="first", waive=True)
+    return p
+
+
+def test_a_model_split_by_a_date_that_a_step_made_learns_again(tmp_path):
+    step = {"op": "derive", "name": "at", "formula": 'read_date(stamp, "dd/mm/yyyy hh:mi:ss")'}
+    p = _with_step(tmp_path, step, "time", id="id", at="time")
+    out = p.renew("churn", tmp_path / "new.csv", by="Ada", actual="y")
+    assert (out["added"], out["rows"]) == (300, 900)
+    rows = p.frame(out["table"], scope="all")
+    assert rows["at"].null_count() == 0 and rows["at"].max() == datetime(2022, 6, 18, 10)
+    pl.read_csv(tmp_path / "new.csv").drop("stamp").write_csv(tmp_path / "less.csv")
+    with pytest.raises(PipelineError, match="have no column stamp"):
+        p.renew("churn", tmp_path / "less.csv", by="Ada", actual="y")
+
+
+def test_an_id_that_a_step_made_is_refused_in_words(tmp_path):
+    step = {"op": "derive", "name": "key", "formula": 'concat("k", text(id))'}
+    p = _with_step(tmp_path, step, key="id", id="ignore")
+    with pytest.raises(PipelineError, match="key is worked out by a step of the table"):
+        p.renew("churn", tmp_path / "new.csv", by="Ada", actual="y", key="id")
 
 
 def test_what_cannot_be_trained_again_says_why(shop, tmp_path):

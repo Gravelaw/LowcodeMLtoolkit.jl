@@ -202,13 +202,17 @@ def told(column: str | None, how: str | None, link: _Link) -> str | None:
 def sentence(link: _Link) -> str:
     """What each row gets from the earlier rows of its own table, and how many have none."""
     left, on = link.facts["left"], in_time.listed([a for a, _ in link.recipe["on"]] or ["time"])
-    same = f" with the same {on}" if link.recipe["on"] else ""
+    pairs = link.recipe["on"] or []
+    same = f" with the same {on}" if pairs else ""
+    if any(a != b for a, b in pairs):  # such as the payments that came in before one went out
+        same = f" whose {in_time.listed([f'{b} is their {a}' for a, b in pairs])}"
     back = link.recipe["back"]
     within = f" in the {in_time.in_words(back, link.time.dates)} before" if back is not None else ""
     out = f"{left['matched']:,} of the {in_time.counted(left['rows'])} of {link.base} get figures from earlier rows{same}{within}."
     first = "have none" if back is not None or link.recipe["delay"] else "come first"
     why = [
         (left["early"], first),
+        (left["alone"], f"have no row{same}"),
         (left["blank"], f"have no {on}"),
         (left["undated"], f"have no {link.recipe['known_by']}"),
     ]
