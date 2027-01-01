@@ -4,6 +4,14 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## 0.2.0b6 (soon)
+
+**Repaired**
+
+- Setting test rows aside by time works with a date that a step made, such as the one that **Clean** offers for dates written as text. It stopped with a `KeyError`.
+- A model whose rows were split by such a date can learn again from new rows (`model renew`). It asked for a column that no file has.
+- The note on such dates at the import names the way they are written, as **Clean** does. It said "written in several ways" also when all were written in one way.
+
 ## 0.2.0b5
 
 Update with `uv tool upgrade ithax-ml`, then read **Do again** below. The most important repair: outcomes of customers whom a model scores again and again now go to the right answer.

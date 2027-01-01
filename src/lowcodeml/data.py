@@ -2810,10 +2810,7 @@ def infer_types(
             bad = present - full[f"{i}|{nearly[0]}"]
             notes.append(f"'{column}' looks like {nearly[0]}, but {bad:,} value(s) do not fit. Kept as text.")
         elif present and full[f"{i}|days"] and "could be day-first" not in (notes[-1] if notes else ""):
-            notes.append(
-                f"'{column}' looks like dates that are written in several ways, such as day first and month first. Kept as "
-                "text. Write them all in one way, such as 2024-01-31, to use them as dates."
-            )
+            notes.append(_dates_kept_as_text(lf, column))
         elif full[f"{i}|odd"]:
             notes.append(
                 f"'{column}' holds numbers with a sign that is not read, such as 1'234.50 or a long minus. Kept as text. To "
@@ -2821,6 +2818,27 @@ def infer_types(
             )
     types = _in_order(types, schema)
     return types, notes + _about_clocks(sample, types)
+
+
+def _dates_kept_as_text(lf: pl.LazyFrame, column: str) -> str:
+    """A note on dates that no type of a column reads, such as 19/07/2008 11:55:00. It says what Clean will find."""
+    from .clean import forms_of_dates
+
+    forms = forms_of_dates(lf.select(core.clean_text(column).alias(column)), column)[0]
+    if len(forms) == 1:
+        return (
+            f"'{column}' holds dates written as {forms[0]}. Kept as text. To use them as dates, take the step that Clean "
+            "offers."
+        )
+    if forms:
+        return (
+            f"'{column}' holds dates that can be read as {' or '.join(forms)}. Kept as text. To use them as dates, say "
+            "under Clean which one is right."
+        )
+    return (
+        f"'{column}' looks like dates that are written in several ways, such as day first and month first. Kept as "
+        "text. Write them all in one way, such as 2024-01-31, to use them as dates."
+    )
 
 
 def _about_clocks(sample: pl.LazyFrame, types: dict[str, str]) -> list[str]:

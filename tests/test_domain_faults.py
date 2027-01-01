@@ -1,5 +1,7 @@
 """Faults that trials with real tables of many fields found: results that were wrong without a word."""
 
+from datetime import datetime, timedelta
+
 import numpy as np
 import polars as pl
 import pytest
@@ -762,3 +764,63 @@ def test_the_word_none_in_several_columns_is_told_for_each(tmp_path):
     notes = [n for n in data.table_meta(p.store, "t")["notes"] if "'none'" in n]
     assert [n.split(" rows")[0] for n in notes] == ["glucose: 'none' in 10", "a1c: 'none' in 20"]
     assert all("the real blanks there, in 10 rows" in n for n in notes)
+
+
+# ---- dates that a step makes
+
+
+def _stamped(tmp_path, stamps, task="regression"):
+    rng = np.random.default_rng(3)
+    a = rng.normal(size=len(stamps)).round(3)
+    df = pl.DataFrame({"stamp": stamps, "a": a, "b": (2 * a + rng.normal(size=len(stamps))).round(3)})
+    return _project(tmp_path, df, task=task)
+
+
+def _moments(form, n=300):
+    start = datetime(2008, 7, 19, 11, 55)
+    return [f"{start + timedelta(hours=7 * i):{form}}" for i in range(n)]
+
+
+def test_rows_are_split_by_a_date_that_a_step_made(tmp_path):
+    """The step that Clean offers. Its column has no type of the file, and the split stopped with a KeyError."""
+    p = _stamped(tmp_path, _moments("%d/%m/%Y %H:%M:%S"))
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "dates"]
+    p.steps("t", found["steps"])
+    p.roles("t", stamp_as_date="time", b="target")
+    assert p.split("t")["settings"]["strategy"] == "time"
+    rows = p.frame("t", scope="all")["stamp_as_date"]
+    learn = p.frame("t")["stamp_as_date"]
+    assert learn.len() < rows.len() and learn.max() < rows.filter(~rows.is_in(learn.implode())).min()
+    p.train("ridge")
+    out = tmp_path / "answers.csv"
+    p.predict(1, tmp_path / "t.csv", out)
+    assert pl.read_csv(out).height == 300
+
+
+@pytest.mark.parametrize(
+    "form, says",
+    [
+        ("%d/%m/%Y %H:%M:%S", "holds dates written as dd/mm/yyyy hh:mi:ss."),
+        ("%d.%m.%Y %H:%M", "holds dates written as dd.mm.yyyy hh:mi."),
+    ],
+)
+def test_the_note_on_dates_agrees_with_clean(tmp_path, form, says):
+    p = _stamped(tmp_path, _moments(form))
+    [note] = [n for n in data.table_meta(p.store, "t")["notes"] if n.startswith("'stamp'")]
+    assert says in note and "several ways" not in note
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "dates"]
+    assert note.split("written as ")[1].split(". Kept")[0] in found["text"]
+
+
+def test_dates_that_fit_two_orders_are_left_to_the_person(tmp_path):
+    p = _stamped(tmp_path, [f"0{i % 9 + 1}/0{i % 7 + 1}/2024 10:{i % 50 + 10}:00" for i in range(300)])
+    [note] = [n for n in data.table_meta(p.store, "t")["notes"] if n.startswith("'stamp'")]
+    assert "can be read as dd/mm/yyyy hh:mi:ss or mm/dd/yyyy hh:mi:ss" in note
+    [found] = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "dates"]
+    assert len(found["choices"]) == 2
+
+
+def test_dates_in_both_orders_are_still_called_mixed(tmp_path):
+    p = _stamped(tmp_path, ["25/04/2024 10:00:00", "04/26/2024 11:00:00"] * 150)
+    [note] = [n for n in data.table_meta(p.store, "t")["notes"] if n.startswith("'stamp'")]
+    assert "written in several ways" in note

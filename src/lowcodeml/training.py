@@ -349,7 +349,9 @@ def make_split(
                 f"{tested:,} of them are test periods."
             )
     else:
-        zone = core.zone_of(tables.table_types(store, table)[by_role["time"]]) if strategy == "time" else None
+        # A date that a step made, such as `read_date(...)`, has no type of the file.
+        kind = tables.table_types(store, table).get(by_role["time"], "") if strategy == "time" else ""
+        zone = core.zone_of(kind)
         if zone and core.shown_twice(df[by_role["time"]].drop_nulls(), zone).any():
             settings["zone"] = zone  # the clocks do not say what came first in that hour
         those = _kept_here(df, numbers, settings, keep, rows is None) if keep else None
