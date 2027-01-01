@@ -350,6 +350,9 @@ def typed_values(pattern: dict) -> list[dict]:
             continue
         found: list = []
         for key, value in entry["asks"]["params"].items():
+            if key == "options" and isinstance(value, dict) and isinstance(value.get("legend"), dict):
+                looks = value["legend"]  # the groups and their names, without the colours
+                value = value | {"legend": [*looks, *(look.get("name") for look in looks.values())]}
             # `visit` is a column for the test over several visits, and one visit for an overview.
             column = key == "visit" and entry["asks"]["action"] == "compare_visits"
             if key in _COLUMNS or key in _WAYS or column:

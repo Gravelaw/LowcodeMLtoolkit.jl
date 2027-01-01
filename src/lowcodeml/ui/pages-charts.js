@@ -24,7 +24,7 @@ function shown(app, name, r, s, title, { more = [], action, numbers = false, ...
   const absent = r.absent?.steps && s.options?.without_rows == null;
   // A report shows every step of an order, also one that no row has, so that nobody takes the gap for a mistake.
   const keep = async (extra) => (absent && !extra.look && (await withEveryStep(app, name, s))) || app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
-  const drawn = chart({ title, note, keep, board: app.board && (() => app.board(name, s)), choose: app.choose, notes: s.notes ?? [], onNotes: app.noted && ((notes) => app.noted(s, notes)), ...rest });
+  const drawn = chart({ title, note, keep, board: app.board && (() => app.board(name, s)), choose: app.choose, notes: s.notes ?? [], onNotes: app.noted && ((notes) => app.noted(s, notes)), looks: s.options?.legend ?? {}, onLooks: app.dressed && ((looks) => app.dressed(s, looks)), ...rest });
   // On a dashboard there is no room for the numbers beside a picture; there they are behind “Table”.
   return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), numbers && !app.choose ? h("div", { class: "with-numbers" }, drawn, table(rest.data.columns.filter((c) => c.key !== "step"), rest.data.rows, { label: `Numbers of ${title}`, few: 100 })) : drawn)];
 }
@@ -268,7 +268,7 @@ function distances(app, name, r, s) {
   const by = byWords(r.by), alone = r.ends.length === 1, ends = r.ends.map((end) => (r.split ? end.replace(r.split, byWords(r.split)) : r.also ? `${HOW[r.how]} of ${end}`.toLowerCase().replace(end.toLowerCase(), end) : figureOf(r, s)));
   const title = alone ? `${ends[0]} by ${by}` : r.also ? `${HOW[r.how]} of ${s.up} and ${r.also} by ${by}` : `${figureOf(r, s)} by ${by} and ${byWords(r.split)}`;
   const data = { columns: [{ key: "name", label: by }, ...ends.flatMap((end, k) => [{ key: `v${k}`, label: end, num: true, sort: true }, ...(r.how === "rows" ? [] : [{ key: `n${k}`, label: "rows", num: true }])]), ...(alone ? [] : [{ key: "gap", label: "difference", num: true, sort: true }])], rows: r.rows.map((g) => ({ name: g.name, v0: g.values[0], v1: g.values[1], n0: g.n[0], n1: g.n[1], gap: g.values.some((v) => v == null) ? null : g.values[1] - g.values[0] })) };
-  return shown(app, name, r, s, title, { data, legend: !alone && legendOf([[ends[0], "--c-rest", "ring"], [ends[1], "--c1", 0]]), svg: dots(title, r.groups.map((g) => ({ ...g, pick: pick([r.by, g.name]) })), ends, { by, measure: r.also ? HOW[r.how] : figureOf(r, s) }), more: [!alone && "The ring is the first of the two values, and the number is the second minus the first."] });
+  return shown(app, name, r, s, title, { data, legend: !alone && legendOf([[ends[0], "--c1", 0], [ends[1], "--c2", "eye"]].map((one, k) => [...one, r.also ? r.ends[k] : undefined])), svg: dots(title, r.groups.map((g) => ({ ...g, pick: pick([r.by, g.name]) })), ends, { by, measure: r.also ? HOW[r.how] : figureOf(r, s) }), more: [!alone && "The dot with a light middle is the second value. Point at a row to read the difference."] });
 }
 
 function answers(app, name, r, s) {

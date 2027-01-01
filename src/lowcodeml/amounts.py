@@ -19,6 +19,7 @@ from .stats import show
 
 SLOPES = 10  # lines that can still be told apart by their names
 PAIRS = 40  # lines of a chart with a dot or two on each
+CHOICES = 500  # labels that are offered for the two dots
 ANSWERS = 7  # on a scale from one side to the other
 BUBBLES, NAMED = 200, 30
 YEARS = 8
@@ -278,10 +279,11 @@ def gaps(
     how: str = "mean",
     value: str | None = None,
     one: bool = False,
+    dots: list | None = None,
     where: str | None = None,
 ) -> dict:
-    """One or two values for each label, as dots. Two values come from the two largest groups of `split`, or from two
-    numbers, `value` and `also`. With `one` there is a single dot, and a line from zero to it."""
+    """One or two values for each label, as dots. Two values come from two groups of `split`, the `dots` or else the two
+    largest, or from two numbers, `value` and `also`. With `one` there is a single dot, and a line from zero to it."""
     lf, scope = explore.filtered(store, table, where, names=[by, split])
     dates = lf.collect_schema()
     lf = explore.with_parts(lf, [by, split])
@@ -289,6 +291,7 @@ def gaps(
     charts._label(schema, by)
     figure, measure = _figure(schema, how, value)
     notes: list[str] = []
+    choices: list[str] = []
     for number in dict.fromkeys([value if how != "rows" else None, also]):
         lf, scope = explore.groups_of(store, table, lf, scope, [by, None if also else split], number)
     if one:
@@ -307,22 +310,32 @@ def gaps(
     elif split:
         charts._label(schema, split)
         sizes = lf.group_by(pl.col(split)).agg(n=pl.len()).drop_nulls(split).collect(engine="streaming")
-        if sizes.height < 2:
+        ranks = sizes.sort(["n", split], descending=[True, False])
+        known = dict(zip(charts._names(ranks[split]), ranks[split], strict=True))
+        if dots:
+            two = _chosen(store, table, by, split, dots, known, value if how != "rows" else None)
+            if absent := [name for name in two if name not in known]:
+                notes.append(f"No row has {split} = {' or '.join(absent)} here.")
+        elif sizes.height < 2:
             raise PipelineError(f"{split} needs two values for a distance, and has {sizes.height}.")
-        two = sizes.sort(["n", split], descending=[True, False]).head(2)[split].sort()
-        if sizes.height > 2:
-            both = " and ".join(charts._names(two))
-            notes.append(f"Compared are the two largest of {sizes.height:,} values of {split}: {both}.")
+        else:
+            two = charts._names(ranks.head(2)[split].sort())
+            if sizes.height > 2:
+                both = " and ".join(two)
+                notes.append(f"Compared are the two largest of {sizes.height:,} values of {split}: {both}.")
+        choices = list(dict.fromkeys([*two, *list(known)[:CHOICES]]))
+        never = pl.col(split).is_null() & pl.col(split).is_not_null()
+        masks = [pl.col(split) == known[name] if name in known else never for name in two]
         cells = [
             piece
-            for i, v in enumerate(two)
+            for i, mask in enumerate(masks)
             for piece in (
-                figure_of(schema, how, value, pl.col(split) == v).alias(f"f{i}"),
-                (pl.col(split) == v).sum().alias(f"n{i}"),
+                figure_of(schema, how, value, mask).alias(f"f{i}"),
+                mask.sum().alias(f"n{i}"),
             )
         ]
         df = lf.group_by(a=pl.col(by)).agg(cells).collect(engine="streaming")
-        ends = [f"{split} = {name}" for name in charts._names(two)]
+        ends = [f"{split} = {name}" for name in two]
     else:
         raise PipelineError(
             "Choose what the two dots are: a label with two values under Colour, or a second number."
@@ -381,6 +394,7 @@ def gaps(
         "how": how,
         "measure": measure,
         "ends": ends,
+        "choices": choices,
         "groups": groups,
         "rows": lines(df.sort("a", nulls_last=True)),
         "sentence": sentence,
@@ -388,6 +402,24 @@ def gaps(
         "scope": scope,
         "doubt": explore.doubts(lf, [c for c in (by, split, value if how != "rows" else None, also) if c]),
     }
+
+
+def _chosen(
+    store: Store, table: str, by: str, split: str, dots: list, known: dict, value: str | None
+) -> list[str]:
+    """The names of the two groups that somebody chose. One that only a filter took away keeps its dot, without a
+    value, so that a chart on a dashboard does not break."""
+    now = [codes.name_now(store, table, split, name) for name in dots]
+    if all(name in known for name in now):
+        return now
+    lf, scope = explore.filtered(store, table, names=[by, split])
+    lf = explore.with_parts(lf, [by, split])
+    lf, _ = explore.groups_of(store, table, lf, scope, [by, split], value)
+    there = charts._names(lf.select(pl.col(split).drop_nulls().unique()).collect(engine="streaming")[split])
+    if gone := next((name for name in now if name not in there), None):
+        some = ", ".join(sorted(there)[:12]) + (" and more" if len(there) > 12 else "")
+        raise PipelineError(f"{split} has no value '{gone}'. It has: {some}.")
+    return now
 
 
 def figure_of(schema: pl.Schema, how: str, value: str | None, mask: pl.Expr) -> pl.Expr:
