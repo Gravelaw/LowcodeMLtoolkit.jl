@@ -3,6 +3,7 @@
 import argparse
 import datetime as dt
 import json
+import os
 import random
 import re
 import shlex
@@ -274,10 +275,14 @@ async def test_a_column_told_by_place_can_be_set_by_place(home):
 def test_a_name_in_a_command_is_one_word(demo, monkeypatch):
     nasty = "x; touch /tmp/hit `id` $(id) 'q'"
     said = typed.command(demo.store, "roles", "people", "--known-before", nasty)
-    assert shlex.split(said) == [
-        *("ithax-ml", "roles", "people", "--known-before", nasty),
-        *("-p", str(demo.store.path)),
-    ]
+    if os.name != "nt":
+        assert shlex.split(said) == [
+            *("ithax-ml", "roles", "people", "--known-before", nasty),
+            *("-p", str(demo.store.path)),
+        ]
+    else:  # cmd and PowerShell have other signs, and no way to write some of them
+        written = """ithax-ml roles people --known-before "x; touch /tmp/hit …id… …(id) 'q'" -p """
+        assert said == written + typed.word(demo.store.path)
     monkeypatch.setattr(typed.os, "name", "nt")
     assert typed.word('a "b" $(c) %d%') == '"a …b… …(c) …d…"'
     assert typed.word("plain_1") == "plain_1"
