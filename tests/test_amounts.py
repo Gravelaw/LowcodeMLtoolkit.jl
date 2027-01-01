@@ -73,6 +73,63 @@ def test_two_dots_are_the_figures_of_the_two_groups_or_numbers(tmp_path):
     assert [(g["name"], g["values"]) for g in r["groups"]] == [("x", [20]), ("y", [20]), ("z", [6])]
 
 
+def test_the_two_dots_are_the_groups_that_somebody_chose(tmp_path):
+    frame = pl.DataFrame(
+        {
+            "site": ["x", "y"] * 30,
+            "arm": ["new"] * 20 + ["old"] * 20 + ["mid"] * 16 + ["rare"] * 4,
+            "code": [1] * 20 + [2] * 20 + [3] * 20,
+            "a": [float(i) for i in range(60)],
+        }
+    )
+    p = project(tmp_path, frame)
+    dots = {"dots": ["rare", "new"]}
+    drawn = p.chart("t", "site", "a", "arm", kind="gaps", options=dots)
+    assert drawn["result"]["ends"] == ["arm = rare", "arm = new"]  # in the order that was asked for
+    assert {g["name"]: g["values"] for g in drawn["result"]["groups"]} == {"x": [57, 9], "y": [58, 10]}
+    assert drawn["settings"]["options"] == dots and not any("largest" in n for n in drawn["result"]["notes"])
+
+    # A filter that takes one of them away leaves its dot without a value. A name that nobody has is refused.
+    r = p.chart("t", "site", "a", "arm", kind="gaps", options=dots, where="a < 30")["result"]
+    assert r["groups"][0]["values"][0] is None and "No row has arm = rare here." in r["notes"]
+    with pytest.raises(PipelineError, match=r"arm has no value 'nwe'.*mid, new, old, rare"):
+        p.chart("t", "site", "a", "arm", kind="gaps", options={"dots": ["nwe", "old"]})
+    for wrong in (["new"], ["new", "new"], "ab"):
+        with pytest.raises(PipelineError, match="two different values"):
+            p.chart("t", "site", "a", "arm", kind="gaps", options={"dots": wrong})
+
+    # What was saved under a code still holds after the code got a name.
+    looks = {"3": {"colour": "#aa3355"}}
+    chosen = p.chart("t", "site", "a", "code", kind="gaps", options={"dots": [3, 1], "legend": looks})
+    p.save_chart("codes", chosen)
+    p.names("t", code={1: "one", 2: "two", 3: "three"})
+    again = p.open_chart("codes")
+    assert again["result"]["ends"] == ["code = three", "code = one"]
+    assert again["settings"]["options"]["legend"] == {"three": {"colour": "#aa3355"}}
+
+
+def test_colours_and_names_of_a_legend_are_kept_with_the_chart(tmp_path):
+    p = project(tmp_path, pl.DataFrame({"site": ["x", "y"] * 9, "a": range(18), "b": range(18)}))
+    looks = {"a": {"colour": "#aa3355", "name": "Before"}, "b": {"name": "After"}}
+    drawn = p.chart("t", "site", "a", also="b", kind="gaps", options={"legend": looks})
+    assert drawn["settings"]["options"]["legend"] == looks
+    p.save_chart("both", drawn)
+    from lowcodeml.chartmaker import renamed
+
+    settings = renamed(p.open_chart("both")["settings"], {"a": "first"})
+    assert settings["options"]["legend"] == {"first": looks["a"], "b": looks["b"]}
+    assert p.chart("t", "site", options={"legend": {"Bars": {"colour": "#aa3355"}}})["settings"]["options"]
+    for wrong in (
+        {"a": {"colour": "red;x"}},
+        {"a": {"name": "n" * 81}},
+        {"a": {"size": 3}},
+        {"a": "red"},
+        [1],
+    ):
+        with pytest.raises(PipelineError, match=r"legend|colour of|name of"):
+            p.chart("t", "site", options={"legend": wrong})
+
+
 @pytest.mark.parametrize(
     "answers",
     [

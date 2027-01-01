@@ -3491,7 +3491,9 @@ def _questions(app: Server) -> None:
             Field(
                 description="Settings of a kind: order, groups, smoothing; without_rows=true also shows listed categories that "
                 "no row has; parts=share for area, "
-                "middle=<answer> for lean, week=sunday for calendar, borders=<name from list_borders> for map"
+                "middle=<answer> for lean, week=sunday for calendar, borders=<name from list_borders> for map, "
+                "dots=[<two values of colour>] for gaps; "
+                'legend={"<value>": {"colour": "#0072b2", "name": "New"}} for colours and names in the picture'
             ),
         ] = None,
         notes: Annotated[

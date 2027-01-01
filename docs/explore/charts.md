@@ -35,6 +35,29 @@
 
 **Adjust** changes axes, colours, order, names and titles. **Download** saves an image, a drawing (SVG) or the numbers.
 
+Colours and names that you choose under **Adjust** belong to the group, such as `phone`, and not to its place in the chart. They stay when you save the chart or put it on a dashboard.
+
+## Two values for each group
+
+A **dumbbell chart** shows how far apart two values are, such as orders by phone and in the shop for each month.
+
+1. Choose a label **Across**, a number **Up** and the label to compare under **Colour**.
+2. Under **Kind of chart**, choose **Dumbbell chart**.
+3. Choose the two values under **First dot** and **Second dot**. Without a choice they are the two largest groups.
+
+To compare two columns instead, leave **Colour** empty and choose a **Second number**. Both values stand beside the dots. Point at a row to read the difference.
+
+```python
+looks = {"phone": {"colour": "#aa3355", "name": "By phone"}}
+p.chart(
+    "sales", "month", "orders", "channel", kind="gaps", options={"dots": ["shop", "phone"], "legend": looks}
+)
+```
+
+```
+ithax-ml chart sales --across month --up orders --colour channel --kind gaps --dots shop phone
+```
+
 ## Notes on a chart
 
 Under **Adjust**, write a note and say where it stands: at a bar, at a point, along a line, or over a stretch such as March to May. It also appears in images, in the report and on dashboards.

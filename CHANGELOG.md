@@ -4,6 +4,13 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## 0.2.0b6 (soon)
+
+**New**
+
+- **Dumbbell charts for the groups you choose:** pick both under **First dot** and **Second dot**, or with `--dots shop phone`. Both values stand beside their dots, and pointing at a row tells the difference.
+- **Colours and names in a legend stay:** what you choose under **Adjust** belongs to the group, and is kept when you save a chart or put it on a dashboard. This holds for every kind of chart.
+
 ## 0.2.0b5
 
 Update with `uv tool upgrade ithax-ml`, then read **Do again** below. The most important repair: outcomes of customers whom a model scores again and again now go to the right answer.
