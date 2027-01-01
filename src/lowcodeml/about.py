@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from . import blanks, clean, codes, explore, inside, links, measures, overview, samples
+from . import blanks, clean, codes, counted, explore, inside, links, measures, overview, samples
 from . import data as tables
 from . import portable as core
 from .portable import PipelineError
@@ -144,7 +144,7 @@ def _two(store: Store, table: str, lf: pl.LazyFrame, first: str, second: str) ->
         return out  # over time everything moves together
     others = [c for c in names if c not in pair and c != overview._target(store, table)[0]]
     few = [f["name"] for f in facts if f["name"] in others and f["unique"] <= links.LABELS][:BESIDE]
-    dated = [c for c in schema if schema[c].is_temporal()][:1]
+    dated = counted.left_open(store, (c for c in schema if schema[c].is_temporal()))[:1]
     read = [*pair, *few, *dated, *(c for c in (person, moment) if c)]
     some = samples.some_rows(store, table, list(dict.fromkeys(read)), overview.FINAL)
     words = [
