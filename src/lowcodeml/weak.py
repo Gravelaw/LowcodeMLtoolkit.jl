@@ -216,6 +216,15 @@ class _Rows:
         away = {ROW, FOLD, *core.answer_columns(spec), spec["id"], spec.get("weight")}
         entry = self.store.manifest()["tables"].get(self.run["table"], {"roles": {}})
         away |= {c for c, role in entry["roles"].items() if role == "id"}
+        # Columns that hold the answer in other words, such as the count behind a count per year.
+        away |= {*(spec.get("counted") or {}).values()}
+        if self.run["table"] in self.store.manifest()["tables"]:
+            away |= {
+                c
+                for c, by in data.found_columns(self.store, self.run["table"]).items()
+                if spec["target"] in by
+            }
+            away |= {*data.from_same_rows(self.store, self.run["table"], spec["target"])}
         inputs = set(spec["features"])
         found = [
             c

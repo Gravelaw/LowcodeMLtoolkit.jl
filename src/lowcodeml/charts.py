@@ -6,6 +6,7 @@ Every chart counts all rows here, so a browser only draws. Each answer has a sen
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 import numpy as np
 import polars as pl
@@ -32,6 +33,7 @@ from .explore import (
 from .portable import ROW, PipelineError
 from .project import Store
 from .stats import show, words
+from .testlog import unweighted
 
 SERIES = 3  # as many as there are colours that are easy to tell apart
 FEW_BARS, MANY_BARS = 5, 100
@@ -185,6 +187,13 @@ def _every(values: list, places: list | None) -> list:
     return [*places, *(v for v in values if v is None)] if places else values
 
 
+def _among(sentence: str, by: str | None, shown: Sequence | pl.DataFrame, others: pl.DataFrame) -> str:
+    """A sentence about the largest groups must not speak for those that the chart leaves out."""
+    if not others.height:
+        return sentence
+    return f"Among the {len(shown)} values of {by} with the most rows, {sentence[0].lower()}{sentence[1:]}"
+
+
 def _left_out(names: list[str], rows: int) -> dict:
     return {"left_out": names[:12], "left_out_count": len(names), "left_out_rows": rows}
 
@@ -259,7 +268,7 @@ def histogram(
         "used": df.height,
         "blank": scope["total"] - df.height,
         "quartiles": quarters,
-        "notes": [],
+        "notes": unweighted(store, table, column, by),
         "scope": scope,
         "doubt": doubts(lf, names),
     }
@@ -357,13 +366,14 @@ def boxes(
         notes.append(f"Groups with fewer than {SMALL} rows have no box, only their rows.")
     if any(g["beyond"] > room for g in out):
         notes.append(f"At most {room} of the unusual values are drawn per group.")
+    notes += unweighted(store, table, column, by)
     result = {
         "column": column,
         "by": by,
         "groups": out,
         "used": used,
         "blank": scope["total"] - used,
-        "sentence": _box_sentence(column, by, out),
+        "sentence": _among(_box_sentence(column, by, out), by, out, others),
         "notes": notes,
         "scope": scope,
         "doubt": doubts(lf, [column, *([by] if by else [])]),
@@ -611,6 +621,7 @@ def grouped_bars(
             f"The chart shows the {shown.height} largest of {ranked.height:,} values of {by}. The table has them all."
         )
     named = [by, split, *([value] if how != "rows" else [])]
+    notes += unweighted(store, table, *named)
     result = {
         "by": by,
         "split": split,
@@ -839,6 +850,7 @@ def averages(
             .replace("its p-value can be far too small", "it can be far too short")
             for c in _repeated_check(store, table, [value, plain], where)
         ]
+    notes += unweighted(store, table, value, by)
     return {
         "value": value,
         "by": by,
@@ -849,7 +861,7 @@ def averages(
         "overall": overall,
         "used": used,
         "blank": scope["total"] - used,
-        "sentence": _average_sentence(value, by, known_groups, share, dated),
+        "sentence": _among(_average_sentence(value, by, known_groups, share, dated), by, shown, others),
         "notes": notes,
         "scope": scope,
         "doubt": doubts(lf, [value, *([by] if not dated else [])]),

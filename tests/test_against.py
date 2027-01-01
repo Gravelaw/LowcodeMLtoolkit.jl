@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import against, registry, store_files
+from lowcodeml import against, data, registry, store_files
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import ACTOR
 
@@ -116,6 +116,17 @@ def test_a_table_of_the_project_keeps_its_test_rows_locked(shop):
     # Both months are known to the versions but for their test rows, and those stay locked.
     found = shop.compare_versions("churn@2", source="february")
     assert found["rows"] == 0 and found["verdict"] == "unknown"
+
+
+def test_test_rows_that_came_back_as_another_table_stay_locked(shop, tmp_path):
+    """They have other numbers there, and those of the split were left out: most test rows were scored."""
+    split = registry.get_run(shop.store, 2)["split"]
+    test = store_files.read(data.split_file(shop.store, split, "test")).sort("id", descending=True)
+    later = people(200, 7000, 4)
+    pl.concat([later, test.select(later.columns)], how="vertical_relaxed").write_csv(tmp_path / "back.csv")
+    shop.add(tmp_path / "back.csv", "back")
+    found = shop.compare_versions("churn@2", source="back")
+    assert found["rows"] == 200
 
 
 def test_versions_of_one_split_are_compared_on_validation_rows(shop):

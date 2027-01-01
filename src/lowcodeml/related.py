@@ -321,11 +321,34 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
     by_name.sort(key=lambda f: (roles.get(f["column"]) != "id", -len(f["steady"]), -f["different"]))
     alike = [f for f in found if f["column"] not in named and len(f["steady"]) >= 2]
     alike.sort(key=lambda f: (f["column"] in numbers, -len(f["steady"]), -f["different"]))
+    if alike and alike[0]["column"] in numbers and not by_name:
+        # A class lies inside one school. Rows of a school then share more than those of a class, so the school is asked.
+        around = [
+            f
+            for f in alike[1:]
+            if f["different"] < alike[0]["different"]
+            and 2 * len(f["steady"]) >= len(alike[0]["steady"])
+            and _holds(lf, f["column"], alike[0]["column"], alike[0]["steady"])
+        ]
+        # What is known of a school, such as its size, holds its classes as well, but has no more values than schools.
+        alike = [max(around, key=lambda f: f["different"])] if around else alike
     return [
         _ask(f, f["column"] in numbers)
         for f in [*by_name, *(alike[:1] if not by_name else [])]
         if f["column"] not in said
     ]
+
+
+def _holds(lf: pl.LazyFrame, outer: str, inner: str, steady: list[str]) -> bool:
+    """Whether all rows of one value of `inner` have the same value of `outer`, and `outer` names something itself: two
+    or more of the columns that are `steady` in `inner` never change within it. Two schools can have the same size, and
+    the rest then differs."""
+    held = [pl.col(c).drop_nulls().n_unique().alias(c) for c in steady if c != outer]
+    never = lf.group_by(outer).agg(held).drop_nulls(outer).select((pl.exclude(outer) <= 1).all())
+    if len(held) < 2 or sum(never.collect(engine="streaming").row(0)) < 2:
+        return False
+    each = lf.select(a=inner, b=outer).drop_nulls().group_by("a").agg(pl.col("b").n_unique())
+    return bool(each.select((pl.col("b") == 1).all()).collect(engine="streaming").item())
 
 
 def _says_when(value: pl.Expr) -> pl.Expr:
@@ -479,7 +502,16 @@ def _later(
     ]
     if any(c in said for c in rising):
         return []
+    # In a file that is sorted by the number of a school, the numbers of its pupils rise too.
+    sorted_by = [c for c in things if schema[c].is_numeric() and _rises(lf, c)]
+    if sorted_by:
+        rising = [c for c in rising if _TIMES.search(c)]
     return [_when(rising[0], rising, f"{rising[0]} rises with the rows, as time does.")] if rising else []
+
+
+def _rises(lf: pl.LazyFrame, column: str) -> bool:
+    step = lf.select(pl.col(column).cast(pl.Float64).diff().alias("d"))
+    return bool(step.select((pl.col("d") < 0).mean() < 0.01).collect().item())
 
 
 def _when(column: str, choices: list[str], seen: str) -> dict:

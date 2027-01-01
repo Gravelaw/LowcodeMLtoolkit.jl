@@ -268,6 +268,14 @@ def _in_file(split: dict, column: str | None) -> str | None:
     return core.names_before(split["steps"], split["types"]).get(column, column) if column else None
 
 
+def _from_file(split: dict, column: str) -> list[str]:
+    """The columns of the file that a column of the table comes from: more than one, or another one, when a step works
+    it out, such as a date read from a text."""
+    if (name := _in_file(split, column)) in split["types"]:
+        return [name]
+    return [*training.scoring_plan(split["steps"], {column}, split["types"], split["target"])[0]]
+
+
 def _answer_in_file(split: dict) -> str | None:
     """The column of the file with the outcome: the count itself, where it is learned for one of a time or size."""
     return _in_file(split, (split.get("counted") or {}).get("count", split["target"]))
@@ -305,9 +313,15 @@ def _new_rows(
             "new rows to the file and import it again.",
             "usage",
         )
+    if ids not in types:
+        raise PipelineError(
+            f"{spec['id']} is worked out by a step of the table, so new rows cannot be told from those that are there. Use "
+            "a column of the file as identifier on the Data page, and train once by hand.",
+            "no_id",
+        )
     key = next((k for k in (key, ids, spec["id"]) if k and k in schema), key or ids)
     needed = [split["settings"].get(k) for k in ("group", "time")]
-    needed = [_in_file(split, c) for n in needed for c in core.as_names(n)] + [
+    needed = [f for n in needed for c in core.as_names(n) for f in _from_file(split, c)] + [
         _in_file(split, c) for c in (() if spec.get("once") else core.counts_by(spec))
     ]
     wanted = {*core.read_inputs(spec), *filter(None, needed)} - {target}
