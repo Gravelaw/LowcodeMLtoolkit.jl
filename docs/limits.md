@@ -20,7 +20,7 @@ What Ithax-ML can't do, or shouldn't be used for.
 ## Personal data and AI assistants
 
 - What an AI assistant receives goes to the company that runs it. Rows are included only if you allow them.
-- With **Results only**, it gets no names and no rows, once you ticked the columns that name people. [Some limits stay](assistants.md#what-stays-possible).
+- With **Results only**, it gets no names and no rows, once you ticked the columns that identify people. [Some limits stay](assistants.md#what-stays-possible).
 
 ## Systems
 

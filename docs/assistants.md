@@ -2,7 +2,7 @@
 
 Claude, or another app that speaks [MCP](https://modelcontextprotocol.io), can work in your projects: clean, chart, test, train, forecast and write the report. The app starts `ithax-ml mcp` on your own computer, and no port is opened.
 
-**What an assistant receives goes to the company behind it.** With **Results only**, the setting at the start, it gets totals and averages, but no names and no rows, once you [say which columns name people](#say-which-columns-name-people).
+**What an assistant receives goes to the company behind it.** With **Results only**, the setting at the start, it gets totals and averages, but no names and no rows, once you [say which columns identify people](#say-which-columns-identify-people).
 
 ## Connect it
 
@@ -34,16 +34,16 @@ If the file already lists other servers, add only the part `ithax-ml`.
 
 In the browser, the same text is under the project's name at the top left, **Project settings and log**, **Work with an assistant**.
 
-## Say which columns name people
+## Say which columns identify people
 
 Do this once for each table you import. Until then, an assistant gets only the types of its columns and the number of rows.
 
 1. Open **Project settings and log** and go to **What an assistant may receive**.
 2. Look at the ticks. They are only a guess.
-3. Tick every column that names people, such as a patient or a customer.
+3. Tick each column that says who a row is about, such as a patient or a customer number.
 4. Press **Save the choice**.
 
-![Results only is chosen under What an assistant may receive. Below stand the columns that name people, and the button Save the choice.](images/assistants-light.png)
+![Results only is chosen under What an assistant may receive. Below stand the columns that identify people, and the button Save the choice.](images/assistants-light.png)
 
 - **People** are counted, not rows: a patient with 20 visits is one. Without the tick, an assistant can get numbers of a single person.
 - **Shops or machines** need no tick. Their values are sent like any label.
@@ -89,7 +89,7 @@ If the app can't show such a form, nothing happens, and you get the command to r
 | --- | --- | --- |
 | Totals, averages, tests, scores | for groups of at least 5 people | yes |
 | Names of tables | yes | yes |
-| Names of columns | once you said which name people; until then "column 3" | yes |
+| Names of columns | once you said which identify people; until then "column 3" | yes |
 | Tables and columns of a [connected database](data/databases.md): names and explanations | yes, see [below](#what-it-sees-in-a-database) | yes |
 | Labels, such as a city | if at least 5 share them | yes |
 | [Categories that no row has](data/columns.md#categories-that-no-row-has) | only how many | yes |
@@ -104,7 +104,7 @@ If something was left out, the answer says so. You change this on the same page,
 
 ```
 ithax-ml assistants                      # what is sent, and who was here last
-ithax-ml assistants --people visits.patient shops  # patient names people; no column of shops does
+ithax-ml assistants --people visits.patient shops  # patient identifies people; no column of shops does
 ithax-ml assistants --things sales.shop  # each shop is a thing, not a person
 ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people
 ithax-ml assistants --never salary name  # close columns
@@ -117,7 +117,7 @@ A closed column also closes those with its name in theirs: `income` closes `net 
 
 ### What stays possible
 
-"Results only" prevents sending rows by accident. An assistant can still learn something about one person from
+"Results only" prevents accidents. An assistant can still learn something about one person from
 
 - two answers together, such as everybody, and everybody without one ward
 - a table with a column for each person, such as a pupil's marks
@@ -129,7 +129,7 @@ For data that must not leave, close the columns or use no assistant.
 
 If you connected a [database](data/databases.md), an assistant can read the names and explanations of its tables and columns, also under **Results only**. A name that is itself a number, a date or an e-mail address is told as "column 3".
 
-It reads no rows there. It copies a table only after your yes, and then you [say which columns name people](#say-which-columns-name-people), as for a file.
+It reads no rows there. It copies a table only after your yes, and then you [say which columns identify people](#say-which-columns-identify-people), as for a file.
 
 If the names themselves must not leave, remove the connection first, or connect with an account that doesn't see those tables.
 
@@ -153,6 +153,13 @@ ithax-ml log --assistant
 ```
 
 Each call is listed: when, which app, which tool, tables and columns, and whether it was refused. Values aren't kept. The list goes back 90 days; `ithax-ml assistants --keep-days 30` changes that. In the report, its texts are marked as its own, and it can't type a number, only insert one from a result.
+
+### The audit log
+
+Below it, the **Audit log** lists the main changes in the project, by you or by an assistant. In a terminal: `ithax-ml log`.
+
+- **Assistant settings changed** tells only what is different from before, such as "No longer identify people: orders.customer_id".
+- **Log is unbroken** means that no line was changed, or removed between others. A missing end, or a log written anew as a whole, would not show.
 
 ## If it doesn't work
 

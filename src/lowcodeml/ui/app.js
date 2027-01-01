@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, inZone, jobs, learnTypes, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when, zoneGroups, byProject } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, copyText, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, inZone, jobs, learnTypes, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when, zoneGroups, byProject } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { showWork, tableLinks, tableList } from "./menu-tables.js";
@@ -593,6 +593,12 @@ function newProject() {
   }, field("Name", name, "Used as the folder name."), field("What do you want to do?", task, "You can change this later.")), [closer("Cancel")]);
 }
 
+/** What a line of the log says. A cut check sum is a button that copies all of it. */
+function logDetail(parts) {
+  const text = parts.map((p) => `${p.label ? `${p.label}: ` : ""}${p.text}`).join("; ");
+  const all = parts.map((p, i) => [i > 0 && "; ", p.label && `${p.label}: `, p.whole ? button(p.text, () => copyText(p.whole), "text", { title: p.whole, "aria-label": `Copy the check sum ${p.text}` }) : p.text]);
+  return text.length > 300 ? fold(`${text.slice(0, 160)}…`, all) : h("span", null, all);
+}
 async function projectPage() {
   const { machine, roots, version, workspace } = app.info;
   const [audit, assistants, stored] = await Promise.all([get(`${app.home()}/audit`), assistantSections(app), app.act("storage")]);
@@ -602,7 +608,6 @@ async function projectPage() {
     const found = await get("gpu");
     gpu.textContent = `XGBoost: ${found.usable ? "the NVIDIA GPU works" : found.reason} Networks of your own: ${found.networks ?? "the NVIDIA GPU works."}`;
   }, "text"));
-  const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k.replaceAll("_", " ")}: ${Array.isArray(v) ? v.join("; ") : v}`).join(", ") }));
   return {
     title: "Project settings and log",
     about: "What this project is for, how AI assistants may work in it, and a log of its main events.",
@@ -612,17 +617,17 @@ async function projectPage() {
         await app.act("task", { task: purpose.value });
         toast("Saved.");
         app.reload();
-      }, field("What do you want to do?", purpose, app.view.task !== "analysis" && "Changing this ends the split in use, if there is one. Test rows stay locked, except when you choose to answer questions about data. Then they can be seen again, and the project remembers it.")),
+      }, field("What do you want to do?", purpose, app.view.task !== "analysis" && "Changing this ends the split in use. Test rows stay locked, unless you choose to answer questions about data: then they can be seen again, and the project remembers it.")),
       storedTables(app, stored),
       fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
       deletePart(app),
-    ], assistants), section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
-      h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of name and purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, how tables are stored, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
-      audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them are in audit.jsonl in the project's folder.`)),
-      !audit.intact && notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
-      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true, render: ({ detail }) => (detail.length > 300 ? fold(`${detail.slice(0, 160)}…`, detail) : detail) }], events, { label: "Audit log" }))],
+    ], assistants), section("Audit log", audit.intact ? "Log is unbroken" : null,
+      h("p", null, "The main changes in this project, without rows from your data. Statistical tests are listed on ", h("a", { href: app.address("explore") }, "Explore"), "."),
+      audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them: ithax-ml log`)),
+      audit.intact ? h("p", null, h("small", null, "Unbroken: no line was changed, or removed between others. A missing end or a log written anew as a whole would not show.")) : notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
+      table([{ key: "time", label: "When", wrap: true, render: (e) => when(e.time) }, { key: "title", label: "Event", wrap: true }, { key: "detail", label: "Detail", wrap: true, render: (e) => logDetail(e.detail) }], audit.events.toReversed(), { label: "Audit log" }))],
   };
 }
 

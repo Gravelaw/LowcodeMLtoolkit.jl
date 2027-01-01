@@ -1,7 +1,7 @@
 """The last look at an answer for an assistant: no name and no code of a person leaves with it.
 
 Every tool counts people, and `gate`, `sent` and `behind` look at its answer. This is for what all of them missed. It
-takes each piece of each text and looks it up in the columns that name people. What it finds is masked, and the record
+takes each piece of each text and looks it up in the columns that identify people. What it finds is masked, and the record
 of the assistants says so, because it is a fault of the tool.
 """
 
@@ -94,7 +94,7 @@ class Net:
         self._own: set[str] | None = None
 
     def _values(self) -> list[pl.Series]:
-        """Everybody in the columns that name people, written as a text says them."""
+        """Everybody in the columns that identify people, written as a text says them."""
         state = json.dumps(
             [self.store.manifest()["tables"], self.store.manifest().get("active_split")],
             sort_keys=True,

@@ -27,23 +27,23 @@ KEEP, LEAST_KEPT, MOST_KEPT = 90, 30, 3650  # days
 FILE = "assistant.jsonl"
 GOES_TO = "What it receives goes to the company behind its language model."
 LIMITS = (
-    "If you ticked every column that names people, an assistant gets totals, averages and middle values, but no names "
-    "and no rows. Two answers together, such as everybody and then everybody without one ward, can still show the "
-    "number of one person. A table with a column for each person is not protected."
+    "Once every column that identifies people is ticked, an assistant gets totals and averages, but no names and no "
+    "rows. One person can still show in two answers together, such as everybody, and everybody without one ward, or in "
+    "a table with a column for each person."
 )
 CANNOT = (
-    "This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that "
-    "must not leave, close the columns or use no assistant."
+    "This prevents accidents. It does not stop an assistant that tries to work rows out. For data that must not leave, "
+    "close the columns or use no assistant."
 )
 DATABASES = (
-    "An assistant can read the names and explanations of tables and columns in the databases that you connected, whatever "
-    "you choose here. A table with a column for each person shows those names. It reads no rows there, and copies only "
+    "In your connected databases, an assistant can read the names and explanations of all tables and columns, whatever "
+    "you choose here. With a column for each person, those are names of people. It reads no rows there, and copies only "
     "after your yes."
 )
 CONNECTED = (
-    "This choice, the questions before something is removed and the list of what was done hold only for a chat that is "
-    "connected to ithax-ml. An assistant that may open files or run commands on this computer can go around all three. "
-    "So look first whether the chat lists ithax-ml among its tools. In Claude Code, /mcp shows it."
+    "These settings, the questions before something is removed and the list of what was done hold only for a chat "
+    "connected to ithax-ml. An assistant that may open files or run commands on this computer can go around them. "
+    "Check first that the chat lists ithax-ml among its tools. In Claude Code, /mcp shows it."
 )
 
 
@@ -78,7 +78,7 @@ def choose(
 ) -> dict:
     """Save what assistants may receive. Only a person can call this: no tool of the MCP server leads here. `allow`
     names the tables whose numbers may be sent although nobody can tell how many people are behind them. It holds for
-    their rows as they are now. `people` names the columns that name people, each as `table.column`, and with it answers
+    their rows as they are now. `people` names the columns that identify people, each as `table.column`, and with it answers
     for those tables; the name of a table alone says that it has none. `things` names columns that stand for things, such
     as shops. An answer holds for that column of that table, and for copies and joins of it. Both add to what was said."""
     if send is not None and send not in SEND:
@@ -358,7 +358,7 @@ def _about(store: Store, asks: dict[str, dict[str, bool]]) -> list[dict]:
 
 
 def waiting(store: Store) -> dict[str, dict[str, bool]]:
-    """The tables of which a person has to say which columns name people, before their numbers are sent."""
+    """The tables of which a person has to say which columns identify people, before their numbers are sent."""
     out: dict[str, dict[str, bool]] = {}
     for table in store.manifest()["tables"]:
         out |= counted.waits(store, table)
@@ -366,7 +366,7 @@ def waiting(store: Store) -> dict[str, dict[str, bool]]:
 
 
 def open_question(store: Store) -> list[str]:
-    """The tables of which a person has to say which columns name people, once an assistant has been in the project."""
+    """The tables of which a person has to say which columns identify people, once an assistant has been in the project."""
     if settings(store)["send"] == "rows" or not (store.path / FILE).is_file():
         return []
     return [
@@ -386,10 +386,12 @@ def in_words(found: dict) -> str:
         lines.append(f"Never sent, not even the name: {', '.join(found['never'])}.")
     if found["things"]:
         lines.append(
-            f"Things and not people: {', '.join(found['things'])}. Their values are sent like any label."
+            f"Do not identify people: {', '.join(found['things'])}. Their values are sent like any label."
         )
     if found["people"]:
-        lines.append(f"People: {', '.join(found['people'])}. They are counted, and never named.")
+        lines.append(
+            f"Identify people: {', '.join(found['people'])}. People are counted there, and never named."
+        )
     if found["question"]:
         lines += [f"Columns of {t['table']}: {', '.join(t['names'])}." for t in found["about"] if t["open"]]
         lines.append(found["question"])
@@ -404,7 +406,7 @@ def in_words(found: dict) -> str:
             "If you allow it, its answers can show values of one person: "
             + typed.command(None, "assistants", "--allow", *found["allowed"], *held)
         )
-    lines.append(f"Smallest group: {found['smallest']}, as in the report. {CANNOT}")
+    lines.append(f"Smallest group: {found['smallest']}. {CANNOT}")
     seen = found["seen"]
     lines.append(f"Last seen: {seen['app']}, {seen['time']}" if seen else "Last seen: none yet")
     lines.append(f"What assistants did is kept for {found['keep_days']} days: ithax-ml log --assistant")

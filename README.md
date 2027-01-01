@@ -79,7 +79,7 @@ print(run["summary"]["roc_auc"])
 
 Name several at once, such as `"ithax-ml[mcp,networks]"`. Installing again replaces the choice from before.
 
-**What an AI assistant asks for goes to the company that runs it.** With "Results only", the setting at the start, it gets totals and averages, but no names and no rows, once you ticked the columns that name people. [Read what stays possible](https://gravelaw.github.io/ithax-ml/assistants/) before you connect one.
+**What an AI assistant asks for goes to the company that runs it.** With "Results only", the setting at the start, it gets totals and averages, but no names and no rows, once you ticked the columns that identify people. [Read what stays possible](https://gravelaw.github.io/ithax-ml/assistants/) before you connect one.
 
 ## Limits
 

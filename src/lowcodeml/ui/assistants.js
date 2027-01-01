@@ -26,7 +26,7 @@ function connect({ connect: whole, seen, groups }, home) {
       ...rest.map((words, i) => h("li", null, words, i === rest.length - 1 && [" For example: ", h("q", null, how.try)])));
   };
   show();
-  const fewer = fold("Give it fewer tools", h("div", { class: "form" }, tick("It may only read", reads), h("small", null, "No table, model or report changes, and nothing is trained. What was worked out is still kept, to be faster next time, and so is the list of what it did. Both count toward disk space."), kinds, h("small", null, "The choice is part of the text above, so copy it again. What is left out does not exist for the assistant, and its instructions get shorter.")));
+  const fewer = fold("Give it fewer tools", h("div", { class: "form" }, tick("It may only read", reads), h("small", null, "It changes no table, model or report and trains nothing. Worked-out answers and the list of what it did are still kept on disk."), kinds, h("small", null, "This changes the text above, so copy it again.")));
   fewer.addEventListener("change", async () => {
     const chosen = kinds.chosen;
     if (!chosen.length) return toast("Leave at least one kind of tool.", true);
@@ -34,7 +34,7 @@ function connect({ connect: whole, seen, groups }, home) {
     show();
   });
   return section("Work with an assistant", null,
-    h("p", null, "An AI assistant such as Claude can work in this project: import, compare, train and explain. It asks before it does something that cannot be undone, and you see here what it did."),
+    h("p", null, "An AI assistant such as Claude can import, compare, train and explain in this project. It asks before anything that cannot be undone."),
     h("p", null, h("b", null, "Last seen: "), seen ? `${seen.app}, ${when(seen.time)}` : "none yet"),
     how.install && notice("warn", how.install),
     field("Which app?", select(APPS, kind, (key) => {
@@ -44,16 +44,27 @@ function connect({ connect: whole, seen, groups }, home) {
     steps, fewer);
 }
 
+const NO_NAMES = "If they are data and no names, import the file again and set the row with the column names to 0.";
 const firstOf = (names) => `${names.slice(0, 100).join(", ")}${names.length > 100 ? ` and ${names.length - 100} more` : ""}`;
 
 function receives(app, found, home) {
-  const send = picks("What may be sent", "send", SEND, found.send);
-  const never = columnPicker("Columns that are never sent", [...new Set([...found.columns, ...found.never])], found.never, { hint: "For an assistant they do not exist, not even their names. A column with one of these names in its own is closed too, such as net income with income." });
-  const allow = found.unsure.length > 0 && checks("Tables whose numbers may be sent", found.unsure.map((t) => [t, t]), found.allowed, "These were made with SQL, or without the column that says who a row is about. Nobody can tell how many people are behind their numbers, so it only gets the columns and the number of rows until you allow more. If you tick a table, its answers can show values of one person. A new version of the table asks again.");
-  // For each table, which columns name people. A table is asked about once; the answers before are in the fold.
+  const limits = h("p", { hidden: found.send !== "results" }, found.limits); // they are those of Results only
+  const send = picks("What may be sent", "send", SEND, found.send, (key) => (limits.hidden = key !== "results"));
+  const never = columnPicker("Columns that are never sent", [...new Set([...found.columns, ...found.never])], found.never, { hint: "Not even their names. This also closes columns with such a name in theirs: income closes net income." });
+  const allow = found.unsure.length > 0 && checks("Tables whose numbers may be sent", found.unsure.map((t) => [t, t]), found.allowed, "These were made with SQL, or lack the column that says who a row is about, so nobody can tell how many people are behind their numbers. Without a tick, only the columns and the number of rows are sent. With a tick, answers can show values of one person. A new version of the table asks again.");
+  // For each table, which columns identify people. A table is asked about once; the answers before are in the fold.
+  const about = `Tick each column that says who a row is about, such as a customer number. With Results only, people are then counted instead of rows, and an assistant gets no figure about fewer than ${num(found.smallest)} of them. Shops, machines and products need no tick.`;
   const who = found.about.filter((t) => t.open || t.new.length || t.columns.length).map((t) => ({ ...t, node: t.columns.length
     ? checks(t.table, t.columns.map((c) => [c.column, c.values.length ? `${c.column}, such as ${c.values.join(", ")}` : c.column]), t.columns.filter((c) => c.people).map((c) => c.column))
-    : h("p", null, h("b", null, t.table), " has no column that could name people.") }));
+    : h("p", null, h("b", null, t.table), " has no column that could identify people.") }));
+  for (const t of who) {
+    if (!t.columns.length) continue;
+    const none = h("small", { role: "status" }), say = () => (none.textContent = t.node.chosen.length ? "" : `None ticked in ${t.table}: rows are counted there, not people.`);
+    t.node.append(none);
+    t.node.addEventListener("change", say);
+    t.node.addEventListener("click", () => setTimeout(say)); // All and None
+    say();
+  }
   const open = who.filter((t) => t.open), before = who.filter((t) => !t.open);
   const said = () => {
     const people = [], things = [];
@@ -73,11 +84,11 @@ function receives(app, found, home) {
       await put(home, { send: send.value, never: never.chosen, keep_days: Number(days.value), ...(allow && { allow: allow.chosen }), ...said() });
       toast("Saved. It holds from the next question on.");
       app.reload();
-    }, open.length > 0 && notice("warn", `Which columns name people in ${open.map((t) => t.table).join(", ")}? Look at the ticks below, change what is wrong, and save. Until then an assistant gets no numbers from there. Columns that name shops, machines or products need no tick. If a column of people has none, an assistant can get numbers of a single person.`), open.map((t) => [t.node, h("p", null, `All columns of ${t.table}: ${firstOf(t.names)}. When you save, an assistant also gets these names. They come from the first row of the file. If that row holds data instead, import the file again and set the row with the column names to 0.`)]), who.filter((t) => t.new.length).map((t) => notice("info", `New columns of ${t.table}: ${firstOf(t.new)}. An assistant gets their places, not their names. When you save, it also gets the names. If they are data and not names, import the file again and set the row with the column names to 0.`)), send.node, h("p", null, found.limits), h("p", null, found.goes_to), h("p", null, found.connected), allow,
-    before.length > 0 && fold("Columns that name people, as you said before", before.map((t) => t.node)),
+    }, open.length > 0 && notice("warn", `Which columns identify people in ${open.map((t) => t.table).join(", ")}? The ticks below are a guess: correct them and save. Until then an assistant gets no numbers from there.`), open.length > 0 && h("small", null, about), open.map((t) => [t.node, h("p", null, `All columns of ${t.table}: ${firstOf(t.names)}. Once you save, an assistant sees these names too. They come from the first row of the file. ${NO_NAMES}`)]), who.filter((t) => t.new.length).map((t) => notice("info", `New columns of ${t.table}: ${firstOf(t.new)}. Until you save, an assistant gets their places, not their names. ${NO_NAMES}`)), send.node, limits, h("p", null, found.goes_to), h("p", null, found.connected), allow,
+    before.length > 0 && fold("Columns that identify people", h("small", null, about), before.map((t) => t.node)),
     fold(found.never.length ? `More choices: ${plural(found.never.length, "column")} never sent` : "More choices", never, field("Keep what assistants did for this many days", days, "From 30 to 3,650.")),
     found.databases && h("p", null, h("small", null, found.databases)),
-    h("small", null, `Smallest group: ${num(found.smallest)}, as in the report. ${found.cannot}`)));
+    h("small", null, `Smallest group: ${num(found.smallest)}. ${found.cannot}`)));
 }
 
 function did(app, { calls, total }) {
@@ -88,7 +99,7 @@ function did(app, { calls, total }) {
       { key: "time", label: "When", render: (c) => when(c.time) },
       { key: "app", label: "App" },
       { key: "said", label: "What", wrap: true, render: (c) => [c.said, " ", place(app, c)] },
-    ], rows, { label: "What the assistant did" }) : h("p", null, calls.length ? "Nothing was changed." : "Nothing yet. Every question of an assistant will be listed here, also those that were refused."));
+    ], rows, { label: "What the assistant did" }) : h("p", null, calls.length ? "Nothing was changed." : "Nothing yet. Everything an assistant asks for is listed here, also what was refused."));
   };
   show("all");
   return section("What the assistant did", calls.length > 0 && select([["all", "Everything"], ["changes", "Only changes"]], "all", show, { "aria-label": "Show" }),

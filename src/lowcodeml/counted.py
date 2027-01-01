@@ -405,7 +405,7 @@ def is_imported(store: Store, table: str) -> bool:
 
 
 def _answered(store: Store, table: str) -> set[str] | None:
-    """The columns of the file that a person saw when they said which ones name people, or None: nobody said it yet."""
+    """The columns of the file that a person saw when they said which ones identify people, or None: nobody said it yet."""
     asked = store.manifest()["tables"][table].get(ASKED)
     return None if asked is None else {*asked}
 
@@ -598,7 +598,7 @@ def waits(store: Store, table: str) -> dict[str, dict[str, bool]]:
 
 
 def new_names(store: Store, table: str) -> list[str]:
-    """Columns that came to a table after a person said which ones name people, by a newer file. Nobody confirmed their
+    """Columns that came to a table after a person said which ones identify people, by a newer file. Nobody confirmed their
     names. Projects from before these were kept have none."""
     entry = store.manifest()["tables"][table]
     if not is_imported(store, table) or unsaid(store, table) is not None or NAMES_SEEN not in entry:
@@ -689,20 +689,20 @@ def question(store: Store, asks: dict[str, dict[str, bool]]) -> str:
     if ACTOR.get():
         # Its names come from the file, and the person confirms them with this answer.
         return (
-            f"Nobody said yet which columns of {listed([*asks])} name people, so only the places and types of the columns "
+            f"Nobody said yet which columns of {listed([*asks])} identify people, so only the places and types of the columns "
             "and the number of rows are sent, and no names. Ask the user, only they can answer. They answer once for all "
             "tables, under Project settings and log, or in a terminal: ithax-ml assistants shows the names of the columns "
             f"and what to type.{' ' + APART.format(listed([*apart])) if apart else ''}"
         )
     return " ".join(
         [
-            f"Nobody said yet which columns of {listed([*asks])} name people, so only the types of the columns and the number of "
+            f"Nobody said yet which columns of {listed([*asks])} identify people, so only the types of the columns and the number of "
             f"rows are sent. Ask the user, only they can answer. It looks like: {'; '.join(guess)}.",
             *([f"These come back in several rows too: {', '.join(others[:_SAID])}{more}."] if others else []),
             *([APART.format(listed([*apart]))] if apart else []),
             NAMES,
             "They answer once for all tables, under Project settings and log, or with: "
-            f"{typed.command(store, 'assistants', '--people', *command)}. A table without a column behind it has none that names people.",
+            f"{typed.command(store, 'assistants', '--people', *command)}. A table without a column behind it has none that identifies people.",
         ]
     )
 
@@ -735,7 +735,7 @@ def called_like_people(columns: Iterable[str]) -> list[str]:
 
 
 def lone(store: Store, table: str) -> set[str]:
-    """Every column that names people, also in a list with one row for each of them."""
+    """Every column that identifies people, also in a list with one row for each of them."""
     named_ = _guess(store, table, frozenset(), True, alone=True)[0]
     lf, _ = data.scoped_scan(store, table)
     schema = lf.collect_schema()
@@ -790,7 +790,7 @@ def answer(store: Store, people_: Iterable[str] = (), things_: Iterable[str] = (
     `things_` name shops, machines or other things. What was said before about other columns stays.
 
     `people_` answers for its tables as a whole. A column there that is left out and looks as if it names people goes on
-    counting as one. The name of a table alone says that no column of it names people."""
+    counting as one. The name of a table alone says that no column of it identifies people."""
     tables = store.manifest()["tables"]
     people_, things_ = [*people_], [*things_]
     alone = {name for name in people_ if name in tables}
@@ -800,7 +800,7 @@ def answer(store: Store, people_: Iterable[str] = (), things_: Iterable[str] = (
         raise PipelineError(f"Say either people or things about '{both[0][1]}', not both.", "usage")
     if both := sorted(alone & {t for t, _ in persons}):
         raise PipelineError(
-            f"'{both[0]}' alone says that no column of it names people. Leave it out.", "usage"
+            f"'{both[0]}' alone says that no column of it identifies people. Leave it out.", "usage"
         )
 
     said: dict[str, dict[str, str]] = {}
@@ -906,7 +906,7 @@ def in_file(store: Store, columns: list[str]) -> list[str]:
             found |= now | {old for old, name in data.names_now(store, table).items() if name in now}
     if new := [c for c in columns if c not in known]:
         raise PipelineError(
-            f"Nobody said yet which columns of this file name people: {len(new):,} of its {len(columns):,} columns "
+            f"Nobody said yet which columns of this file identify people: {len(new):,} of its {len(columns):,} columns "
             f"{'is' if len(new) == 1 else 'are'} in no table that a person answered for. Import the file first. Then "
             "ask the user: they answer once, under Project settings and log.",
             "not_sent",
