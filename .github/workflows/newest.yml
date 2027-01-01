@@ -1,0 +1,29 @@
+name: Newest first
+
+# When newer code is on main, the checks of older commits there are stopped, so that the newest gets its turn sooner.
+# Documents alone stop nothing: their run has no tests, so the tests of the code before them still count.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "*.md"] # as in the job "changes" of ci.yml
+
+permissions:
+  contents: read
+
+jobs:
+  stop:
+    name: stop older checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 .github/stop_older.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}

@@ -2,11 +2,10 @@
 // a calendar, a treemap, a pie and every pair of a few numbers. Each works as those in charts.js do.
 import { num, pct, s } from "./core.js";
 import { frame, inside, ORDERS, seen } from "./charts.js";
-import { LETTER, THIN, bubble, clip, laneName, lanePlaces, nameBelow, namesAre, numbersBelow, plate, plateWide, shade, stacked, steps, stripe } from "./chart-parts.js";
+import { LETTER, THIN, bubble, clip, eyed, laneName, lanePlaces, nameBelow, namesAre, numbersBelow, plate, plateWide, shade, stacked, steps, stripe } from "./chart-parts.js";
 import { axis, color, ink, padded, plot, short, ticks } from "./chart-plot.js";
 
 const signed = (v) => `${v > 0 ? "+" : ""}${num(v)}`;
-const ring = (cx, cy, r, tone) => s("circle", { cx, cy, r, style: { fill: "var(--bg)", stroke: ink(tone) }, "stroke-width": 2.5 });
 const brief = (v) => short(+v.toPrecision(4));
 const wordsWide = (text, t) => String(text).length * LETTER * t;
 
@@ -80,23 +79,23 @@ export const slopes = (title, lines, ends, { by, measure }) => plot("Slope chart
 });
 
 /**
- * One or two dots on a line for each label. groups: [{name, values, n, pick}], ends: what the dots are. The first of
- * two is a ring. One dot alone stands on a line from zero.
+ * One or two dots on a line for each label. groups: [{name, values, n, pick}], ends: what the dots are. Two dots have
+ * their values on their outer sides, and the second has a light middle. One dot alone stands on a line from zero.
  */
 export const dots = (title, groups, ends, { by, measure }) => plot(groups[0]?.values?.length > 1 ? "Dumbbell chart" : "Lollipop chart", title, (view) => {
-  const t = view.text ?? 1, wide = view.wide ?? 640, two = ends.length === 2, tones = two ? ["--c-rest", "--c1"] : ["--c1"], show = tones.map((tone) => seen(view, tone));
+  const t = view.text ?? 1, wide = view.wide ?? 640, two = ends.length === 2, tones = two ? ["--c1", "--c2"] : ["--c1"], show = tones.map((tone) => seen(view, tone));
   const change = (g) => (g.values.every((v) => v != null) ? g.values.at(-1) - (two ? g.values[0] : 0) : null), list = ORDERS[view.order] ? groups.map((g) => ({ ...g, label: g.name, value: two ? change(g) : g.values[0] })).sort(ORDERS[view.order]) : groups;
   const known = groups.flatMap((g) => g.values).filter((v) => v != null), head = 20 * t, { step, bottom, height, left, least } = lanePlaces(view, list.length, [by, ...groups.map((g) => g.name)], { line: 25 * t, head, foot: 42 * t });
   const right = wide - 62 * t, whole = two ? padded(known, 0.06) : [Math.min(0, ...known), Math.max(0, ...known) || 1], room = two || whole[0] < 0 ? 58 * t : 0;
   const x = Object.assign(axis(...(view.x ?? whole), left + room, right), { whole, kind: "number", words: view.xLabel ?? measure }), box = [left + room, head, right, bottom], targets = [], r = 6 * (view.size ?? 1);
   const marks = list.map((g, i) => {
     const y = head + (i + 0.5) * step, [a, b] = g.values, there = g.values.map((v, k) => v != null && show[k] && v >= x.low && v <= x.high), moved = change(g);
-    targets.push({ box: [0, y - step / 2, wide, step], at: [x(g.values.findLast((v) => v != null) ?? x.low), y], row: i, col: 0, id: g.name, tone: "--c1", pick: g.pick, tip: [`${by} = ${g.name}`, ...ends.map((end, k) => `${end}: ${g.values[k] == null ? "no value" : `${num(g.values[k])} (${num(g.n[k])} rows)`}`), two && moved != null && `difference ${signed(moved)}`].filter(Boolean).join("\n") });
-    const start = two ? a : 0, end = two ? b : a, held = (v) => Math.max(box[0], Math.min(right, x(v))), up = end >= start, words = two ? moved != null && show.every(Boolean) && signed(+moved.toPrecision(3)) : short(a ?? 0);
+    targets.push({ box: [0, y - step / 2, wide, step], at: [x(g.values.findLast((v) => v != null) ?? x.low), y], row: i, col: 0, id: g.name, tone: "--c1", pick: g.pick, keys: two ? [null, ...tones.map((tone) => ({ tone }))] : undefined, tip: [`${by} = ${g.name}`, ...ends.map((end, k) => `${end}: ${g.values[k] == null ? "no value" : `${num(g.values[k])} (${num(g.n[k])} rows)`}`), two && moved != null && `difference ${signed(moved)}`].filter(Boolean).join("\n") });
+    const start = two ? a : 0, end = two ? b : a, held = (v) => Math.max(box[0], Math.min(right, x(v))), outward = (k) => (!two ? end >= 0 : g.values[1 - k] == null || (a === b ? k === 1 : g.values[k] > g.values[1 - k]));
     return [laneName(g.name, left - 10, y + 4 * t),
       (two ? show.every(Boolean) && moved != null : a != null) && s("path", { d: `M${held(start)},${y}H${held(end)}`, style: { stroke: ink(two ? "--c-rest" : "--c1") }, "stroke-width": two ? 3 : 2, "stroke-opacity": 0.6 }),
-      two && there[0] && ring(x(a), y, r - 1, tones[0]), there.at(-1) && s("circle", { cx: x(two ? b : a), cy: y, r, style: color("--c1") }),
-      view.values !== false && words && there.at(-1) && s("text", { class: "value", x: x(end) + (up ? r + 5 : -r - 5), y: y + 4 * t, "text-anchor": up ? "start" : "end" }, words)];
+      there[0] && s("circle", { cx: x(a), cy: y, r, style: color(tones[0]) }), two && there[1] && eyed(x(b), y, r, tones[1]),
+      view.values !== false && g.values.map((v, k) => there[k] && s("text", { class: "value", x: x(v) + (outward(k) ? r + 5 : -r - 5), y: y + 4 * t, "text-anchor": outward(k) ? "start" : "end" }, two && Math.abs(v) < 10000 ? num(v) : short(v)))];
   });
   return {
     height, box, targets, axes: { x }, tones: [["Dots", "--c1"]], can: { values: true, order: groups.length > 1, size: true, tall: true, least },

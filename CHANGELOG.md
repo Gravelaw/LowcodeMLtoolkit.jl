@@ -8,6 +8,8 @@ A project made with one version opens in every later one. It may not open in an 
 
 **New**
 
+- **Dumbbell charts for the groups you choose:** pick both under **First dot** and **Second dot**, or with `--dots shop phone`. Both values stand beside their dots, and pointing at a row tells the difference.
+- **Colours and names in a legend stay:** what you choose under **Adjust** belongs to the group, and is kept when you save a chart or put it on a dashboard. This holds for every kind of chart.
 - **Put results into the report from the command line:** `--add` after a test, `describe`, `importance` or `chart`.
 - **Score a table of the project by its name:** `ithax-ml score --run 1 --in customers --out scored.csv`.
 - **Set one check aside, not all:** `ithax-ml model promote churn@4 --waive-check "final evaluation"`. With `--from 3`, nothing changes if another version went live meanwhile.

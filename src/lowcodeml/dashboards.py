@@ -581,7 +581,9 @@ def in_words(shown: dict, rows: int = 20, how: bool = False) -> dict:
     for c in shown["charts"]:
         one = {"table": c["table"], "sentence": c.get("problem") or c.get("gone"), "notes": []}
         if "drawn" in c:
-            r = c["drawn"]["result"]
+            r = {
+                k: v for k, v in c["drawn"]["result"].items() if k != "choices"
+            }  # only for lists on the page
             one |= {"kind": c["drawn"]["title"]} | told(r, rows)
             if how:
                 used = [f for f in shown["filters"] if f["column"] not in c.get("not_filtered", [])]

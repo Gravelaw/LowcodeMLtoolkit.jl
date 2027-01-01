@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops all checks of the push before. On main each run has a group of its own, and
+# newest.yml stops the older ones: a push with documents alone must not stop the tests of the code before it.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # Documents are all that changed? Then the job "docs" is enough, and "test" is skipped.
   changes:
@@ -70,10 +76,6 @@ jobs:
     name: part ${{ matrix.part }} (${{ matrix.machine.os }}, ${{ matrix.machine.python }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    # A new push to a pull request stops the tests of the push before. On main every merge is tested to the end.
-    concurrency:
-      group: test-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ matrix.machine.os }}-${{ matrix.machine.python }}-${{ matrix.part }}
-      cancel-in-progress: true
     runs-on: ${{ matrix.machine.os }}
     # On Windows a part takes 23 to 48 minutes, depending on the computer that GitHub gives.
     timeout-minutes: 60
@@ -111,9 +113,6 @@ jobs:
   databases:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    concurrency:
-      group: databases-${{ github.event_name == 'push' && github.sha || github.ref }}
-      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -171,7 +170,7 @@ jobs:
     # Written out, because GitHub would put every value of a machine into the name, and main requires these names.
     name: test (${{ matrix.os }}, ${{ matrix.python }})
     needs: [changes, part, databases]
-    if: always() && needs.changes.outputs.code != 'false'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:

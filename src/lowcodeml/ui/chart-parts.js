@@ -54,16 +54,24 @@ export const symbol = (cx, cy, r, shape, more) => (!shape ? s("circle", { cx, cy
   : s("path", { d: shape === 1 ? `M${cx},${cy - 1.3 * r}L${cx + 1.2 * r},${cy + 0.8 * r}H${cx - 1.2 * r}z` : `M${cx - 0.88 * r},${cy - 0.88 * r}h${1.76 * r}v${1.76 * r}h${-1.76 * r}z`, ...more }));
 /** How the edge of a see-through circle is drawn. The grey of "all others" has only an edge. */
 export const bubble = (cx, cy, r, tone) => s("circle", { cx, cy, r, style: { ...(tone === "--c-rest" ? { fill: "none" } : color(tone)), stroke: ink(tone) }, "fill-opacity": 0.35, "stroke-width": 1.5, "stroke-dasharray": DASHES[PLACE[tone]] || null });
-/** The sign of a group in the legend: a number for a point of that shape, "fill" for a filled part, "ring" or "bubble" for those, dashes for a line. */
+/** A full dot with a light middle, for the second of two dots, so that they differ without colour too. */
+export const eyed = (cx, cy, r, tone) => [s("circle", { cx, cy, r, style: color(tone) }), s("circle", { cx, cy, r: r * 0.4, style: { fill: "var(--bg)" } })];
+/** The sign of a group in the legend: a number for a point of that shape, "eye" for a dot with a light middle, "fill" for a filled part, "ring" or "bubble" for those, dashes for a line. */
 export function sign(tone, how) {
   const line = { style: { stroke: ink(tone) }, "stroke-width": 2.5 };
   return s("svg", { class: "sign", viewBox: "0 0 24 12", "aria-hidden": "true" }, typeof how === "number" ? symbol(12, 6, 4.5, how, { style: color(tone) })
+    : how === "eye" ? eyed(12, 6, 5, tone)
     : how === "ring" ? s("circle", { cx: 12, cy: 6, r: 4, ...line, fill: "none" })
       : how === "bubble" ? bubble(12, 6, 5, tone)
         : how === "fill" ? [s("rect", { x: 1, y: 0, width: 22, height: 12, rx: 2, style: color(tone) }), stripe(tone, "M1,6H23", 12)]
           : s("path", { d: "M1,6H23", fill: "none", ...line, "stroke-dasharray": how || null }));
 }
 
-/** The names of the groups in a chart, as a legend. Each name hides and shows its part of the chart. */
-export const legendOf = (pairs) => h("div", { class: "legend" }, pairs.map(([name, tone, how]) =>
-  h("button", { type: "button", class: "key", "data-series": tone, "aria-pressed": "true", title: "Click to hide or show. Double-click to show only this one." }, how == null ? h("span", { class: "dot", style: { background: ink(tone) } }) : sign(tone, how), h("span", null, name))));
+/** The group that a name in a legend stands for: `arm = new` is the group `new`. */
+export const groupOf = (name) => name.split(" = ").slice(1).join(" = ") || name;
+/**
+ * The names of the groups in a chart, as a legend. Each name hides and shows its part of the chart. `of` is the group
+ * under which a colour or a name of the reader is kept, when the name does not say it.
+ */
+export const legendOf = (pairs) => h("div", { class: "legend" }, pairs.map(([name, tone, how, of]) =>
+  h("button", { type: "button", class: "key", "data-series": tone, "data-of": of ?? groupOf(name), "aria-pressed": "true", title: "Click to hide or show. Double-click to show only this one." }, how == null ? h("span", { class: "dot", style: { background: ink(tone) } }) : sign(tone, how), h("span", null, name))));
