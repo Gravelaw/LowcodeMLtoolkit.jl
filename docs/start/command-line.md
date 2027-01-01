@@ -69,7 +69,7 @@ ithax-ml add customers.csv
 - **Names with spaces or signs** go in quotes: `"Total due"`, `"amount=Amount due"`, `"day=24 months"`.
 - **Looking changes nothing.** `clean`, `combine`, `reshape` and `change` only show what would happen, until you add `--save` or name a fix.
 - **Runs** can be written `1` or `0001`. A registered model is `churn@2`, and the one in use `churn@production`.
-- **Nothing of yours is overwritten by accident.** `--out` writes over a file that Ithax-ML made before. For any other file, add `--replace`.
+- **Nothing of yours is overwritten by accident.** A command writes over a file that Ithax-ML made before. For any other file, add `--replace`.
 - **Ctrl+C** stops a command. In a search for settings, the first Ctrl+C keeps the best model so far, and the second stops at once.
 
 ## Put a result into the report

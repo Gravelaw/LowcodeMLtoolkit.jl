@@ -16,6 +16,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import unicodedata
 from functools import partial
 from pathlib import Path
 from xml.etree import ElementTree
@@ -25,7 +26,7 @@ import psutil
 
 from . import registry
 from .portable import PipelineError
-from .project import LOOPBACK, Store, read_json
+from .project import LOOPBACK, Store, digest, read_json
 
 SYSTEMS = {
     "systemd": "Linux (systemd)",
@@ -105,7 +106,7 @@ def _name(store: Store, model: str, reference: str, job: str, system: str) -> st
     """What the computer calls it: two projects can have a model of the same name. One that is installed here already
     keeps its name, so that it is replaced and does not run twice."""
     fixed = reference.partition("@")[2]
-    parts = ["ithax-ml", store.path.resolve().name, model]
+    parts = ["ithax-ml", _plain(store.path.resolve()), model]
     parts += [f"v{fixed}"] if fixed.isdigit() else []
     parts += ["stream"] if job == "stream" else []
     name = re.sub(r"[^\w.-]+", "-", "-".join(parts))
@@ -118,6 +119,13 @@ def _name(store: Store, model: str, reference: str, job: str, system: str) -> st
             return one["name"]
         taken.add(one["name"])
     return next(n for i in range(1, len(taken) + 2) if (n := name if i == 1 else f"{name}-{i}") not in taken)
+
+
+def _plain(folder: Path) -> str:
+    """The name of a folder in the letters that systemd allows, and short enough for the name of a file."""
+    plain = unicodedata.normalize("NFKD", folder.name).encode("ascii", "ignore").decode()
+    plain = re.sub(r"[^A-Za-z0-9_.]+", "-", plain).strip("-.")[:60].rstrip("-.")
+    return plain or digest(str(folder))[:8]
 
 
 def _tell_of_key(found: dict, name: str, system: str, needed: bool) -> None:

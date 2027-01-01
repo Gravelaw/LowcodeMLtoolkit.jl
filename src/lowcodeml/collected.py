@@ -158,8 +158,6 @@ def train_again(
     if not save and (twin := _twin(store, table)):
         store.update(lambda manifest: manifest["tables"].pop(table))  # made just now, and nobody has used it
         table = twin
-        if there := _learned_from(store, name, twin):
-            return _unchanged(store, there, twin, name, scorer, fresh.height, counts)
     notes, ids = [], _role(store, split, "id")
     if split["settings"]["strategy"] in ("random", "stratified") and (
         again := _ids_again(split, ids, base, fresh)
@@ -181,6 +179,8 @@ def train_again(
 
     store.update(put_back)
     new = training_again(store, run, progress, training.get_split(store, made["id"]))
+    if not save and (there := _registered(store, name, new)) is not None:
+        return _unchanged(store, there, new, table, name, scorer, fresh.height, counts)
     progress("Registering the new version", None)
     version = registry.register(store, new, name)
     notes += [n for n in (one_sided(store, model),) if n]
@@ -234,23 +234,24 @@ def _twin(store: Store, table: str) -> str | None:
     return next(alike, None)
 
 
-def _learned_from(store: Store, name: str, table: str) -> tuple[int, dict] | None:
-    """The newest version that learned from this table and is not out of use, with its run."""
+def _registered(store: Store, name: str, run: str) -> int | None:
+    """The newest version in use that is this very run. A run is the same only if its rows, kind of model and settings
+    are, and not because its table has the same name."""
     for path in reversed(_versions(store, name)):
         manifest = read_json(path / "manifest.json")
-        if versions.withdrawn(path) or not registry.trained_here(store, path, manifest):
-            continue
-        run = training.get_run(store, manifest["run"])
-        if run["table"] == table:
-            return int(path.name), run
+        if (
+            manifest["run"] == run
+            and not versions.withdrawn(path)
+            and registry.trained_here(store, path, manifest)
+        ):
+            return int(path.name)
     return None
 
 
 def _unchanged(
-    store: Store, there: tuple[int, dict], table: str, name: str, scorer: Scorer, added: int, counts: dict
+    store: Store, version: int, run: str, table: str, name: str, scorer: Scorer, added: int, counts: dict
 ) -> dict:
-    version, run = there
-    rows = training.get_split(store, run["split"])["rows"]
+    rows = training.get_split(store, training.get_run(store, run)["split"])["rows"]
     return {
         "model": f"{name}@{version}",
         "version": version,
@@ -262,7 +263,8 @@ def _unchanged(
         "left_out": counts,
         "notes": [],
         "unchanged": True,
-        "words": f"{name}@{version} has learned from exactly these rows already, so nothing was made again.",
+        "words": f"{name}@{version} has learned from exactly these rows with the same settings already, so nothing was "
+        "made again.",
     }
 
 

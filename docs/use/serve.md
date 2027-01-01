@@ -88,7 +88,7 @@ For other computers, add what `serve` needs too. The commands then also say how 
 ithax-ml model autostart titanic --host 0.0.0.0 --certificate fullchain.pem --certificate-key privkey.pem
 ```
 
-The service is named after the project and the model, so two projects can each have a model called `titanic`. A service that is already installed under its old name keeps it on Linux. On Windows, take the old one away first.
+The service is named after the project and the model, so two projects can each have a model called `titanic`. A service that is already installed under its old name keeps it on Linux. On Windows, take the old one away first, and give the folders of two projects different names: `north/shop` and `south/shop` would share one service there.
 
 The text fits your system. `--system` chooses another: `systemd` for Linux, `task` for the Windows Task Scheduler, or `winsw` for a Windows service. Ithax-ML only writes the text; installing it needs an administrator. Make it on the computer that runs the model, and for WSL inside WSL.
 

@@ -275,12 +275,14 @@ NOT_WRITABLE = "The folder {} cannot be written. Check its permissions, or wheth
 
 
 def keep_out_of_git(project: Path) -> None:
-    """Bring the .gitignore of an older project up to date, unless somebody added lines of their own."""
+    """Bring the .gitignore of an older project up to date. Lines that somebody added stay, and a name that one of them
+    speaks of, such as `!live/`, is left to them."""
     file = project / ".gitignore"
     with contextlib.suppress(OSError, UnicodeDecodeError):
-        lines = file.read_text(encoding="utf-8").split()
-        if set(lines) < set(IGNORED):
-            write_atomic(file, "\n".join(IGNORED) + "\n")
+        text = file.read_text(encoding="utf-8")
+        named = {line.strip().strip("!/") for line in text.splitlines()}
+        if missing := [line for line in IGNORED if line.strip("/") not in named]:
+            write_atomic(file, "\n".join([*text.rstrip().splitlines(), *missing]) + "\n")
 
 
 def may_write(folder: Path) -> bool:

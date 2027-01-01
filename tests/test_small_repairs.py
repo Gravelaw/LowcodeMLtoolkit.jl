@@ -17,7 +17,7 @@ from test_mcp import YES, Assistant, anyio_backend, connect, server  # noqa: F40
 from test_watch import folder
 
 import lowcodeml as lc
-from lowcodeml import cli, counted, keep_running, mcp_server, project, registry, watch
+from lowcodeml import cli, counted, keep_running, mcp_server, project, registry, training, watch
 from lowcodeml.cli import main
 from lowcodeml.keep_running import text_for
 from lowcodeml.portable import PipelineError
@@ -124,6 +124,13 @@ def test_a_contract_needs_a_table_to_check(demo, tmp_path):  # noqa: F811
 def test_a_file_of_somebody_else_is_not_replaced(demo, say, tmp_path):  # noqa: F811
     demo.split("people")
     demo.register(demo.train("logistic"), "churn")
+    notes = tmp_path / "notes.csv"
+    notes.write_text("mine")
+    score = ("score", "--run", "1", "--in", str(tmp_path / "people.csv"), "--out", str(tmp_path / "s.csv"))
+    assert say(*score, "--rejects", str(notes))[0] == 3 and notes.read_text() == "mine"
+    assert [say(*score, "--rejects", str(tmp_path / "r.csv"))[0] for _ in range(2)] == [0, 0]
+    (tmp_path / "d.csv").mkdir()
+    assert "part" not in say(*score[:-1], str(tmp_path / "d.csv"), json_=True)[1]["error"]
     demo.add_to_report("", "describe_groups", table="people", columns=["age"])
     source = str(tmp_path / "people.csv")
     for words, out in (
@@ -148,10 +155,11 @@ def test_the_secret_of_the_record_stays_out_of_git(model):  # noqa: F811
     row = people(1).drop("left", "day").to_dicts()
     with TestClient(create_app(folder(model), watch=True)) as client:
         client.post("/v1/predict", json={"rows": row})
-    assert path.read_text().split() == project.IGNORED
-    path.write_text("mine/\n")
-    project.keep_out_of_git(model.store.path)
-    assert path.read_text() == "mine/\n"
+    assert sorted(path.read_text().split()) == sorted(project.IGNORED)
+    path.write_text("mine/\n!runs/\n")
+    for _ in range(2):  # lines of a person stay, and what they say about a folder holds
+        project.keep_out_of_git(model.store.path)
+        assert path.read_text().split() == ["mine/", "!runs/", *(x for x in project.IGNORED if x != "runs/")]
 
 
 # ---- services
@@ -224,6 +232,17 @@ def test_two_projects_with_a_model_of_one_name_have_two_services(model, tmp_path
     assert text_for(model.store, "churn", system="systemd")["name"] == f"{first['name']}-2"
 
 
+@pytest.mark.parametrize(
+    ("folder_", "plain"),
+    [("Köln Umsatz", "Koln-Umsatz"), ("客户", "[0-9a-f]{8}"), ("a" * 200, "a" * 60), ("-x.", "x")],
+)
+def test_a_service_has_a_name_that_linux_allows(folder_, plain):
+    import re
+    from pathlib import Path
+
+    assert re.fullmatch(plain, keep_running._plain(Path("/srv") / folder_))
+
+
 def test_a_second_installation_keeps_the_key(model):  # noqa: F811
     found = text_for(model.store, "churn", system="systemd", host="0.0.0.0")
     assert "test -s /etc/" in found["commands"].splitlines()[0] and "unless there is one" in found["note"]
@@ -294,6 +313,28 @@ def test_the_same_renewal_twice_makes_nothing_twice(shop, march, tmp_path):  # n
     shop.withdraw("churn@3", **WHO)
     shop.withdraw("churn@2", **WHO)
     assert shop.renew("churn", source)["version"] == 4
+
+
+def test_a_renewal_is_the_same_only_with_the_same_kind_of_model_and_rows(shop, march, tmp_path):  # noqa: F811
+    source, april = str(tmp_path / "march.csv"), str(tmp_path / "april.csv")
+    first = shop.renew("churn", source)
+    learned = shop.store.manifest()["active_split"]
+    other = shop.register(shop.train("random_forest"), "churn")["version"]
+    shop.promote("churn", other, waive=True, **WHO)
+    forest = shop.renew("churn", source)
+    assert "unchanged" not in forest and forest["table"] == first["table"]
+    assert training.get_run(shop.store, forest["run"])["model"] == "random_forest"
+    assert shop.renew("churn", source)["model"] == forest["model"]
+    assert shop.store.manifest()["active_split"] == learned
+
+    # other rows in a table that has the name of one that is gone
+    shop.remove_table(first["table"], accept_losses=True)
+    pl.read_csv(source)[10:].write_csv(april)
+    later = shop.renew("churn", april)
+    assert later["table"] == first["table"] and "unchanged" not in later
+    shop.withdraw(later["model"], **WHO)
+    again = shop.renew("churn", april)
+    assert "unchanged" not in again and again["version"] > later["version"]
 
 
 def test_a_renewal_takes_the_next_name_when_another_program_was_faster(shop, march, tmp_path, monkeypatch):  # noqa: F811

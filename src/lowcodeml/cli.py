@@ -2220,6 +2220,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = saved_command("show", "Show what one holds, the columns it needs and values that were typed into it")
     p = saved_command("file", "Write one to a file, for another computer")
     p.add_argument("out", type=Path)
+    p.add_argument("--replace", action="store_true", help=REPLACE.removeprefix("with --out: "))
     p = saved_command("add", "Add a file from another computer", kind=False)
     p.add_argument("file", type=Path)
     p.add_argument("--name", help="another name than the one in the file")
@@ -2298,6 +2299,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("write", "Write it as a CSV file with a column your_number, to fill in with Excel", actions)
     p.add_argument("forecast")
     p.add_argument("--out", type=Path, help="file to write to")
+    p.add_argument("--replace", action="store_true", help=REPLACE)
     p = command("read", "Take over the numbers of the filled-in file", actions)
     p.add_argument("forecast")
     p.add_argument("source")
@@ -3804,9 +3806,12 @@ def _run_mcp(args: argparse.Namespace) -> str | None:
 
 def _may_replace(out: str | Path | None, ours: Callable[[Path], bool], asked: bool) -> None:
     """A script may write its own file again each month. A file that Ithax-ML did not write belongs to somebody."""
+    if out is not None and Path(out).is_dir():
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(out))
     if asked or out is None or not (path := Path(out)).is_file():
         return
-    with contextlib.suppress(OSError, ValueError, pl.exceptions.PolarsError, zipfile.BadZipFile):
+    unlike = (OSError, ValueError, LookupError, TypeError, PipelineError)
+    with contextlib.suppress(*unlike, pl.exceptions.PolarsError, zipfile.BadZipFile):
         if ours(path):
             return
     raise PipelineError(
@@ -3818,6 +3823,11 @@ def _may_replace(out: str | Path | None, ours: Callable[[Path], bool], asked: bo
 
 def _is_scored(path: Path) -> bool:
     return path.with_name(f"{path.name}.manifest.json").is_file()
+
+
+def _is_rejects(path: Path) -> bool:
+    row, reason = pl.scan_csv(path).collect_schema().names()[:2]
+    return row.rstrip("_") == "row" and reason.rstrip("_") == "reason"
 
 
 def _is_package(path: Path) -> bool:
@@ -3841,8 +3851,6 @@ def _write_shap(project: Any, args: argparse.Namespace) -> Told:
     read = pl.scan_csv if csv_ else pl.scan_parquet
     _may_replace(out, lambda file: read(file).collect_schema().names() == values.columns, args.replace)
     out.parent.mkdir(parents=True, exist_ok=True)
-    if out.is_dir():
-        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(out))
     try:
         (values.write_csv if csv_ else values.write_parquet)(part)
         replace_file(part, out)
@@ -3937,6 +3945,7 @@ def _run_saved(args: argparse.Namespace) -> Any:
     if args.action == "show":
         return reuse.entry(args.kind, args.name)
     if args.action == "file":
+        _may_replace(args.out, lambda file: json.loads(_file_text(file))["ithax-ml"] == "saved", args.replace)
         args.out.write_text(library.as_file(args.kind, args.name)["text"], encoding="utf-8", newline="")
         return Told(f"Wrote {args.out}.", {"path": str(args.out)})
     if args.action == "add":
@@ -4030,6 +4039,11 @@ def _run_corrections(store: Store, args: argparse.Namespace) -> Any:
         said = f"{_count(made['changed'], 'correction')} saved, {made['taken_back']} taken back."
         return Told(said, made)
     if args.action == "write":
+        _may_replace(
+            args.out,
+            lambda file: corrections.YOURS in pl.scan_csv(file).collect_schema().names(),
+            args.replace,
+        )
         made = corrections.write(store, args.forecast, args.out)
         said = f"Wrote {made['path']}. Fill in your_number and reason, then: corrections read {args.forecast} FILE --by NAME"
         return Told(said, made)
@@ -4327,6 +4341,7 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
     if args.once:
         raise PipelineError("--once belongs to --inbox.", "usage")
     _may_replace(args.out, _is_scored, args.replace)
+    _may_replace(args.rejects, _is_rejects, args.replace)
     if args.tables:
         if args.data_contract:
             raise PipelineError(
