@@ -283,7 +283,7 @@ def _assistants(before: dict, entry: dict) -> tuple[list[dict], dict]:
         "No longer identify people": no_more,
         "Do not identify people": [c for c in things if c not in no_more],
         "Never sent": came("never"),
-        "No longer closed": went("never"),
+        "May be sent again": went("never"),
         "Numbers may be sent of": came("allowed"),
         "Numbers no longer sent of": went("allowed"),
     }

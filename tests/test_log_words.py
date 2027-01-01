@@ -50,7 +50,7 @@ def test_each_setting_for_assistants_tells_only_its_change(shop):
     shop.assistants(keep_days=30)
     assert last(shop).endswith("changed. List of what assistants did is kept for: 30 days")
     shop.assistants(never=[])
-    assert last(shop) == "Assistant settings changed. No longer closed: city"
+    assert last(shop) == "Assistant settings changed. May be sent again: city"
     shop.assistants(things=["orders.city"])
     assert last(shop) == "Assistant settings changed. Do not identify people: orders.city"
 

@@ -1941,7 +1941,7 @@ def test_the_choice_from_the_command_line(p, capsys):
     assert p.assistants()["never"] == []
     assert p.log()[-1]["event"] == "choice for assistants changed"
     assert main(["log", *at]) == 0
-    assert "table imported" in capsys.readouterr().out
+    assert "Table imported" in capsys.readouterr().out
     assert main(["log", *at, "--assistant"]) == 0
     assert "Nothing yet." in capsys.readouterr().out
     for wrong in ({"send": "all"}, {"never": ["nothing"]}, {"keep_days": 5}):
