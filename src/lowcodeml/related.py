@@ -328,7 +328,7 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
             for f in alike[1:]
             if f["different"] < alike[0]["different"]
             and 2 * len(f["steady"]) >= len(alike[0]["steady"])
-            and _inside(lf, alike[0]["column"], f["column"])
+            and _holds(lf, f["column"], alike[0]["column"], alike[0]["steady"])
         ]
         # What is known of a school, such as its size, holds its classes as well, but has no more values than schools.
         alike = [max(around, key=lambda f: f["different"])] if around else alike
@@ -339,9 +339,15 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
     ]
 
 
-def _inside(lf: pl.LazyFrame, inner: str, outer: str) -> bool:
-    """Whether all rows of one value of `inner` have the same value of `outer`."""
-    each = lf.select(a=pl.col(inner), b=pl.col(outer)).drop_nulls().group_by("a").agg(pl.col("b").n_unique())
+def _holds(lf: pl.LazyFrame, outer: str, inner: str, steady: list[str]) -> bool:
+    """Whether all rows of one value of `inner` have the same value of `outer`, and `outer` names something itself: two
+    or more of the columns that are `steady` in `inner` never change within it. Two schools can have the same size, and
+    the rest then differs."""
+    held = [pl.col(c).drop_nulls().n_unique().alias(c) for c in steady if c != outer]
+    never = lf.group_by(outer).agg(held).drop_nulls(outer).select((pl.exclude(outer) <= 1).all())
+    if len(held) < 2 or sum(never.collect(engine="streaming").row(0)) < 2:
+        return False
+    each = lf.select(a=inner, b=outer).drop_nulls().group_by("a").agg(pl.col("b").n_unique())
     return bool(each.select((pl.col("b") == 1).all()).collect(engine="streaming").item())
 
 

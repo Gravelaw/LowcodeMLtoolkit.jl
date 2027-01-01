@@ -19,7 +19,7 @@ A project made with one version opens in every later one. It may not open in an 
 - Averages and boxes of more than 30 groups say that their sentence is about the 30 groups with the most rows. It sounded as if it spoke for all.
 - The question which rows belong together asks about the school and not the class inside it, and no longer takes the sorted number of a school for a time.
 - A survey whose rounds are both compared and used as layers gets a warning when the same units were asked in each: the range was far too wide.
-- When only a column of free text is left to train on, the message says so and what to do. Comparing a version with itself is refused, and so are `measures` when nothing is summarized: both gave an answer that meant nothing.
+- When only a column of free text is left to train on, the message says so and what to do. `measures` are refused when nothing is summarized. They were left out without a word.
 
 **Do again**
 
