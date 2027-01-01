@@ -323,10 +323,10 @@ def test_files_are_not_scored_and_a_stream_stops_where_it_was(churn, tmp_path, c
     churn.withdraw("churn", **WHO)
     with open(source, "a") as handle:
         handle.write("".join(lines[3:]))
-    assert main(stream) == 3
+    assert main(stream) == 4
     assert "keeps its position" in capsys.readouterr().err
     assert (
-        main(["score", "-p", home, "--model", "churn@2", "--in", str(source), "--out", str(out) + "2"]) == 3
+        main(["score", "-p", home, "--model", "churn@2", "--in", str(source), "--out", str(out) + "2"]) == 4
     )
     assert "taken out of use" in capsys.readouterr().err
     churn.rollback("churn", **WHO)
