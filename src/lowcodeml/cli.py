@@ -5134,6 +5134,8 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "systems" in result:
         return show_schedule(result)
+    if "found" in result and "fixed" in result and "limits" in result:
+        return show_cleaning(result)
     if "removed" in result and len(result) == 1:
         return f"Forgot {result['removed']} and its password."
     if "connection" in result:
@@ -5541,6 +5543,28 @@ def show(result: Any) -> str:
         for k, v in result.items()
         if k not in ("options", "dialect")
     )
+
+
+def show_cleaning(result: dict) -> str:
+    """What may need cleaning, each with its reason and the step that repairs it."""
+    found, ready = result["found"], False
+    lines = [f"{result['table']}, {result['note']}"]
+    for i, f in enumerate(found, 1):
+        lines += [f"{i}. {f['text']}", f"   {f['why']}"]
+        ways = [("step", f["steps"])] if f.get("steps") else []
+        ways += [(f"step, {c['label']}", c["steps"]) for c in f.get("choices", ()) if c.get("steps")]
+        for what, steps in ways:
+            ready = True
+            for step in steps:
+                text = json.dumps(step, ensure_ascii=False, default=str)
+                lines.append(f"   {what}: {text if len(text) <= 400 else text[:400] + '…'}")
+    lines += [] if found else ["Nothing found."]
+    if ready:
+        lines.append(
+            f"To use steps, write them as a list into a file, then: ithax-ml steps {shlex.quote(result['table'])} FILE --add. "
+            "Long ones are cut here and whole with --json."
+        )
+    return "\n".join([*lines, f"note: {result['limits']}"])
 
 
 def show_origin(result: dict) -> str:

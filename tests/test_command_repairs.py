@@ -203,3 +203,17 @@ def test_python_says_what_the_command_says(demo, tmp_path):
 def test_training_says_which_table_it_learned_from(say, demo):
     demo.split("people", folds=2)
     assert "learned from: people" in say("train", "logistic")[1]
+
+
+def test_cleaning_is_said_in_sentences_with_its_steps(say, demo, tmp_path):
+    (tmp_path / "messy.csv").write_text("id,city\n" + "".join(f"{i},Oslo\n" for i in range(9)) + "9,OSLO\n")
+    demo.add(tmp_path / "messy.csv", "messy")
+    text = say("clean", "messy")[1]
+    assert "1. city spells the same value in different ways" in text and '[{"kind"' not in text
+    step = re.search(r"   step: (.*)", text)[1]
+    (tmp_path / "steps.json").write_text(f"[{step}]")
+    assert (
+        "steps messy FILE --add" in text
+        and say("steps", "messy", str(tmp_path / "steps.json"), "--add")[0] == 0
+    )
+    assert "different ways" not in say("clean", "messy")[1]
