@@ -8,8 +8,9 @@ import pytest
 from test_models import spec_for
 
 import lowcodeml as lc
-from lowcodeml import answers, data, related, summary, training
+from lowcodeml import actions, answers, data, pipelines, related, summary, training
 from lowcodeml import portable as core
+from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import ACTOR
 
@@ -1156,3 +1157,34 @@ def test_a_note_tells_codes_from_free_text(tmp_path):
 def test_a_spreadsheet_if_names_the_function_to_use():
     with pytest.raises(PipelineError, match="Use if_else for a choice"):
         core.compile_formula("if(a == 2, 1, 0)", pl.Schema({"a": pl.Int64}))
+
+
+@pytest.mark.parametrize("head", ["id,temp,hum\n-,degC,percent\n", "INFO,disk,ok\n"])
+def test_a_table_with_doubtful_names_is_updated_without_asking(tmp_path, head):
+    def write(path, n):
+        line = "{i},{i}.5,{i}\n" if "temp" in head else "INFO,net,slow\nWARN,disk,ok\n"
+        path.write_text(head + "".join(line.format(i=i) for i in range(n)))
+
+    p = lc.create(tmp_path / "p", "analysis")
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    write(tmp_path / "a.csv", 20)
+    write(inbox / "one.csv", 20)
+    with pytest.raises(PipelineError, match="names"):
+        p.add(tmp_path / "a.csv", "a")
+    with pytest.raises(PipelineError, match="names"):
+        p.add(inbox, "all", as_one=True)
+    with pytest.MonkeyPatch.context() as old:  # as versions before 0.2.0b6 took them
+        old.setattr(data, "doubt_names", lambda *_: None)
+        p.add(tmp_path / "a.csv", "a")
+        p.add(inbox, "all", as_one=True)
+    write(tmp_path / "a.csv", 30)
+    write(inbox / "one.csv", 30)
+    assert p.refresh("a", settle=0)["fresh"] and p.refresh("all", settle=0)["fresh"]
+    assert actions.look_at_file(p.store, str(tmp_path / "a.csv"), like="a")["questions"] == []
+    with pytest.raises(PipelineError, match="names"):
+        p.add(tmp_path / "a.csv", "new")
+    pipelines.save(p.store, "nightly", "a", settle=0)
+    write(tmp_path / "a.csv", 40)
+    assert main(["refresh", "nightly", "--scheduled", "-p", str(p.store.path)]) == 0
+    assert p.frame("a").height > 40

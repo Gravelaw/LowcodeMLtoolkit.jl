@@ -359,7 +359,7 @@ def import_together(
 
     def fetch(work: Path) -> tuple[Path, dict]:
         with tempfile.TemporaryDirectory(dir=work.parent, ignore_cleanup_errors=True) as place:
-            read = _read_all(parts, Path(place), settings, progress)
+            read = _read_all(parts, Path(place), settings, progress, data.columns_of(store, like or name))
             for r in read if ACTOR.get() else ():
                 how = {**settings, **(r.part.settings or {}), "sheet": r.part.name, "same": same}
                 counted.check_closed(
@@ -405,7 +405,10 @@ class _Read(NamedTuple):
     doubts: list[dict]
 
 
-def _read_all(parts: list[Part], place: Path, settings: dict, progress: Progress) -> list[_Read]:
+def _read_all(
+    parts: list[Part], place: Path, settings: dict, progress: Progress, before: list[str] | None = None
+) -> list[_Read]:
+    """Each part by itself. Names that the table has `before` are not asked about again."""
     out = []
     for at, part in enumerate(parts):
         work = place / str(at)
@@ -424,7 +427,8 @@ def _read_all(parts: list[Part], place: Path, settings: dict, progress: Progress
             comma = meta["dialect"].get("separator") == ";"
             doubts: list[dict] = []
             types, _ = data.infer_types(first.lazy(), first.height, prefer_comma=comma, doubts=doubts)
-            if "header_row" not in own and (doubt := data.doubt_names(rows, meta, types)):
+            known = before is not None and {*types} <= {*before}
+            if "header_row" not in own and not known and (doubt := data.doubt_names(rows, meta, types)):
                 raise doubt
             count = rows.select(pl.len()).collect(engine="streaming").item()
         except PipelineError as error:

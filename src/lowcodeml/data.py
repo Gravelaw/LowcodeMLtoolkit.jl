@@ -427,7 +427,8 @@ def add_table(
             if offsets := _offsets(lf, meta["types"]):
                 meta["offsets"] = offsets
                 notes += [_NO_ZONE.format(c) for c in offsets if not core.zone_of((types or {}).get(c, ""))]
-            if ask and (doubt := doubt_names(lf, meta, meta["types"])):
+            same_names = columns == columns_of(store, like or name)  # somebody has looked at them before
+            if ask and not same_names and (doubt := doubt_names(lf, meta, meta["types"])):
                 raise doubt
             meta.pop("header", None)
             if ACTOR.get() and "inputs" not in meta["source"] and not keep_test_rows:
@@ -1325,6 +1326,11 @@ _CLOCK = re.compile(r"(?<!\d)\d{1,2}:[0-5]\d(?!\d)")
 FIRST_LINES = 200  # of a file, to see whether its names are one row of its data
 
 
+def columns_of(store: Store, table: str) -> list[str] | None:
+    """The names that a table had in its file, or none for a new table."""
+    return table_meta(store, table)["columns"] if table in store.manifest()["tables"] else None
+
+
 def doubt_names(lf: pl.LazyFrame, meta: dict, types: dict[str, str]) -> PipelineError | None:
     """The question whether the row taken as the names has the names of the columns, for a file that leaves it open."""
     header = meta.get("header")
@@ -1338,7 +1344,8 @@ def doubt_names(lf: pl.LazyFrame, meta: dict, types: dict[str, str]) -> Pipeline
         shown = "" if ACTOR.get() else f": {', '.join(below[:5])}"  # an assistant gets no cells
         return PipelineError(
             f"The row below the names looks like the names{shown}. If it is, set 'Row with the column names' "
-            f"(header_row) to {row + 1}. If not, set it to {row}.",
+            f"(header_row) to {row + 1}. If it holds units, or the second half of the names, say that the names stand in two "
+            f"rows (name_rows = 2). If it is data, set header_row to {row}.",
             "title_rows",
             [{"header_row": row + 1}, *meta.get("first_rows", [])],
         )
