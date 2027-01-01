@@ -3852,7 +3852,10 @@ def _write_shap(project: Any, args: argparse.Namespace) -> Told:
     _may_replace(out, lambda file: read(file).collect_schema().names() == values.columns, args.replace)
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
-        (values.write_csv if csv_ else values.write_parquet)(part)
+        if csv_:
+            values.write_csv(part)
+        else:
+            values.write_parquet(part)
         replace_file(part, out)
     finally:
         part.unlink(missing_ok=True)
