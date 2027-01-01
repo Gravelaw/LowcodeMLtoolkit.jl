@@ -144,7 +144,8 @@ def test_the_newer_types_are_described_checked_and_answered(tmp_path):
         about = client.get("/openapi.json").json()
         columns = about["components"]["schemas"]["Row"]["properties"]
         assert (columns["size"]["type"], columns["price"]["type"]) == ("integer", "number")
-        assert columns["start"]["format"] == "time" and columns["took"]["type"] == "number"
+        assert "format" not in columns["start"]  # "time" would ask for an offset
+        assert columns["took"]["type"] == "number"
         assert "Europe/Berlin" in columns["at"]["description"]
         request = about["paths"]["/v1/predict"]["post"]["requestBody"]["content"]["application/json"]
         [row] = request["example"]["rows"]
