@@ -67,7 +67,8 @@ class Scorer:
         self.manifest = read_json(manifest) if manifest.is_file() else {}
         numbered = self.folder.name if self.folder.name.isdigit() else None
         self.run = self.manifest.get("run", numbered)
-        self.version = int(numbered) if self.manifest and numbered else None
+        # A package has no folder with a number, so its manifest says which version it was.
+        self.version = int(numbered) if self.manifest and numbered else self.manifest.get("version")
 
     def ask(self, since: str | None, ahead: float | None = None) -> Scorer:
         """The same model, asked about rows that have been there for a while. `since` is the column with that time."""
@@ -263,9 +264,14 @@ class Scorer:
 
     def as_json(self, result: pl.DataFrame) -> list[dict]:
         """The answers as JSON. An id whose training rows needed text is text in each answer, whatever came with it."""
-        return tables.json_rows(
-            result.with_columns(pl.col(c).cast(pl.String) for c in self.as_text if c in result.columns)
-        )
+        text = [pl.col(c).cast(pl.String) for c in self.as_text if c in result.columns]
+        if self.forecasts:  # its moments as in a file, with a T: programs find the real values by them
+            moments = [c for c, kind in result.schema.items() if kind == pl.Datetime]
+            text += [
+                pl.col(c).dt.to_string("iso").str.replace(" ", "T").str.replace(r"([+-]\d\d):(\d\d)$", "$1$2")
+                for c in moments
+            ]
+        return tables.json_rows(result.with_columns(text))
 
     @cached_property
     def as_text(self) -> set[str]:

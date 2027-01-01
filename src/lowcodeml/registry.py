@@ -528,13 +528,16 @@ def package(store: Store, reference: str, out: str | Path) -> Path:
     verify(folder)
     manifest = _read_manifest(folder)
     text = _card_now(store, folder, manifest).encode()
-    changed: dict[str, bytes] = {}
+    changed, new = (
+        {},
+        {**manifest, "version": int(folder.name)},
+    )  # a service with this file can say which one it is
     if text != (folder / "CARD.md").read_bytes():
-        files = {**manifest["files"], "CARD.md": hashlib.sha256(text).hexdigest()}
-        new = {**manifest, "files": files}
+        changed["CARD.md"] = text
+        new["files"] = {**manifest["files"], "CARD.md": hashlib.sha256(text).hexdigest()}
         if (uses := card.uses_of(folder, manifest)) is not None:
             new["uses"] = uses
-        changed = {"CARD.md": text, "manifest.json": json.dumps(new, ensure_ascii=False, indent=1).encode()}
+    changed["manifest.json"] = json.dumps(new, ensure_ascii=False, indent=1).encode()
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(f".{out.name}.part")
     try:
@@ -626,15 +629,16 @@ def _add(store: Store, file: Path, name: str | None, bundle: OpenBundle) -> dict
     ):
         raise PipelineError(f"{file.name} is not a complete model bundle.", "integrity")
     name = check_name(name or manifest["name"], "model name")
-    home, same = store.path / "models" / name, core.sha256_file(bundle.folder / "manifest.json")
+    home, same = store.path / "models" / name, {k: v for k, v in manifest.items() if k != "version"}
     for folder in sorted(p for p in home.glob("[0-9]*") if not versions.deleted(p)):
-        if core.sha256_file(folder / "manifest.json") == same:
+        if read_json(folder / "manifest.json") == same:
             return {"model": name, "version": int(folder.name), "already_here": True, "note": _here(folder)}
     _same_kind(home, manifest)
     home.mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        for part in [*manifest["files"], "manifest.json"]:
+        for part in manifest["files"]:
             shutil.copyfile(bundle.folder / part, work / part)
+        write_json(work / "manifest.json", same)  # here it gets a number of its own
     folder = home / store.last_folder
     if (folder / "steps.py").is_file():
         own_code.allow(store, folder / "steps.py", manifest["files"]["steps.py"])

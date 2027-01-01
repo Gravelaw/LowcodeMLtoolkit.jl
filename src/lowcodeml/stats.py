@@ -2014,10 +2014,11 @@ def _enough_together(store: Store, table: str, both: list[str], where: str | Non
     if counted.least(store) is None:
         return True
     lf = filtered(store, table, where)[0].drop_nulls(both)
-    rows, kept = (
-        some.select(pl.len()).collect().item() for some in (lf, counted.enough(store, table, lf, both))
-    )
-    return rows == kept
+    try:
+        kept = counted.enough(store, table, lf, both)
+    except PipelineError:  # no combination has enough, or what is left would tell about those that have not
+        return False
+    return lf.select(pl.len()).collect().item() == kept.select(pl.len()).collect().item()
 
 
 def _adjusted_averages(

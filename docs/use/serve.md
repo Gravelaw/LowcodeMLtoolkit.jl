@@ -19,6 +19,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 - Send every column that `/v1/schema` lists, the id too.
 - Without a key, it only answers programs on your own computer that ask for `localhost` or `127.0.0.1`.
 - To listen beyond your own computer, see [for other computers](#for-other-computers).
+- If another program already uses the port, the command says so. Choose another with `--port`.
 - One bad row refuses the request. With `"on_error": "skip"`, the good rows get their answers, and `errors` names the others.
 - Each error has a sentence (`message`), a `code`, the type that was `expected`, and more problems of the same row under `others`.
 - A request has to arrive within 60 seconds. Then the connection is closed.
@@ -87,6 +88,8 @@ For other computers, add what `serve` needs too. The commands then also say how 
 ithax-ml model autostart titanic --host 0.0.0.0 --certificate fullchain.pem --certificate-key privkey.pem
 ```
 
+The service is named after the project and the model, so two projects can each have a model called `titanic`. A service that is already installed under its old name keeps it on Linux. On Windows, take the old one away first.
+
 The text fits your system. `--system` chooses another: `systemd` for Linux, `task` for the Windows Task Scheduler, or `winsw` for a Windows service. Ithax-ML only writes the text; installing it needs an administrator. Make it on the computer that runs the model, and for WSL inside WSL.
 
 **The Windows task** needs no password and also runs when nobody is signed in.
@@ -116,6 +119,7 @@ ithax-ml stream --model titanic --in events.jsonl --out scored.jsonl
 - After a crash, the last batch may appear twice. Drop duplicates by `source` and `offset`. From standard input, nothing can be repeated.
 - For a new file every day, give a pattern in quotes: `--in "events-*.jsonl"`. The files are read in the order of their names, and a file is finished when a later one exists. Don't add to or rename finished files.
 - `--out` has to be a new file or one that `stream` wrote before. Others are refused, so nothing of yours is cut off.
+- Empty lines are left out.
 - Records that can't be scored go to `scored.jsonl.rejects.jsonl`, with the reason and its `code`.
 - Blanks aren't filled from the record before, because the answer would depend on where a batch ends. If the records are a history in order, add `--fill-from-batch`.
 - A model for the order within lists gives its score, but no place: a stream doesn't get all rows of a list together. Score a file for the places.

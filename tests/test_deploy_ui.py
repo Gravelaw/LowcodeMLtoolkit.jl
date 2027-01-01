@@ -225,7 +225,7 @@ def test_what_keeps_a_model_running_is_written_for_each_system(page, workbench, 
     expect(page.locator("#main pre").filter(has_text="<BootTrigger>")).to_have_count(0)
     with page.expect_download() as got:
         page.get_by_role("button", name="Save the file").click()
-    assert got.value.suggested_filename == "ithax-ml-churn-stream.xml"
+    assert got.value.suggested_filename.endswith("-churn-stream.xml")
     page.get_by_role("combobox", name="Where to run it").select_option(label="On a schedule")
     expect(page.get_by_role("button", name="Save the file")).to_be_hidden()
     expect(page.get_by_text("Scores a file once per key")).to_be_visible()

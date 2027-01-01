@@ -5,7 +5,7 @@ import inspect
 
 import pytest
 
-from lowcodeml import actions, doors, gate, mcp_server
+from lowcodeml import actions, doors, gate, mcp_server, registry
 from lowcodeml.api import Workspace
 from lowcodeml.cli import build_parser
 from lowcodeml.mcp_server import Server
@@ -98,3 +98,14 @@ async def test_a_connection_that_only_reads_changes_nothing(tmp_path):
     # What it worked out is kept to be faster next time, and the overview was a job.
     assert {f.parts[0] for f in changed} <= {"assistant.jsonl", "data", "jobs"}, changed
     assert all(after.get(f) == content for f, content in before.items())
+
+
+@pytest.mark.parametrize("command", ["promote", "rollback", "withdraw", "putback"])
+def test_the_command_line_can_say_all_that_going_live_takes(command):
+    """A door has to lead to the same thing with the same inputs: `promote` once had no way to say which version was
+    live when somebody decided."""
+    function = getattr(registry, {"putback": "put_back"}.get(command, command))
+    takes = {name for name, p in inspect.signature(function).parameters.items() if p.kind is p.KEYWORD_ONLY}
+    args = ["model", command, "churn@1", "--by", "Ann", "--reason", "x"]
+    known = vars(build_parser().parse_args(args))
+    assert takes <= known.keys()

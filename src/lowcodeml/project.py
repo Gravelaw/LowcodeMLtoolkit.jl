@@ -75,6 +75,12 @@ IGNORED = [
     "pipelines/",
     ".tmp/",
     ".*lock",
+    # What was asked and answered in use, with the secret that hides whose rows they are, and the scores of single parts.
+    "live/",
+    "live-secrets.json",
+    "assistant.jsonl",
+    "locked/",
+    "scores/",
 ]
 STORAGE = "duckdb"  # how a new project keeps its tables, see store_files.py
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
@@ -266,6 +272,15 @@ def append_line(path: Path, entry: dict) -> None:
 
 
 NOT_WRITABLE = "The folder {} cannot be written. Check its permissions, or whether the drive is read-only."
+
+
+def keep_out_of_git(project: Path) -> None:
+    """Bring the .gitignore of an older project up to date, unless somebody added lines of their own."""
+    file = project / ".gitignore"
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        lines = file.read_text(encoding="utf-8").split()
+        if set(lines) < set(IGNORED):
+            write_atomic(file, "\n".join(IGNORED) + "\n")
 
 
 def may_write(folder: Path) -> bool:
@@ -476,6 +491,13 @@ def slow_drive(folder: Path, mounts: Path = Path("/proc/mounts")) -> bool:
     return max(found, default=(0, ""))[1] in ("9p", "drvfs", "virtiofs")
 
 
+def _projects_below(folder: Path) -> str:
+    with contextlib.suppress(OSError):
+        if found := sorted(p.parent.name for p in folder.glob("*/project.toml"))[:5]:
+            return f" Below it: {', '.join(found)}. Name one with -p."
+    return " Make one with: ithax-ml create FOLDER"
+
+
 class Store:
     """The project folder. `Project` in api terms is built on top of it in __init__.py."""
 
@@ -484,7 +506,7 @@ class Store:
     def __init__(self, path: str | Path):
         self.path = Path(path).resolve()
         if not (self.path / "project.toml").is_file():
-            raise PipelineError(f"No project found in {self.path}.", "not_found")
+            raise PipelineError(f"No project found in {self.path}.{_projects_below(self.path)}", "not_found")
         version = self.manifest().get("format_version")
         if version not in READABLE:
             raise PipelineError(

@@ -602,6 +602,7 @@ COMMANDS: dict[str, str] = {
     "clean": "suggest_cleaning",
     "fills": "suggest_fills",
     "profile": "profile_table",
+    "tables": "describe_project",
     "space": "disk_space",
     "delete": PERSON,
     "rename": "rename_project",

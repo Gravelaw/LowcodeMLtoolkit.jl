@@ -325,6 +325,11 @@ def how_to_connect(
     lines.append(
         f"{GOES_TO} Projects send results only, no rows. To change that: ithax-ml assistants -p PROJECT"
     )
+    if tools is None:
+        lines.append(
+            "An app that loads every tool at once chooses better among fewer, and some refuse more than 128. Then add "
+            "--tools, such as --tools data,explore"
+        )
     return "\n".join(lines)
 
 
@@ -392,7 +397,11 @@ def in_words(found: dict) -> str:
         lines.append(f"People: {', '.join(found['people'])}. They are counted, and never named.")
     if found["question"]:
         lines += [f"Columns of {t['table']}: {', '.join(t['names'])}." for t in found["about"] if t["open"]]
-        lines.append(found["question"])
+        # Written for the assistant. Here the person reads it.
+        said = found["question"].replace(" Ask the user, only they can answer.", " Only you can answer.")
+        lines.append(
+            said.replace("They answer once for all tables, under", "Answer once for all tables, under")
+        )
     for one in (t for t in found["about"] if t["new"]):
         lines.append(
             f"New columns of {one['table']}: {', '.join(one['new'])}. An assistant gets their places, not their names. "

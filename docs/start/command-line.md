@@ -51,7 +51,7 @@ ithax-ml add customers.csv
 
 | To | Commands |
 | --- | --- |
-| look | `overview`, `profile`, `about`, `chart`, `query` |
+| look | `tables`, `overview`, `profile`, `about`, `chart`, `query` |
 | bring in and clean | `add`, `connect`, `clean`, `types`, `names`, `blanks`, `rules` |
 | put together | `combine`, `reshape`, `query --save` |
 | test | `test`, `describe`, `survival` |
@@ -69,6 +69,7 @@ ithax-ml add customers.csv
 - **Names with spaces or signs** go in quotes: `"Total due"`, `"amount=Amount due"`, `"day=24 months"`.
 - **Looking changes nothing.** `clean`, `combine`, `reshape` and `change` only show what would happen, until you add `--save` or name a fix.
 - **Runs** can be written `1` or `0001`. A registered model is `churn@2`, and the one in use `churn@production`.
+- **Nothing of yours is overwritten by accident.** `--out` writes over a file that Ithax-ML made before. For any other file, add `--replace`.
 - **Ctrl+C** stops a command. In a search for settings, the first Ctrl+C keeps the best model so far, and the second stops at once.
 
 ## Put a result into the report
@@ -110,8 +111,9 @@ ithax-ml runs --json | jq -r '.[].id'
 | 5 | alert: drift, or a pipeline that is late or failed | look at the model or the pipeline |
 | 6 | a model file is damaged, changed or not allowed to run its code | get it again, or allow the code |
 | 7 | out of memory | take fewer rows or columns, or close other programs |
-| 8 | the project is busy, another version went live meanwhile, or test rows are in the way | read the message, then try again |
-| 9 | a file, server or password couldn't be used, or the disk is full | try again later |
+| 8 | the project is busy, a name is taken, another version went live meanwhile, or test rows are in the way | read the message, then try again |
+| 9 | a file, server, port or password couldn't be used, or the disk is full | read which one, then try again |
+| 130 | you stopped it with Ctrl+C | |
 
 On Linux and Macs:
 

@@ -54,7 +54,7 @@ JSON_TYPES = {
 def json_type(kind: str) -> dict:
     """How a program that writes JSON sends a value of this type."""
     if kind in core.CLOCK_TYPES:
-        return {"type": "string", "format": "time"}
+        return {"type": "string"}  # "time" would ask for an offset, as "date-time" does below
     if kind in core.DATE_TYPES:
         # "date-time" would ask for an offset, which a time that the clocks showed does not have.
         return {"type": "string"} | ({} if kind in core.MOMENT_TYPES else {"format": "date"})

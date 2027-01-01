@@ -196,6 +196,8 @@ def chart(
     fit gives way to the suggested one instead of being refused.
     The answer has `settings`, which draw the same chart again, and `result`, the numbers of that kind.
     """
+    by_title = {k.title.casefold(): key for key, k in KINDS.items()}
+    kind = by_title.get(kind.casefold(), kind) if kind else kind
     if kind is not None and kind not in KINDS:
         found = find_kind(kind)
         hint = f" {found[0]['title']}: {found[0]['why']}" if found else f" Use one of: {', '.join(KINDS)}."

@@ -12,6 +12,8 @@ A project made with one version opens in every later one. It may not open in an 
 - **Score a table of the project by its name:** `ithax-ml score --run 1 --in customers --out scored.csv`.
 - **Set one check aside, not all:** `ithax-ml model promote churn@4 --waive-check "final evaluation"`. With `--from 3`, nothing changes if another version went live meanwhile.
 - **A service for other computers starts by itself too:** `ithax-ml model autostart` takes `--host`, `--certificate` and `--certificate-key`, and says how to make the key.
+- **`ithax-ml tables`** lists the tables of a project and takes one out with `--remove`. It says first what uses the table. The files stay until you free up the space.
+- **Say how long a record is kept:** `ithax-ml live --model churn --keep 90`.
 - **Help that begins with what you want to do,** and a mistyped command names the nearest one.
 
 **Repaired**
@@ -28,11 +30,22 @@ A project made with one version opens in every later one. It may not open in an 
 - A connection that never ends its request no longer keeps others out.
 - Assistants get years and months, pairs of columns, the terms of a regression and the parts of a change, which were left out before. Commands that they tell you can be copied as they are.
 - Assistants ask before they take away rules and steps that you made, and before they set rules that answers must meet.
+- `--out` no longer writes over a file that Ithax-ML did not make, unless you add `--replace`.
+- Two projects with a model of the same name get services with different names.
+- `model renew` with the same rows again makes no second version of the same model.
+- A port that is in use, a password without a window to type it in, and a command stopped with Ctrl+C end with a sentence and an exit code of their own.
+- A stream leaves out empty lines, and refuses a model whose columns have the names it needs for itself.
+- Commands understand the words of the app, such as `average`, `total` and "Bar chart". `mean`, `sum` and `bars` still work.
+- `/openapi.json` describes the key and the likely label. `/metrics` names the version of the model.
+- A packaged model keeps its version number on the other computer.
+- **Security:** files that should stay on your computer are kept out of git more completely.
 - Commands that a message tells you to type have every name in quotes that needs them.
 
 **Do again**
 
 - Scripts that read exit codes: a version that was taken out of use now gives 4, not 3, and a version that changed meanwhile gives 8.
+- A service of a model on Windows: take it away before you install it anew, because its name is another one now. On Linux an installed service keeps its name.
+- Scripts that write with `--out` over a file from elsewhere: add `--replace`.
 - Lists that a stream scored: score them as a file, if you used the places.
 
 ## 0.2.0b5

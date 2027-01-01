@@ -131,7 +131,7 @@ def describe_groups(
         options = {"group": group, "one_row": one_row, "visit": visit and f"{visit_column} = {visit}"}
         if not person:  # nobody said which rows belong together, but a name may show it
             for check in stats._repeated_check(store, table, [group], where, several=True):
-                more = " Or give that column the use Group, and choose here which row counts for each."
+                more = " Or give that column the use Group, and say which row counts for each."
                 checks.append(check | {"detail": check["detail"] + more})
         checks += _p_values(
             store, table, lf, parts, options | {"where": where}, scope, figures, family or question

@@ -31,6 +31,8 @@ Always, unless you set a number of days under "How long is it kept?" on **Deploy
 ithax-ml live --model titanic --forget 90
 ```
 
+To set the number of days from the command line, use `--keep 90`, or `--keep always`. What is older goes at once and can't be brought back.
+
 A record in a folder of its own has no such limit. Delete its files yourself.
 
 ## Say what really happened
@@ -76,7 +78,7 @@ It needs 1,000 rows. With fewer there is no verdict, and the exit code is still 
 ithax-ml model renew titanic --rows march.csv
 ```
 
-This adds the rows whose outcome is known, from the file itself or from the record, sets new test rows aside, trains with the same settings and registers the next version. It doesn't go live until you [promote](versions.md) it.
+This adds the rows whose outcome is known, from the file itself or from the record, sets new test rows aside, trains with the same settings and registers the next version. It doesn't go live until you [promote](versions.md) it. If the rows and outcomes are the same as last time, no new version is made, and the answer says so.
 
 A customer who comes back with other values is a new row. All rows of one id then stay together, either to learn from or as test rows. If the record has several questions about an id, say which one the rows belong to with `--asked-on`.
 

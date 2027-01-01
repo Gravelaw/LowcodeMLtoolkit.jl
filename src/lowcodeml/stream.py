@@ -26,6 +26,7 @@ from . import portable as core
 from .portable import PipelineError
 from .project import read_json, write_json
 from .scoring import Scorer
+from .words import listed
 
 if TYPE_CHECKING:
     from .follow import Follower
@@ -51,6 +52,12 @@ class Source(Protocol):
     def commit(self, position: int) -> None: ...
 
 
+ADVICE = (
+    "Delete the checkpoint to read the new file from its start. Where a new file begins each day, give each a name of its "
+    "own, such as events-2025-01-31.jsonl, and read them all with --in 'events-*.jsonl'."
+)
+
+
 class FileSource:
     """Complete lines of a JSONL file that another program appends to."""
 
@@ -65,7 +72,7 @@ class FileSource:
             False  # nothing more is written to it, so a last line without its line end is a row as well
         )
         self.unfinished = 0  # bytes of a last line without its line end
-        self.advice = "Delete the checkpoint to restart." if advice is None else advice
+        self.advice = ADVICE if advice is None else advice
         self._first, self._file = self._fingerprint()
         if resume and self.checkpoint.is_file():
             saved = read_json(self.checkpoint)
@@ -406,6 +413,8 @@ def score_batch(
         )
 
     for record in batch:
+        if not record.value.strip():
+            continue  # an empty line is no row
         try:
             row = json.loads(record.value)
             if not isinstance(row, dict):
@@ -437,6 +446,20 @@ def score_batch(
     return rows, rejected
 
 
+OF_STREAM = ("source", "offset", "model", "prediction_id")
+
+
+def _own_names(scorer: Scorer) -> None:
+    """A column of the answer that is called like a field of the stream would take its place."""
+    columns = [*core.as_names(scorer.spec.get("id") or []), scorer.spec["target"]]
+    if taken := [c for c in columns if c in OF_STREAM]:
+        raise PipelineError(
+            f"The answers of this model have a column {listed(taken)}, and each line of a stream already has a field of "
+            "that name. Rename the column in the table and train again, or use the HTTP service.",
+            "usage",
+        )
+
+
 def run_stream(
     scorer: Scorer,
     source: Source,
@@ -462,6 +485,7 @@ def run_stream(
             "A forecast needs a whole history, not one row at a time. Use batch scoring or the HTTP service.",
             "usage",
         )
+    _own_names(scorer)
     if scorer.place:
         print(
             f"note: {scorer.place} is left out, because a stream does not get all rows of a list together. Score a file "

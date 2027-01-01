@@ -360,6 +360,10 @@ def export_run(
         raise PipelineError(f"format must be one of: {', '.join(exchange.FORMATS)}.", "usage")
     if format != "project" and (score_table or contract or since or ahead):
         raise PipelineError("Only the Python project repeats predictions for a table.", "usage")
+    if contract and not score_table:
+        raise PipelineError(
+            "A contract checks the rows that are predicted, so it needs a table for them.", "usage"
+        )
     if out:
         final = Path(out)
         if final.exists() and (not final.is_dir() or any(final.iterdir())):

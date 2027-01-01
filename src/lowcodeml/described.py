@@ -255,8 +255,13 @@ def _strings(description: str) -> dict:
     return {"type": "array", "items": {"type": "string"}, "description": description}
 
 
-def with_columns(general: dict, scorer: Scorer, manifest: dict) -> dict:
+def with_columns(general: dict, scorer: Scorer, manifest: dict, needs_key: bool = False) -> dict:
     """The general description of the service, filled in for this version of the model."""
+    if needs_key:
+        general["components"]["securitySchemes"] = {"key": {"type": "http", "scheme": "bearer"}}
+        for address, ways in general["paths"].items():
+            for about in ways.values() if address != "/health" else ():
+                about["security"] = [{"key": []}]
     path = scorer.folder / "baseline.json"
     baseline = read_json(path) if path.is_file() else {}
     rows = example_rows(scorer, baseline)
@@ -270,6 +275,10 @@ def with_columns(general: dict, scorer: Scorer, manifest: dict) -> dict:
         "run": manifest["run"],
         "sha256": scorer.sha256,
     }
+    if (manifest.get("codes") or {}).get(scorer.spec["target"]) and "properties" in answer:
+        name = "label_name" if "label" in answer["properties"] else "label"
+        words = "With `labels`: the name of the answer, which is a code."
+        answer["properties"][name] = {"type": ["string", "null"], "description": words}
     columns = _columns(scorer, baseline)
     schemas = general["components"]["schemas"]
     for unused in ("HTTPValidationError", "ValidationError"):
@@ -287,6 +296,16 @@ def with_columns(general: dict, scorer: Scorer, manifest: dict) -> dict:
                 "model": {"$ref": "#/components/schemas/Model"},
                 "predictions": {"type": "array", "items": {"$ref": "#/components/schemas/Answer"}},
                 "warnings": _strings("What to know before using the answers."),
+                **(
+                    {
+                        "plan_sha256": {
+                            "type": "string",
+                            "description": "A checksum of what was known ahead. The same plan gives the same one.",
+                        }
+                    }
+                    if scorer.forecasts
+                    else {}
+                ),
                 "prediction_ids": _strings("Names of the answers, to send what really happened later."),
                 "rows": {
                     "type": "array",
