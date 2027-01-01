@@ -11,6 +11,7 @@ from .portable import PipelineError
 from .project import Store
 
 EXAMPLES = 20
+words = core.rule_words
 
 
 def _answers(store: Store, table: str) -> set[str]:
@@ -25,7 +26,8 @@ def of(store: Store, table: str) -> list[dict]:
     return store.table_entry(table).get("rules", [])
 
 
-def _tidy(rule: dict) -> dict:
+def short(rule: dict) -> dict:
+    """A rule as it is kept, without what is the same as leaving it out."""
     core.check_rule({k: v for k, v in rule.items() if v is not None})
     return {k: v for k, v in rule.items() if v not in (None, [], "") and (k, v) != ("share", 0)}
 
@@ -37,7 +39,7 @@ def set_rules(store: Store, table: str, rules: list[dict], revision: int | None 
     kept, before = [], of(store, table)
     for number, rule in enumerate(rules, 1):
         try:
-            rule = _tidy(rule)
+            rule = short(rule)
             if rule not in before:  # one whose column went away since may stay, and says so
                 core.rule_tests(rule, schema)
                 for formula in (rule.get("formula"), rule.get("when")):
@@ -68,7 +70,7 @@ def check_table(store: Store, table: str, rules: list[dict] | None = None) -> di
     """How many rows break each rule, with the first of them. Locked test rows are not looked at. Without `rules`,
     the saved ones are checked."""
     lf, scope = tables.scoped_scan(store, table, exact=True)
-    asked = of(store, table) if rules is None else [_tidy(r) for r in rules]
+    asked = of(store, table) if rules is None else [short(r) for r in rules]
     found = core.check_rules(lf, asked, EXAMPLES)
     for one in found if rules is not None else []:
         if "not_checked" in one:

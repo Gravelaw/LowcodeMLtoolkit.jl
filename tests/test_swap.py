@@ -556,7 +556,8 @@ def walk(shop, run, folder, model, options):
         "orders" if len(first) == known.width else "first", folder / "next.csv", runs=[run["id"]]
     )
     assert not again["runs_failed"] and len(again["runs"]) == 1, again["runs_failed"]
-    seen["made again"] = again["tables"][0]["rows"], [r["title"] for r in again["results"]]
+    titles = [r["title"].replace(run["label"], "the model") for r in again["results"]]
+    seen["made again"] = again["tables"][0]["rows"], titles
     return seen
 
 

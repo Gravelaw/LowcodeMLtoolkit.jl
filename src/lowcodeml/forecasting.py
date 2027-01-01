@@ -1719,10 +1719,22 @@ def forecast_view(
     settings = scorer.spec["split"]
     shown = as_shown.for_scorer(store, scorer, source)
     frame = scorer.frame(shown.named)
-    out, panel, notes = pf.forecast_rows(scorer.fitted, frame)
+    other = None
+    try:
+        out, panel, notes = pf.forecast_rows(scorer.fitted, frame)
+    except PipelineError as error:
+        if not plan or error.code != "plan_missing":
+            raise
+        # The table says nothing about the coming periods, so there is only one plan: the one that was given.
+        out, panel, notes = pf.forecast_rows(scorer.fitted, frame, plan)
+        given = ", ".join(f"{k} = {v}" for k, v in plan.items())
+        notes.append(
+            f"The table has no plan for these periods. This forecast is for {given}, in all of them."
+        )
+    else:
+        other = pf.forecast_rows(scorer.fitted, frame, plan)[0] if plan else None
     notes = [*shown.notes, *notes]
-    other = pf.forecast_rows(scorer.fitted, frame, plan)[0] if plan else None
-    if plan:
+    if other is not None:
         notes.append(
             "The two plans differ by what usually went together in the past. That does not prove that the plan is the "
             "cause: a promotion may have been held on days that sell well anyway."
@@ -1776,7 +1788,7 @@ def forecast_view(
         "ahead": _coming(panel, scorer.spec, place) if total is None else {},
         "totals": len(pf.totals_of(panel)),
         "plan_sha256": pf.plan_checksum(panel, scorer.spec),
-        **({"plan": plan, "other": other[target][at].to_list()} if plan else {}),
+        **({"plan": plan, "other": other[target][at].to_list()} if other is not None else {}),
         "notes": notes,
     }
 

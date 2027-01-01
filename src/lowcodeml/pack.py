@@ -34,6 +34,7 @@ from . import portable as core
 from .portable import PipelineError
 from .project import EXACT_FORMAT, Store, check_name, is_link, now, read_json, write_atomic, write_json
 from .training import Progress, silent
+from .typed import command
 from .words import listed, plural
 
 FILE = "pack.json"
@@ -116,7 +117,7 @@ def pack(store: Store, folder: str | Path) -> dict:
         "files": [{"file": f, "table": t["name"]} for t in tables for f in t["files"]],
         "without_numbers": [a["title"] for a in asked if not a["numbers"]],
         "own_code": [n for n in own_code.FILES if (folder / n).is_file()],
-        "command": f'ithax-ml repeat "{folder}" --files FOLDER-WITH-THE-FILES',
+        "command": f"{command(None, 'repeat', folder)} --files FOLDER-WITH-THE-FILES",
     }
 
 
@@ -332,7 +333,7 @@ def _read_me(content: dict, store: Store) -> str:
             f"2. Install Ithax-ML {content['program']}. requirements.txt has the versions of all packages.",
             "3. Run this in the folder above this one:",
             "",
-            f'   ithax-ml repeat "{"THIS-FOLDER"}" --files FOLDER-WITH-THE-FILES',
+            "   ithax-ml repeat THIS-FOLDER --files FOLDER-WITH-THE-FILES",
             "",
             "It makes a project of its own, asks every question again and compares each number. A file with other",
             "content is refused by name. The folder code has the code or SQL of each result.",

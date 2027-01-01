@@ -41,6 +41,7 @@ def refresh(
     fits = {"accept_blanks": accept_blanks, "own_types": own_types, "keep_test_rows": keep_test_rows}
     lock = store.path / f".refresh-{digest(table)}.lock"
     with held(lock, f"'{table}' is being updated already. Wait for that to end."):
+        token = places.AGAIN.set(True)
         try:
             done = KINDS[place["kind"]](
                 store, table, place, fits, SETTLE if settle is None else settle, progress
@@ -56,6 +57,8 @@ def refresh(
             raise PipelineError(
                 f"The file of '{table}' could not be read: {error.strerror}.", AWAY
             ) from error
+        finally:
+            places.AGAIN.reset(token)
     return {"table": table, "fresh": False, "now_outdated": []} | done
 
 

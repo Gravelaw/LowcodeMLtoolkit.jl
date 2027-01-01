@@ -25,7 +25,7 @@ import psutil
 
 from . import registry
 from .portable import PipelineError
-from .project import Store, read_json
+from .project import LOOPBACK, Store, read_json
 
 SYSTEMS = {
     "systemd": "Linux (systemd)",
@@ -48,8 +48,12 @@ def text_for(
     port: int = 8080,
     source: str | None = None,
     out: str | None = None,
+    host: str = "127.0.0.1",
+    certificate: str | None = None,
+    certificate_key: str | None = None,
 ) -> dict:
-    """The file to save, where to put it, and the commands that install it, start it and take it away again."""
+    """The file to save, where to put it, and the commands that install it, start it and take it away again. With a
+    `host` for other computers, they also make the key, which never stands in the text."""
     system = system or ("task" if ON_WINDOWS else "systemd")
     for word, value, known in (("system", system, SYSTEMS), ("job", job, JOBS)):
         if value not in known:
@@ -71,7 +75,11 @@ def text_for(
             _whole(out or str(beside / "scored.jsonl")),
         ]
     else:
-        order += ["--port", str(port)]
+        order += ["--port", str(port), *(["--host", host] if host not in LOOPBACK else [])]
+        if certificate_key and not certificate:
+            raise PipelineError("A --certificate-key needs its --certificate.", "usage")
+        for word, file in (("--certificate", certificate), ("--certificate-key", certificate_key)):
+            order += [word, _whole(file)] if file else []
     order += ["--watch", *(["--allow-code"] if manifest.get("runs_project_code") else [])]
     if any(not c.isprintable() for part in (user, *order) for c in part):
         raise PipelineError("A name or path has characters that cannot stand in such a file.", "usage")
@@ -81,6 +89,8 @@ def text_for(
     write = {"systemd": _systemd, "task": partial(_task, why=why), "winsw": _winsw}[system]
     about = f"Ithax-ML {'scores a stream' if job == 'stream' else 'answers over HTTP'} with {model}"
     found = write(name, about, order, user, store.path, with_computer)
+    if job == "service":
+        _tell_of_key(found, name, system, host not in LOOPBACK)
     here, there = ("Windows", "Linux") if ON_WINDOWS else ("Linux", "Windows")
     if (system == "systemd") == ON_WINDOWS:  # paths and the user are those of this computer
         inside = " In WSL, that is inside WSL, with Ithax-ML installed there." if there == "Linux" else ""
@@ -89,6 +99,28 @@ def text_for(
             f"is to run the model.{inside} {found['note']}"
         ).strip()
     return {"system": system, "name": name, **found}
+
+
+def _tell_of_key(found: dict, name: str, system: str, needed: bool) -> None:
+    """Where the key of a service goes. It is needed for other computers, and behind a proxy that hands on its name."""
+    if system == "systemd":
+        file = f"/etc/{name}.env"
+        found["text"] = found["text"].replace(
+            "\nExecStart=",
+            f"\n# ITHAX_ML_API_KEY=... in this file, if the service has a key\nEnvironmentFile=-{file}\nExecStart=",
+        )
+        make = f"""python3 -c 'import secrets; print("ITHAX_ML_API_KEY=" + secrets.token_hex(32))' | sudo sh -c 'umask 077; cat > {file}'"""
+        if needed:
+            found["commands"] = f"{make}\n{found['commands']}"
+            found["remove"] += f"\nsudo rm {file}"
+            found["note"] = (
+                f"The first command makes the key. Programs that ask need it: sudo cat {file}. {found['note']}".strip()
+            )
+    elif needed:
+        found["note"] = (
+            'Make a key first, as a variable of this computer: setx /M ITHAX_ML_API_KEY "a long random text". Whoever '
+            f"signs in to this computer can read it. {found['note']}"
+        )
 
 
 def _whole(path: str) -> str:

@@ -830,8 +830,8 @@ IMMEDIATE: dict[str, Callable] = {
     "prediction_files": registry.prediction_files,
     "promote": registry.promote,
     "rollback": registry.rollback,
-    "withdraw": lambda store, name, version, by, reason: registry.withdraw(
-        store, f"{name}@{version}", by=by, reason=reason
+    "withdraw": lambda store, name, version, by, reason, expected=None: registry.withdraw(
+        store, f"{name}@{version}", by=by, reason=reason, expected=expected
     ),
     "put_back": lambda store, name, version, by, reason: registry.put_back(
         store, f"{name}@{version}", by=by, reason=reason

@@ -259,7 +259,50 @@ class Scorer:
         result, more = self.table(self.frame(frame.lazy(), from_rows), output, unseen_total, from_rows)
         if seen:
             seen(frame, result)
-        return tables.json_rows(result), notes + more
+        return self.as_json(result), notes + more
+
+    def as_json(self, result: pl.DataFrame) -> list[dict]:
+        """The answers as JSON. An id whose training rows needed text is text in each answer, whatever came with it."""
+        return tables.json_rows(
+            result.with_columns(pl.col(c).cast(pl.String) for c in self.as_text if c in result.columns)
+        )
+
+    @cached_property
+    def as_text(self) -> set[str]:
+        path = self.folder / "baseline.json"
+        return set(read_json(path).get("as_text", []) if self.manifest and path.is_file() else [])
+
+    @property
+    def place(self) -> str | None:
+        """The column with the place of a row in its list. It is right only when all rows of the list come together."""
+        in_lists = self.spec.get("within") and not core.is_survival(self.spec)
+        return f"{self.spec['target']}_place" if in_lists else None
+
+    def _placed_again(self, answers: list[dict], output: str) -> bool:
+        """Places among all the answers, because the rows may have been scored in several parts. With yes or no alone
+        nobody can tell them, and then they are left out."""
+        by, names = self.spec["target"], core.as_names(self.spec["within"])
+        if self.spec["task"] == "classification" and output != "probability":
+            by = f"{by}_probability"
+        if not answers:
+            return True
+        if any(n not in answers[0] for n in (by, *names)):
+            for a in answers:
+                a.pop(self.place, None)
+            return False
+        known = [(i, a) for i, a in enumerate(answers) if a[by] is not None]
+        if not known:
+            return True
+        lists = pl.DataFrame(
+            {n: [None if a[n] is None else str(a[n]) for _, a in known] for n in names},
+            dict.fromkeys(names, pl.String),
+        )
+        places = core.places_in_lists(
+            np.array([a[by] for _, a in known], dtype=float), core.list_numbers(lists, self.spec)
+        )
+        for (_, a), place in zip(known, places.tolist(), strict=True):
+            a[self.place] = place
+        return True
 
     def each_record(
         self,
@@ -326,7 +369,7 @@ class Scorer:
                 seen(raw, result, places)
             if unseen_total is not None:
                 unseen_total.update(counted)
-            answers.extend(zip(places, tables.json_rows(result), strict=True))
+            answers.extend(zip(places, self.as_json(result), strict=True))
             notes.extend(n for n in [*about, *more] if n not in notes)
 
         def part(places: list[int]) -> None:
@@ -370,6 +413,14 @@ class Scorer:
             part(places)
         answers.sort(key=lambda pair: pair[0])
         errors = [in_one(i + 1, found[i]) for i in sorted(found)]
+        if self.place and found:
+            placed = self._placed_again([a for _, a in answers], output)
+            notes = [
+                *notes,
+                f"Rows were left out, so {self.place} is the place among the other rows of a list."
+                if placed
+                else f"Rows were left out, so {self.place} is not told. Ask for the probability too, or send whole lists.",
+            ]
         return Each([a for _, a in answers], [i for i, _ in answers], errors, notes)
 
     def read_records(self, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
@@ -706,6 +757,10 @@ def records_to_frame(
     return frame, notes
 
 
+# What a request only holds when somebody asked for it. Left out now and given before, it is another request.
+NOT_ALWAYS = ("read_as", "fixes", "plan", "under_way", "sources", "names_sha256")
+
+
 def score_file(
     scorer: Scorer,
     source: str | Path,
@@ -750,6 +805,8 @@ def score_file(
         raise PipelineError(
             "Reasons are extra columns, so they cannot go into a file with a fixed layout.", "usage"
         )
+    if contract and not Path(contract).is_file():
+        raise PipelineError(f"File not found: {contract}", "not_found")
     refuse_same_file(out, source, *([contract] if contract else []))
     if rejects:
         rejects = Path(rejects)
@@ -781,9 +838,8 @@ def score_file(
             request["under_way"] = scorer.under_way
         if run_key and out.is_file() and manifest_path.is_file():
             earlier = read_json(manifest_path)
-            same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
-            same = same and earlier.get("read_as") == request.get("read_as")
-            same = same and earlier.get("fixes") == request.get("fixes")
+            asked = {**dict.fromkeys(NOT_ALWAYS), **request, "run_key": run_key}
+            same = all(earlier.get(k) == v for k, v in asked.items())
             same = same and earlier.get("reasons", 0) == reasons
             same = same and earlier.get("with_ids", False) == with_ids
             same = same and (earlier.get("rejected") is not None) == bool(rejects)

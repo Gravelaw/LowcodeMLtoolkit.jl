@@ -8,7 +8,6 @@ from typing import Any
 
 import polars as pl
 
-from . import data as tables
 from . import model_names
 from . import portable as core
 from . import portable_forecast as pf
@@ -17,7 +16,7 @@ from .live_rows import MESSAGES, json_type
 from .portable import PipelineError
 from .project import read_json
 from .scoring import NOT_KNOWN, Scorer
-from .words import plural
+from .words import listed, plural
 
 SHARED_BY = 5  # people or rows that must have a label before it is shown
 START = dt.datetime(2024, 1, 1)
@@ -103,7 +102,8 @@ def _moments(settings: dict, kind: str, count: int) -> list:
 
 
 def example_rows(scorer: Scorer, baseline: dict) -> list[dict]:
-    """Made-up rows that the model answers: one, or for a forecast a history that is long enough."""
+    """Made-up rows that the model answers: one, or for a forecast a history that is long enough, and the coming periods
+    when the model wants to know something about them."""
     inputs = core.read_inputs(scorer.spec)
     row = {c: _value(c, k, scorer, baseline) for c, k in inputs.items()}
     if not scorer.forecasts:
@@ -112,11 +112,13 @@ def example_rows(scorer: Scorer, baseline: dict) -> list[dict]:
     time, target = (_in_file(scorer.spec, c) for c in (settings["time"], scorer.spec["target"]))
     low, *_, high = [0.0, *((baseline["columns"].get(target) or {}).get("edges") or [1.0])][-9:]
     rows: list[dict] = []
+    coming = int(settings["horizon"]) + pf.delay_of(settings) if pf.used_ahead(scorer.spec) else 0
     for count in HISTORY:
-        moments = _moments(settings, inputs[time], count)
+        moments = _moments(settings, inputs[time], count + coming)
         wave = [low + (high - low) * ((7 * i) % 12) / 11 for i in range(count)]
         whole = inputs.get(target) in core.WHOLE_TYPES
         values = [round(v) if whole else float(f"{v:.4g}") for v in wave]
+        values += [None] * coming
         made = (dict(zip((time, target), pair, strict=True)) for pair in zip(moments, values, strict=True))
         rows = [row | {c: v for c, v in one.items() if c in inputs} for one in made]
         try:
@@ -188,7 +190,17 @@ def _answer(scorer: Scorer, rows: list[dict]) -> tuple[dict, list[dict]]:
             properties[name]["description"] = (
                 f"{end} end of the range that should hold {around['share']:.0%} of the real values."
             )
-    answers = tables.json_rows(result)
+    answers = scorer.as_json(result)
+    for name in scorer.as_text & properties.keys():
+        properties[name] = {
+            "type": ["string", "null"],
+            "description": "A whole number as text, because it is too large for some programs.",
+        }
+    if scorer.place in properties:
+        properties[scorer.place]["description"] = (
+            f"The place among the rows of this request with the same {listed(core.as_names(spec['within']))}, 1 for the highest. "
+            "Send all rows of a list together."
+        )
     return {"type": "object", "required": list(properties), "properties": properties}, answers
 
 
@@ -248,7 +260,10 @@ def with_columns(general: dict, scorer: Scorer, manifest: dict) -> dict:
     path = scorer.folder / "baseline.json"
     baseline = read_json(path) if path.is_file() else {}
     rows = example_rows(scorer, baseline)
-    answer, answers = _answer(scorer, rows)
+    try:
+        answer, answers = _answer(scorer, rows)
+    except PipelineError:  # no made-up row fits, such as text that a step reads a dose from
+        answer, answers, rows = {"type": "object", "description": "The answer to one row."}, [], []
     names = {
         "name": scorer.name,
         "version": scorer.version,
@@ -302,16 +317,17 @@ def with_columns(general: dict, scorer: Scorer, manifest: dict) -> dict:
             elif address != "/health":
                 about["responses"]["401"] = {"description": said["401"], **fails}
     predict = general["paths"]["/v1/predict"]["post"]
-    predict["requestBody"]["content"]["application/json"]["example"] = {"rows": rows}
+    if rows:
+        predict["requestBody"]["content"]["application/json"]["example"] = {"rows": rows}
     predict["responses"]["200"]["content"]["application/json"] = {
         "schema": {"$ref": "#/components/schemas/PredictResponse"},
-        "example": {"model": names, "predictions": answers, "warnings": []},
+        **({"example": {"model": names, "predictions": answers, "warnings": []}} if rows else {}),
     }
-    general["info"]["description"] = _words(scorer, manifest)
+    general["info"]["description"] = _words(scorer, manifest, bool(rows))
     return general
 
 
-def _words(scorer: Scorer, manifest: dict) -> str:
+def _words(scorer: Scorer, manifest: dict, example: bool) -> str:
     version = f", version {scorer.version}" if scorer.version else ""
     text = f"{manifest['name']}{version}: {model_names.today(manifest['label'])}."
     if scorer.forecasts:
@@ -322,5 +338,6 @@ def _words(scorer: Scorer, manifest: dict) -> str:
         )
     elif manifest["target"]:
         text += f" It predicts {manifest['target']}."
-    text += " The example rows are made up."
+    if example:
+        text += " The example rows are made up."
     return text if scorer.learned is not None or scorer.forecasts else f"{text} {NOT_KNOWN}"

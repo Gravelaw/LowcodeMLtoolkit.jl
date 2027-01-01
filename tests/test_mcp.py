@@ -102,7 +102,7 @@ async def test_an_assistant_cannot_vouch_for_a_column(home):
         call = Assistant(client, asked)
         await load(call)
         assert "said no" in await call.refused("set_columns", **at, **vouch)
-        assert "Is 'age' always known before 'left' is?" in asked[-1]
+        assert "Is 'age' always known before the target is?" in asked[-1]  # its name is not told yet
         before = (await call("set_columns", **at))["types"]["city"]
         assert "said no" in await call.refused("set_columns", **at, **give_up)
         assert "values of 'city' into blanks" in asked[-1]
@@ -288,7 +288,7 @@ async def test_the_question_says_which_test_rows_come(home):
     client, _ = connect(server(home).mcp)
     async with client:
         said = await Assistant(client, []).refused("split_data", project="demo", table="copy", keep="people")
-        assert 'ithax-ml split "copy" --keep "people" -p' in said
+        assert "ithax-ml split copy --keep people -p" in said
 
 
 async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):

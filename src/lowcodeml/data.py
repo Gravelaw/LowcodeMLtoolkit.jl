@@ -1008,6 +1008,23 @@ def _zeros(lf: pl.LazyFrame, columns: list[str]) -> list[str]:
     return [c for c in columns if seen[c]]
 
 
+def _gone(compared: dict) -> list[str]:
+    missing = compared.get("missing")
+    return (
+        [f"Columns of '{compared['with']}' that are missing here: {', '.join(missing)}."] if missing else []
+    )
+
+
+def _new(compared: dict) -> list[str]:
+    new = compared.get("new")
+    return [f"Columns that '{compared['with']}' did not have: {', '.join(new)}."] if new else []
+
+
+def other_columns(compared: dict) -> list[str]:
+    """Which columns a newer file lost and which are new, in sentences. One with another name is both."""
+    return [*_gone(compared), *_new(compared)]
+
+
 def _says(compared: dict) -> list[str]:
     """The differences in sentences, the most serious first."""
     table, said = compared["with"], []
@@ -1033,8 +1050,8 @@ def _says(compared: dict) -> list[str]:
         where = "every row" if f["count"] == f["of"] else f"{f['count']:,} of {f['of']:,} rows"
         before = "values" if f["count"] == f["of"] else "no blanks"
         said.append(f"'{column}' is blank in {where}. In '{table}' it had {before}.")
-    if compared["missing"]:
-        said.append(f"Columns of '{table}' that are missing here: {', '.join(compared['missing'])}.")
+    gone, new = _gone(compared), _new(compared)
+    said += gone
     for column, f in compared["labels"].items():
         what = "a value" if f["count"] == 1 else f"{f['count']:,} values"
         shown = ", ".join(f'"{v[:40]}"' for v in f["labels"][:3]) + (" and others" if f["count"] > 3 else "")
@@ -1046,8 +1063,7 @@ def _says(compared: dict) -> list[str]:
         said.append(f"'{column}' has the type {f['type']} here. In '{table}' it is {f['before']}.")
     for step in compared["idle"]:
         said.append(f"A fix taken over from '{table}' found nothing to change: {step}.")
-    if compared["new"]:
-        said.append(f"Columns that '{table}' did not have: {', '.join(compared['new'])}.")
+    said += new
     if compared.get("not_compared"):
         said.append(f"Labels and blanks were not compared with '{table}'. {compared['not_compared']}")
     return said
@@ -1143,6 +1159,8 @@ def _name_table(
         entry["unsure"] = unsure
     if place:
         entry["place"] = place
+        if not places.AGAIN.get() and not ACTOR.get():  # a person added it here
+            places.remember(place)
     manifest["tables"][name] = entry
     if before:  # the rows before these say which period was the last one then, see again.py
         earlier = before["snapshot"] if before["snapshot"] != snapshot else before.get("earlier")
@@ -5863,6 +5881,9 @@ def preview(
     return {"columns": [c for c in df.columns if c != ROW], "rows": json_rows(df), "offset": offset, **scope}
 
 
+EXACT = 2**53  # a browser rounds larger whole numbers
+
+
 def json_rows(df: pl.DataFrame) -> list[dict]:
     """Rows that survive JSON and a browser: dates as text and integers beyond 2^53 as strings."""
     out = []
@@ -5876,7 +5897,7 @@ def json_rows(df: pl.DataFrame) -> list[dict]:
             column = column.dt.to_string("%H:%M:%S")
         elif column.dtype.is_temporal():
             column = column.dt.to_string("iso") if column.dtype != pl.Date else column.cast(pl.String)
-        elif column.dtype.is_integer() and column.len() and (column.abs().max() or 0) > 2**53:
+        elif column.dtype.is_integer() and column.len() and (column.abs().max() or 0) > EXACT:
             column = column.cast(pl.String)
         elif column.dtype.is_float():
             column = pl.select(

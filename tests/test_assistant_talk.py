@@ -167,7 +167,9 @@ async def test_what_a_person_wrote_into_a_rule_stays_here(home):
         ):
             result = await client.call_tool(tool, {**P, **more})
             text = result.content[0].text
-            assert "income > …" in text and "34567" not in text, (tool, text)
+            assert "34567" not in text, (tool, text)
+            # Whether the answers meet the rules of a person is for that person alone.
+            assert tool != "describe_project" or "income > …" in text, text
         # What the assistant says itself is no news to it.
         rule = {"when": "income > 45678.5", "answer": "yes"}
         assert "45678.5" in json.dumps(await Assistant(client, asked)("set_answer_rules", **T, rules=[rule]))
@@ -342,7 +344,7 @@ async def test_advice_leads_on(home):
             await call("save_query", **P, sql=f"SELECT city, {column} FROM people", table=name)
         p.assistants(allow=["one"])
         said = await call.refused("summarize", **P, table="two", by=["city"])
-        command = re.search(r"ithax-ml assistants (--allow one two)\.", said)
+        command = re.search(r"ithax-ml assistants (--allow one two) -p", said)
         assert command, said
         # The command that is told takes nothing back.
         assert main(["assistants", "-p", str(p.store.path), *command[1].split()]) == 0

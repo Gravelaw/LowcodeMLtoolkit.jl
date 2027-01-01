@@ -432,7 +432,8 @@ def score_batch(
     for at, answer in zip(done.places, done.answers, strict=True):
         named = {"prediction_id": keys[at]} if recorder and recorder.needs_keys else {}
         about = {"source": source, "offset": good[at][0].offset, "model": scorer.sha256[:16]}
-        rows.append({**about, **named, **answer})
+        # A stream decides itself which rows come together, so a place in a list would mean nothing.
+        rows.append({**about, **named, **{k: v for k, v in answer.items() if k != scorer.place}})
     return rows, rejected
 
 
@@ -460,6 +461,13 @@ def run_stream(
         raise PipelineError(
             "A forecast needs a whole history, not one row at a time. Use batch scoring or the HTTP service.",
             "usage",
+        )
+    if scorer.place:
+        print(
+            f"note: {scorer.place} is left out, because a stream does not get all rows of a list together. Score a file "
+            "for the places.",
+            file=sys.stderr,
+            flush=True,
         )
     stop = stop or threading.Event()
     totals, unseen = {"scored": 0, "rejected": 0, "batches": 0}, Counter()

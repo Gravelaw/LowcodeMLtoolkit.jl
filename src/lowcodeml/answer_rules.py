@@ -40,7 +40,8 @@ def words(rule: dict) -> str:
     return f"{many} {who} {what}".replace("All of all rows", "All rows")
 
 
-def _tidy(rule: Any) -> dict:
+def short(rule: Any) -> dict:
+    """A rule as it is kept, without what is the same as leaving it out."""
     if not isinstance(rule, dict):
         raise PipelineError(
             'A rule is a group of settings, such as {"when": "age < 18", "answer": "no", "share": 95}.'
@@ -77,7 +78,7 @@ def _each(rules: list[dict], schema: pl.Schema) -> list[dict]:
     kept: list[dict] = []
     for number, rule in enumerate(rules, 1):
         try:
-            rule = _tidy(rule)
+            rule = short(rule)
             if rule.get("when"):
                 core.check_kinds(rule["when"], schema)
                 core._is_true(rule["when"], schema, "condition")

@@ -85,12 +85,18 @@ If you mostly know the outcome where the model said yes, a warning appears: the 
 ## Every month, by itself
 
 ```
-ithax-ml score -p shop --model titanic --in february.csv --out predictions.csv --watch
+ithax-ml score -p shop --model titanic --in february.csv --out predictions.csv --watch --run-key 2025-02
 ithax-ml drift -p shop --model titanic --in february.csv
 ithax-ml live -p shop --model titanic --outcomes january_outcomes.csv --asked-on 2025-01-31
 ithax-ml model renew -p shop titanic --rows january.csv --asked-on 2025-01-31 --compare
 ```
 
-The new rows are scored, and what happened to those of the month before is added and learned.
+The new rows are scored, and what happened to those of the month before is added and learned. With `--run-key`, a month that runs twice is scored and counted once.
+
+To let the new version go live when every other check passes, take its number from the answer of `renew`, and name the version that is live now:
+
+```
+ithax-ml model promote -p shop titanic@4 --from 3 --waive-check "final evaluation" --by nightly --reason "monthly training"
+```
 
 `--compare` opens the new test rows to see which version is better. Put these lines into a file and let cron or the Windows Task Scheduler start it. Write full paths, also for `ithax-ml`.

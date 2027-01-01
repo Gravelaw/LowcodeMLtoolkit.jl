@@ -13,6 +13,7 @@ from pathlib import Path
 from . import connections, keep_running, removal
 from .portable import PipelineError
 from .project import ACTOR, Store, check_name, file_lock, held, is_link, patiently
+from .typed import command
 
 NOTHING = "Nothing was renamed."
 
@@ -83,10 +84,7 @@ def rename_project(
     if allowed:
         connections.move_project(allowed, connections.key_of(store))
     schedules = [
-        one
-        | {
-            "again": f'ithax-ml pipeline schedule "{plan["name"]}" --at {plan["at"]} --create -p "{store.path}"'
-        }
+        one | {"again": command(store, "pipeline", "schedule", plan["name"], "--at", plan["at"], "--create")}
         for one, plan in zip(removal._stop(plans), plans, strict=True)
     ]
     return {"before": before, "name": name, "folder": str(store.path), "schedules": schedules}
@@ -137,8 +135,8 @@ def _move(source: Path, target: Path) -> None:
     except OSError as error:
         raise PipelineError(
             f"{NOTHING} The folder {source} is in use, or may not be changed. Close the programs that have files of it "
-            f'open, and leave it in every terminal (cd ..). Then try again: ithax-ml rename "{target.name}" '
-            f'-p "{source}"',
+            f"open, and leave it in every terminal (cd ..). Then try again: "
+            + command(None, "rename", target.name, "-p", source),
             "file_open",
         ) from error
     finally:

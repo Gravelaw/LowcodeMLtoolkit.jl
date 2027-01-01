@@ -67,6 +67,7 @@ from .project import (
     write_json,
 )
 from .scoring import Scorer
+from .typed import command
 
 KEEP = 3  # versions
 LEAST = 50  # percent of the rows of last time
@@ -836,7 +837,7 @@ def _patiently(copier: _Copier, named: str, who: str, work: Callable[[], None]) 
             if error.code == "password_needed" and who == "schedule":
                 if error.details[0].get("moved"):
                     raise PipelineError(
-                        f"{error} Type it once in a terminal, with: ithax-ml connect password {named}",
+                        f"{error} Type it once in a terminal, with: {command(None, 'connect', 'password', named)}",
                         error.code,
                         error.details,
                     ) from None
@@ -878,6 +879,11 @@ def _read_files(copier: _Copier, which: list[str], who: str, alone: int) -> None
                 continue
             rows = tables.table_meta(copier.draft, t)["rows"]
             copier.line.setdefault("copied", {})[t] = {"way": "files", "read": rows, "said": done["said"]}
+            if done[
+                "fresh"
+            ]:  # a column that is gone, new or called something else. The other notes come every night
+                notes = tables.other_columns(done.get("compared") or {})
+                copier.line.setdefault("news", []).extend(f"{t}: {n}" for n in notes)
             break
     if away and len(away) == alone:
         raise PipelineError(" ".join(away), by_file.AWAY)
