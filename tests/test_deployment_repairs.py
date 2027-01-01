@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import socket
 
 import numpy as np
@@ -241,7 +242,8 @@ def test_a_service_for_other_computers_says_where_its_key_goes(model):
     there = keep_running.text_for(
         model.store, "churn", system="systemd", host="0.0.0.0", certificate="/etc/c.pem"
     )
-    assert '"--host" "0.0.0.0" "--certificate" "/etc/c.pem"' in there["text"]
+    where = os.path.abspath("/etc/c.pem").replace("\\", "\\\\")  # with a drive on Windows
+    assert f'"--host" "0.0.0.0" "--certificate" "{where}"' in there["text"]
     assert there["commands"].startswith("python3 -c") and "sudo rm /etc/ithax-ml-churn.env" in there["remove"]
     for system in ("task", "winsw"):
         assert "setx /M" in keep_running.text_for(model.store, "churn", system=system, host="0.0.0.0")["note"]

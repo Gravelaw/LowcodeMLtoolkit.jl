@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import csv
 import difflib
+import errno
 import fnmatch
 import getpass
 import inspect
@@ -3742,6 +3743,9 @@ def _write_shap(project: Any, args: argparse.Namespace) -> Told:
     if out.suffix.lower() not in (".csv", ".parquet"):
         raise PipelineError("Write SHAP values to a .csv or .parquet file.", "usage")
     values = project.shap_values(args.run, table=args.table, outcome=args.outcome, rows=None)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.is_dir():
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(out))
     if out.suffix.lower() == ".csv":
         values.write_csv(out)
     else:
