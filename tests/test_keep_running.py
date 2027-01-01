@@ -78,7 +78,7 @@ def test_the_command_that_is_printed_can_be_read_and_wrong_settings_are_refused(
         == 0
     )
     shown = capsys.readouterr().out
-    assert "ithax-ml-churn.xml" in shown and "services.msc" in shown and "password stands" in shown
+    assert "100-HOME-churn.xml" in shown and "services.msc" in shown and "password stands" in shown
     for job in keep_running.JOBS:
         parts = ["stream", "--in", "a", "--out", "b"] if job == "stream" else ["serve", "--port", "80"]
         assert build_parser().parse_args([*parts, "-p", "x", "--model", "churn", "--watch"]).watch is True

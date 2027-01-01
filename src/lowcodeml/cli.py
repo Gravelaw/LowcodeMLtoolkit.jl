@@ -24,9 +24,12 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+import zipfile
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
+
+import polars as pl
 
 from . import (
     Project,
@@ -64,7 +67,8 @@ from .portable import (
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import TASKS, Store, fit_name, held, is_in_the_way, no_place, size_words
+from .project import ROLES, TASKS, Store, fit_name, held, is_in_the_way, no_place, size_words
+from .project import replace as replace_file
 from .sources import KINDS
 from .typed import command as command_line
 from .typed import word
@@ -73,6 +77,7 @@ from .words import listed, plural
 
 SYSTEMS = ("systemd", "task", "winsw")
 
+REPLACE = "with --out: write over a file there that Ithax-ML did not write"
 ASKED_ON = "the day of the question, for ids that were asked about on several days: a column, or one day such as 2025-01-31"
 EXIT = {
     "usage": 2,
@@ -83,6 +88,7 @@ EXIT = {
     "memory": 7,
     "locked": 8,
     "stale": 8,
+    "taken": 8,
     "changed": 8,
     "file_open": 8,
     "source": 9,
@@ -92,6 +98,7 @@ EXIT = {
     "not_reached": 9,
     "being_written": 9,
     "disk": 9,
+    "port": 9,
     "cannot_write": 9,
 }
 
@@ -266,6 +273,22 @@ def _period(text: str) -> dict:
 ENDED_BY = "survival: values of the event column that end it for good, such as death before a relapse; remembered for the table"
 
 
+def _average(text: str) -> str:
+    """Charts and periods say mean and sum, tables that are put together say average and total. Both are understood."""
+    return {"average": "mean", "total": "sum"}.get(text, text)
+
+
+def _measures(asked: list[tuple[str, str]]) -> dict[str, list[str]]:
+    said = {"mean": "average", "sum": "total"}
+    return {column: [said.get(m, m) for m in measures.split(",")] for column, measures in asked}
+
+
+def _days(text: str) -> int | str:
+    if text == "always" or (text.isdigit() and int(text)):
+        return text if text == "always" else int(text)
+    raise argparse.ArgumentTypeError(f"write a number of days, or always, not '{text}'")
+
+
 def _names(text: str) -> list[str]:
     return [name.strip() for name in text.split(",") if name.strip()]
 
@@ -344,7 +367,7 @@ def _only_from(p: argparse.ArgumentParser) -> None:
 
 # The commands that most work is done with, as the guide lists them too.
 OFTEN = {
-    "look": "overview, profile, about, chart, query",
+    "look": "tables, overview, profile, about, chart, query",
     "bring in and clean": "add, connect, clean, types, names, blanks, rules",
     "put together": "combine, reshape, query --save",
     "test": "test, describe, survival",
@@ -360,6 +383,7 @@ class _Parser(argparse.ArgumentParser):
     """Says what a mistyped word is close to, and with `--json` says it as JSON, like every other error."""
 
     as_json = False
+    typed: Sequence[str] = ()
 
     def error(self, message: str) -> NoReturn:
         if found := re.search(
@@ -369,7 +393,10 @@ class _Parser(argparse.ArgumentParser):
             known = [c.strip(" '") for c in choices.split(",")]
             close = difflib.get_close_matches(word, known, 3, 0.6)
             said = f" Did you mean {' or '.join(close)}?" if close else ""
-            if what == "command":
+            first = self.typed[0] if self.typed else ""
+            if what == "command" and first.startswith(("-p", "--project")):
+                message = "Put -p behind the command, such as: ithax-ml runs -p shop"
+            elif what == "command":
                 message = f"There is no command '{word}'.{said} `ithax-ml --help` lists them all."
             elif close:
                 message += f".{said}"
@@ -815,6 +842,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--panels", metavar="COLUMN", help="the same chart for each value of this label")
     p.add_argument(
         "--summary",
+        type=_average,
         choices=("sum", "mean", "median", "min", "max", "unique"),
         help="what the height shows of the numbers",
     )
@@ -1102,7 +1130,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("types", "Show or change column types")
     p.add_argument("table")
-    p.add_argument("types", nargs="*", type=_pair, metavar="column=type")
+    usual = "integer, number, amount, boolean, date, date_dmy, date_mdy, datetime, time, category, text, decimal_2"
+    text = f"such as age=integer. Types: {usual}, and others for exact sizes and lengths of time"
+    p.add_argument("types", nargs="*", type=_pair, metavar="column=type", help=text)
     p.add_argument("--accept-blanks", action="store_true", help="turn values that do not fit into blanks")
 
     p = command("roles", "Show or change column roles")
@@ -1112,7 +1142,8 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="*",
         type=_pair,
         metavar="column=role",
-        help="forecasts also know ahead, until_now and fixed: when the value of a column is known",
+        help=f"such as left=target. Roles: {', '.join(ROLES)}. Forecasts also know ahead, until_now and fixed: when the "
+        "value of a column is known",
     )
     p.add_argument(
         "--known-before",
@@ -1358,7 +1389,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("stands-out", "What moved a number, how it changed, and its largest groups")
     p.add_argument("table")
     p.add_argument("value", nargs="?", help="a number column, or nothing for the number of rows")
-    p.add_argument("--how", choices=["sum", "mean"], default="sum", help="its total or its average")
+    p.add_argument(
+        "--how", type=_average, choices=["sum", "mean"], default="sum", help="its total or its average"
+    )
     p.add_argument("--months", type=int, choices=[1, 3, 6, 12], help="the last full months to look at")
     p.add_argument(
         "--against", choices=["before", "year"], default="before", help="the months before, or a year ago"
@@ -1400,6 +1433,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("save-all", "Write every table to a file of its own in the exports folder")
     p.add_argument("--kind", choices=storage.KINDS, default="parquet", help="kind of file (default: parquet)")
 
+    p = command("tables", "List the tables of the project, or take one out of it")
+    p.add_argument("--remove", metavar="TABLE", help="take this one out; its files stay until ithax-ml space")
+    p.add_argument(
+        "--accept-losses", action="store_true", help="with --remove: yes, also if something uses it"
+    )
+
     p = command("space", "Show what can be deleted to free disk space, and delete it")
     p.add_argument("--delete", nargs="+", metavar="ID", help="delete these for good (ids are in the list)")
     p.add_argument("--safe", action="store_true", help="delete everything that can be made again")
@@ -1434,7 +1473,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("table")
     p.add_argument("columns", nargs="*", help="default: the first 15 that do not only name rows")
     p.add_argument("--by", metavar="COLUMN", help="one figure for each group of this column, at most 6")
-    p.add_argument("--figures", choices=("median", "mean", "both"), default="median", help="for numbers")
+    p.add_argument(
+        "--figures", type=_average, choices=("median", "mean", "both"), default="median", help="for numbers"
+    )
     p.add_argument("--no-difference", action="store_true", help="leave out the standardized difference")
     p.add_argument("--p-values", action="store_true", help="test each column; the tests are logged")
     p.add_argument(
@@ -1587,7 +1628,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("value")
     p.add_argument("time", help="date column")
     p.add_argument("--every", choices=EVERY, help="length of a period (default: found from the dates)")
-    p.add_argument("--combine", choices=["mean", "sum", "last"], default="mean", help="rows of a period")
+    p.add_argument(
+        "--combine", type=_average, choices=["mean", "sum", "last"], default="mean", help="rows of a period"
+    )
     p.add_argument("--series", type=_pair, metavar="COLUMN=NAME", help="one series, such as shop=North")
     belongs(p)
 
@@ -1736,7 +1779,9 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument(
         "--every", choices=EVERY, help="length of a period (default: the usual gap between the dates)"
     )
-    group.add_argument("--combine", choices=COMBINE, help="how to join several rows of one period")
+    group.add_argument(
+        "--combine", type=_average, choices=COMBINE, help="how to join several rows of one period"
+    )
     group.add_argument("--gaps", choices=["missing", "zero"], default="missing", help="periods without rows")
     group.add_argument(
         "--season",
@@ -2175,6 +2220,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = saved_command("show", "Show what one holds, the columns it needs and values that were typed into it")
     p = saved_command("file", "Write one to a file, for another computer")
     p.add_argument("out", type=Path)
+    p.add_argument("--replace", action="store_true", help=REPLACE.removeprefix("with --out: "))
     p = saved_command("add", "Add a file from another computer", kind=False)
     p.add_argument("file", type=Path)
     p.add_argument("--name", help="another name than the one in the file")
@@ -2253,6 +2299,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("write", "Write it as a CSV file with a column your_number, to fill in with Excel", actions)
     p.add_argument("forecast")
     p.add_argument("--out", type=Path, help="file to write to")
+    p.add_argument("--replace", action="store_true", help=REPLACE)
     p = command("read", "Take over the numbers of the filled-in file", actions)
     p.add_argument("forecast")
     p.add_argument("source")
@@ -2350,6 +2397,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table", help="table with the row (default: the one the run learned from)")
     p.add_argument("--class", dest="outcome", help="class to explain, with three or more classes")
     p.add_argument("--out", help="write the SHAP values of all rows to this .csv or .parquet file")
+    p.add_argument("--replace", action="store_true", help=REPLACE)
     p = command("try", "Change values of a row by hand and see what the model says then")
     p.add_argument("run", help="run number, or a registered model such as churn@2")
     which = p.add_mutually_exclusive_group()
@@ -2371,6 +2419,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--every", choices=EVERY, help="put the rows of each period together")
     p.add_argument(
         "--combine",
+        type=_average,
         choices=COMBINE,
         default="mean",
         help="how the numbers of a period become one (default: mean)",
@@ -2441,13 +2490,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --inbox: how long the files of a folder must stay the same before they are read (default 10)",
     )
     p.add_argument("--out", required=True, help=".csv or .parquet file")
+    p.add_argument("--replace", action="store_true", help=REPLACE)
     p.add_argument(
         "--output",
         choices=OUTPUTS,
         default="label",
         help="range adds the two ends of the range around a predicted number",
     )
-    p.add_argument("--contract", help="example of the expected output file")
+    p.add_argument("--example", "--contract", dest="contract", help="example of the expected output file")
     p.add_argument("--reasons", type=int, default=0, help="add this many columns with the largest pushes")
     under_way_options(p)
     p.add_argument(
@@ -2582,6 +2632,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     text = "delete what was recorded more than so many days ago, for all versions; it cannot be brought back"
     p.add_argument("--forget", type=int, metavar="DAYS", help=text)
+    text = "from now on keep the record of this model so many days, or always; what is older goes now and cannot be brought back"
+    p.add_argument("--keep", type=_days, metavar="DAYS", help=text)
     p.add_argument("--collect", metavar="FOLDER", help="first bring in a record kept on another computer")
     file_options(p)
     p = command("summary", "The whole result of a run in words, for you or for the report")
@@ -2625,6 +2677,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="list the numbers from before an update in the file",
     )
     p.add_argument("--out", metavar="FILE", help="write the report to this .html file, as in the workbench")
+    p.add_argument("--replace", action="store_true", help=REPLACE)
     p.add_argument("--title", help="change the title")
     p.add_argument("--summary", help="change the summary at the top")
     p.add_argument(
@@ -2754,6 +2807,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("package", "Write a version as one .lcml file", actions)
     p.add_argument("model", help="name@version or name@production")
     p.add_argument("--out", required=True, help="file to write to, such as shop.lcml")
+    p.add_argument("--replace", action="store_true", help=REPLACE)
     text = "Print what keeps a service or stream running on this computer, also after a restart"
     p = command("autostart", text, actions)
     p.add_argument("model", help="name (goes along with production) or name@version")
@@ -2862,7 +2916,8 @@ USER app
 EXPOSE 8080
 HEALTHCHECK CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health')"
 # Set ITHAX_ML_API_KEY when starting the container. It answers over HTTP, so publish the port to a proxy with HTTPS
-# alone, such as with -p 127.0.0.1:8080:8080, or mount a certificate and add --certificate and --certificate-key.
+# alone, such as with -p 127.0.0.1:8080:8080, or mount a certificate and add --certificate and --certificate-key. The
+# check above then needs https:// and context=ssl._create_unverified_context(), with import ssl.
 CMD ["ithax-ml", "serve", "--model", "/model.lcml", "--host", "0.0.0.0"]
 """
 
@@ -3001,7 +3056,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "on": [list(c.split("=", 1)) if "=" in c else [c, c] for c in args.on or []] or None,
                 "keep": "matching" if args.matching else "all",
                 "repeats": "each" if args.every_row else None,
-                "measures": {c: m.split(",") for c, m in args.measure} or None,
+                "measures": _measures(args.measure) or None,
                 "loose": args.ignore_case,
                 "alike": args.alike or None,
                 "fill": args.fill,
@@ -3239,6 +3294,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return done if args.json else show_renamed(done), 0
     if name == "delete":
         return _run_delete(store, args), 0
+    if name == "tables":
+        return _run_tables(project, args), 0
     if name == "space":
         wanted = list(args.delete or [])
         if args.safe:
@@ -3580,6 +3637,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         told = {k: getattr(args, k) for k in ways if getattr(args, k) is not None}
         if told:
             project.outcomes_arrive(args.model, **told)
+        if args.keep is not None:
+            kept = project.keep_live_use(args.model, None if args.keep == "always" else args.keep)
+            long = f"for {args.keep:,} days" if kept["keep"] else "for ever"
+            gone = f" {kept['deleted_days']:,} older days were deleted." if kept["deleted_days"] else ""
+            print(f"The record of {args.model.partition('@')[0]} is kept {long}.{gone}", file=sys.stderr)
         if args.quiet_days is not None and args.quiet_days < 1:
             raise PipelineError("--quiet-days must be at least 1.", "usage")
         result = project.live_use(args.model, every=args.every, **_drift_limits(args))
@@ -3603,6 +3665,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         found = project.assistants(**chosen)
         return (found if args.json else _assistant_words(found)), 0
     if name == "log":
+        if not args.assistant and not store.audit_intact():
+            print("warning: the log was changed by hand: a line is not as it was written.", file=sys.stderr)
         return project.log(by="assistant" if args.assistant else None), 0
     if name == "report":
         names = (
@@ -3621,6 +3685,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         with report.using(store, args.of):
             if args.do:
                 return report_words.do(project, args), 0
+            _may_replace(args.out, _is_report, args.replace)
             return project.report(args.out, **options), 0
     return registry.lineage(store, args.file), 0
 
@@ -3739,6 +3804,42 @@ def _run_mcp(args: argparse.Namespace) -> str | None:
     return None
 
 
+def _may_replace(out: str | Path | None, ours: Callable[[Path], bool], asked: bool) -> None:
+    """A script may write its own file again each month. A file that Ithax-ML did not write belongs to somebody."""
+    if out is not None and Path(out).is_dir():
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(out))
+    if asked or out is None or not (path := Path(out)).is_file():
+        return
+    unlike = (OSError, ValueError, LookupError, TypeError, PipelineError)
+    with contextlib.suppress(*unlike, pl.exceptions.PolarsError, zipfile.BadZipFile):
+        if ours(path):
+            return
+    raise PipelineError(
+        f"{path} is there already, and it doesn't look like a file that this command wrote. Choose another name, or add "
+        "--replace.",
+        "exists",
+    )
+
+
+def _is_scored(path: Path) -> bool:
+    return path.with_name(f"{path.name}.manifest.json").is_file()
+
+
+def _is_rejects(path: Path) -> bool:
+    row, reason = pl.scan_csv(path).collect_schema().names()[:2]
+    return row.rstrip("_") == "row" and reason.rstrip("_") == "reason"
+
+
+def _is_package(path: Path) -> bool:
+    with zipfile.ZipFile(path) as archive:
+        return {"manifest.json", "model.json"} <= set(archive.namelist())
+
+
+def _is_report(path: Path) -> bool:
+    with open(path, "rb") as handle:
+        return b"default-src 'none'; style-src 'unsafe-inline'" in handle.read(600)
+
+
 def _write_shap(project: Any, args: argparse.Namespace) -> Told:
     out = Path(args.out)
     if args.id is not None or args.row is not None:
@@ -3746,13 +3847,18 @@ def _write_shap(project: Any, args: argparse.Namespace) -> Told:
     if out.suffix.lower() not in (".csv", ".parquet"):
         raise PipelineError("Write SHAP values to a .csv or .parquet file.", "usage")
     values = project.shap_values(args.run, table=args.table, outcome=args.outcome, rows=None)
+    csv_, part = out.suffix.lower() == ".csv", out.with_name(f".{out.name}.part")
+    read = pl.scan_csv if csv_ else pl.scan_parquet
+    _may_replace(out, lambda file: read(file).collect_schema().names() == values.columns, args.replace)
     out.parent.mkdir(parents=True, exist_ok=True)
-    if out.is_dir():
-        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(out))
-    if out.suffix.lower() == ".csv":
-        values.write_csv(out)
-    else:
-        values.write_parquet(out)
+    try:
+        if csv_:
+            values.write_csv(part)
+        else:
+            values.write_parquet(part)
+        replace_file(part, out)
+    finally:
+        part.unlink(missing_ok=True)
     said = f"Wrote the SHAP values of {values.height:,} rows to {out}."
     return Told(said, {"path": str(out), "rows": values.height, "columns": values.columns})
 
@@ -3842,6 +3948,7 @@ def _run_saved(args: argparse.Namespace) -> Any:
     if args.action == "show":
         return reuse.entry(args.kind, args.name)
     if args.action == "file":
+        _may_replace(args.out, lambda file: json.loads(_file_text(file))["ithax-ml"] == "saved", args.replace)
         args.out.write_text(library.as_file(args.kind, args.name)["text"], encoding="utf-8", newline="")
         return Told(f"Wrote {args.out}.", {"path": str(args.out)})
     if args.action == "add":
@@ -3935,6 +4042,11 @@ def _run_corrections(store: Store, args: argparse.Namespace) -> Any:
         said = f"{_count(made['changed'], 'correction')} saved, {made['taken_back']} taken back."
         return Told(said, made)
     if args.action == "write":
+        _may_replace(
+            args.out,
+            lambda file: corrections.YOURS in pl.scan_csv(file).collect_schema().names(),
+            args.replace,
+        )
         made = corrections.write(store, args.forecast, args.out)
         said = f"Wrote {made['path']}. Fill in your_number and reason, then: corrections read {args.forecast} FILE --by NAME"
         return Told(said, made)
@@ -4059,6 +4171,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         return registry.withdraw(store, args.model, **options), 0
     if action == "putback":
         return registry.put_back(store, args.model, by=args.by, reason=args.reason), 0
+    _may_replace(args.out, _is_package, args.replace)
     return {"file": str(registry.package(store, args.model, args.out))}, 0
 
 
@@ -4223,13 +4336,15 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
         single = ("source", "run_key", "contract", "data_contract", "rejects", "plan", "since", "ahead")
         if any(getattr(args, k) for k in single):
             raise PipelineError(
-                "Leave out --in, --run-key, --contract, --data-contract, --rejects, --plan, --since and --ahead with "
+                "Leave out --in, --run-key, --example, --data-contract, --rejects, --plan, --since and --ahead with "
                 "--inbox.",
                 "usage",
             )
         return _score_inbox(args)
     if args.once:
         raise PipelineError("--once belongs to --inbox.", "usage")
+    _may_replace(args.out, _is_scored, args.replace)
+    _may_replace(args.rejects, _is_rejects, args.replace)
     if args.tables:
         if args.data_contract:
             raise PipelineError(
@@ -4653,6 +4768,53 @@ def _changed_only(args: argparse.Namespace) -> dict[str, dict | None]:
     return ways
 
 
+def _run_tables(project: Project, args: argparse.Namespace) -> Any:
+    from .lineage import effects
+
+    if not args.remove:
+        if args.accept_losses:
+            raise PipelineError("--accept-losses needs --remove.", "usage")
+        found = project.tables()
+        return found if args.json else show_tables(found)
+    if not args.accept_losses:
+        project.store.table_entry(args.remove)
+        one = next(t for t in project.tables() if t["table"] == args.remove)
+        used = effects(one.get("used_by", {}))
+        if not sys.stdin.isatty():
+            words = [
+                *used,
+                "Removing a table needs your yes in a terminal, or --accept-losses. Nothing was removed.",
+            ]
+            raise PipelineError(" ".join(words), "usage")
+        back = "make it again" if one.get("made_from") else "add its file again"
+        lines = [f"Its {one['rows']:,} rows leave the project, with the column types, uses and steps.", *used]
+        lines.append(f"To get {args.remove} back, {back}.")
+        print("\n".join(lines), file=sys.stderr)
+        print(f"Remove {args.remove}? [y/N] ", end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            return Told("Nothing was removed.", {"table": args.remove, "removed": False})
+    project.remove_table(args.remove, accept_losses=True)
+    said = f"{args.remove} is removed. Its files still take up disk space, see: {command_line(project.store, 'space')}"
+    return Told(said, {"table": args.remove, "removed": True})
+
+
+def show_tables(found: list[dict]) -> str:
+    lines = []
+    for one in found:
+        used, line = (
+            one.get("used_by", {}),
+            f"{one['table']}  {one['rows']:,} rows, {plural(one['columns'], 'column')}",
+        )
+        said = [
+            *([f"made from {listed(one['made_from'])}"] if one.get("made_from") else []),
+            *(["new models learn from it"] if used.get("split") else []),
+            *([f"used by {plural(used['runs'], 'run')}"] if used.get("runs") else []),
+            *([f"live: {listed(used['live_models'])}"] if used.get("live_models") else []),
+        ]
+        lines.append("; ".join([line, *said]))
+    return "\n".join(lines) or "No tables yet. Add one with: ithax-ml add FILE"
+
+
 def _run_delete(store: Store, args: argparse.Namespace) -> Any:
     from . import removal
 
@@ -4754,6 +4916,16 @@ def _tell_command(store: Store, name: str, args: argparse.Namespace) -> None:
         print(text, file=sys.stderr)
 
 
+def _nobody_to_type(secret: str, name: str) -> PipelineError:
+    from . import passwords
+
+    return PipelineError(
+        f"Nobody is here to type the {secret.lower()}. Put it into a file, and name the file in the variable "
+        f"{passwords.FILE}{passwords.variable(name)}.",
+        "password_needed",
+    )
+
+
 def _run_connect(args: argparse.Namespace) -> Any:
     from . import connections, remote
 
@@ -4769,6 +4941,8 @@ def _run_connect(args: argparse.Namespace) -> Any:
         connection = connections.get(args.name)
         if not (secret := KINDS[connection["kind"]]["secret"]):
             raise PipelineError(f"{args.name} is a folder and needs no password.", "usage")
+        if not sys.stdin.isatty():
+            raise _nobody_to_type(secret, args.name)
         whom = f" of {connection['user']}" if connection.get("user") else ""
         connections.give_password(args.name, getpass.getpass(f"{secret}{whom}: "))
         return remote.test(args.name)
@@ -4845,11 +5019,7 @@ def _add_connection(args: argparse.Namespace) -> dict:
         if error.code != "password_needed":
             raise
         if not person:
-            raise PipelineError(
-                f"Nobody is here to type the {kind['secret'].lower()}. Put it into a file, and name the file in the variable "
-                f"{passwords.FILE}{passwords.variable(args.name)}.",
-                "password_needed",
-            ) from None
+            raise _nobody_to_type(kind["secret"], args.name) from None
         given = password = getpass.getpass(f"{kind.get('secret', 'Password')}: ")
     tested = remote.test(connection, password)
     if tested["admin"]:
@@ -5045,7 +5215,9 @@ def _local(time: str | None) -> str:
 def show_past_run(run: dict) -> str:
     said = run.get("says") or run.get("error") or ""
     asks = ", with a question" if run.get("question") else ""
-    return f"{_local(run['started'])}  {run['result']}{asks}  by {run['who']}" + (f"  {said}" if said else "")
+    news = [n for n in run.get("news") or [] if n not in said]  # such as a column that is gone
+    head = f"{_local(run['started'])}  {run['result']}{asks}  by {run['who']}" + (f"  {said}" if said else "")
+    return "\n".join([head, *(f"  {n}" for n in news)])
 
 
 def show_schedule(found: dict) -> str:
@@ -6124,7 +6296,7 @@ def _group(store: Store, args: argparse.Namespace) -> dict:
             "how": "groups",
             "base": args.table,
             "by": by,
-            "measures": {c: m.split(",") for c, m in args.measure} or None,
+            "measures": _measures(args.measure) or None,
             "order": args.order,
             "own": [{"name": n, "sql": text} for n, text in args.own] or None,
             "equations": [{"name": n, "formula": text} for n, text in args.equation] or None,
@@ -6792,9 +6964,19 @@ def _tell_memory(args: argparse.Namespace, why: str) -> None:
         sys.stderr.flush()
 
 
+def _closest_column(args: argparse.Namespace, error: PipelineError) -> str:
+    from . import advice
+
+    with contextlib.suppress(PipelineError, OSError, TypeError, ValueError):
+        table = getattr(args, "table", None)
+        asked = {"table": table if isinstance(table, str) else None}
+        return str(advice.helped(Store(args.project), error, asked))
+    return str(error)
+
+
 def main(argv: list[str] | None = None) -> int:
     typed = sys.argv[1:] if argv is None else argv
-    _Parser.as_json = "--json" in typed
+    _Parser.as_json, _Parser.typed = "--json" in typed, typed
     args = build_parser().parse_args(argv)
     os.environ.update(getattr(args, "given", None) or [])
     passwords.take_environment()  # before anything else is started
@@ -6810,18 +6992,17 @@ def main(argv: list[str] | None = None) -> int:
         with limit if alone else contextlib.nullcontext():
             result, code = run(args)
     except PipelineError as error:
-        code = EXIT.get(error.code, 3)
+        code, words = EXIT.get(error.code, 3), str(error)
+        if error.code == "misfits":  # the names of Python's settings, as this command calls them
+            words = words.replace("own_types", "--own-type").replace("accept_blanks", "--accept-blanks")
+        if error.code in ("repeats", "new_columns"):
+            words = words.replace("accept_repeats", "--accept-repeats")
+            words = words.replace("with new_columns: fold or leave", "with --new-columns fold or leave")
+        if error.code == "column_missing":
+            words = _closest_column(args, error)
         if as_json:
-            print(
-                json.dumps({"error": str(error), "code": error.code, "details": error.details}, default=str)
-            )
+            print(json.dumps({"error": words, "code": error.code, "details": error.details}, default=str))
         else:
-            words = str(error)
-            if error.code == "misfits":  # the names of Python's settings, as this command calls them
-                words = words.replace("own_types", "--own-type").replace("accept_blanks", "--accept-blanks")
-            if error.code in ("repeats", "new_columns"):
-                words = words.replace("accept_repeats", "--accept-repeats")
-                words = words.replace("with new_columns: fold or leave", "with --new-columns fold or leave")
             print(f"error: {words}", file=sys.stderr)
             for detail in error.details[:10] if code != 9 else ():  # the sentence says it all
                 said = {k: " | ".join(v) if k == "cells" else v for k, v in detail.items()}
@@ -6841,6 +7022,8 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT["disk"]
     except KeyboardInterrupt:
         print("Stopped.", file=sys.stderr)
+        if as_json:
+            print(json.dumps({"error": "Stopped.", "code": "stopped", "details": []}))
         if args.command == "train":
             _tell_unfinished(args.project)
         return 130

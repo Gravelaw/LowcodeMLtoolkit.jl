@@ -239,14 +239,16 @@ def test_a_customer_who_came_back_is_new_to_a_version(shop, tmp_path):  # noqa: 
 
 def test_a_service_for_other_computers_says_where_its_key_goes(model):
     here = keep_running.text_for(model.store, "churn", system="systemd")
-    assert "--host" not in here["text"] and "EnvironmentFile=-/etc/ithax-ml-churn.env" in here["text"]
+    assert "--host" not in here["text"] and f"EnvironmentFile=-/etc/{here['name']}.env" in here["text"]
     assert "API_KEY" not in here["commands"]
     there = keep_running.text_for(
         model.store, "churn", system="systemd", host="0.0.0.0", certificate="/etc/c.pem"
     )
     where = os.path.abspath("/etc/c.pem").replace("\\", "\\\\")  # with a drive on Windows
     assert f'"--host" "0.0.0.0" "--certificate" "{where}"' in there["text"]
-    assert there["commands"].startswith("python3 -c") and "sudo rm /etc/ithax-ml-churn.env" in there["remove"]
+    assert (
+        there["commands"].startswith("python3 -c") and f"sudo rm /etc/{here['name']}.env" in there["remove"]
+    )
     for system in ("task", "winsw"):
         assert "setx /M" in keep_running.text_for(model.store, "churn", system=system, host="0.0.0.0")["note"]
 

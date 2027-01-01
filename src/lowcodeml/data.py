@@ -1092,7 +1092,7 @@ def _name_table(
     """Put the finished files in place and the table in the manifest. A name that was `free` must still be so."""
     if free and name in manifest["tables"]:
         raise PipelineError(
-            f"Another table was given the name '{name}' in the meantime. Choose another name.", "exists"
+            f"Another table was given the name '{name}' in the meantime. Choose another name.", "taken"
         )
     snapshot, of = meta["id"], prepared_of(store, name)
     (store.path / "data").mkdir(exist_ok=True)

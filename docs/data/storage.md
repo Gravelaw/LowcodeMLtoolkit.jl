@@ -14,7 +14,14 @@ ithax-ml space --safe
 
 Your original file is never touched. To bring rows back, import the same file and set the same test rows aside.
 
-To remove a table, press the bin beside its name in the menu. You see what uses it before you confirm.
+To remove a table, press the bin beside its name in the menu. You see what uses it before you confirm. Or:
+
+```
+ithax-ml tables
+ithax-ml tables --remove customers
+```
+
+The first lists your tables. If something uses the one you take out, the second names it and asks; a script needs `--accept-losses`. Its files stay until you free up the space.
 
 ## Rename a project
 

@@ -21,7 +21,7 @@ from . import forecasting, registry, scoring
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import PipelineError
-from .project import Store, append_line, file_lock, now, read_json, read_lines, write_json
+from .project import Store, append_line, file_lock, now, read_json, read_lines, replace, write_json
 
 YOURS, REASON, PERSON = "your_number", "reason", "person"
 MOST_CHANGES = 100_000
@@ -370,7 +370,12 @@ def write(store: Store, forecast: str | int, out: str | Path | None = None) -> d
     ]
     path = Path(out) if out else store.path / "exports" / f"forecast-{folder.name}.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
-    frame.select(columns).write_csv(path)
+    part = path.with_name(f".{path.name}.part")
+    try:
+        frame.select(columns).write_csv(part)
+        replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
     return {"path": str(path), "rows": frame.height}
 
 

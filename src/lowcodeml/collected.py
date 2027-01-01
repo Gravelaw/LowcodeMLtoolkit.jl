@@ -9,6 +9,7 @@ a run with the same settings follow, registered as the next version. Whether it 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -25,7 +26,7 @@ from . import (
 )
 from . import portable as core
 from .portable import ROW, PipelineError
-from .project import Store, check_name
+from .project import Store, check_name, read_json
 from .scoring import Scorer
 from .training import Progress, silent
 from .words import listed, plural
@@ -153,7 +154,10 @@ def train_again(
     table = _free_name(store, save, split["table"])
     progress(f"Adding {plural(fresh.height, 'row')} to those of {split['table']}", None)
     learns_from = store.manifest().get("active_split")
-    _keep_table(store, table, split, base, fresh, name, source)
+    table = _kept(store, save, table, split, base, fresh, name, source)
+    if not save and (twin := _twin(store, table)):
+        store.update(lambda manifest: manifest["tables"].pop(table))  # made just now, and nobody has used it
+        table = twin
     notes, ids = [], _role(store, split, "id")
     if split["settings"]["strategy"] in ("random", "stratified") and (
         again := _ids_again(split, ids, base, fresh)
@@ -175,6 +179,8 @@ def train_again(
 
     store.update(put_back)
     new = training_again(store, run, progress, training.get_split(store, made["id"]))
+    if not save and (there := _registered(store, name, new)) is not None:
+        return _unchanged(store, there, new, table, name, scorer, fresh.height, counts)
     progress("Registering the new version", None)
     version = registry.register(store, new, name)
     notes += [n for n in (one_sided(store, model),) if n]
@@ -200,6 +206,66 @@ def train_again(
         **({"by": by} if by else {}),
     )
     return out
+
+
+def _kept(store: Store, save: str | None, table: str, *about: Any) -> str:
+    """The name under which the rows were kept. Another program can take a free name first; then it is the next one."""
+    for _ in range(10):
+        try:
+            _keep_table(store, table, *about)
+            return table
+        except PipelineError as error:
+            if save or error.code != "taken":
+                raise
+            table = _free_name(store, None, about[0]["table"])
+    raise PipelineError("Other programs add tables all the time. Try again.", "taken")
+
+
+def _twin(store: Store, table: str) -> str | None:
+    """A table from an earlier renewal with exactly these rows: the same command ran before."""
+    tables, mine = store.manifest()["tables"], store.table_entry(table)
+    if not data.table_meta(store, table)["source"].get("collected"):
+        return None
+    alike = (
+        n
+        for n, e in tables.items()
+        if n != table and all(e[k] == mine[k] for k in ("snapshot", "steps", "types"))
+    )
+    return next(alike, None)
+
+
+def _registered(store: Store, name: str, run: str) -> int | None:
+    """The newest version in use that is this very run. A run is the same only if its rows, kind of model and settings
+    are, and not because its table has the same name."""
+    for path in reversed(_versions(store, name)):
+        manifest = read_json(path / "manifest.json")
+        if (
+            manifest["run"] == run
+            and not versions.withdrawn(path)
+            and registry.trained_here(store, path, manifest)
+        ):
+            return int(path.name)
+    return None
+
+
+def _unchanged(
+    store: Store, version: int, run: str, table: str, name: str, scorer: Scorer, added: int, counts: dict
+) -> dict:
+    rows = training.get_split(store, training.get_run(store, run)["split"])["rows"]
+    return {
+        "model": f"{name}@{version}",
+        "version": version,
+        "like": f"{name}@{scorer.version}",
+        "run": run,
+        "table": table,
+        "added": added,
+        "rows": rows["dev"] + rows["test"],
+        "left_out": counts,
+        "notes": [],
+        "unchanged": True,
+        "words": f"{name}@{version} has learned from exactly these rows with the same settings already, so nothing was "
+        "made again.",
+    }
 
 
 def _ids_again(split: dict, ids: str, base: pl.LazyFrame, fresh: pl.DataFrame) -> int:

@@ -801,6 +801,19 @@ class Project:
 
         return rename_project(self.store, name, accept_losses=accept_losses)
 
+    def tables(self) -> list[dict]:
+        """The tables with their size, what they were made from and what uses them."""
+        from .lineage import tables
+
+        return tables(self.store)
+
+    def remove_table(self, table: str, accept_losses: bool = False) -> dict:
+        """Take a table out of the project. One that is in use needs `accept_losses`; the error says what uses it. Its
+        files stay until `free_space`."""
+        from .lineage import remove
+
+        return remove(self.store, table, accept_losses)
+
     def disk_space(self) -> dict:
         """What the project takes up, and what no table uses any more."""
         from .space import disk_space

@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import copy
 import hmac
+import os
+import socket
 import ssl
 import sys
 import threading
@@ -145,7 +147,9 @@ def create_app(
             text = "Without an API key this service only answers to localhost and 127.0.0.1."
             return problem(403, PipelineError(text, "forbidden"))
         if request.url.path != "/health" and api_key:
-            sent = request.headers.get("authorization", "").removeprefix("Bearer ")
+            scheme, _, sent = request.headers.get("authorization", "").partition(" ")
+            if scheme.lower() != "bearer":
+                sent = ""
             if not hmac.compare_digest(sent.encode(), api_key.encode()):
                 return problem(
                     401, PipelineError("Send the API key as 'Authorization: Bearer <key>'.", "unauthorized")
@@ -201,6 +205,11 @@ def create_app(
             )
         asked: list = []
         strange: Counter = Counter()
+        if body.strict and first.forecasts:
+            words = (
+                "A forecast reads its whole history at once, so `strict` cannot check its rows. Leave it out."
+            )
+            raise PipelineError(words, "usage")
         with follower.use() as live:
             ids, skipped = {}, 0
             if body.on_error == "skip" or body.strict:
@@ -253,8 +262,9 @@ def create_app(
                 counts["unknown_value_warnings_total"] += not answer
         target = live.manifest["target"]
         if body.labels and (names := (live.manifest.get("codes") or {}).get(target)):
+            as_name = "label_name" if any("label" in r for r in rows[:1]) else "label"
             rows = [
-                {**r, "label": codes.name_of(names, r[target])} if r.get(target) is not None else r
+                {**r, as_name: codes.name_of(names, r[target])} if r.get(target) is not None else r
                 for r in rows
             ]
         return {"model": live.names, "predictions": rows, "warnings": notes, **ids}
@@ -362,7 +372,9 @@ def create_app(
             counts["watch_errors_total"] = live.recorder.errors if live.recorder else 0
             lines = [f"lowcodeml_{name} {value}" for name, value in sorted(counts.items())]
             lines.append(f'lowcodeml_seconds_bucket{{le="+Inf"}} {counts["seconds_count"]}')
-        lines.append(f'lowcodeml_model_info{{name="{name}",sha256="{live.scorer.sha256[:16]}"}} 1')
+        lines.append(
+            f'lowcodeml_model_info{{name="{name}",version="{live.scorer.version or ""}",sha256="{live.scorer.sha256[:16]}"}} 1'
+        )
         return "\n".join(lines) + "\n"
 
     general, described = app.openapi, threading.Lock()
@@ -372,7 +384,7 @@ def create_app(
         """The description of the version that answers now. It changes when a service follows production."""
         with described, follower.use(to_answer=False) as live:
             if live.scorer.sha256 not in kept:
-                filled = with_columns(copy.deepcopy(general()), live.scorer, live.manifest)
+                filled = with_columns(copy.deepcopy(general()), live.scorer, live.manifest, bool(api_key))
                 kept.clear()
                 kept[live.scorer.sha256] = filled
             return kept[live.scorer.sha256]
@@ -414,6 +426,19 @@ def _certificate(certificate: str | Path | None, key: str | Path | None) -> dict
     return {"ssl_certfile": str(certificate)} | ({"ssl_keyfile": str(key)} if key else {})
 
 
+def _free(host: str, port: int) -> None:
+    """Say in words that the service cannot listen there, before the model is opened."""
+    try:
+        kind, *_, at = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0]
+        with socket.socket(kind, socket.SOCK_STREAM) as tried:
+            if os.name != "nt":  # as the server does: a port that was closed just now is free
+                tried.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            tried.bind(at)
+    except OSError as error:
+        why = f"{error.strerror or error}. Another program may use it already: choose another --port, or stop that one."
+        raise PipelineError(f"The service cannot listen on {host}, port {port}: {why}", "port") from error
+
+
 def serve(
     path: str | Path,
     host: str = "127.0.0.1",
@@ -437,6 +462,7 @@ def serve(
             "Other computers can reach this address, so an API key is required (ITHAX_ML_API_KEY).", "usage"
         )
     secure = _certificate(certificate, certificate_key)
+    _free(host, port)
     if host not in LOOPBACK and not secure:
         print(
             "Warning: this service answers over HTTP, so whoever is on the way can read the API key, the rows and the "

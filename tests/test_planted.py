@@ -86,7 +86,7 @@ def patients() -> pl.DataFrame:
 
 
 REFUSED = re.compile(
-    r"No group here has at least|too few to test|only one value|values for fewer than|hold fewer than 5 people|"
+    r"No group here has at least|too few to test|only one value|values for fewer than|holds? fewer than 5 people|"
     r"can be about a single person"
 )
 P = {"project": "demo"}

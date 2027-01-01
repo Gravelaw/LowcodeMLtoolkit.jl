@@ -16,6 +16,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import unicodedata
 from functools import partial
 from pathlib import Path
 from xml.etree import ElementTree
@@ -25,7 +26,7 @@ import psutil
 
 from . import registry
 from .portable import PipelineError
-from .project import LOOPBACK, Store, read_json
+from .project import LOOPBACK, Store, digest, read_json
 
 SYSTEMS = {
     "systemd": "Linux (systemd)",
@@ -83,7 +84,7 @@ def text_for(
     order += ["--watch", *(["--allow-code"] if manifest.get("runs_project_code") else [])]
     if any(not c.isprintable() for part in (user, *order) for c in part):
         raise PipelineError("A name or path has characters that cannot stand in such a file.", "usage")
-    name = f"ithax-ml-{folder.parent.name}{'-stream' if job == 'stream' else ''}".replace(" ", "-")
+    name = _name(store, folder.parent.name, model, job, system)
     files = [order[order.index(word) + 1] for word in ("--in", "--out") if word in order]
     why = _why_password(user, [order[0], str(store.path), *(str(Path(f).parent) for f in files)])
     write = {"systemd": _systemd, "task": partial(_task, why=why), "winsw": _winsw}[system]
@@ -101,6 +102,32 @@ def text_for(
     return {"system": system, "name": name, **found}
 
 
+def _name(store: Store, model: str, reference: str, job: str, system: str) -> str:
+    """What the computer calls it: two projects can have a model of the same name. One that is installed here already
+    keeps its name, so that it is replaced and does not run twice."""
+    fixed = reference.partition("@")[2]
+    parts = ["ithax-ml", _plain(store.path.resolve()), model]
+    parts += [f"v{fixed}"] if fixed.isdigit() else []
+    parts += ["stream"] if job == "stream" else []
+    name = re.sub(r"[^\w.-]+", "-", "-".join(parts))
+    if system != "systemd" or ON_WINDOWS:
+        return name
+    taken, home = set(), store.path.resolve()
+    for one in _units():
+        used = _use(one["order"], one["at"], home)
+        if used and (used["job"], used["model"]) == (job, reference):
+            return one["name"]
+        taken.add(one["name"])
+    return next(n for i in range(1, len(taken) + 2) if (n := name if i == 1 else f"{name}-{i}") not in taken)
+
+
+def _plain(folder: Path) -> str:
+    """The name of a folder in the letters that systemd allows, and short enough for the name of a file."""
+    plain = unicodedata.normalize("NFKD", folder.name).encode("ascii", "ignore").decode()
+    plain = re.sub(r"[^A-Za-z0-9_.]+", "-", plain).strip("-.")[:60].rstrip("-.")
+    return plain or digest(str(folder))[:8]
+
+
 def _tell_of_key(found: dict, name: str, system: str, needed: bool) -> None:
     """Where the key of a service goes. It is needed for other computers, and behind a proxy that hands on its name."""
     if system == "systemd":
@@ -109,12 +136,12 @@ def _tell_of_key(found: dict, name: str, system: str, needed: bool) -> None:
             "\nExecStart=",
             f"\n# ITHAX_ML_API_KEY=... in this file, if the service has a key\nEnvironmentFile=-{file}\nExecStart=",
         )
-        make = f"""python3 -c 'import secrets; print("ITHAX_ML_API_KEY=" + secrets.token_hex(32))' | sudo sh -c 'umask 077; cat > {file}'"""
+        make = f"""python3 -c 'import secrets; print("ITHAX_ML_API_KEY=" + secrets.token_hex(32))' | sudo sh -c 'umask 077; test -s {file} || cat > {file}'"""
         if needed:
             found["commands"] = f"{make}\n{found['commands']}"
             found["remove"] += f"\nsudo rm {file}"
             found["note"] = (
-                f"The first command makes the key. Programs that ask need it: sudo cat {file}. {found['note']}".strip()
+                f"The first command makes the key, unless there is one already. Programs that ask need it: sudo cat {file}. {found['note']}".strip()
             )
     elif needed:
         found["note"] = (

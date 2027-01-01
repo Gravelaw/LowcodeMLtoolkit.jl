@@ -40,7 +40,7 @@ from . import late, not_in_data, record_keys, registry, versions
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
-from .project import Store, now, read_json, replace, write_json
+from .project import Store, keep_out_of_git, now, read_json, replace, write_json
 from .scoring import Scorer
 
 FLUSH_SECONDS = 10.0
@@ -104,6 +104,8 @@ def live_folder(model: Path, folder: str | Path | None = None) -> Path:
 def _open_folder(folder: Path, scorer: Scorer) -> None:
     """One folder holds the record of one model. Mixing two would compare rows with the wrong training data."""
     folder.mkdir(parents=True, exist_ok=True)
+    if project := record_keys.project_of(folder):
+        keep_out_of_git(project)
     mark = folder / "model.json"
     if not mark.is_file():
         write_json(mark, {"model": scorer.name, "sha256": scorer.sha256, "sealed": True})
@@ -738,6 +740,12 @@ def add_outcomes(
     return {**out, "added": len(answered), "not_answered": len(rows - answered - unclear)}
 
 
+NO_KEY = (
+    "This model has no identifier column, so rows from a table or a file are only counted. To match outcomes, use a column "
+    "as identifier and train again, or ask over HTTP, where answers get an id."
+)
+
+
 def _others(path: Path) -> list[Path]:
     """The other versions of a model with a record. After a promotion, outcomes still arrive for the one before."""
     found = (f for f in sorted(path.parent.glob("[0-9]*")) if f != path and not versions.deleted(f))
@@ -754,10 +762,7 @@ def _add_to(store: Store, model: str, path: Path, source, key, actual, time, opt
             f"No answers of {model} that can take outcomes were recorded yet, so there is nothing to compare."
         )
         if scorer.spec["task"] != "forecasting" and not scorer.spec.get("id"):
-            text += (
-                " This model has no identifier column, so rows from a table or a file are only counted. To match "
-                "outcomes, use a column as identifier and train again, or ask over HTTP, where answers get an id."
-            )
+            text += f" {NO_KEY}"
         raise PipelineError(text, "empty")
     wanted = [key or scorer.spec.get("id"), actual or scorer.spec["target"], *core.read_inputs(scorer.spec)]
     if core.is_survival(scorer.spec):
@@ -1273,7 +1278,9 @@ def _waiting(live: dict) -> dict | None:
     if judged and (not waits or waits[-1]["from"] < judged["from"]):
         return None
     if not waits or (judged and waits[-1]["why"] == "few"):
-        return None if judged else {"why": "few", "words": f"No verdict on accuracy yet: {few}."}
+        by_id = live["outcome"] is None or live["outcome"]["key"] or live["task"] == "forecasting"
+        more = "" if by_id or live["known"] else f" {NO_KEY}"
+        return None if judged else {"why": "few", "words": f"No verdict on accuracy yet: {few}.{more}"}
     # A day with only a few outcomes says less than an earlier one that has enough of them.
     last = next((p for p in reversed(waits) if p["why"] != "few"), waits[-1])
     known = f"{last['known']:,} of {last['asked']:,} outcomes since {last['from']} are known"
