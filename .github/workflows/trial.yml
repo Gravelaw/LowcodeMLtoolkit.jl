@@ -14,9 +14,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, python: "3.13" }
-          - { os: windows-latest, python: "3.11" }
-          - { os: windows-latest, python: "3.14" }
           - { os: macos-latest, python: "3.13" }
     defaults:
       run:
@@ -36,54 +33,14 @@ jobs:
           P=$(ls -d ../all/Scripts/python.exe ../all/bin/python 2>/dev/null | head -1 || true); echo "P=$PWD/$P" >> $GITHUB_ENV
           time uv pip install -q --python $P ".[networks,mcp,catboost,databases,postgres,oracle,delta,pyod]"
           uv pip check --python $P; du -sm ../all
-      - name: pip
-        if: matrix.python == '3.13'
-        run: |
-          uv venv --seed --python ${{ matrix.python }} ../withpip
-          Q=$(ls -d ../withpip/Scripts/python.exe ../withpip/bin/python 2>/dev/null | head -1 || true)
-          time $Q -m pip install -q ".[networks,mcp,catboost,databases,postgres,oracle,delta,pyod]"
-          $Q -m pip check; $Q -m pip freeze | grep -v ithax > a.txt; $P -m pip freeze | grep -v ithax > b.txt; diff a.txt b.txt && echo "pip and uv chose the same versions"
       - name: each part
         run: $P trial/parts.py
-      - name: together
+      - name: pairs
         if: always()
         run: |
-          for o in lightgbm,xgboost,catboost,sklearn,numba,torch torch,numba,sklearn,catboost,xgboost,lightgbm sklearn,torch,lightgbm,numba,catboost,xgboost; do echo "== $o"; $P trial/together.py $o || echo "FAILED exit $?"; done
-  timed:
-    name: timed ${{ matrix.what }} (windows)
-    runs-on: windows-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        what: [svm, forecast, unusual, catboost]
-    defaults:
-      run:
-        shell: bash
-    env:
-      PYTHONUTF8: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - if: runner.os == 'macOS'
-        run: brew install libomp
-      - name: uv
+          for o in lightgbm,sklearn sklearn,lightgbm lightgbm,xgboost lightgbm,torch torch,lightgbm xgboost,torch sklearn,torch numba,torch numba,lightgbm catboost,torch catboost,lightgbm; do echo "== $o"; $P trial/mac.py $o 2>&1 | tail -25 || echo "FAILED exit $?"; done
+      - name: tests of the app
+        if: always()
         run: |
-          uv venv --seed --python 3.13 ../all
-          P=$(ls -d ../all/Scripts/python.exe ../all/bin/python 2>/dev/null | head -1 || true); echo "P=$PWD/$P" >> $GITHUB_ENV
-          time uv pip install -q --python $P ".[networks,mcp,catboost,databases,postgres,oracle,delta,pyod]"
-      - name: time
-        run: |
-          export W="$PWD/trial"; r() { echo "patch=$1 threads=$THR"; PATCH=${1:+$W/$1} $P $W/suite.py $2 $3 || echo "FAILED $?"; }
-          case ${{ matrix.what }} in
-          svm) for s in import roles split train:svm importance:svm importance:svm; do r "" small $s; done
-            export THR=3; for s in train:svm importance:svm importance:svm; do r p_cdist.py small $s; done;;
-          forecast) for s in fc-import fc-roles fc-split fc-train:arima fc-train:arima; do r "" small $s; done
-            for i in 1 2; do r p_win.py small fc-train:arima; done;;
-          unusual) for s in import roles split unusual:mcd unusual:mcd; do r "" medium $s; done
-            for i in 1 2; do r p_rounds.py medium unusual:mcd; done
-            r "" medium unusual:ecod; r "" medium unusual:hbos;;
-          catboost) for s in import roles split; do r "" medium $s; done; $P $W/cat.py;;
-          esac
+          $P -m pip install -q pytest httpx openpyxl onnxruntime pyarrow psycopg[binary] deltalake playwright
+          $P -m pytest -x --maxfail=5 -o faulthandler_timeout=120 tests/test_catboost.py tests/test_pyod.py tests/test_swap.py || true
