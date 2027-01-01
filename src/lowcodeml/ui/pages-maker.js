@@ -38,7 +38,7 @@ export function makerForm({ app, name, columns, holder }) {
   const smoothing = select([["0.5", "Less, more detail"], ["1", "Usual"], ["2", "More"]], "1"), bars = input("", { type: "number", min: 1, max: 100, placeholder: "Decided by the data" }), height = select([["share", "Percent of each group"], ["rows", "Number of rows"]], "share");
   const shows = select([["range", "How sure the average is (95% range)"], ["spread", "How far the rows spread (SD)"]], "range"), method = select([["spearman", "Steady rise or fall (Spearman)"], ["pearson", "Straight line (Pearson)"], ["strength", "Any link, labels too (0 to 1)"]], "spearman");
   const order = select([["size", "The largest first"], ["name", "By name"]], "size"), groups = input("", { type: "number", min: 1, max: 30, placeholder: "30" }), [where, whereBox] = whereField(app), without = checkbox();
-  const own = { kind: "", summary: false, saved: null, notes: [] }; // what somebody chose; the rest is left to the rules
+  const own = { pair: [], kind: "", summary: false, saved: null, notes: [], looks: {}, dots: null }; // what somebody chose; the rest is left to the rules
   const plain = (c) => !["id", "ignore", "weight"].includes(roles[c]) && (roles[c] || !/^U?SUBJID$|(^|_)id$/i.test(c));
   const lands = select([["", "The one added last"]], ""), namesIn = select([["", "What fits"]], ""), classes = select([["places", "As many places in each"], ["width", "Each equally wide"]], "places");
   /** The files with borders of this project, with the one that is wanted chosen. */
@@ -55,6 +55,18 @@ export function makerForm({ app, name, columns, holder }) {
     own.notes = notes;
     settings.notes = notes.length ? notes : undefined;
   };
+  /** Colours and names of the groups, which stay with them too. */
+  const dressed = (settings, looks) => {
+    own.looks = looks;
+    settings.options = { ...settings.options, legend: Object.keys(looks).length ? looks : undefined };
+  };
+  // Which two groups the dots of a dumbbell chart are. Until someone chooses, they are the two largest.
+  const dots = [0, 1].map((k) => select([], "", () => {
+    const pair = dots.map((box) => box.value);
+    if (pair[0] === pair[1]) pair[1 - k] = own.pair[1 - k] === pair[k] ? own.pair[k] : own.pair[1 - k]; // they change places
+    own.dots = { of: colour.value, pair };
+  }));
+  const dotsNow = () => (own.dots?.of === colour.value ? own.dots.pair : null);
   const ticks = h("div");
   let picked = null, offered = "", latest = 0, fitsFor = "", kindsThatFit = [];
 
@@ -77,7 +89,7 @@ export function makerForm({ app, name, columns, holder }) {
     }
     return {
       across: dates.includes(across.value) ? `${across.value}:${period.value}` : across.value, up: up.value || null, colour: colour.value || null, also: (up.value && also.value) || null, summary: (up.value && own.summary && how.value) || null,
-      kind: own.kind || null, where: where(), notes: own.notes.length ? own.notes : null, options: { borders: lands.value || null, names_in: namesIn.value || null, classes: classes.value, smoothing: Number(smoothing.value), bars: number(bars), height: height.value, shows: shows.value, order: order.value, groups: number(groups), without_rows: without.checked || null, parts: areaParts.value, middle: middle.value.trim() || null, week: week.value, axes: axes.value }, panels: panels.value || null, loose: true,
+      kind: own.kind || null, where: where(), notes: own.notes.length ? own.notes : null, options: { borders: lands.value || null, names_in: namesIn.value || null, classes: classes.value, smoothing: Number(smoothing.value), bars: number(bars), height: height.value, shows: shows.value, order: order.value, groups: number(groups), without_rows: without.checked || null, parts: areaParts.value, middle: middle.value.trim() || null, week: week.value, axes: axes.value, dots: dotsNow(), legend: Object.keys(own.looks).length ? own.looks : null }, panels: panels.value || null, loose: true,
     };
   };
   const swap = button("Swap the two", () => {
@@ -89,7 +101,7 @@ export function makerForm({ app, name, columns, holder }) {
   }, "text", { title: "What is across changes places with the other column" });
   const fields = {
     borders: h("div", { class: "form" }, field("Borders", lands), h("div", { class: "row" }, button("Add borders", addLand), dropLand)), names_in: field("Names to match", namesIn, "The column of the borders that fits most of your names or codes is chosen."), classes: field("Steps", classes),
-    across: field("Across", across), period: field("By", period), up: field("Up", up), also: field("Size", also), summary: field("Summary", how), colour: field("Colour", colour), panels: field("A chart for each", panels), axes: field("Axes", axes), kind: kind.node,
+    across: field("Across", across), period: field("By", period), up: field("Up", up), also: field("Size", also), summary: field("Summary", how), colour: field("Colour", colour), dot0: field("First dot", dots[0]), dot1: field("Second dot", dots[1], "Change colours and names under “Adjust”, below the chart."), panels: field("A chart for each", panels), axes: field("Axes", axes), kind: kind.node,
     smoothing: field("Smoothing", smoothing), bars: field("Number of bars", bars), height: field("Height", height), parts: field("Show", areaParts), middle: field("Answer in the middle", middle), week: field("A week begins on", week), shows: field("Lines show", shows), without: tick("Show categories without rows", without), order: field("Order", order), groups: field("Most groups", groups), method: field("Look for", method),
   };
   /** Only the fields that change this chart. */
@@ -97,7 +109,7 @@ export function makerForm({ app, name, columns, holder }) {
     const map = isMap(), labels = PAIRS.includes(now) || POINTS.includes(now);
     const seen = {
       across: !["together", "matrix"].includes(now), also: SECOND.includes(now) && !(now === "gaps" && colour.value), period: !map && now !== "calendar" && dates.includes(across.value), up: !map, summary: !map && Boolean(up.value), colour: !map && now !== "map", borders: now === "map", names_in: now === "map", classes: now === "map", panels: !map && (!now || IN_PANELS.includes(now)), axes: !map && Boolean(panels.value), smoothing: ["curve", "violin", "ridges"].includes(now), bars: now === "histogram", height: now === "histogram" && Boolean(colour.value),
-      shows: now === "averages", order: ORDERED.includes(now), groups: ORDERED.includes(now), method: now === "together", parts: now === "area" && Boolean(colour.value), middle: now === "lean", week: now === "calendar",
+      dot0: now === "gaps" && Boolean(colour.value), dot1: now === "gaps" && Boolean(colour.value), shows: now === "averages", order: ORDERED.includes(now), groups: ORDERED.includes(now), method: now === "together", parts: now === "area" && Boolean(colour.value), middle: now === "lean", week: now === "calendar",
     };
     for (const [key, on] of Object.entries(seen)) fields[key].hidden = !on;
     fields.also.querySelector("label, .label, span").textContent = now === "gaps" ? "Second number" : "Size";
@@ -116,6 +128,13 @@ export function makerForm({ app, name, columns, holder }) {
       how.value = settings.summary ?? "";
       also.value = settings.also ?? "";
       panels.value = settings.panels ?? "";
+    }
+    if (answer.kind === "gaps" && colour.value) {
+      own.pair = answer.result.ends.map((end) => end.slice(answer.result.split.length + 3));
+      dots.forEach((box, k) => {
+        box.replaceChildren(...answer.result.choices.map((name) => h("option", { value: name }, name)));
+        box.value = own.pair[k];
+      });
     }
     if (answer.kind === "map") {
       namesIn.replaceChildren(...answer.result.names.map((key) => h("option", { value: key }, key)));
@@ -136,7 +155,7 @@ export function makerForm({ app, name, columns, holder }) {
     try {
       if (isMap()) offer();
       answer = await app.act("chart", { table: name, ...wanted() });
-      if (mine === latest) shown = [...drawChart({ ...app, noted }, name, answer), askNames(app, name, answer.unnamed, async () => { await app.reload(); redraw(); }), aboutPart(app, name, answer.settings)].filter(Boolean);
+      if (mine === latest) shown = [...drawChart({ ...app, noted, dressed }, name, answer), askNames(app, name, answer.unnamed, async () => { await app.reload(); redraw(); }), aboutPart(app, name, answer.settings)].filter(Boolean);
     } catch (error) {
       shown = [error.code === "borders_missing" ? empty("A map needs borders", h("p", null, "Add a file with the borders of your countries, regions or districts. The app ships none, because it can't know which ones you need."), button("Add borders", addLand, "main")) : problem(error)];
     }
@@ -214,7 +233,7 @@ export function makerForm({ app, name, columns, holder }) {
   };
   const fill = ({ settings, ...one }) => {
     const { options = {} } = settings, [, base, span] = settings.across?.match(/^(.*):(\w+)$/) ?? [];
-    Object.assign(own, { notes: settings.notes ?? [], saved: one.id ? one : null, kind: settings.kind, summary: Boolean(settings.summary) });
+    Object.assign(own, { notes: settings.notes ?? [], looks: options.legend ?? {}, dots: options.dots ? { of: settings.colour, pair: options.dots } : null, saved: one.id ? one : null, kind: settings.kind, summary: Boolean(settings.summary) });
     if (settings.across) [across.value, period.value] = dates.includes(base) ? [base, span] : [settings.across, "fit"];
     [up.value, colour.value, how.value, also.value, panels.value] = [settings.up ?? "", settings.colour ?? "", settings.summary ?? "", settings.also ?? "", settings.panels ?? ""];
     [areaParts.value, middle.value, week.value, axes.value] = [options.parts ?? "amount", options.middle ?? "", options.week ?? "monday", options.axes ?? "same"];
@@ -257,6 +276,6 @@ export function makerForm({ app, name, columns, holder }) {
   save.disabled = true;
   begin();
   return h("div", { class: "form" }, board && h("p", null, piece ? "This changes a chart on the dashboard " : "This chart is for the dashboard ", h("b", null, board), "."),
-    h("form", { onchange: redraw, onsubmit: (e) => { e.preventDefault(); redraw(); } }, fields.across, fields.period, fields.up, fields.also, fields.summary, fields.colour, swap, fields.panels, fields.axes, fields.kind, fields.borders, fields.names_in, fields.classes, fields.method, fields.shows,
+    h("form", { onchange: redraw, onsubmit: (e) => { e.preventDefault(); redraw(); } }, fields.across, fields.period, fields.up, fields.also, fields.summary, fields.colour, fields.dot0, fields.dot1, swap, fields.panels, fields.axes, fields.kind, fields.borders, fields.names_in, fields.classes, fields.method, fields.shows,
       fold("Options", ticks, fields.smoothing, fields.bars, fields.height, fields.parts, fields.middle, fields.week, fields.order, fields.groups, whereBox), fields.without), place, h("div", { class: "actions" }, save), saved);
 }

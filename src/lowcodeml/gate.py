@@ -1377,6 +1377,11 @@ class Gate:
         if isinstance(node, dict):
             if node.get("op") in core.STEPS and "before" not in node:
                 return self._step(node)
+            if key == "options" and (own := [k for k in ("dots", "legend") if k in node]):
+                # Groups that a person picked for a chart, and the names that the person gave them.
+                hidden = [k for k in own if not _in_words(node[k]) <= self.said]
+                self.held += len(hidden)
+                node = {k: v for k, v in node.items() if k not in hidden}
             return {k: self._without_typed(v, tool, str(k)) for k, v in node.items()}
         if key == "notes" and isinstance(node, list) and any(isinstance(n, dict) for n in node):
             return [n if _in_words(n) <= self.said else self._note(n) for n in node]

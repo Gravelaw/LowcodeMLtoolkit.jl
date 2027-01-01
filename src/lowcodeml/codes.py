@@ -85,6 +85,13 @@ def kept_for(store: Store, table: str, columns: Iterable[str]) -> dict:
     return {"codes": found} if found else {}
 
 
+def name_now(store: Store, table: str, column: str | None, value: object) -> str:
+    """How a chart writes this value today. A choice that was saved under the code still holds after it got a name."""
+    text = {True: "yes", False: "no"}[value] if isinstance(value, bool) else str(value)
+    entry = codes_of(store, table).get(column or "")
+    return entry["names"].get(text, text) if entry and entry["kind"] not in NUMBERS else text
+
+
 def is_label(store: Store, table: str, column: str) -> bool:
     """Whether somebody said that the numbers of this column are codes and not amounts."""
     return codes_of(store, table).get(column, {"kind": "amounts"})["kind"] not in NUMBERS
