@@ -33,14 +33,14 @@ jobs:
       - name: uv
         run: |
           uv venv --seed --python ${{ matrix.python }} ../all
-          P=$(ls -d ../all/Scripts/python.exe ../all/bin/python 2>/dev/null | head -1); echo "P=$PWD/$P" >> $GITHUB_ENV
+          P=$(ls -d ../all/Scripts/python.exe ../all/bin/python 2>/dev/null | head -1 || true); echo "P=$PWD/$P" >> $GITHUB_ENV
           time uv pip install -q --python $P ".[networks,mcp,catboost,databases,postgres,oracle,delta,pyod]"
           uv pip check --python $P; du -sm ../all
       - name: pip
         if: matrix.python == '3.13'
         run: |
           uv venv --seed --python ${{ matrix.python }} ../withpip
-          Q=$(ls -d ../withpip/Scripts/python.exe ../withpip/bin/python 2>/dev/null | head -1)
+          Q=$(ls -d ../withpip/Scripts/python.exe ../withpip/bin/python 2>/dev/null | head -1 || true)
           time $Q -m pip install -q ".[networks,mcp,catboost,databases,postgres,oracle,delta,pyod]"
           $Q -m pip check; $Q -m pip freeze | grep -v ithax > a.txt; $P -m pip freeze | grep -v ithax > b.txt; diff a.txt b.txt && echo "pip and uv chose the same versions"
       - name: each part
@@ -72,7 +72,7 @@ jobs:
       - name: uv
         run: |
           uv venv --seed --python 3.13 ../all
-          P=$(ls -d ../all/Scripts/python.exe ../all/bin/python 2>/dev/null | head -1); echo "P=$PWD/$P" >> $GITHUB_ENV
+          P=$(ls -d ../all/Scripts/python.exe ../all/bin/python 2>/dev/null | head -1 || true); echo "P=$PWD/$P" >> $GITHUB_ENV
           time uv pip install -q --python $P ".[networks,mcp,catboost,databases,postgres,oracle,delta,pyod]"
       - name: time
         run: |
