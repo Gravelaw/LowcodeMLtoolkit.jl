@@ -25,6 +25,8 @@ Three measures stand side by side:
 
 Two columns that say much the same hide each other when one is shuffled alone, so they are also shuffled together.
 
+Each column is shuffled five times. When a model looks at more than 500 columns, each is shuffled once, and then the 500 that matter most five times more.
+
 ## One prediction
 
 ```

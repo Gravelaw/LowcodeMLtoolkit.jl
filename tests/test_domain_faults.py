@@ -5,9 +5,10 @@ from datetime import datetime, timedelta
 import numpy as np
 import polars as pl
 import pytest
+from test_models import spec_for
 
 import lowcodeml as lc
-from lowcodeml import data, related, summary
+from lowcodeml import answers, data, related, summary, training
 from lowcodeml import portable as core
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import ACTOR
@@ -1058,3 +1059,100 @@ def test_only_summaries_without_a_date_are_said_to_carry_the_test_rows(tmp_path)
     p.add(tmp_path / "shops.csv", "shops")
     whole = p.combine("shops", "sales", save="whole", **how)
     assert any("a later split cannot undo" in note for note in whole["notes"])
+
+
+def test_rows_from_frame_can_be_added_again(tmp_path):
+    p = lc.create(tmp_path / "p", "classification")
+    p.add(pl.DataFrame({"size": range(60), "grade": ["good", "bad"] * 30}), "parts")
+    rows = p.frame("parts").filter(pl.col("size") != 7)
+    rows.write_parquet(tmp_path / "rows.parquet")
+    rows.write_csv(tmp_path / "rows.csv")
+    for name, given in (("a", tmp_path / "rows.parquet"), ("b", tmp_path / "rows.csv"), ("c", rows)):
+        added = p.add(given, name)
+        assert any("'x__row' here" in n for n in added["notes"])
+        assert p.frame(name).columns == ["__row", "x__row", "size", "grade"]
+        assert p.frame(name, scope="all")["x__row"].to_list() == rows["__row"].to_list()
+        p.roles(name, grade="target")
+        p.split(name, "stratified")
+        assert p.train("logistic")["spec"]["features"] == ["size"]
+
+
+def wide_rows(columns, n=120):
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=(n, columns)).round(3)
+    grade = np.where(x[:, 0] + x[:, 1] + rng.normal(size=n) / 2 > 0, "good", "bad")
+    return pl.DataFrame({f"m{i}": x[:, i] for i in range(columns)}).with_columns(grade=pl.Series(grade))
+
+
+def test_types_of_many_columns_are_asked_in_parts(tmp_path, monkeypatch):
+    values = {
+        "whole": ["1", "20", "-3"], "number": ["1.5", "2.25", "3.0"], "code": ["007", "12", "13"],
+        "chapter": ["3.1", "3.10", "3.2"], "yes": ["yes", "no", "yes"], "day": ["2024-01-02", "2024-02-03", ""],
+        "money": ["$1", "$2.50", "$3"], "long": ["1234567890123456789", "1", "2"], "word": ["a", "b", "c"],
+    }  # fmt: skip
+    lf = pl.DataFrame({c: v * 20 for c, v in values.items()}).with_row_index("__row").lazy()
+    signs: dict = {}
+    usual = data.infer_types(lf, 60, signs=signs)
+    assert [usual[0][c] for c in ("whole", "number", "code", "day")] == [
+        "integer",
+        "number",
+        "category",
+        "date",
+    ]
+    monkeypatch.setattr(data, "AT_ONCE", 2)
+    again: dict = {}
+    assert data.infer_types(lf, 60, signs=again) == usual and again == signs
+    monkeypatch.setattr(data, "_plain_numbers", lambda *_: {})
+    assert data.infer_types(lf, 60, signs=again) == usual and again == signs
+
+
+def test_many_columns_are_shuffled_once_and_the_best_of_them_more_often(tmp_path, monkeypatch):
+    p = lc.create(tmp_path / "p", "classification")
+    p.add(wide_rows(30), "parts")
+    p.roles("parts", grade="target")
+    p.split("parts", "stratified")
+    usual = p.train("logistic")["explanation"]
+    assert "once" not in usual
+    monkeypatch.setattr(training, "CLOSELY", 10)
+    monkeypatch.setattr(answers, "WIDE", 5)
+    found = p.train("logistic", prep={"scale": "robust"})["explanation"]
+    assert found["once"] == 20 and len(found["permutation"]) == 30
+    assert sum(one["sd"] > 0 for one in found["permutation"]) <= 10
+    assert {one["feature"] for one in found["permutation"][:2]} == {"m0", "m1"}
+
+
+@pytest.mark.parametrize("several", [False, True])
+def test_a_wide_linear_model_answers_as_before_when_one_column_changes(monkeypatch, several):
+    rows = wide_rows(12).with_columns(kind=pl.Series(["a", "b", None, "c"] * 30))
+    if several:
+        rows = rows.with_columns(grade=pl.Series(["good", "bad", "fair"] * 40))
+    classes = sorted(rows["grade"].unique())
+    features = [c for c in rows.columns if c != "grade"]
+    spec = spec_for("logistic", features=features, target="grade") | {"classes": classes}
+    fitted = core.fit_pipeline(rows, spec)
+    monkeypatch.setattr(answers, "WIDE", 5)
+    asked = answers.Answers(fitted, rows)
+    for columns in (["m0"], ["kind"], ["m3", "kind"]):
+        other = rows.select(columns).reverse()
+        [found] = asked.with_other([other])
+        expected = core.predict_pipeline(fitted, rows.with_columns(other.get_columns()))[0]
+        np.testing.assert_allclose(found, expected, rtol=1e-12)
+
+
+def test_a_note_tells_codes_from_free_text(tmp_path):
+    rows = wide_rows(2).with_columns(
+        account=pl.Series([f"0{i * 7919 % 99991:05d}" for i in range(120)]),
+        remark=pl.Series([f"paid in {i * 31} parts" for i in range(120)]),
+    )
+    p = lc.create(tmp_path / "p", "classification")
+    p.add(rows, "payments")
+    p.roles("payments", grade="target")
+    p.split("payments", "stratified")
+    notes = " ".join(p.train("logistic")["notes"])
+    assert "'account' holds many different codes or names and was left out" in notes
+    assert "'remark' is free text and was left out" in notes
+
+
+def test_a_spreadsheet_if_names_the_function_to_use():
+    with pytest.raises(PipelineError, match="Use if_else for a choice"):
+        core.compile_formula("if(a == 2, 1, 0)", pl.Schema({"a": pl.Int64}))

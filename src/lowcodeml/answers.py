@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import cached_property
+
 import numpy as np
 import polars as pl
 
@@ -9,14 +11,15 @@ from . import portable as core
 from . import portable_network
 
 BLOCK_CELLS = 10_000_000  # cells of the model matrix that are answered at once
+WIDE = 500  # matrix columns; from here on a model of straight lines only works out what changed
 
 
 class Answers:
     """A fitted pipeline with some rows that are already prepared.
 
     Asking again with other values in a few columns only prepares those columns again. The answers are the ones
-    `portable.predict_pipeline` gives for the changed rows; only for a neural network the last digits can differ,
-    because here its many rows are multiplied in one go.
+    `portable.predict_pipeline` gives for the changed rows. The last digits can differ for a neural network, because
+    here its many rows are multiplied in one go, and for a linear model with more than `WIDE` columns.
     """
 
     def __init__(self, fitted: dict, rows: pl.DataFrame):
@@ -36,14 +39,22 @@ class Answers:
             tables = [self.rows.with_columns(other.get_columns()) for other in columns]
             if any(core._mixed_rows(self.fitted, table) is not None for table in tables):
                 return [core.predict_pipeline(self.fitted, table)[0] for table in tables]
+        elif not self.reads(columns[0].columns):
+            return [self.usual] * len(columns)
         said = [self._changed(p, usual, columns) for p, usual in zip(self.parts, self._usual, strict=True)]
         return [self._together(list(values)) for values in zip(*said, strict=True)]
+
+    def reads(self, columns: list[str]) -> bool:
+        """Whether any other value in these columns could change an answer."""
+        return self._mixes or any(p.looks_at({*columns}) for p in self.parts)
 
     def _changed(self, part: _Part, usual: np.ndarray, columns: list[pl.DataFrame]) -> list[np.ndarray]:
         places, entries, others, mixed = part.touched(set(columns[0].columns))
         if not places and not mixed:
             return [usual] * len(columns)
         height, out = len(part.x), []
+        if part.model["kind"] == "linear" and part.x.shape[1] > WIDE:
+            return [self._moved(part, table, places, entries, others, mixed) for table in columns]
         at_once = max(1, BLOCK_CELLS // max(part.x.size, 1))
         for i in range(0, len(columns), at_once):
             some = columns[i : i + at_once]
@@ -56,6 +67,24 @@ class Answers:
                     block[here, place] = part.component(entry, table)
             out += np.split(self._said(part, block), len(some))
         return out
+
+    def _moved(
+        self, part: _Part, table: pl.DataFrame, places: list[int], entries: list, others: list, mixed: list
+    ) -> np.ndarray:
+        """What a linear model says when a few of its many columns change: the others add up to the same as before."""
+        table = table.with_columns(self.rows[c] for c in others)
+        new = [core.apply_prep(table, entries)[0]] if places else []
+        new += [part.component(entry, table)[:, None] for _, entry in mixed]
+        at = [*places, *(place for place, _ in mixed)]
+        weights = np.array(part.model["coef"], dtype=np.float64)
+        many = len(part.model.get("seen", [0])) > 1
+        weights = weights.T if many else weights[:, None]
+        if part.sums is None:
+            start = np.atleast_1d(np.array(part.model["intercept"], dtype=np.float64))
+            part.sums = core._weighted(part.x, weights, start)
+        sums = part.sums + (np.hstack(new) - part.x[:, at]) @ weights[at]
+        values = core._linked(sums, part.model["link"])
+        return core.as_answer(part.model, values if many else values[:, 0], self.spec)
 
     def _said(self, part: _Part, x: np.ndarray) -> np.ndarray:
         model = part.model
@@ -91,34 +120,49 @@ class _Part:
         elif self.model["kind"] == "steps":  # the last column of its trees is the step
             [trees] = core.load_boosters(self.model["inside"], self.x.shape[1] + 1)
             self.used = trees.feature_importance("split")[:-1] > 0
+        self.sums: np.ndarray | None = None  # of a linear model, before its link
+
+    @cached_property
+    def numbers(self) -> dict[str, dict]:
+        return {s["name"]: s for s in self.prep if s["kind"] == "number"}
+
+    @cached_property
+    def readers(self) -> dict[str, list[int]]:
+        """The entries of the preparation that look at each column."""
+        found: dict[str, list[int]] = {}
+        for i, s in enumerate(self.prep):
+            if s["kind"] not in ("empty", "dropped"):
+                for c in _reads(s, self.numbers):
+                    found.setdefault(c, []).append(i)
+        return found
+
+    def looks_at(self, columns: set[str]) -> bool:
+        return any(self.used[[*self.places[i]]].any() for c in columns for i in self.readers.get(c, []))
 
     def touched(self, columns: set[str]) -> tuple[list[int], list[dict], list[str], list[tuple[int, dict]]]:
         """Matrix columns that depend on these inputs, the entries of the preparation that make them, and the
         other inputs those need. Components stand apart, with their places. Nothing when the model never looks at
         them."""
-        numbers = {s["name"]: s for s in self.prep if s["kind"] == "number"}
-        reads = [_reads(s, numbers) for s in self.prep]
-        hit = [
-            s["kind"] not in ("empty", "dropped") and bool(r & columns)
-            for s, r in zip(self.prep, reads, strict=True)
-        ]
-        places = [j for h, at in zip(hit, self.places, strict=True) if h for j in at]
+        numbers = self.numbers
+        hit = sorted({i for c in columns for i in self.readers.get(c, [])})
+        places = [j for i in hit for j in self.places[i]]
         if not self.used[places].any():
             return [], [], [], []
         apart = [
-            (at[0], s)
-            for h, at, s in zip(hit, self.places, self.prep, strict=True)
-            if h and s["kind"] == "component" and not any(numbers[c].get("estimate") for c in s["of"])
+            (self.places[i][0], self.prep[i])
+            for i in hit
+            if self.prep[i]["kind"] == "component"
+            and not any(numbers[c].get("estimate") for c in self.prep[i]["of"])
         ]
         away = {place for place, _ in apart}
-        hit = [h and not (at and at[0] in away) for h, at in zip(hit, self.places, strict=True)]
+        hit = [i for i in hit if not (self.places[i] and self.places[i][0] in away)]
         places = [j for j in places if j not in away]
-        mixed = [_inputs(s) for h, s in zip(hit, self.prep, strict=True) if h and "of" in s]
-        mixes = set().union(*mixed)
+        mixes = set().union(*(_inputs(self.prep[i]) for i in hit if "of" in self.prep[i]))
+        also = [i for c in mixes for i in self.readers.get(c, []) if self.prep[i] is numbers.get(c)]
         entries = [
-            s if h else {**s, "hidden": True, "flag": False}  # read for a mixture, without a place of its own
-            for h, s in zip(hit, self.prep, strict=True)
-            if h or (s["kind"] == "number" and s["name"] in mixes)
+            # read for a mixture, without a place of its own
+            self.prep[i] if i in hit else {**self.prep[i], "hidden": True, "flag": False}
+            for i in sorted({*hit, *also})
         ]
         needed = set().union(*(_reads(s, numbers) for s in entries)) - columns
         return places, entries, sorted(needed), apart

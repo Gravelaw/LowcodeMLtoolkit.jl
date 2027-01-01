@@ -671,7 +671,7 @@ function detail(app, run) {
   const keep = (title, text, scope = `Validation rows of split ${run.split.slice(0, 8)}`, notes = []) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, run: run.id, text, scope, notes: [...new Set([...run.notes, ...notes])], method: `${run.label}, ${plural(run.folds.length, "fold")}`, ...extra });
   const parts = [["What it relies on", {
     keep: keep("What the model relies on", "How much the score worsens when a column is shuffled."), svg: bars("What the model relies on", why.permutation.slice(0, 15).map((p) => ({ label: p.feature, value: p.importance, tip: `${num(p.importance, 3)} ± ${num(p.sd, 2)}` })), { format: (v) => num(v, 3) }),
-    data: { columns: [{ key: "feature" }, { key: "importance", num: true }, { key: "sd", num: true }], rows: why.permutation }, note: `How much worse ${metricName(why.metric)} gets when a column is shuffled. Columns that say the same thing share their importance.`,
+    data: { columns: [{ key: "feature" }, { key: "importance", num: true }, { key: "sd", num: true }], rows: why.permutation }, note: `How much worse ${metricName(why.metric)} gets when a column is shuffled. Columns that say the same thing share their importance.${why.once ? ` This model has many columns, so ${plural(why.once, "column")} that seemed to matter least ${why.once === 1 ? "was" : "were"} shuffled only once.` : ""}`,
   }]];
   if (run.members) parts.push(...stackParts(run, keep));
   for (const one of [run, ...(run.members ?? [])]) if (one.learning && !run.network) parts.push(learningPart(one.learning, keep));

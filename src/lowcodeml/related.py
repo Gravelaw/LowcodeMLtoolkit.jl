@@ -484,17 +484,19 @@ def _later(
     numbers = [c for c in usable if schema[c].is_numeric() and c not in left]
     if not numbers:
         return []
-    step = [pl.col(c).diff().alias(c) for c in numbers]
-    seen = (
-        lf.select(step)
-        .select(
-            *((pl.col(c) < 0).sum().alias(f"{c} falls") for c in numbers),
-            *((pl.col(c) > 0).sum().alias(f"{c} rises") for c in numbers),
-            pl.len().alias("rows"),
+    seen: dict = {}
+    for i in range(0, len(numbers), 500):  # thousands of columns in one query need many gigabytes
+        some = numbers[i : i + 500]
+        seen |= (
+            lf.select(pl.col(c).diff().alias(c) for c in some)
+            .select(
+                *((pl.col(c) < 0).sum().alias(f"{c} falls") for c in some),
+                *((pl.col(c) > 0).sum().alias(f"{c} rises") for c in some),
+                pl.len().alias("rows"),
+            )
+            .collect()
+            .row(0, named=True)
         )
-        .collect()
-        .row(0, named=True)
-    )
     rising = [
         c
         for c in numbers
