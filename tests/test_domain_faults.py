@@ -1045,3 +1045,16 @@ def test_rows_matched_by_two_different_columns_are_all_counted(tmp_path):
     assert "30 have no row whose receiver is their sender" in said
     with pytest.raises(PipelineError, match="back is one length of time, such as '7 days'"):
         p.combine("t", "t", back=["1 day", "7 days"], **how)
+
+
+def test_only_summaries_without_a_date_are_said_to_carry_the_test_rows(tmp_path):
+    days = [f"2026-01-{1 + i % 28:02}" for i in range(60)]
+    p = _project(tmp_path, pl.DataFrame({"shop": [i % 5 for i in range(60)], "day": days, "paid": range(60)}))
+    how = {"on": "shop", "repeats": "summary", "measures": {"paid": ["average"]}}
+    dated = p.combine("t", "t", known_by="day", dated="day", save="before", **how)
+    assert not any("a later split cannot undo" in note for note in dated["notes"])
+    p.add(tmp_path / "t.csv", "sales")
+    pl.DataFrame({"shop": range(5), "size": range(5)}).write_csv(tmp_path / "shops.csv")
+    p.add(tmp_path / "shops.csv", "shops")
+    whole = p.combine("shops", "sales", save="whole", **how)
+    assert any("a later split cannot undo" in note for note in whole["notes"])

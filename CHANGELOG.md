@@ -27,6 +27,7 @@ A project made with one version opens in every later one. It may not open in an 
 - When only a column of free text is left to train on, the message says so and what to do. `measures` are refused when nothing is summarized. They were left out without a word.
 - Two versions compared on a table that holds locked test rows under other row numbers, such as the same rows imported again: those rows stay out now. Most of them were scored.
 - **Combine tables** with a table's own earlier rows, matched by two different columns such as sender and receiver, names the two columns and says why the other rows stay blank. Several spans in `back` get a message in words.
+- A combined table whose summaries only use what came before each row no longer warns that they carry information from the test rows.
 - Copies are found beside a first column without a name whose numbers start again.
 
 **Do again**

@@ -413,7 +413,11 @@ def save(
         label = f"{recipe['base']} with {_and(parts)}"
     else:
         label = f"{_and(parts)}, under each other"
-    summary = any(s["repeats"] == "summary" for s in recipe.get("links", [recipe]))
+    # A summary of only what was there before each row tells no row about a later one.
+    summary = any(
+        s["repeats"] == "summary" and not (s.get("known_by") and s.get("dated"))
+        for s in recipe.get("links", [recipe])
+    )
     # What the time left out would otherwise not be seen again: a blank does not say why it is one.
     timed = {"in_time": found["sentence"]} if any(x.get("time") for x in found.get("links", [])) else {}
     saved = sql.keep_result(
