@@ -56,4 +56,4 @@ def test_renaming_a_project_from_its_menu(page, workbench, csv, tmp_path):  # no
 
     page.goto(page.url.split("#")[0] + "#/shop%202025/project")
     expect(page.get_by_role("button", name="Rename…", exact=True)).to_be_visible()
-    expect(page.get_by_role("cell", name="project renamed")).to_be_visible()
+    expect(page.get_by_role("gridcell", name="Project renamed")).to_be_visible()
