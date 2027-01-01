@@ -158,6 +158,18 @@ def _usual(test: str) -> dict:
     return {k: v.default for k, v in found.items() if v.default is not inspect.Parameter.empty}
 
 
+def unweighted(store: Store, table: str, *used: str | None) -> list[str]:
+    """What to say where the rows of a table with weights count once each. Nothing if the weights are among `used`."""
+    roles = store.table_entry(table)["roles"] if table in store.manifest()["tables"] else {}
+    weight = next((c for c, r in roles.items() if r == "weight"), None)
+    if not weight or weight in used:
+        return []
+    return [
+        f"Each row counts once here. The weights in {weight} are used by models and by the survey question, so this "
+        "tells about the rows of the table and not about what they stand for."
+    ]
+
+
 def record(store: Store, table: str, result: dict, variables: dict, family: str) -> dict:
     """Add the test to tests.jsonl, so a report can say how many tests were run. An answer that only fills cells of
     another one is not a test of its own: the other one is written down."""
@@ -172,10 +184,7 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
     scope |= {"table": table, "used": n["used"]}
     if n["used"] != scope["total"]:
         scope["note"] += f"; {n['used']:,} rows used"
-    roles = store.table_entry(table)["roles"] if table in store.manifest()["tables"] else {}
-    weight = next((c for c, r in roles.items() if r == "weight"), None)
-    if weight and result.get("weight") != weight:
-        text = f"Each row counts once here. The weights in {weight} are used by models and by the survey question, so this tells about the rows of the table and not about what they stand for."
+    for text in unweighted(store, table, result.get("weight"), variables.get("exposure")):
         result["checks"].append(_check("weights not used", False, text))
     path, waiting = store.path / "tests.jsonl", _WAITING.get()
     with file_lock(store.path / ".tests.lock"):

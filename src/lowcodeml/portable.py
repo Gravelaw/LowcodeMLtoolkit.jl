@@ -487,9 +487,10 @@ def _parse_moments(
         )
 
     forms = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
+    forms += ["%Y/%m/%d %H:%M:%S%.f", "%Y/%m/%d %H:%M"]  # the year comes first, so day and month are clear
     attempts = [partial(plain, f) for f in forms]
     attempts += [partial(zoned, f) for f in ("%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S%.f%z")]
-    attempts.append(partial(plain, "%Y-%m-%d"))
+    attempts += [partial(plain, f) for f in ("%Y-%m-%d", "%Y/%m/%d")]
     return _first_fit(value, attempts, pl.Datetime("us", zone))
 
 
