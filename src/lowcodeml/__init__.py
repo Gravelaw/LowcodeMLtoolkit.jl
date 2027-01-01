@@ -778,12 +778,12 @@ class Project:
 
     def log(self, by: str | None = None) -> list[dict]:
         """The main events of the project, the oldest first. `by="assistant"`: every call that an AI assistant
-        made, also those that were refused."""
-        from . import assistants
+        made, also those that were refused. `said` tells each one in words, as on the page."""
+        from . import assistants, log_words
 
         if by not in (None, "assistant"):
             raise PipelineError('by must be "assistant", or left out.', "usage")
-        return assistants.log(self.store) if by else self.store.audit_log()
+        return assistants.log(self.store) if by else log_words.log(self.store)
 
     def delete(self, name: str, *, keep_exports: bool = False, accept_losses: bool = False) -> dict:
         """Delete the whole project for good. `name` is the name of its folder, to say that you mean this one. Files that

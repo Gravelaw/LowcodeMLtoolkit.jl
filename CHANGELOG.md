@@ -17,6 +17,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **`ithax-ml tables`** lists the tables of a project and takes one out with `--remove`. It says first what uses the table. The files stay until you free up the space.
 - **Say how long a record is kept:** `ithax-ml live --model churn --keep 90`.
 - **Help that begins with what you want to do,** and a mistyped command names the nearest one.
+- **Shorter words in Project settings and log:** the page says what a tick does and when nothing is ticked in a table. The audit log, also an old one, speaks as the pages do and tells only what changed in the settings for assistants. `ithax-ml log` says the same.
 
 **Repaired**
 

@@ -26,7 +26,7 @@ def test_tables_can_be_moved_and_saved(page, workbench, tmp_path, monkeypatch): 
     page.get_by_role("link", name="demo").first.click()
     page.get_by_role("button", name="Project demo").click()
     page.get_by_role("link", name="Project settings and log").click()
-    page.get_by_text("Stored tables").click()
+    page.get_by_text("Stored tables", exact=True).click()
     page.get_by_role("button", name="Change how tables are stored").click()
     expect(page.get_by_role("radio", name=re.compile("Parquet files"))).to_be_checked()
     warning = page.get_by_text("older versions of Ithax-ML can never open this project again")
@@ -42,7 +42,7 @@ def test_tables_can_be_moved_and_saved(page, workbench, tmp_path, monkeypatch): 
         )
     ).to_be_visible()
     assert p.storage()["other_form"] == 0 and p.storage()["form"] == "duckdb"
-    page.get_by_text("Stored tables").click()
+    page.get_by_text("Stored tables", exact=True).click()
     page.get_by_role("button", name="Save all tables as files").click()
     page.get_by_role("dialog").get_by_role("button", name="Save all tables").click()
     expect(page.get_by_text("Saved 1 table")).to_be_visible()
@@ -60,7 +60,7 @@ def test_imported_parquet_files_stay_and_the_page_says_so(page, workbench, tmp_p
     page.get_by_role("link", name="demo").first.click()
     page.get_by_role("button", name="Project demo").click()
     page.get_by_role("link", name="Project settings and log").click()
-    page.get_by_text("Stored tables").click()
+    page.get_by_text("Stored tables", exact=True).click()
     expect(
         page.get_by_text(re.compile(r"^1 file, .*\. Imported files stay as they were given\.$"))
     ).to_be_visible()

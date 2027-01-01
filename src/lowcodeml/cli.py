@@ -560,7 +560,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--people",
         nargs="+",
         metavar="TABLE.COLUMN",
-        help="columns that name people. Say it once for each imported table: until then no number about it is sent. "
+        help="columns that identify people. Say it once for each imported table: until then no number about it is sent. "
         "The name of a table alone says that none of its columns does",
     )
     p.add_argument(
@@ -6842,6 +6842,8 @@ def show_fixes_tried(result: dict) -> str:
 def show_line(item: Any) -> str:
     if not isinstance(item, dict):
         return str(item)
+    if "event" in item and "previous" in item:  # a line of the log, whose other details can have any name
+        return f"{item['time'][:16].replace('T', ' ')}  {item['said']}"
     if "kind" in item and "versions" in item and "version" in item:  # something kept for all projects
         head = f"{item['kind']:12} {item['name']}@{item['version']}"
         if item.get("damaged"):
@@ -6883,13 +6885,6 @@ def show_line(item: Any) -> str:
         return f"{said}  {item['gate']}: {item['detail']}"
     if "said" in item and "tool" in item:
         return f"{item['time'][:16].replace('T', ' ')}  {item['app']}: {item['said']}"
-    if "event" in item and "time" in item:
-        rest = {
-            k: v for k, v in item.items() if k not in ("time", "event", "previous") and v not in (None, "")
-        }
-        return "  ".join(
-            [item["time"][:16].replace("T", " "), item["event"], *(f"{k}={v}" for k, v in rest.items())]
-        )
     if "versions" in item:
         versions = [
             f"  {item['name']}@{v['version']}  {'run ' + v['run'] if v['run'] else 'from a file'}  {v['label']}"

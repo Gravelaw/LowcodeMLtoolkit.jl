@@ -1,7 +1,7 @@
 """Columns told by their place: "column 3".
 
 A file can come without names, and then its first row stands where they should be. Nobody can tell that from the row alone,
-so an assistant that gets results only hears no name of a column before a person has said which columns name people. That
+so an assistant that gets results only hears no name of a column before a person has said which columns identify people. That
 answer confirms the names, because it is given in sight of them. `counted.by_place` knows the tables that wait, and `SEEN`
 the files that were read for this answer.
 """
