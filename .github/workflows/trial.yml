@@ -7,14 +7,15 @@ permissions:
   contents: read
 jobs:
   all:
-    name: all parts (${{ matrix.os }}, ${{ matrix.python }})
+    name: mac ${{ matrix.what }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.13", what: pairs }
+          - { os: macos-latest, python: "3.13", what: tests }
     defaults:
       run:
         shell: bash
@@ -36,11 +37,11 @@ jobs:
       - name: each part
         run: $P trial/parts.py
       - name: pairs
-        if: always()
+        if: matrix.what == 'pairs'
         run: |
           for o in lightgbm,sklearn sklearn,lightgbm lightgbm,xgboost lightgbm,torch torch,lightgbm xgboost,torch sklearn,torch numba,torch numba,lightgbm catboost,torch catboost,lightgbm; do echo "== $o"; $P trial/mac.py $o 2>&1 | tail -25 || echo "FAILED exit $?"; done
       - name: tests of the app
-        if: always()
+        if: matrix.what == 'tests'
         run: |
           $P -m pip install -q pytest httpx openpyxl onnxruntime pyarrow psycopg[binary] deltalake playwright
-          $P -m pytest -x --maxfail=5 -o faulthandler_timeout=120 tests/test_catboost.py tests/test_pyod.py tests/test_swap.py || true
+          $P -m pytest -v -x -o faulthandler_timeout=100 -o faulthandler_exit_on_timeout=true tests/test_pyod.py tests/test_catboost.py tests/test_networks.py 2>&1 | tail -150 || true
