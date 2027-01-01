@@ -20,11 +20,15 @@ A project made with one version opens in every later one. It may not open in an 
 - The question which rows belong together asks about the school and not the class inside it, and no longer takes the sorted number of a school for a time.
 - A survey whose rounds are both compared and used as layers gets a warning when the same units were asked in each: the range was far too wide.
 - When only a column of free text is left to train on, the message says so and what to do. `measures` are refused when nothing is summarized. They were left out without a word.
+- Two versions compared on a table that holds locked test rows under other row numbers, such as the same rows imported again: those rows stay out now. Most of them were scored.
+- **Combine tables** with a table's own earlier rows, matched by two different columns such as sender and receiver, names the two columns and says why the other rows stay blank. Several spans in `back` get a message in words.
+- Copies are found beside a first column without a name whose numbers start again.
 
 **Do again**
 
 - Models of a count over time or area ("count over") on a table from **Combine tables** with several summaries: train them again. Their scores were too good if one of the other summaries was an input.
 - Averages or boxes of more than 30 groups that you have quoted: read the sentence again.
+- Versions that you compared on a table with test rows of another one: compare them again.
 
 ## 0.2.0b5
 

@@ -1014,3 +1014,34 @@ def test_a_round_of_a_survey_is_no_layer(tmp_path):
     assert not check["ok"]
     right = p.survey_estimates("t", "y", by="round", units="shop")
     assert not any("no layer" in c["detail"] for c in right["checks"])
+
+
+def test_copies_are_found_beside_a_row_number_that_starts_again(tmp_path):
+    """Two parts that a program wrote, each with its own numbers in a first column without a name."""
+    df, rows = _rows(), []
+    for part in (df, pl.concat([df.tail(40), _rows(200, seed=5)])):
+        rows += [f"{i},{','.join(map(str, row))}" for i, row in enumerate(part.iter_rows())]
+    (tmp_path / "t.csv").write_text("\n".join([",a,b,c,y", *rows]))
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(tmp_path / "t.csv", "t")
+    assert p.related_rows("t")["copies"] == 40
+    assert any("40 rows are exact copies" in f["text"] for f in p.suggest_cleaning("t")["found"])
+
+
+def test_rows_matched_by_two_different_columns_are_all_counted(tmp_path):
+    times = [f"2026-01-{1 + i // 10:02} {i % 10 + 8:02}:00" for i in range(60)]
+    df = pl.DataFrame(
+        {
+            "at": times,
+            "sender": [["P", "Q", "R", "S"][i % 4] for i in range(60)],
+            "receiver": [["Q", "R", "T", "U"][i % 4] for i in range(60)],
+            "amount": range(60),
+        }
+    )
+    p = _project(tmp_path, df, task="analysis")
+    how = {"on": {"sender": "receiver"}, "known_by": "at", "measures": {"amount": ["average"]}}
+    said = p.combine("t", "t", back="2 days", **how)["sentence"]
+    assert "30 of the 60 rows of t get figures from earlier rows whose receiver is their sender" in said
+    assert "30 have no row whose receiver is their sender" in said
+    with pytest.raises(PipelineError, match="back is one length of time, such as '7 days'"):
+        p.combine("t", "t", back=["1 day", "7 days"], **how)

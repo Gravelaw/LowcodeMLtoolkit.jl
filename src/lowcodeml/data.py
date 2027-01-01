@@ -3500,7 +3500,12 @@ _ROW_NAMES = re.compile(r"^(row[ _.]?names?|\.\.\.1)$", re.IGNORECASE)
 def row_numbers(store: Store, table: str) -> list[str]:
     """Columns that count the rows of the file, by the names of today."""
     now, meta = names_now(store, table), table_meta(store, table)
-    named = [c for c, kind in meta["types"].items() if kind in core.WHOLE_TYPES and _ROW_NAMES.match(c)]
+    types = meta["types"]
+    named = [c for c, kind in types.items() if kind in core.WHOLE_TYPES and _ROW_NAMES.match(c)]
+    # A first column without a name, beside others with one, was written by a program. Its numbers start again where
+    # several tables were put together.
+    if types.get("column 1") in core.WHOLE_TYPES and "column 2" not in types:
+        named.append("column 1")
     return [now.get(c, c) for c in dict.fromkeys([*meta.get("row_numbers", []), *named])]
 
 
