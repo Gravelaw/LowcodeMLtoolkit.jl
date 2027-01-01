@@ -99,7 +99,8 @@ def test_a_map_from_the_file_to_the_dashboard(page, atlas):  # noqa: F811
     assert kept["settings"]["notes"] == [{"text": "A new ward since May", "mark": "Oslo"}]
     assert kept["settings"]["options"]["borders"] == "counties"
 
-    page.get_by_role("button", name="Add to report").click()
+    # The sentence below the chart, which comes a moment later, has such a button too.
+    page.locator(".chart-tools").get_by_role("button", name="Add to report").click()
     expect(page.get_by_text("Added to the report.").first).to_be_visible()
     entry = entries(p.store)[-1]
     assert "A new ward since May" in entry["image"] and 'fill-rule="evenodd"' in entry["image"]
