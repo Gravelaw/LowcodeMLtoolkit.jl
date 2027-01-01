@@ -147,7 +147,7 @@ export async function whereDialog(app, name, remove) {
     source.live && sentBy(source.live),
     source.inputs && [h("h3", null, "Query"), h("pre", null, options.sql)],
     info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes.map(inWords))],
-    h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),
+    h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "title", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),
     fold("For the record", facts([["Added", when(info.imported)], ["SHA-256", h("code", null, source.sha256)], ["Snapshot", h("code", null, info.id)], !source.inputs && Object.keys(options).length > 0 && ["Options", JSON.stringify(options)]])),
     h("p", null, button("Remove this table…", () => {
       close();

@@ -545,7 +545,7 @@ _ABOUT_COLUMNS = {
     *("profile_table", "compare_tables", "look_at_new_file", "do_again", "describe_project"),
     *("chart", "value_spread", "averages", "grouped_bars", "describe_groups", "compare_groups", "try_row"),
 }
-# Settings that hold a column of which figures are made. A column that names people can only be counted.
+# Settings that hold a column of which figures are made. A column that identifies people can only be counted.
 _FIGURES_OF = {
     **dict.fromkeys(("chart",), ("up", "across", "colour", "panels")),
     **dict.fromkeys(("averages", "grouped_bars", "summarize", "time_pattern"), ("value",)),
@@ -746,7 +746,7 @@ class Gate:
         return out
 
     def _no_figures(self, tool: str, asked: dict) -> None:
-        """Refuse amounts of a column that names people: the lowest staff number is that of somebody."""
+        """Refuse amounts of a column that identifies people: the lowest staff number is that of somebody."""
         if tool == "add_to_report" and isinstance(asked.get("arguments"), dict):
             tool, asked = str(asked.get("tool")), asked["arguments"]
         table = asked.get("table")
@@ -761,7 +761,7 @@ class Gate:
                     )
 
     def _no_codes(self, table: str, step: Any) -> None:
-        """Refuse a look at what is worked out from a column that names people: `badge + 0` is a badge."""
+        """Refuse a look at what is worked out from a column that identifies people: `badge + 0` is a badge."""
         if not _is_step(step) or step["op"] != "derive":
             return
         for column in self._people[table]:
@@ -825,7 +825,7 @@ class Gate:
 
     @functools.cached_property
     def _never(self) -> set[str]:
-        """What a person closed. `Judge.closed` has the columns that name people as well."""
+        """What a person closed. `Judge.closed` has the columns that identify people as well."""
         return counted.closed(self.judge.store)
 
     def _is_towards(self, table: str | None, answers: set[str]) -> bool:
@@ -1325,7 +1325,7 @@ class Gate:
 
     def _without_people(self, tool: str, node: Any) -> Any:
         """The answer without what it says about the numbers of people: that one stands far from the others, or goes
-        with something. The code of a column that names people is no amount."""
+        with something. The code of a column that identifies people is no amount."""
         names = {c for columns in self._people.values() for c in columns}
         if not names or (tool not in _ABOUT_COLUMNS and tool not in _BY_COLUMN):
             return node
@@ -3659,7 +3659,7 @@ def _filter(gate: Gate, table: str, one: dict) -> str | None:
 
 
 def _curves(gate: Gate, asked: dict, result: dict) -> dict:
-    """The curves of a model without the columns that name people. `insight._places` left out what few people have."""
+    """The curves of a model without the columns that identify people. `insight._places` left out what few people have."""
     hidden = set().union(*(gate.judge.about(t)["hidden"] for t in gate._tables(asked)))
     return result | {
         "curves": [c for c in result["curves"] if c["column"] not in hidden],

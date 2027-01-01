@@ -452,7 +452,7 @@ def p(tmp_path):
 
 
 async def ask(app, calls, reply=YES, answered=True) -> list[tuple[str, bool, str]]:
-    """With `answered`, a person has saved what the page suggests about each table: which columns name people."""
+    """With `answered`, a person has saved what the page suggests about each table: which columns identify people."""
     client, _ = connect(app.mcp, reply)
     found = []
     async with client:
@@ -1811,7 +1811,7 @@ async def test_shops_are_no_people_once_somebody_says_so(tmp_path):
 
 
 async def test_one_row_spread_over_a_table_sends_no_numbers(tmp_path):
-    """Without a column that names people: by a filter down to one row, or by a match on a made column."""
+    """Without a column that identifies people: by a filter down to one row, or by a match on a made column."""
     new_home(tmp_path)
     p = lc.open(tmp_path / "work" / "demo")
     for name in ("one", "two"):
@@ -2165,7 +2165,7 @@ async def test_nothing_about_a_table_before_a_person_said_who_it_is_about(tmp_pa
     )
     assert not error and '"saved":true' in text and "ithax-ml assistants shows the names" in text
     [(_, error, text)] = await ask(server(tmp_path), look, answered=False)
-    assert error and "Nobody said yet which columns of tools name people" in text
+    assert error and "Nobody said yet which columns of tools identify people" in text
 
     main(["assistants", "-p", str(p.store.path), "--people", "tools"])
     assert p.assistants()["asks"] == {} and p.assistants()["question"] is None

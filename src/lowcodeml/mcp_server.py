@@ -146,7 +146,7 @@ a connection. Never ask for a password.
 what was left out. Work with totals. Only the user can allow rows, in the project settings. \
 This prevents sending rows by accident. It does not stop an assistant that tries to work them out, so do not try: never \
 single out one person by filters, formulas or repeated questions.
-- A new table has columns called "column 3" until the user has said which columns name people. Then you get the names. \
+- A new table has columns called "column 3" until the user has said which columns identify people. Then you get the names. \
 Types can be given by such a place.
 
 Formulas (`where`, `before`, `after`, table steps): age > 30 and city in ["Oslo", "Rome"]; day >= "2024-03-01"; \
@@ -1626,7 +1626,7 @@ def _mark(project: str, table: str, one: dict) -> str:
 
 def _named(store: Store, table: str, asked: Any) -> Any:
     """What an assistant says by place, such as {"column 3": "date"}, with the names of the columns. It hears only the
-    places until a person has said which columns name people."""
+    places until a person has said which columns identify people."""
     at = {place: name for name, place in counted.by_place(store).get(table, {}).items()}
     if isinstance(asked, dict):
         return {at.get(k, k): v for k, v in asked.items()}
@@ -1656,7 +1656,7 @@ def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[s
     typed = [c for c, t in types.items() if c in names and now_.get(c) != t]
     if other := list(dict.fromkeys([*used, *typed])):
         asked.append(
-            f"Change the use or the type of {listed(other)}? It seems to name people, and people are counted by it, so "
+            f"Change the use or the type of {listed(other)}? It seems to identify people, and people are counted by it, so "
             "that an assistant gets no number about one person."
         )
         ways += (
@@ -1676,7 +1676,7 @@ def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[s
 
 
 def _new_names(store: Store, table: str, names: dict[str, str]) -> tuple[str, str] | None:
-    """What to ask before a column that names people gets another name, and the command. A name is one of the signs by
+    """What to ask before a column that identifies people gets another name, and the command. A name is one of the signs by
     which the program knows such a column."""
     if assistants.settings(store)["send"] == "rows":
         return None
@@ -1687,7 +1687,7 @@ def _new_names(store: Store, table: str, names: dict[str, str]) -> tuple[str, st
     told = [f"'{a}' to '{one_line(b, 200)}'" for a, b in wanted.items() if a not in closed]
     told += ["a column that is closed to assistants"] if len(told) < len(wanted) else []
     return (
-        f"Rename {listed(told)}? It names people, and people are counted by it, so that an assistant gets no number "
+        f"Rename {listed(told)}? It identifies people, and people are counted by it, so that an assistant gets no number "
         "about one person.",
         command(
             store,

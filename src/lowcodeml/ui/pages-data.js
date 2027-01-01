@@ -106,7 +106,7 @@ export async function dataPage(app) {
 }
 
 /** An assistant waits for an answer that only a person can give, so it is asked where they look first. */
-const whoNotice = (app) => app.view.who_is_who?.length > 0 && notice("warn", `Which columns name people in ${app.view.who_is_who.join(", ")}? An assistant gets no numbers from there until you say it, once for all tables.`, h("a", { href: app.address("project") }, "Answer…"));
+const whoNotice = (app) => app.view.who_is_who?.length > 0 && notice("warn", `Which columns identify people in ${app.view.who_is_who.join(", ")}? An assistant gets no numbers from there until you say it, once for all tables.`, h("a", { href: app.address("project") }, "Answer…"));
 
 // ---- how the table is made
 

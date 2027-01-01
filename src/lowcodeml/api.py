@@ -47,6 +47,7 @@ from . import (
     further,
     holds,
     locked,
+    log_words,
     look,
     made_up,
     methods,
@@ -677,7 +678,7 @@ def create_app(
     @app.get("/api/projects/{project}/audit")
     def audit(project: str) -> dict:
         store = workspace.store(project)
-        events = store.audit_log()
+        events = list(log_words.read(store))
         return {
             "intact": store.audit_intact(),
             "total": len(events),

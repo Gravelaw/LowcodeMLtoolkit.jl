@@ -15,6 +15,7 @@ A project made with one version opens in every later one. It may not open in an 
 - **Set one check aside, not all:** `ithax-ml model promote churn@4 --waive-check "final evaluation"`. With `--from 3`, nothing changes if another version went live meanwhile.
 - **A service for other computers starts by itself too:** `ithax-ml model autostart` takes `--host`, `--certificate` and `--certificate-key`, and says how to make the key.
 - **Help that begins with what you want to do,** and a mistyped command names the nearest one.
+- **Shorter words in Project settings and log:** the page says what a tick does and when nothing is ticked in a table. The audit log, also an old one, speaks as the pages do and tells only what changed in the settings for assistants. `ithax-ml log` says the same.
 
 **Repaired**
 
