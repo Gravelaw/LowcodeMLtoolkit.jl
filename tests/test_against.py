@@ -1,5 +1,7 @@
 """A new version beside the one in use, on rows that neither of them learned from."""
 
+from datetime import datetime, timedelta
+
 import numpy as np
 import polars as pl
 import pytest
@@ -89,19 +91,17 @@ def test_rows_that_a_version_learned_from_are_left_out_by_id_or_date(shop, tmp_p
     seen = pl.concat([people(1000, 0, 1).head(300), people(1000, 1000, 2).head(200), people(500, 5000, 9)])
     seen.write_csv(tmp_path / "march.csv")
     found = shop.compare_versions("churn@2", source=str(tmp_path / "march.csv"))
-    known = [
-        len(set(range(at, at + n)) & set(store_files.read(p)["id"].to_list()))
-        for at, n, p in (
-            (0, 300, shop.store.path / "splits" / registry.get_run(shop.store, 1)["split"] / "dev"),
-            (
-                1000,
-                200,
-                shop.store.path / "splits" / registry.get_run(shop.store, 2)["split"] / "dev",
-            ),
-        )
-    ]
-    assert found["left_out"] == {"churn@2": known[1], "churn@1": known[0]}
-    assert found["rows"] == 1000 - sum(known) and found["verdict"] == "better"
+    parts = {}
+    for run, at, n in ((1, 0, 300), (2, 1000, 200)):
+        folder = shop.store.path / "splits" / registry.get_run(shop.store, run)["split"]
+        for part in ("dev", "test"):
+            parts[run, part] = len({*range(at, at + n)} & {*store_files.read(folder / part)["id"].to_list()})
+    assert found["left_out"] == {"churn@2": parts[2, "dev"], "churn@1": parts[1, "dev"]}
+    # The test rows of both are no longer scored by way of a file, which nobody would see.
+    assert found["locked"] == {"churn@2": parts[2, "test"], "churn@1": parts[1, "test"]}
+    assert found["rows"] == 500 and found["verdict"] == "better"
+    assert f"{parts[2, 'test']} rows are locked test rows of churn@2" in found["words"]
+    assert "compare without a table; that is recorded" in found["words"]
 
     seen.drop("id").write_csv(tmp_path / "nameless.csv")
     unknown = shop.compare_versions("churn@2", source=str(tmp_path / "nameless.csv"))
@@ -110,6 +110,38 @@ def test_rows_that_a_version_learned_from_are_left_out_by_id_or_date(shop, tmp_p
     assert (
         "Only 20 rows remain" in shop.compare_versions("churn@2", source=str(tmp_path / "few.csv"))["words"]
     )
+
+
+def test_a_customer_who_comes_back_with_new_values_is_scored(shop, tmp_path):
+    test = store_files.read(data.split_file(shop.store, registry.get_run(shop.store, 2)["split"], "test"))
+    test = test.select("id", "x", "z", "y")
+    again = test.with_columns(people(test.height, 0, 77).select("x", "z", "y"))
+    again.write_csv(tmp_path / "again.csv")
+    found = shop.compare_versions("churn@2", source=str(tmp_path / "again.csv"))
+    assert found["rows"] == test.height and "locked" not in found
+    test.write_csv(tmp_path / "same.csv")
+    found = shop.compare_versions("churn@2", source=str(tmp_path / "same.csv"))
+    assert found["rows"] == 0 and found["locked"] == {"churn@2": test.height}
+    assert found["verdict"] == "unknown" and "Only 0 rows remain" in found["words"]
+
+
+def test_without_an_id_test_rows_are_known_by_their_date(tmp_path):
+    days = pl.datetime_range(
+        datetime(2024, 1, 1), datetime(2024, 1, 1) + timedelta(hours=999), "1h", eager=True
+    )
+    rows = people(1000, 0, 1).drop("id").with_columns(day=days)
+    p = lc.create(tmp_path / "p", task="classification")
+    rows.write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv", "t")
+    p.roles("t", day="time", y="target")
+    split = p.split("t", "time")
+    p.register(p.train("logistic", features=["x"]), "churn")
+    p.promote("churn", 1, by="Ada", reason="first", waive=True)
+    p.register(p.train("logistic"), "churn")
+    later = people(300, 0, 5).drop("id").with_columns(day=pl.lit(datetime(2024, 6, 1)))
+    pl.concat([rows, later]).write_csv(tmp_path / "all.csv")
+    found = p.compare_versions("churn@2", source=str(tmp_path / "all.csv"))
+    assert found["rows"] == 300 and found["locked"] == {"churn@2": split["rows"]["test"]}
 
 
 def test_a_table_of_the_project_keeps_its_test_rows_locked(shop):
@@ -127,6 +159,12 @@ def test_test_rows_that_came_back_as_another_table_stay_locked(shop, tmp_path):
     shop.add(tmp_path / "back.csv", "back")
     found = shop.compare_versions("churn@2", source="back")
     assert found["rows"] == 200
+    test.select(later.columns).write_csv(tmp_path / "only.csv")
+    shop.add(tmp_path / "only.csv", "only")
+    with pytest.raises(
+        PipelineError, match="Every row of 'only' that says what happened is a locked test row"
+    ):
+        shop.compare_versions("churn@2", source="only")
 
 
 def test_versions_of_one_split_are_compared_on_validation_rows(shop):

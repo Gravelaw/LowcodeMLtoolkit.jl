@@ -36,6 +36,7 @@ def look(
     folder: str | Path | None = None,
     progress: Progress = silent,
     top: list | None = None,
+    names: list[str] | None = None,
     **options,
 ) -> dict:
     """What a file holds, read with the settings of `data.import_table`. `types` are types chosen for some columns.
@@ -46,6 +47,7 @@ def look(
     about `types` leaves the file as it is until somebody answers. `settings` say
     for each one if it was found or chosen. `before` says which types a known table brings along, by the types found.
     `folder` is where a working copy may lie for a moment. `top` takes the first rows as they stand in the file.
+    `names` are those of a table that this file is for: the same ones raise no question.
     """
     path, given = Path(path), {k: v for k, v in options.items() if v is not None}
     if unknown := given.keys() - set(reading.SETTINGS):
@@ -63,7 +65,9 @@ def look(
             work = Path(place) / f"try-{len(questions)}"
             work.mkdir()
             try:
-                seen = _shown(path, part, pieces, work, given, types or {}, before, questions, progress, top)
+                seen = _shown(
+                    path, part, pieces, work, given, types or {}, before, questions, progress, top, names
+                )
                 part_known = next((p for p in inside if p["name"] == given["sheet"]), {})
                 if seen["rows_in_file"] is None:
                     seen["rows_in_file"] = part_known.get("rows")
@@ -91,6 +95,7 @@ def _shown(
     questions: list[dict],
     progress: Progress,
     top: list | None,
+    known: list[str] | None,
 ) -> dict:
     settings = dict(given)
     for question in questions:
@@ -121,7 +126,11 @@ def _shown(
         raise PipelineError(
             f"The file could not be read: {data._first_line(error)}.", "unreadable"
         ) from error
-    if "header_row" not in settings and (doubt := data.doubt_names(frame.lazy(), meta, found)):
+    if (
+        "header_row" not in settings
+        and names != known
+        and (doubt := data.doubt_names(frame.lazy(), meta, found))
+    ):
         raise doubt
     beside: dict[str, str] = {}
     if not before and (said := types_file.read(path)):

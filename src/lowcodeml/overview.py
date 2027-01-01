@@ -872,7 +872,7 @@ def _shape(store: Store, table: str, lf: pl.LazyFrame, facts: list[dict], names:
                 continue
             sides = [f"below {show(low)}"] * bool(below) + [f"above {show(high)}"] * bool(above)
             verb = "has" if below + above == 1 else "have"
-            text = f"{_plural(below + above, 'row')} {verb} a {c} far from the others: {' or '.join(sides)}."
+            text = f"{_plural(below + above, 'row')} {verb} a value of {c} far from the others: {' or '.join(sides)}."
             chart = {"across": c, "kind": "box"}
             weight = (below + above) / count[c]
             out.append(_finding("far values", 6, [c], text, weight, rows=below + above, chart=chart))

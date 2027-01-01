@@ -427,7 +427,8 @@ def add_table(
             if offsets := _offsets(lf, meta["types"]):
                 meta["offsets"] = offsets
                 notes += [_NO_ZONE.format(c) for c in offsets if not core.zone_of((types or {}).get(c, ""))]
-            if ask and (doubt := doubt_names(lf, meta, meta["types"])):
+            same_names = columns == columns_of(store, like or name)  # somebody has looked at them before
+            if ask and not same_names and (doubt := doubt_names(lf, meta, meta["types"])):
                 raise doubt
             meta.pop("header", None)
             if ACTOR.get() and "inputs" not in meta["source"] and not keep_test_rows:
@@ -1343,6 +1344,11 @@ _CLOCK = re.compile(r"(?<!\d)\d{1,2}:[0-5]\d(?!\d)")
 FIRST_LINES = 200  # of a file, to see whether its names are one row of its data
 
 
+def columns_of(store: Store, table: str) -> list[str] | None:
+    """The names that a table had in its file, or none for a new table."""
+    return table_meta(store, table)["columns"] if table in store.manifest()["tables"] else None
+
+
 def doubt_names(lf: pl.LazyFrame, meta: dict, types: dict[str, str]) -> PipelineError | None:
     """The question whether the row taken as the names has the names of the columns, for a file that leaves it open."""
     header = meta.get("header")
@@ -1356,7 +1362,8 @@ def doubt_names(lf: pl.LazyFrame, meta: dict, types: dict[str, str]) -> Pipeline
         shown = "" if ACTOR.get() else f": {', '.join(below[:5])}"  # an assistant gets no cells
         return PipelineError(
             f"The row below the names looks like the names{shown}. If it is, set 'Row with the column names' "
-            f"(header_row) to {row + 1}. If not, set it to {row}.",
+            f"(header_row) to {row + 1}. If it holds units, or the second half of the names, say that the names stand in two "
+            f"rows (name_rows = 2). If it is data, set header_row to {row}.",
             "title_rows",
             [{"header_row": row + 1}, *meta.get("first_rows", [])],
         )
@@ -1454,9 +1461,12 @@ def _with_columns_only(file: Path, meta: dict) -> tuple[Path, dict]:
         kinds = pl.scan_parquet(file, glob=False).collect_schema()
     except (pl.exceptions.PolarsError, OSError):
         return file, meta  # a damaged file is refused with its own words, where it is read
-    if any(kind.is_nested() for kind in kinds.values()):
+    if ROW in kinds or any(kind.is_nested() for kind in kinds.values()):
         original = file.rename(file.with_name("given.parquet"))
         lf, made = core.opened(pl.scan_parquet(original, glob=False))
+        if ROW in kinds:  # the numbers that `frame` gives to the rows
+            lf, here = core.own_numbers(lf)
+            meta["notes"].append(f"The column '{ROW}' of the file is named '{here}' here.")
         lf.sink_parquet(file)
         del lf
         with contextlib.suppress(OSError):  # Windows can hold on to a file that was just read
@@ -2620,11 +2630,16 @@ def _fits(
     Trying a type is slow, above all a date, so it is tried only where nearly all values have its form. The second
     answer are columns that need no other type because all values fit: only where the sample is the `whole` table."""
     of = list(enumerate(columns))
-    ask = [core.clean_text(c).count().alias(f"{i}|any") for i, c in of]
-    ask += [
-        core.clean_text(c).str.contains(f).sum().alias(f"{i}|{k}") for i, c in of for k, f in _FORMS.items()
-    ]
-    like = sample.select(ask).collect().row(0, named=True)
+    like = _asked(
+        sample,
+        [
+            [
+                core.clean_text(c).count().alias(f"{i}|any"),
+                *(core.clean_text(c).str.contains(f).sum().alias(f"{i}|{k}") for k, f in _FORMS.items()),
+            ]
+            for i, c in of
+        ],
+    )
     count = {f"{i}|any": like[f"{i}|any"] for i, _ in of}
     count |= {f"{i}|{k}": 0 for i, _ in of for k in kinds}
     clear: set[str] = set()
@@ -2632,17 +2647,53 @@ def _fits(
         ("boolean", "integer", "number", "date"),
         ("date_dmy", "date_mdy", "datetime", "time", "amount", "amount_comma"),
     ):
-        ask = [
-            core.cast_expr(c, k, pl.String()).count().alias(f"{i}|{k}")
+        asks = [
+            [
+                core.cast_expr(c, k, pl.String()).count().alias(f"{i}|{k}")
+                for k in some
+                if c not in clear and (k not in _FORMS or like[f"{i}|{k}"] >= max(0.95 * like[f"{i}|any"], 1))
+            ]
             for i, c in of
-            for k in some
-            if c not in clear and (k not in _FORMS or like[f"{i}|{k}"] >= max(0.95 * like[f"{i}|any"], 1))
         ]
-        if ask:
-            count |= sample.select(ask).collect().row(0, named=True)
+        count |= _asked(sample, asks)
         if whole:
             clear = {c for i, c in of if count[f"{i}|any"] in (count[f"{i}|number"], count[f"{i}|date"])}
     return count, clear
+
+
+# A number that can be read in one way only and keeps all its digits. 3.10 is left out, which may be a version.
+_PLAIN = r"^-?(0|[1-9]\d{0,8})(\.(0|\d{0,4}[1-9]))?$"
+AT_ONCE = (
+    250  # columns in one query: each has up to 30 expressions, and those of thousands need many gigabytes
+)
+
+
+def _asked(lf: pl.LazyFrame, asks: list[list[pl.Expr]], **how: Any) -> dict[str, Any]:
+    """The answers to what is asked of each column, for some columns at a time."""
+    found: dict[str, Any] = {}
+    for i in range(0, len(asks), AT_ONCE):
+        if some := [e for ask in asks[i : i + AT_ONCE] for e in ask]:
+            found |= lf.select(some).collect(**how).row(0, named=True)
+    return found
+
+
+def _plain_numbers(sample: pl.LazyFrame, columns: list[str]) -> dict[str, str]:
+    """The type of the columns in which every value is an ordinary number. Nothing else has to be tried for them, which
+    matters in a table with thousands of columns."""
+    asks = [
+        [
+            core.clean_text(c).str.contains(_PLAIN).all().alias(f"{i}|plain"),
+            core.clean_text(c).count().alias(f"{i}|any"),
+            pl.col(c).str.contains(".", literal=True).any().alias(f"{i}|dot"),
+        ]
+        for i, c in enumerate(columns)
+    ]
+    seen = _asked(sample, asks)
+    return {
+        c: "number" if seen[f"{i}|dot"] else "integer"
+        for i, c in enumerate(columns)
+        if seen[f"{i}|plain"] and seen[f"{i}|any"]
+    }
 
 
 def infer_types(
@@ -2711,8 +2762,17 @@ def infer_types(
     sample = lf.select(text_columns).head(SAMPLE).collect().lazy()
     candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime", "time"]
     candidates += ["amount", "amount_comma"]
-    likely, clear = _fits(sample, text_columns, candidates, whole=rows <= SAMPLE)
     notes += _blank_names(lf, sample, text_columns)
+    if rows <= SAMPLE and not comma and not kinds:
+        plain = _plain_numbers(sample, text_columns)
+        types |= plain
+        text_columns = [c for c in text_columns if c not in plain]
+        if signs is not None:
+            signs |= {c: [] for c in plain}
+        if not text_columns:
+            types = _in_order(types, schema)
+            return types, notes + _about_clocks(sample, types)
+    likely, clear = _fits(sample, text_columns, candidates, whole=rows <= SAMPLE)
     for i, column in enumerate(text_columns):
         present = likely[f"{i}|any"]
         in_order = [*candidates[:-2], *reversed(candidates[-2:])] if column in comma else candidates
@@ -2737,10 +2797,10 @@ def infer_types(
         if not text_columns:
             types = _in_order(types, schema)
             return types, notes + _about_clocks(sample, types)
-    expressions = []
+    asks = []
     for i, column in enumerate(text_columns):
         value = core.clean_text(column)
-        expressions += [
+        expressions = [
             value.is_not_null().sum().alias(f"{i}|any"),
             value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
             value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
@@ -2788,7 +2848,8 @@ def infer_types(
             expressions += [
                 core.cast_expr(column, k, pl.String()).count().alias(f"{i}|{k}") for k in to_check[column]
             ]
-    full = likely | lf.select(expressions).collect(engine="streaming").row(0, named=True)
+        asks.append(expressions)
+    full = likely | _asked(lf, asks, engine="streaming")
     # A number such as 0.25 in another column says that the dot is the decimal mark of this file.
     points = any(
         "number" in to_check[c] and full[f"{i}|points"] and not full[f"{i}|dots"]
@@ -3001,15 +3062,17 @@ def _blank_names(lf: pl.LazyFrame, sample: pl.LazyFrame, columns: list[str]) -> 
         raw, value = pl.col(column).cast(pl.String).str.strip_chars(), core.clean_text(column)
         codes = value.str.contains(_CODES if not re.search(_REGION, column) else r"\p{L}").all()
         codes &= ~(value.is_in(["YES", "NO"]).all() & value.eq("YES").any())  # NO alone may be Norway
-        ask += [
-            (raw.eq("NA").any() & codes & value.count().gt(0)).alias(f"{i}|NA"),
-            (raw.is_in(["Null", "Na"]).any() & value.str.contains(_NAMES).all() & value.count().gt(0)).alias(
-                f"{i}|Null"
-            ),
-        ]
+        ask.append(
+            [
+                (raw.eq("NA").any() & codes & value.count().gt(0)).alias(f"{i}|NA"),
+                (
+                    raw.is_in(["Null", "Na"]).any() & value.str.contains(_NAMES).all() & value.count().gt(0)
+                ).alias(f"{i}|Null"),
+            ]
+        )
     if not ask:
         return []
-    seen, notes = sample.select(ask).collect().row(0, named=True), []
+    seen, notes = _asked(sample, ask), []
     for i, column in enumerate(columns):
         words = ["NA"] if seen[f"{i}|NA"] else ["Null", "Na"] if seen[f"{i}|Null"] else None
         if words:
@@ -3435,9 +3498,13 @@ _COUNTS_ROWS = re.compile(
 def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     """Columns that count the rows from 0 or 1. They say where a row stood in the file, which a model can take for a
     pattern when the file is sorted. The name must say so too: a day can count from 1 as well."""
-    maybe = [c for c, kind in types.items() if kind in core.WHOLE_TYPES and _COUNTS_ROWS.match(c)]
+    whole = [c for c, kind in types.items() if kind in core.WHOLE_TYPES]
+    ours = [
+        c for c in whole if re.fullmatch(f"x+{ROW}", c)
+    ]  # from `frame`, also when rows were left out of it
+    maybe = [c for c in whole if _COUNTS_ROWS.match(c)]
     if not maybe:
-        return []
+        return ours
     steps = [
         (pl.col(c).cast(pl.String).str.strip_chars().cast(pl.Int64, strict=False) - pl.col(ROW)).alias(c)
         for c in maybe
@@ -3446,7 +3513,7 @@ def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
         pl.col(c).is_in([0, 1]).all() & (pl.col(c).n_unique() == 1) & pl.col(c).is_not_null().all()
         for c in maybe
     )
-    return [c for c, yes in ends.collect(engine="streaming").row(0, named=True).items() if yes]
+    return ours + [c for c, yes in ends.collect(engine="streaming").row(0, named=True).items() if yes]
 
 
 def _nones(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:

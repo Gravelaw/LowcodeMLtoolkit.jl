@@ -364,9 +364,7 @@ def _new_rows(
     seen = base.filter(pl.col(target).is_not_null()).select(pl.col(ids).cast(pl.String).alias("id"), *read)
     now_ = lf.join(once.lazy().select(ROW, "id"), on=ROW, how="inner")
     now_ = now_.select(ROW, "id", *(_as_kept(c, there[c], schema[c]).alias(c) for c in read)).collect()
-    seen = _alike(seen.join(now_.lazy().select("id").unique(), on="id", how="semi").collect())
-    unlike = _alike(now_).join(seen, on=["id", *read], how="anti", nulls_equal=True)
-    new = once.filter(pl.col(ROW).is_in(unlike[ROW].implode()))
+    new = once.filter(~pl.col(ROW).is_in(came_again(now_, seen, ["id"], read).implode()))
     counts["that the model has learned from or was tested on"] = once.height - new.height
 
     picked = lf.join(new.lazy().select(ROW), on=ROW, how="semi", maintain_order="left")
@@ -403,6 +401,58 @@ def _new_rows(
     if rows[target].null_count():
         raise PipelineError(f"The outcomes cannot be written in the form of {target}.", "type_mismatch")
     return rows.drop(ROW, "what"), {k: n for k, n in counts.items() if n}
+
+
+def came_again(now: pl.DataFrame, before: pl.LazyFrame, names: list[str], read: list[str]) -> pl.Series:
+    """The numbers of the rows that were there `before`: what `names` them and all that is `read` are the same."""
+    held = before.join(now.lazy().select(names).unique(), on=names, how="semi", nulls_equal=True).collect()
+    on = [*names, *(c for c in read if c not in names)]
+    return _alike(now).join(_alike(held), on=on, how="semi", nulls_equal=True)[ROW]
+
+
+def locked_again(
+    store: Store,
+    scorer: Scorer,
+    split: dict,
+    lf: pl.LazyFrame,
+    real: pl.DataFrame,
+    key: str | None,
+    day: str | None,
+) -> pl.Series:
+    """The numbers of the rows that are locked test rows of a version, in a file or in a table from another file. By the
+    id together with all inputs that are there and the `day`, because a customer can come back. Without an id by
+    the day, the inputs and the outcome. `real` has the outcome of each row."""
+    types, schema = split["types"], lf.collect_schema()
+    none = pl.Series(ROW, [], dtype=pl.Int64)
+    if not split["rows"]["test"]:
+        return none
+    lf = lf if ROW in schema else lf.with_row_index(ROW)
+    test = store_files.scan(data.split_file(store, split["id"], "test"))
+    base = _learned_rows(store, split).join(test.select(ROW), on=ROW, how="semi")
+    target = _answer_in_file(split)
+    days = _from_file(split, day) if day else []
+    days = days if all(c in types and c in schema for c in days) else []
+    read = dict.fromkeys([*core.read_inputs(scorer.spec), *days])  # another day is another visit
+    read = [c for c in read if c in types and c in schema and c != target]
+    now_ = [_as_kept(c, types[c], schema[c]).alias(c) for c in read]
+    ids = _from_file(split, scorer.spec["id"]) if scorer.spec.get("id") else []
+    there = {c: key if key in schema and len(ids) == 1 else c for c in ids}
+    if ids and all(c in types for c in ids) and all(k in schema for k in there.values()):
+        names = [f"id {c}" for c in ids]
+        now_ += [
+            core.cast_expr(k, types[c], schema[k]).cast(pl.String).alias(f"id {c}") for c, k in there.items()
+        ]
+        rows = lf.select(ROW, *now_).collect().drop_nulls(names)
+        return came_again(
+            rows, base.with_columns(pl.col(c).cast(pl.String).alias(f"id {c}") for c in ids), names, read
+        )
+    if not days:
+        return none
+    rows = lf.select(ROW, *now_).collect().join(real, on=ROW, how="inner").drop_nulls(days)
+    held = test.collect()
+    spec = {**scorer.spec, "log_target": False}
+    was = held.select(ROW, real=pl.Series(core.real_values(held, spec), dtype=pl.Float64))
+    return came_again(rows, base.join(was.lazy(), on=ROW, how="inner"), days, [*read, "real"])
 
 
 def _alike(rows: pl.DataFrame) -> pl.DataFrame:

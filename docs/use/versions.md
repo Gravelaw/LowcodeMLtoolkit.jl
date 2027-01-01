@@ -78,7 +78,7 @@ Both versions answer the same rows:
 ithax-ml model compare titanic@3 titanic@production --in march.csv
 ```
 
-The answer is "clearly better", "clearly worse", "no clear difference" or "not known", with the difference and its range. Rows that one of them learned from are left out. It needs 30 rows with their outcome.
+The answer is "clearly better", "clearly worse", "no clear difference" or "not known", with the difference and its range. Rows that one of them learned from are left out. So are the locked test rows of both, which the answer counts apart: to use them, compare without `--in`. That is recorded. It needs 30 rows with their outcome.
 
 ## The model card
 
