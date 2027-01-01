@@ -63,7 +63,7 @@ from .portable import (
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import NO_FOLDER, TASKS, Store, fit_name, held, no_place, size_words
+from .project import TASKS, Store, fit_name, held, is_in_the_way, no_place, size_words
 from .sources import KINDS
 from .typed import command as command_line
 from .typed import word
@@ -6832,7 +6832,7 @@ def main(argv: list[str] | None = None) -> int:
         if not (words := no_place(error)):
             raise
         if as_json:
-            code = "cannot_write" if error.errno in NO_FOLDER else "disk"
+            code = "cannot_write" if is_in_the_way(error) else "disk"
             print(json.dumps({"error": words, "code": code, "details": []}))
         else:
             print(f"error: {words}", file=sys.stderr)

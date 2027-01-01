@@ -278,21 +278,31 @@ class Scorer:
         in_lists = self.spec.get("within") and not core.is_survival(self.spec)
         return f"{self.spec['target']}_place" if in_lists else None
 
-    def _placed_again(self, answers: list[dict]) -> None:
-        """Places among all the answers, because the rows may have been scored in several parts."""
-        target, names = self.spec["target"], core.as_names(self.spec["within"])
-        known = [(i, a) for i, a in enumerate(answers) if a[target] is not None]
-        if not known or any(n not in answers[0] for n in names):
-            return
+    def _placed_again(self, answers: list[dict], output: str) -> bool:
+        """Places among all the answers, because the rows may have been scored in several parts. With yes or no alone
+        nobody can tell them, and then they are left out."""
+        by, names = self.spec["target"], core.as_names(self.spec["within"])
+        if self.spec["task"] == "classification" and output != "probability":
+            by = f"{by}_probability"
+        if not answers:
+            return True
+        if any(n not in answers[0] for n in (by, *names)):
+            for a in answers:
+                a.pop(self.place, None)
+            return False
+        known = [(i, a) for i, a in enumerate(answers) if a[by] is not None]
+        if not known:
+            return True
         lists = pl.DataFrame(
             {n: [None if a[n] is None else str(a[n]) for _, a in known] for n in names},
             dict.fromkeys(names, pl.String),
         )
         places = core.places_in_lists(
-            np.array([a[target] for _, a in known], dtype=float), core.list_numbers(lists, self.spec)
+            np.array([a[by] for _, a in known], dtype=float), core.list_numbers(lists, self.spec)
         )
         for (_, a), place in zip(known, places.tolist(), strict=True):
             a[self.place] = place
+        return True
 
     def each_record(
         self,
@@ -404,10 +414,12 @@ class Scorer:
         answers.sort(key=lambda pair: pair[0])
         errors = [in_one(i + 1, found[i]) for i in sorted(found)]
         if self.place and found:
-            self._placed_again([a for _, a in answers])
+            placed = self._placed_again([a for _, a in answers], output)
             notes = [
                 *notes,
-                f"Rows were left out, so {self.place} is the place among the other rows of a list.",
+                f"Rows were left out, so {self.place} is the place among the other rows of a list."
+                if placed
+                else f"Rows were left out, so {self.place} is not told. Ask for the probability too, or send whole lists.",
             ]
         return Each([a for _, a in answers], [i for i, _ in answers], errors, notes)
 

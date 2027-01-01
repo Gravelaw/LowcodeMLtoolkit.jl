@@ -207,7 +207,8 @@ def test_a_hole_in_the_plan_stops_the_forecast(few, tmp_path):
     gone = (pl.col("shop") == "shop 2") & pl.col("day").is_between(date(2023, 6, 3), date(2023, 6, 5))
     df.with_columns(promo=pl.when(~gone).then("promo")).write_csv(tmp_path / "holes.csv")
     with pytest.raises(
-        PipelineError, match="Plan missing for shop 2, 2023-06-03 to 2023-06-05: 'promo'"
+        PipelineError,
+        match=r"Plan missing for shop 2, 2023-06-03 to 2023-06-05 .day 3 to 5 after the last row.: 'promo'",
     ) as error:
         few.forecast(run, tmp_path / "holes.csv")
     assert error.value.code == "plan_missing"

@@ -4,6 +4,37 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## 0.2.0b6 (soon)
+
+**New**
+
+- **Put results into the report from the command line:** `--add` after a test, `describe`, `importance` or `chart`.
+- **Score a table of the project by its name:** `ithax-ml score --run 1 --in customers --out scored.csv`.
+- **Set one check aside, not all:** `ithax-ml model promote churn@4 --waive-check "final evaluation"`. With `--from 3`, nothing changes if another version went live meanwhile.
+- **A service for other computers starts by itself too:** `ithax-ml model autostart` takes `--host`, `--certificate` and `--certificate-key`, and says how to make the key.
+- **Help that begins with what you want to do,** and a mistyped command names the nearest one.
+
+**Repaired**
+
+- A missing or broken file ends a command with a sentence and exit code 3, an output that cannot be written with 9, and `--json` always prints JSON, also for wrong usage.
+- `clean` says what it found in sentences, each with its step.
+- After `model renew`, `train` goes on with your own table. It also says which table it learned from.
+- The same `--run-key` with other options works the answers out anew.
+- A pipeline says when its file has new or missing columns.
+- `p.predict` takes a registered name such as `"churn@2"`, and says how many of the rows taught the model.
+- A model for the order within lists gives the right places when rows are left out. A stream gives no places, because it doesn't get whole lists.
+- Large ids keep one type in all answers of a service.
+- `/openapi.json` works for forecasts with columns that are known ahead.
+- A connection that never ends its request no longer keeps others out.
+- Assistants get years and months, pairs of columns, the terms of a regression and the parts of a change, which were left out before. Commands that they tell you can be copied as they are.
+- Assistants ask before they take away rules and steps that you made, and before they set rules that answers must meet.
+- Commands that a message tells you to type have every name in quotes that needs them.
+
+**Do again**
+
+- Scripts that read exit codes: a version that was taken out of use now gives 4, not 3, and a version that changed meanwhile gives 8.
+- Lists that a stream scored: score them as a file, if you used the places.
+
 ## 0.2.0b5
 
 Update with `uv tool upgrade ithax-ml`, then read **Do again** below. The most important repair: outcomes of customers whom a model scores again and again now go to the right answer.

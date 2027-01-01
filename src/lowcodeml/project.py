@@ -281,16 +281,28 @@ def may_write(folder: Path) -> bool:
 NO_FOLDER = (errno.ENOTDIR, errno.EEXIST, errno.EISDIR)
 
 
+def _numbered(error: OSError) -> OSError:
+    """An error of Polars, which says its number or its kind only in words, as one of Python."""
+    if error.errno is not None:
+        return error
+    if said := re.search(r"\(os error (\d+)\)(?:: (.*))?", str(error)):
+        number = int(said[1])
+        if os.name == "nt":  # a number of Windows, which Python translates itself
+            return OSError(0, "", said[2], number)
+        return OSError(number, os.strerror(number), said[2])
+    if isinstance(error, IsADirectoryError):
+        place = re.search(r"'(.+)'", str(error))
+        return OSError(errno.EISDIR, os.strerror(errno.EISDIR), place[1] if place else str(error))
+    return error
+
+
+def is_in_the_way(error: OSError) -> bool:
+    return _numbered(error).errno in NO_FOLDER
+
+
 def no_place(error: OSError) -> str | None:
     """A sentence for a full disk or a place that cannot be written. None for any other fault."""
-    if error.errno is None and (
-        said := re.search(r"\(os error (\d+)\)(?:: (.*))?", str(error))
-    ):  # from Polars
-        number, file = int(said[1]), said[2]
-        if os.name == "nt":  # a number of Windows, which Python translates itself
-            error = OSError(0, "", file, number)
-        else:
-            error = OSError(number, os.strerror(number), file)
+    error = _numbered(error)
     if (
         error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
         or getattr(error, "winerror", 0) == 112

@@ -90,6 +90,10 @@ def test_a_file_in_the_way_of_a_folder_gives_9(say, demo, tmp_path, capsys):
     ):
         code, found, _ = say(*words, json_=True)
         assert code == 9 and "afile" in found["error"], (words, found)
+    (tmp_path / "d.csv").mkdir()
+    code, found, _ = say("explain", "1", "--out", str(tmp_path / "d.csv"), json_=True)
+    assert (code, found["code"]) == (9, "cannot_write") and "d.csv" in found["error"]
+    capsys.readouterr()
     assert main(["create", str(tmp_path / "afile" / "x")]) == 9
     assert "afile" in capsys.readouterr().err
 

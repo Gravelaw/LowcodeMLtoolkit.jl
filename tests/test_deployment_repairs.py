@@ -116,6 +116,26 @@ def ranked(races):  # noqa: F811
     return Scorer(folder(p, "order")), pl.read_csv(p.store.path.parents[1] / "races.csv")[:16]
 
 
+def test_places_of_yes_and_no_when_a_row_is_left_out(races):  # noqa: F811
+    p = races("won")
+    p.register(p.train("logistic", within="race"), "first")
+    scorer = Scorer(folder(p, "first"))
+    sent = pl.read_csv(p.store.path.parents[1] / "races.csv")[:16].drop("speed", "won").to_dicts()
+    key = next(k for k, v in sent[3].items() if isinstance(v, float))
+    sent[3][key] = "fast"
+    for output in ("both", "probability", "label"):
+        each = scorer.each_record(sent, output)
+        assert len(each.answers) == 15
+        by = "won" if output == "probability" else "won_probability"
+        if output == "label":
+            assert all("won_place" not in a for a in each.answers) and "is not told" in each.notes[-1]
+            continue
+        for race in {a["race"] for a in each.answers}:
+            rows = sorted((a for a in each.answers if a["race"] == race), key=lambda a: a["won_place"])
+            assert [a["won_place"] for a in rows] == [*range(1, len(rows) + 1)]
+            assert [a[by] for a in rows] == sorted((a[by] for a in rows), reverse=True)
+
+
 def test_places_in_lists_are_only_told_for_whole_lists(ranked, tmp_path, capsys):
     scorer, rows = ranked
     sent = rows.drop("speed", "won").to_dicts()
