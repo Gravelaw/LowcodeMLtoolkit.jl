@@ -84,7 +84,11 @@ def clustermap(
     doubt = doubts(lf, [*([by] if by else []), *chosen])
     if by:
         lf, scope = groups_of(store, table, lf, scope, [by])
-    result = _groups(store, table, lf, chosen, by) if by else _pairs(lf, chosen, method, scope["total"])
+    result = (
+        _groups(store, table, lf, chosen, by)
+        if by
+        else _pairs(store, table, lf, chosen, method, scope["total"])
+    )
     return {
         "by": by,
         "method": None if by else method,
@@ -100,7 +104,27 @@ def clustermap(
 # ---- columns against columns
 
 
-def _pairs(lf: pl.LazyFrame, columns: list[str], method: str, total: int) -> dict:
+def _few_behind(store: Store, table: str, lf: pl.LazyFrame, columns: list[str]) -> np.ndarray:
+    """Which pairs of columns only a few people have both values of, for whoever may not hear about those."""
+    few, fewest = np.zeros((len(columns), len(columns)), dtype=bool), counted.least(store)
+    if fewest is None:
+        return few
+    schema = lf.collect_schema()
+    who = [c for c in counted.people(store, table) if c in schema]
+    there = [counted.there(c, schema) for c in columns]
+    sizes = [
+        counted.size(who, there[i] & there[j]).alias(f"{i} {j}")
+        for i in range(len(columns))
+        for j in range(i)
+    ]
+    for at, found in lf.select(sizes).collect(engine="streaming").row(0, named=True).items() if sizes else ():
+        i, j = map(int, at.split())
+        few[i, j] = few[j, i] = found < fewest
+    counted.note(table, ["pairs of columns"])
+    return few
+
+
+def _pairs(store: Store, table: str, lf: pl.LazyFrame, columns: list[str], method: str, total: int) -> dict:
     notes = []
     if total > MAX_ROWS:
         step = np.sort(np.random.default_rng(0).choice(total, MAX_ROWS, replace=False))
@@ -108,8 +132,10 @@ def _pairs(lf: pl.LazyFrame, columns: list[str], method: str, total: int) -> dic
             pl.col("__at").is_in(pl.Series(step, dtype=pl.UInt32).implode())
         )
         notes.append(f"Calculated from {MAX_ROWS:,} rows picked at random, the same ones each time.")
+    few = _few_behind(store, table, lf, columns)
     df = lf.select(columns).collect(engine="streaming")
     values, rows = _strengths(df) if method == "strength" else associations(df, method)
+    values[few], rows[few] = np.nan, 0
     # A column that says nothing about itself has one value only, or a label for nearly every row.
     empty = np.isnan(np.diag(values))
     if empty.any():

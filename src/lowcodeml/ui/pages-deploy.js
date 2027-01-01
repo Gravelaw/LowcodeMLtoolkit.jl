@@ -319,7 +319,7 @@ function takeOut(app, m, v) {
   const effect = v.production ? `Version ${v.version} is in production. Services and streams that use this project stop answering within seconds, and nothing takes its place until you ${m.back_to ? `roll back to version ${m.back_to} or ` : ""}promote another version.` : `Services and streams that were started for version ${v.version} of this project stop answering within seconds.`;
   const asked = form("Take out of use", async () => {
     remember(by);
-    await app.act("withdraw", { name: m.name, version: v.version, by: by.value, reason: reason.value });
+    await app.act("withdraw", { name: m.name, version: v.version, by: by.value, reason: reason.value, expected: m.production ?? 0 });
     close();
     toast(`${m.name} version ${v.version} is out of use.`);
     app.reload();

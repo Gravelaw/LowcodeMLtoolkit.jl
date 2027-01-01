@@ -17,7 +17,6 @@ import functools
 import itertools
 import json
 import re
-import shlex
 import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -27,6 +26,7 @@ import polars as pl
 import tomli_w
 
 from . import (
+    answer_rules,
     behind,
     borders,
     by_place,
@@ -55,6 +55,7 @@ from .assistants import allowed, settings
 from .explore import _key, filtered, period_name, with_parts
 from .portable import ROW, ROW_REMOVING, PipelineError
 from .project import ASSISTANT, Store
+from .typed import command
 from .words import listed
 
 ALLOW = "A person can allow it in the project settings."
@@ -309,7 +310,7 @@ class Judge:
         if (key := ("blanks", table, where, state)) not in self._before:
             lf, people = filtered(self.store, table, where)[0], self.people(table)
             schema = lf.collect_schema()
-            gone = {c: counted._there(c, schema).not_() for c in schema if c != ROW}
+            gone = {c: counted.there(c, schema).not_() for c in schema if c != ROW}
             size = [
                 counted.size([p for p in people if p != c], g).alias(f"{i} people")
                 for i, (c, g) in enumerate(gone.items())
@@ -604,6 +605,7 @@ class Gate:
         self.judge = Judge(store, said, kept)
         self.on = self.judge.rules["send"] != "rows"
         self.held = 0
+        self._years: set[str] = set()  # the years that are groups of this answer
         self.masked = 0  # names of people that only the net found
         self._typed: dict[str, str] = {}  # formulas of a person, and how they are sent
 
@@ -611,8 +613,15 @@ class Gate:
 
     def check(self, tool: str, asked: dict) -> None:
         """Refuse what cannot be answered without rows. The words of a refusal name no value."""
+        given = asked
         tool, asked = self._meant(tool, asked)
-        self._closed(asked)
+        try:
+            self._closed(asked)
+        except PipelineError:
+            if given is asked:
+                raise
+            # The assistant named a number, so the name would be news to it.
+            raise PipelineError(f"There is no test {given['number']} in the log.", "missing") from None
         self._no_closed_outcome(tool, asked)
         if tool == "save_for_all_projects" and asked.get("table") in self.judge.tables:
             self._to_keep(asked)
@@ -724,8 +733,8 @@ class Gate:
             raise PipelineError(
                 f"{listed(wrong)} was made in a way that does not show how many people are behind a number. "
                 "Only its columns and its number of rows are sent. A person can allow it in the project "
-                f"settings, or with: ithax-ml assistants --allow {' '.join(shlex.quote(t) for t in [*before, *wrong])}. Say that answers can then show values of one "
-                "person.",
+                f"settings, or with: {command(self.judge.store, 'assistants', '--allow', *before, *wrong)}. Say that "
+                "answers can then show values of one person.",
                 "not_sent",
             )
 
@@ -1108,6 +1117,9 @@ class Gate:
             result = self._without_typed(result, tool)
             for typed, text in self._typed.items():  # a note can say the same filter again
                 result = _replaced(result, typed, text)
+        self._years = self._grouped_years(tool, asked, result)
+        if answer_rules.GATE in set(_strings(result)):
+            result = _without_the_verdict(result)
         self._sure(tool, asked)  # work in the background, or a table that was made meanwhile
         shape = SHAPES.get(tool)
         if tool in SAVES and (asks := self._asks(asked)):
@@ -1276,6 +1288,21 @@ class Gate:
 
         return walk(node)
 
+    def _grouped_years(self, tool: str, asked: dict, result: Any) -> set[str]:
+        """The years by which an answer is grouped. Only these are no numbers of people there."""
+        columns = {t[: -len(":year")] for t in _strings(asked) if t.endswith(":year")}
+        if tool == "month_filters" and isinstance(result, dict):
+            columns.add(str(result.get("date")))
+        out: set[str] = set()
+        for table in self._named_tables(asked) if columns else ():
+            lf = data.scoped_scan(self.judge.store, table, "all")[0]
+            kinds = lf.collect_schema()
+            for column in columns & kinds.keys():
+                if kinds[column] == pl.Date or isinstance(kinds[column], pl.Datetime):
+                    found = lf.select(pl.col(column).dt.year().unique()).collect(engine="streaming")
+                    out |= {str(y) for y in found[column].drop_nulls()}
+        return out
+
     def _shared_labels(self) -> set[str]:
         """Labels that enough people share. A ward can be called like a nurse."""
         return set().union(*(self.judge.about(t)["shared"] for t in self.judge.tables))
@@ -1283,7 +1310,13 @@ class Gate:
     def _caught(self, node: Any) -> Any:
         """The last look: see `net`."""
         look = net.Net(
-            self.judge.store, self._people, self.said, vocabulary, self.judge._before, self._shared_labels
+            self.judge.store,
+            self._people,
+            self.said,
+            vocabulary,
+            self.judge._before,
+            self._shared_labels,
+            years=self._years,
         )
         node = look.clean(node)
         self.masked += look.found
@@ -2644,7 +2677,9 @@ def _contract(gate: Gate, table: str, result: dict) -> dict:
             f"# Columns whose list of labels is left out, because it is not sent: {', '.join(without)}"
         )
     if shut or gone or without:
-        lines.append(f"# A person gets the whole contract with: ithax-ml contract {shlex.quote(table)}")
+        lines.append(
+            f"# A person gets the whole contract with: {command(gate.judge.store, 'contract', table)}"
+        )
     gate.held += gone + len(without)
     return {**result, "contract": "\n".join([*lines, tomli_w.dumps(whole)])}
 
@@ -3712,3 +3747,16 @@ OF_VALUES = {
     *("overview", "compare_visits", "check_rules", "similar_spellings", "survival_table", "time_from_dates"),
     *("preview_table_step", "find_groups", "find_unusual", "split_data", "forecast", "check_drift"),
 }
+
+
+def _without_the_verdict(node: Any) -> Any:
+    """Which checks were set aside, without the one that says whether answers meet the rules of a person: see
+    `mcp_server.FOR_A_PERSON`."""
+    if isinstance(node, dict):
+        return {
+            k: [w for w in v if w != answer_rules.GATE]
+            if k == "waived" and isinstance(v, list)
+            else _without_the_verdict(v)
+            for k, v in node.items()
+        }
+    return [_without_the_verdict(v) for v in node] if isinstance(node, list) else node

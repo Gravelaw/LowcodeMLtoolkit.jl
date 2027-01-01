@@ -57,10 +57,11 @@ def test_a_whole_project_from_the_command_line(tmp_path, csv, monkeypatch, capsy
     assert "better in" in printed
 
 
-def test_usage_and_data_errors(cli, tmp_path):
+def test_usage_and_data_errors(cli, tmp_path, capsys):
     with pytest.raises(SystemExit) as wrong:
         cli("train", "no-such-model")
     assert wrong.value.code == 2
+    assert json.loads(capsys.readouterr().out)["code"] == "usage"
     assert cli("add", "missing.csv")[0] == 3
     (tmp_path / "bad.csv").write_text("id,age,income,city\n1,old,40,Rome\n")
     cli("train", "logistic")
@@ -269,11 +270,11 @@ def test_a_stale_way_back_and_a_question_about_a_column(cli, capsys):
     go = ("--by", "dana", "--reason", "test")
     main(["model", "promote", "churn@1", *go])
     assert "1 check failed" in (said := capsys.readouterr().err)
-    assert "Add --waive to promote anyway" in said
+    assert 'Add --waive-check "' in said and "--waive for all" in said
     cli("model", "promote", "churn@1", *go, "--waive")
     cli("model", "register", "1", "churn")
     cli("model", "promote", "churn@2", *go, "--waive")
-    assert cli("model", "rollback", "churn", *go, "--from", "1")[0] == 3
+    assert cli("model", "rollback", "churn", *go, "--from", "1")[0] == 8
     assert cli("model", "rollback", "churn", *go, "--from", "2")[1]["production"] == 1
     assert cli("roles", "people", "--known-before", "income")[0] == 0
     assert cli("roles", "people", "--not-known-before", "income")[0] == 0

@@ -21,6 +21,8 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 - To listen beyond your own computer, see [for other computers](#for-other-computers).
 - One bad row refuses the request. With `"on_error": "skip"`, the good rows get their answers, and `errors` names the others.
 - Each error has a sentence (`message`), a `code`, the type that was `expected`, and more problems of the same row under `others`.
+- A request has to arrive within 60 seconds. Then the connection is closed.
+- An id beyond 9,007,199,254,740,991 comes back as text, because browsers round larger numbers.
 - `"strict": true` also refuses unknown columns, new labels and numbers far outside the training rows.
 
 | `code` | What to do |
@@ -79,6 +81,12 @@ ithax-ml model autostart titanic
 ithax-ml model autostart titanic --stream --in "events-*.jsonl" --out scored.jsonl
 ```
 
+For other computers, add what `serve` needs too. The commands then also say how to make the key, which is never in the text:
+
+```
+ithax-ml model autostart titanic --host 0.0.0.0 --certificate fullchain.pem --certificate-key privkey.pem
+```
+
 The text fits your system. `--system` chooses another: `systemd` for Linux, `task` for the Windows Task Scheduler, or `winsw` for a Windows service. Ithax-ML only writes the text; installing it needs an administrator. Make it on the computer that runs the model, and for WSL inside WSL.
 
 **The Windows task** needs no password and also runs when nobody is signed in.
@@ -110,4 +118,5 @@ ithax-ml stream --model titanic --in events.jsonl --out scored.jsonl
 - `--out` has to be a new file or one that `stream` wrote before. Others are refused, so nothing of yours is cut off.
 - Records that can't be scored go to `scored.jsonl.rejects.jsonl`, with the reason and its `code`.
 - Blanks aren't filled from the record before, because the answer would depend on where a batch ends. If the records are a history in order, add `--fill-from-batch`.
+- A model for the order within lists gives its score, but no place: a stream doesn't get all rows of a list together. Score a file for the places.
 - For Kafka or another broker, write a class like `FileSource` in `stream.py`. None is included.

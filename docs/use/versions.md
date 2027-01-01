@@ -26,7 +26,15 @@ A name stands for one question; a run that predicts something else needs a new n
 - Questions about time and repeated ids are answered.
 - It doesn't give nearly every row the same answer. If yes is rare, [choose where yes begins](../model/scores.md#when-yes-is-rare) before you score the test rows.
 
-A failed check stops the promotion. `--waive` promotes anyway, and the log says so. Models for groups and unusual rows have no test score, so their checks ask whether the result is stable.
+A failed check stops the promotion. `--waive-check "final evaluation"` lets that one pass and no other; `--waive` lets all pass. The log says so either way. Models for groups and unusual rows have no test score, so their checks ask whether the result is stable.
+
+In a script, say which version you think is live. If somebody promoted another one meanwhile, nothing changes and the exit code is 8:
+
+```
+ithax-ml model promote titanic@4 --from 3 --by you --reason "monthly training"
+```
+
+`rollback` and `withdraw` take `--from` too. `--from 0` means that none is live.
 
 ## Go back
 

@@ -71,6 +71,17 @@ ithax-ml add customers.csv
 - **Runs** can be written `1` or `0001`. A registered model is `churn@2`, and the one in use `churn@production`.
 - **Ctrl+C** stops a command. In a search for settings, the first Ctrl+C keeps the best model so far, and the second stops at once.
 
+## Put a result into the report
+
+Add `--add` to a test, `describe`, `importance` or `chart`:
+
+```
+ithax-ml test groups customers monthly_fee left --add
+ithax-ml chart customers --across city --up monthly_fee --add
+```
+
+`ithax-ml report` lists what it holds. The report can work these out again with newer rows, as with results you add in the browser.
+
 ## In a script
 
 **Results and messages are apart.** Results go to standard output, progress and errors to standard error. So a file gets only the result:
@@ -79,7 +90,7 @@ ithax-ml add customers.csv
 ithax-ml compare 1 2 --json > comparison.json
 ```
 
-**`--json`** prints the full result. An error is JSON too, with `error`, `code` and `details`.
+**`--json`** prints the full result, always as JSON. An error is JSON too, with `error`, `code` and `details`, also for a mistyped command.
 
 ```
 ithax-ml runs --json | jq -r '.[].id'
@@ -95,11 +106,11 @@ ithax-ml runs --json | jq -r '.[].id'
 | 1 | unexpected problem | [report it](../help.md) |
 | 2 | wrong usage | read the message, or `--help` |
 | 3 | the data doesn't fit, or a table, column or file isn't there | correct the file or the name |
-| 4 | a check failed, such as before going live | read which one |
+| 4 | a check failed, such as before going live, or the version was taken out of use | read which one |
 | 5 | alert: drift, or a pipeline that is late or failed | look at the model or the pipeline |
 | 6 | a model file is damaged, changed or not allowed to run its code | get it again, or allow the code |
 | 7 | out of memory | take fewer rows or columns, or close other programs |
-| 8 | the project is busy, or test rows are in the way | try again later, or read the message |
+| 8 | the project is busy, another version went live meanwhile, or test rows are in the way | read the message, then try again |
 | 9 | a file, server or password couldn't be used, or the disk is full | try again later |
 
 On Linux and Macs:

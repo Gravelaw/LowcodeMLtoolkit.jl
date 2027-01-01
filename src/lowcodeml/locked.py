@@ -22,6 +22,7 @@ from . import portable as core
 from . import renames, store_files, taken
 from .portable import FOLD, ROW, PipelineError
 from .project import Store, digest, now, read_json, write_json
+from .typed import command
 from .words import listed
 
 ENOUGH = 0.5  # of the test rows, before a file counts as a newer version
@@ -524,7 +525,7 @@ def may_learn(store: Store, table: str) -> None:
     if asked := question(store, table):
         raise PipelineError(
             f"{asked['says']} So nothing learns from {table} until a person sets test rows aside again or says why these "
-            f'rows can be used. On the command line: ithax-ml split {table}, or ithax-ml accept-rows {table} "REASON".',
+            f'rows can be used. On the command line: {command(None, "split", table)}, or {command(None, "accept-rows", table)} "REASON".',
             UNSURE,
             [asked],
         )

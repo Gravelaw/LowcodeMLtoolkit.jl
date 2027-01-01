@@ -10,9 +10,27 @@ A project made with one version opens in every later one. It may not open in an 
 
 - **Dumbbell charts for the groups you choose:** pick both under **First dot** and **Second dot**, or with `--dots shop phone`. Both values stand beside their dots, and pointing at a row tells the difference.
 - **Colours and names in a legend stay:** what you choose under **Adjust** belongs to the group, and is kept when you save a chart or put it on a dashboard. This holds for every kind of chart.
+- **Put results into the report from the command line:** `--add` after a test, `describe`, `importance` or `chart`.
+- **Score a table of the project by its name:** `ithax-ml score --run 1 --in customers --out scored.csv`.
+- **Set one check aside, not all:** `ithax-ml model promote churn@4 --waive-check "final evaluation"`. With `--from 3`, nothing changes if another version went live meanwhile.
+- **A service for other computers starts by itself too:** `ithax-ml model autostart` takes `--host`, `--certificate` and `--certificate-key`, and says how to make the key.
+- **Help that begins with what you want to do,** and a mistyped command names the nearest one.
 
 **Repaired**
 
+- A missing or broken file ends a command with a sentence and exit code 3, an output that cannot be written with 9, and `--json` always prints JSON, also for wrong usage.
+- `clean` says what it found in sentences, each with its step.
+- After `model renew`, `train` goes on with your own table. It also says which table it learned from.
+- The same `--run-key` with other options works the answers out anew.
+- A pipeline says when its file has new or missing columns.
+- `p.predict` takes a registered name such as `"churn@2"`, and says how many of the rows taught the model.
+- A model for the order within lists gives the right places when rows are left out. A stream gives no places, because it doesn't get whole lists.
+- Large ids keep one type in all answers of a service.
+- `/openapi.json` works for forecasts with columns that are known ahead.
+- A connection that never ends its request no longer keeps others out.
+- Assistants get years and months, pairs of columns, the terms of a regression and the parts of a change, which were left out before. Commands that they tell you can be copied as they are.
+- Assistants ask before they take away rules and steps that you made, and before they set rules that answers must meet.
+- Commands that a message tells you to type have every name in quotes that needs them.
 - Setting test rows aside by time works with a date that a step made, such as the one that **Clean** offers for dates written as text. It stopped with a `KeyError`.
 - A model whose rows were split by such a date can learn again from new rows (`model renew`). It asked for a column that no file has.
 - The note on such dates at the import names the way they are written, as **Clean** does. It said "written in several ways" also when all were written in one way.
@@ -31,6 +49,8 @@ A project made with one version opens in every later one. It may not open in an 
 
 **Do again**
 
+- Scripts that read exit codes: a version that was taken out of use now gives 4, not 3, and a version that changed meanwhile gives 8.
+- Lists that a stream scored: score them as a file, if you used the places.
 - Models of a count over time or area ("count over") on a table from **Combine tables** with several summaries: train them again. Their scores were too good if one of the other summaries was an input.
 - Averages or boxes of more than 30 groups that you have quoted: read the sentence again.
 - Versions that you compared on a table with test rows of another one: compare them again.

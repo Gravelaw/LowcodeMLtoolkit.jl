@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .portable import PipelineError, sha256_file
 from .project import Store, file_lock, now, read_json, write_json
+from .typed import command
 
 FILES = ("steps.py", "metrics.py")
 
@@ -61,10 +62,10 @@ def approved(file: Path) -> bytes:
     sha256 = hashlib.sha256(source).hexdigest()
     if sha256 not in allowed():
         home = _project_of(file.absolute().parent / "x")
-        inside = f' -p "{home}"' if home else ""  # after the file: Python 3.11 refuses it in between
+        inside = ("-p", home) if home else ()  # after the file: Python 3.11 refuses it in between
         raise PipelineError(
             f"{file} is Python code that you have not allowed on this computer yet, or it changed since. Read it, "
-            f'then allow it with: ithax-ml code allow "{file}"{inside}',
+            f"then allow it with: {command(None, 'code', 'allow', file, *inside)}",
             "code",
             [{"file": str(file), "sha256": sha256}],
         )

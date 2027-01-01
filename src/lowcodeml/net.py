@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from typing import Any
 
 import polars as pl
@@ -24,7 +24,14 @@ _PIECE = re.compile(r"[^\W_]+")
 # Days, moments, numbers of rows and those of runs are nobody's. "2024-0417" is no day.
 _NOBODYS = re.compile(
     r"(?<![\w-])\d{4}-\d\d(?:-\d\d)?(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:[+-]\d\d:\d\d|Z)?)?(?!\w|-\w)"
+    r"|\bQ[1-4][ -](?:19|20)\d\d\b|\b(?:19|20)\d\d[ -]?Q[1-4]\b"
     r"|\b(?:runs?|splits?|job|test|expected =) \d+(?:(?:, | and )\d+)*|\b\d[\d,]*(?= (?:rows?|people|values?|value\(s\)|columns?)\b)",
+    re.I,
+)
+# A month as the program writes it. "Maria 1950" and "Jansen 1951" are somebody, and so can "August 1950" be.
+_MONTH = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?"
+    r"|nov(?:ember)?|dec(?:ember)?) ((?:19|20)\d\d)\b",
     re.I,
 )
 _THOUSANDS = re.compile(r"(?<![\w.,-])\d{1,3}(?:,\d{3})+(?![\w]|[.,]\d)")
@@ -73,13 +80,16 @@ class Net:
         words: Callable,
         kept: dict,
         shared: Callable[[], set[str]] = set,
+        years: Collection[str] = (),
     ):
         """`columns`: for each table those that name people. `said`: the words of the assistant. `words`: those of the
-        program. `kept`: what an earlier call found out about the same tables. `shared`: labels of enough people."""
+        program. `kept`: what an earlier call found out about the same tables. `shared`: labels of enough people.
+        `years`: those that are groups of the answer, so "2021" is one of them and not the person with that number."""
+        self.years = years
         self.shared = shared
         self.store, self.columns, self.said, self.words, self.kept = store, columns, said, words, kept
         self.names = {c for found in columns.values() for c in found}
-        self.ends = _Ends(store, columns, said, kept)
+        self.ends = _Ends(store, columns, said, kept, bool(years))
         self.found = 0
         self._own: set[str] | None = None
 
@@ -209,8 +219,20 @@ class Net:
         """Whether a name that a ward has too means the ward here, and not `nurse = Paris`."""
         if whose and a == 0 and b == len(text):
             return False
+        return not self._is_named(text, a)
+
+    def _is_named(self, text: str, a: int) -> bool:
+        """Whether the name of a column of people stands right before this place, as in `nurse = Paris`."""
         names = "|".join(map(re.escape, self.names))
-        return not re.search(rf"(?<!\w)(?:{names})(?: = | == | is |_|: )[\"'“‘]?$", text[:a])
+        return bool(re.search(rf"(?<!\w)(?:{names})(?: = | == | is |_|: | )[\"'“‘]?$", text[:a]))
+
+    def _is_time(self, text: str, a: int, b: int, one: str, who: set[str]) -> bool:
+        """Whether a number is the year of a month, or one by which the answer is grouped."""
+        for month in _MONTH.finditer(text):
+            if month.span(2) == (a, b) and not {_plain(month[0]), _plain(month[1])} & who:
+                return not self._is_named(text, month.start())
+        names = "|".join(map(re.escape, self.names))
+        return one in self.years and not re.search(rf"(?<!\w)(?:{names})(?!\w)", text)
 
     def _mask(self, text: str, who: set[str], whose: bool = False) -> str:
         """The text without the names. The longest goes first, so that no family name stays behind."""
@@ -219,6 +241,8 @@ class Net:
         out, end = [], 0
         for a, b in sorted(self._parts(text), key=lambda at: (at[0], -at[1])):
             if a < end or (one := _plain(text[a:b])) not in who:
+                continue
+            if not whose and self._is_time(text, a, b, one, who):
                 continue
             if one in self.common and self._is_label(text, a, b, whose):
                 continue
@@ -244,7 +268,7 @@ _POINTS = {
     *("middle_before", "middle_after", "typical", "usual"),
     "value",
 }
-_OF_PERIODS = {"formula", "where", "filter", "label", "period", "code"}
+_OF_PERIODS = {"formula", "where", "filter", "label", "period", "code", "before", "after"}
 _POINT = re.compile(r"\d+(?:\.\d+)?%|p\d+")
 _NUMBER = re.compile(r"(?<![\w.,])[-−]?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?(?![\w]|[.,]\d)", re.I)
 _DAY = re.compile(
@@ -259,7 +283,8 @@ class _Ends:
     """The one place that every number and every date of an answer passes: nobody hears the lowest and the highest
     values of a column, which are those of a few people. `counted.ends` says which ones they are."""
 
-    def __init__(self, store: Store, people: dict[str, set[str]], said: set[str], kept: dict):
+    def __init__(self, store: Store, people: dict[str, set[str]], said: set[str], kept: dict, by_year: bool):
+        self.of_periods = _OF_PERIODS | ({"start"} if by_year else set())
         self.people = people  # their codes are no amounts, and `Net` looks for them
         self.store, self.said, self.kept, self.found = store, set(said), kept, 0
 
@@ -356,7 +381,7 @@ class _Ends:
         def day(found: re.Match) -> str:
             # The first of a month is where the month begins, in a filter for it or in its name.
             if found[0][:10] not in self.days or (
-                found[0][7:10] == "-01" and (key in _OF_PERIODS or key in self.periods)
+                found[0][7:10] == "-01" and (key in self.of_periods or key in self.periods)
             ):
                 return found[0]
             self.found += 1

@@ -57,6 +57,7 @@ class Threads(ThreadPoolExecutor):
 
 
 FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1 only
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 JOB = "LOWCODEML_JOB"  # in the process of a job: which one it is
 EXACT_FORMAT = (
     3  # also exact decimals, sizes of numbers and time zones, which older versions would refuse one by one
@@ -276,8 +277,32 @@ def may_write(folder: Path) -> bool:
         return False
 
 
+# A folder on the way to a file is a file itself, or the file is a folder.
+NO_FOLDER = (errno.ENOTDIR, errno.EEXIST, errno.EISDIR)
+
+
+def _numbered(error: OSError) -> OSError:
+    """An error of Polars, which says its number or its kind only in words, as one of Python."""
+    if error.errno is not None:
+        return error
+    if said := re.search(r"\(os error (\d+)\)(?:: (.*))?", str(error)):
+        number = int(said[1])
+        if os.name == "nt":  # a number of Windows, which Python translates itself
+            return OSError(0, "", said[2], number)
+        return OSError(number, os.strerror(number), said[2])
+    if isinstance(error, IsADirectoryError):
+        place = re.search(r"'(.+)'", str(error))
+        return OSError(errno.EISDIR, os.strerror(errno.EISDIR), place[1] if place else str(error))
+    return error
+
+
+def is_in_the_way(error: OSError) -> bool:
+    return _numbered(error).errno in NO_FOLDER
+
+
 def no_place(error: OSError) -> str | None:
     """A sentence for a full disk or a place that cannot be written. None for any other fault."""
+    error = _numbered(error)
     if (
         error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
         or getattr(error, "winerror", 0) == 112
@@ -290,6 +315,8 @@ def no_place(error: OSError) -> str | None:
             else "A file cannot be written."
         )
         return f"{where} Check the permissions, and whether another program has it open or the drive is read-only."
+    if error.errno in NO_FOLDER and error.filename:
+        return f"{error.filename} cannot be made or written there, because a file or folder of that name is in the way."
     return None
 
 

@@ -17,7 +17,8 @@ LARGEST = 20_000_000  # bytes
 
 
 def place(file: Path) -> Path:
-    return file.with_name(file.name + ENDING)
+    file = file if file.name else file.resolve()  # "." is a folder with a name too
+    return file.parent / f"{file.name}{ENDING}"
 
 
 def _as_written(kind: str) -> str:

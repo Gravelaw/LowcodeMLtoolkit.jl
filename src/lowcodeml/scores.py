@@ -25,6 +25,7 @@ from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
 from .project import Progress, Store, digest, read_json, silent, write_json
+from .typed import command
 from .words import num, pct
 
 METRICS = {
@@ -558,8 +559,8 @@ def _refuse_code(code: dict) -> None:
     if not code["allowed"]:
         raise PipelineError(
             "metrics.py in this project is Python code that has not been allowed on this computer, or it changed "
-            "since. Read the file, then allow it: on the Model page under 'Your scores', or with: ithax-ml "
-            f'metric allow -p "{Path(code["path"]).parent}"',
+            "since. Read the file, then allow it: on the Model page under 'Your scores', or with: "
+            + command(None, "metric", "allow", "-p", Path(code["path"]).parent),
             "code",
         )
 

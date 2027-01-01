@@ -59,6 +59,7 @@ from .training import (
     simplest,
     suspect_words,
 )
+from .typed import command
 from .words import plural
 
 BUNDLE_FORMAT = 1
@@ -134,6 +135,15 @@ def register(
             baseline["prediction_final"] = _shape(_answers(scorer, dev[some]), much)
         if not scorer.forecasts:
             baseline["learned"] = learned(store, run, scorer)
+        baseline["as_text"] = [
+            c
+            for c in dict.fromkeys(
+                filter(None, (scorer.spec.get("id"), *core.as_names(scorer.spec.get("within"))))
+            )
+            if (kept := raw.get_column(read_from.get(c, c), default=None)) is not None
+            and kept.dtype.is_integer()
+            and (kept.abs().max() or 0) > tables.EXACT
+        ]
         baseline["shared"] = shared_labels(
             raw, core.read_inputs(scorer.spec), _people(raw, dev, split, scorer.spec)
         )
@@ -593,8 +603,8 @@ def add_model(store: Store, file: str | Path, name: str | None = None, *, allow_
             raise
         raise PipelineError(
             f"{file.name} comes with Python code of its author (steps.py), which runs when the model is opened. Read "
-            f'that file first. Then add the model on the command line: ithax-ml model add "{file.name}" --allow-code '
-            f'-p "{store.path}"',
+            f"that file first. Then add the model on the command line: "
+            + command(store, "model", "add", file.name, "--allow-code"),
             "code",
         ) from error
     try:
@@ -736,7 +746,9 @@ def version_folder(store: Store, name: str, version: int | str = "production") -
         if version is None:
             gone = _last_withdrawn(home)
             said = f" {versions.withdrawn(gone)}" if gone else ""
-            raise PipelineError(f"No version of '{name}' is in production.{said}", "not_found")
+            raise PipelineError(
+                f"No version of '{name}' is in production.{said}", "withdrawn" if gone else "not_found"
+            )
     folder = home / f"{int(version):04d}"
     if not folder.is_dir():
         there = ", ".join(str(int(f.name)) for f in sorted(home.iterdir()) if f.name.isdigit()) or "none"
@@ -1070,16 +1082,23 @@ def promote(
     *,
     by: str,
     reason: str,
-    waive: bool = False,
+    waive: bool | list[str] = False,
     expected: int | None = None,
 ) -> dict:
-    """Make a version the production version. Failed gates stop it unless they are waived. `expected` is the version
+    """Make a version the production version. Failed gates stop it unless they are waived: all of them, or those
+    that a list names. `expected` is the version
     that was in production when somebody decided this (0 for none): when that changed, nothing happens."""
     if not by.strip() or not reason.strip():
         raise PipelineError("Say who is promoting the model and why.")
     checks = gates(store, name, version)
     failed = [c for c in checks if not c["passed"]]
-    if any(not c["waivable"] for c in failed) or (failed and not waive):
+    named = [] if isinstance(waive, bool) else waive
+    if strange := [w for w in named if w not in {c["gate"] for c in checks}]:
+        known = ", ".join(c["gate"] for c in checks if c["waivable"])
+        raise PipelineError(f"There is no check {strange[0]!r}. Those are: {known}.", "usage")
+    still = [c for c in failed if not c["waivable"] or not (waive is True or c["gate"] in named)]
+    if still:
+        failed = still
         raise PipelineError(
             f"{len(failed)} {'check' if len(failed) == 1 else 'checks'} failed: "
             + "; ".join(f"{c['gate']} ({c['detail']})" for c in failed),
@@ -1090,6 +1109,8 @@ def promote(
     home = version_folder(store, name, version).parent
     with file_lock(home / ".lock"):
         _as_seen(_pointer(home), expected, "promote")
+        if said := _unusable(home / f"{version:04d}"):  # since the checks, which take a while
+            raise PipelineError(f"{said} Choose another version.", "gate")
         return _point(store, home, version, by=by, reason=reason, event="model promoted", waived=waived)
 
 
@@ -1117,16 +1138,18 @@ def rollback(
         return _point(store, home, target, by=by, reason=reason, event=ROLLED_BACK, waived=[])
 
 
-def withdraw(store: Store, reference: str, *, by: str, reason: str) -> dict:
+def withdraw(store: Store, reference: str, *, by: str, reason: str, expected: int | None = None) -> dict:
     """Take a version out of use. Services and streams that use this project folder stop answering with it within
     seconds, also those that were started for this very version. In production, nothing takes its place until somebody
-    rolls back or promotes another one."""
+    rolls back or promotes another one. `expected` is the version that was in production when somebody decided this:
+    when that changed, nothing happens."""
     if not by.strip() or not reason.strip():
         raise PipelineError("Say who takes the model out of use and why.")
     folder = resolve(store, reference)
     home, version = folder.parent, int(folder.name)
     with file_lock(home / ".lock"):
         pointer = _pointer(home)
+        _as_seen(pointer, expected, "take it out of use")
         was_live = pointer["production"] == version
         if said := versions.withdrawn(folder):
             raise PipelineError(f"{said} There is nothing to do.", "usage")

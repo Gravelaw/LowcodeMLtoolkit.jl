@@ -1851,10 +1851,13 @@ def regression(
         }
         if ratio := "odds" if yes_no else other and other.ratio:
             with np.errstate(over="ignore"):
-                row |= {
-                    f"{ratio}_ratio": float(np.exp(fit.params[i])),
-                    f"{ratio}_interval": np.exp(bounds[i]).tolist(),
-                }
+                # Both names are written out: an assistant only hears names that stand in the program's texts.
+                names = {"odds": ("odds_ratio", "odds_interval"), "rate": ("rate_ratio", "rate_interval")}[
+                    ratio
+                ]
+                row |= dict(
+                    zip(names, (float(np.exp(fit.params[i])), np.exp(bounds[i]).tolist()), strict=True)
+                )
         if other and other.beside:
             row["usual"] = other.beside[i]
         table_rows.append(row)

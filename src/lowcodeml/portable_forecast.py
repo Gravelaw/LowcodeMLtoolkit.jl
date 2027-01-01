@@ -2577,12 +2577,16 @@ def check_plan(panel: dict, spec: dict) -> None:
         line = int(absent.any(axis=1).argmax())
         steps = np.flatnonzero(absent[line])
         ends = last_period(panel) + delay_of(settings) + 1 + steps[[0, -1]]
+        first, last = (int(s) + delay_of(settings) + 1 for s in steps[[0, -1]])
+        every = settings["every"] if str(settings["every"]).isalpha() else "period"
+        later = f"the {last} {every}s" if first == 1 and last > 1 else f"{every} {first}"
+        later += f" to {last}" if 1 < first < last else ""
         said = [str(d).removesuffix(" 00:00:00") for d in period_dates(ends, settings)]
         when = said[0] if said[0] == said[1] else f"{said[0]} to {said[1]}"
         who = f" for {panel['names'][line]}" if settings.get("group") else ""
         others = int(absent.any(axis=1).sum()) - 1
         raise PipelineError(
-            f"Plan missing{who}, {when}: '{name}' has no value there"
+            f"Plan missing{who}, {when} ({later} after the last row): '{name}' has no value there"
             + (f", and neither for {others:,} other series" if others else "")
             + f". Add rows for the periods to forecast, with '{name}' filled in and '{spec['target']}' left blank.",
             "plan_missing",

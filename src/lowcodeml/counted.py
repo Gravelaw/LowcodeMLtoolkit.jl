@@ -13,7 +13,6 @@ import contextvars
 import itertools
 import json
 import re
-import shlex
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
@@ -22,7 +21,7 @@ from typing import Any
 import polars as pl
 
 from . import by_place as by_place_
-from . import data, reading
+from . import data, reading, typed
 from . import portable as core
 from .portable import NUMERIC_TYPES, ROW, PipelineError, names_after
 from .project import ACTOR, Store
@@ -702,8 +701,8 @@ def question(store: Store, asks: dict[str, dict[str, bool]]) -> str:
             *([f"These come back in several rows too: {', '.join(others[:_SAID])}{more}."] if others else []),
             *([APART.format(listed([*apart]))] if apart else []),
             NAMES,
-            "They answer once for all tables, under Project settings and log, or with: ithax-ml assistants --people "
-            f"{shlex.join(command)}. A table without a column behind it has none that names people.",
+            "They answer once for all tables, under Project settings and log, or with: "
+            f"{typed.command(store, 'assistants', '--people', *command)}. A table without a column behind it has none that names people.",
         ]
     )
 
@@ -960,7 +959,7 @@ def thin(store: Store, table: str, lf: pl.LazyFrame, columns: Iterable[str] | No
     if fewest is None or not columns:
         return set()
     who_ = [c for c in people(store, table) if c in schema]
-    known = {c: _there(c, schema) for c in columns}
+    known = {c: there(c, schema) for c in columns}
     blanks = lf.select(k.not_().sum().alias(c) for c, k in known.items()).collect(engine="streaming")
     some = [c for c in columns if blanks[c][0]]  # a column without blanks has as many people as the table
     if not some:
@@ -969,7 +968,7 @@ def thin(store: Store, table: str, lf: pl.LazyFrame, columns: Iterable[str] | No
     return {c for c in some if 0 < found[c][0] < fewest}
 
 
-def _there(column: str, schema: pl.Schema) -> pl.Expr:
+def there(column: str, schema: pl.Schema) -> pl.Expr:
     there = pl.col(column).is_not_null()
     return there & pl.col(column).is_not_nan() if schema[column].is_float() else there
 
@@ -1278,7 +1277,7 @@ def way_out(store: Store, table: str, column: str | None = None) -> str:
         )
     return (
         f"If each {known[0]} is a thing, such as a shop or a machine, and not a person, the user can say so under "
-        f"Project settings and log, or with: ithax-ml assistants --things {table}.{known[0]}"
+        f"Project settings and log, or with: {typed.command(store, 'assistants', '--things', f'{table}.{known[0]}')}"
     )
 
 

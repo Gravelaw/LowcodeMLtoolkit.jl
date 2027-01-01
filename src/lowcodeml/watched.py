@@ -8,6 +8,7 @@ below look at who left before the records end, because such rows can bend every 
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 
 import numpy as np
@@ -20,6 +21,7 @@ from . import store_files
 from .explore import _reference, filtered
 from .portable import ROW, PipelineError
 from .project import Store
+from .typed import command
 
 UNITS = {
     "days": "days_between({0}, {1})",
@@ -90,9 +92,10 @@ def still_true(store: Store, table: str, time: str) -> None:
 
 
 def _command(table: str, said: dict, latest: dt.date | None) -> str:
+    until = str(latest or "2025-01-01")
     return (
-        f'p.watched("{table}", "{said["start"]}", "{said["end"]}", "{latest or "2025-01-01"}"), or on the command line '
-        f"ithax-ml watched {table} --start {said['start']} --end {said['end']} --until {latest or '2025-01-01'}."
+        f"p.watched({', '.join(map(json.dumps, (table, said['start'], said['end'], until)))}), or on the command line "
+        f"{command(None, 'watched', table, '--start', said['start'], '--end', said['end'], '--until', until)}."
     )
 
 
