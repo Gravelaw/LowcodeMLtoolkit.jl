@@ -56,7 +56,14 @@ A project made with one version opens in every later one. It may not open in an 
 - When only a column of free text is left to train on, the message says so and what to do. `measures` are refused when nothing is summarized. They were left out without a word.
 - Two versions compared on a table that holds locked test rows under other row numbers, such as the same rows imported again: those rows stay out now. Most of them were scored.
 - **Combine tables** with a table's own earlier rows, matched by two different columns such as sender and receiver, names the two columns and says why the other rows stay blank. Several spans in `back` get a message in words.
+- A combined table whose summaries only use what came before each row no longer warns that they carry information from the test rows.
 - Copies are found beside a first column without a name whose numbers start again.
+- Tables with thousands of columns of numbers are usable: adding a CSV file with 8,000 of them takes seconds and a tenth of the memory, and setting test rows aside, keeping only the most useful columns and training finish. With more than 500 columns in a model, each is shuffled once to see what the model relies on, and the 500 that matter most five times more.
+- A formula with `if(...)`, as in a spreadsheet, is told to use `if_else`. A column of account or bank codes that a model leaves out is called codes, not free text.
+- Two versions compared on a file: locked test rows of both stay out and are counted, as in a table of the project. A row is a test row when its id, its date and all its inputs are the same, so a customer who comes back is scored. Without an id, the date, the inputs and the outcome decide.
+- A file with a row of units below the names is asked about once, when it is new, and the message says how to read it. Updating a table never asks about names that it has already.
+- Two versions compared on a table that holds only locked test rows: the message says so. It said that no row had an outcome.
+- Rows from `p.frame()` can be added again, also from a Parquet file. That stopped with a `DuplicateError`. Their `__row` is called `x__row`, and is left out of models as other row numbers are.
 
 **Do again**
 
@@ -66,7 +73,7 @@ A project made with one version opens in every later one. It may not open in an 
 - Lists that a stream scored: score them as a file, if you used the places.
 - Models of a count over time or area ("count over") on a table from **Combine tables** with several summaries: train them again. Their scores were too good if one of the other summaries was an input.
 - Averages or boxes of more than 30 groups that you have quoted: read the sentence again.
-- Versions that you compared on a table with test rows of another one: compare them again.
+- Versions that you compared on a table with test rows of another one, or on a file that holds test rows: compare them again.
 
 ## 0.2.0b5
 

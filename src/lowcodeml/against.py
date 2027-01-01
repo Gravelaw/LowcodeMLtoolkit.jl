@@ -2,7 +2,8 @@
 
 Both versions answer the same rows, and the range is that of the difference, so luck with the rows does not count for
 one of them. The rows are the locked test rows of the new version, opened once for both, or a table with outcomes.
-Rows that a version learned from are left out: by their place in the same file, by id, or by date. When none of these
+Rows that a version learned from are left out: by their place in the same file, by id, or by date. So are its locked
+test rows, by the id together with the inputs, or by the date with everything else. When none of these
 tells, the answer is "not known". What was found stands beside the versions, in `compared.json`.
 """
 
@@ -55,6 +56,7 @@ def compare_versions(
 
     new, old = _version(store, first), _version(store, second or f"{first.partition('@')[0]}@production")
     _comparable(new, old)
+    tested: dict[str, np.ndarray] = {}
     out: dict[str, Any] = {
         "first": new.name,
         "second": old.name,
@@ -70,6 +72,8 @@ def compare_versions(
         progress(f"Reading {source}", None)
         with registry.open_rows(store, source, options, _wanted(new, key, actual), new) as lf:
             rows = _given_rows(store, new, lf, source, key, actual)
+        progress("Looking for locked test rows", None)
+        tested = {s.name: _locked(store, s, rows, source, key, options) for s in (new, old)}
     total = rows["row"].len()
     keep, counts, unknown = np.ones(total, dtype=bool), {}, None
     for one in {s.name: s for s in (new, old)}.values():
@@ -79,13 +83,20 @@ def compare_versions(
             continue
         counts[one.name] = int((seen & keep).sum())
         keep &= ~seen
+    locked = {}
+    for name, held in tested.items():
+        if many := int((held & keep).sum()):
+            locked[name] = many
+        keep &= ~held
     out |= {"rows": int(keep.sum()), "left_out": counts, "rows_sha256": _checksum(rows, keep)}
+    if locked:
+        out["locked"] = locked
     if unknown:
         out |= {"verdict": "unknown", "note": unknown}
     elif out["rows"] < core.LEAST_ROWS:
         out |= {
             "verdict": "unknown",
-            "note": f"Only {plural(out['rows'], 'row')} remain that neither version learned from. It needs {core.LEAST_ROWS}.",
+            "note": f"Only {plural(out['rows'], 'row')} remain that neither version learned from or keeps as test rows. It needs {core.LEAST_ROWS}.",
         }
     elif few := _few(store, new, rows, keep, source):
         out |= {"verdict": "unknown", "note": few}
@@ -221,12 +232,19 @@ def _given_rows(
         lf = lf if ROW in schema else lf.with_row_index(ROW)
         rows = rows.join(lf.select(pl.col(ROW).alias("row"), *cast).collect(), on="row", how="left")
     if source in store.manifest()["tables"]:
+        known = rows.height
         if lock := data.lock_of(store, source):
             for file in data.locked_files(
                 store, source, lock
             ):  # by the numbers that the rows have in this table
                 test = store_files.scan(file).select(pl.col(ROW).alias("row")).collect()
                 rows = rows.join(test, on="row", how="anti")
+        if known and not rows.height:
+            raise PipelineError(
+                f"Every row of '{source}' that says what happened is a locked test row, so none is left to compare with. "
+                "Use a table with other rows.",
+                "empty",
+            )
         rows = rows.with_columns(of=pl.lit(_file_of(store, store.table_entry(source)["snapshot"])))
     if not rows.height:
         raise PipelineError("No row says what happened. The outcome of each row is needed.", "empty")
@@ -266,6 +284,25 @@ def _kinds(store: Store, split: dict) -> dict[str, str]:
     with contextlib.suppress(PipelineError):
         return data.table_types(store, split["table"])
     return {}
+
+
+def _locked(
+    store: Store, scorer: Scorer, rows: pl.DataFrame, source: str, key: str | None, options: dict | None
+) -> np.ndarray:
+    """Which rows are locked test rows of a version. They are scored without a source, where that is recorded."""
+    from . import collected, registry
+
+    split = _split(store, scorer)
+    if split is None or not split["rows"]["test"]:
+        return np.zeros(rows.height, dtype=bool)
+    if "of" in rows.columns and rows["of"][0] == _file_of(store, split["snapshot"]):
+        test = store_files.scan(data.split_file(store, split["id"], "test")).select(ROW).collect()[ROW]
+    else:
+        real = rows.select(pl.col("row").alias(ROW), pl.col("real").cast(pl.Float64))
+        day = next(iter(_time_columns(store, scorer)), None)
+        with registry.rows_for(store, scorer, source, options) as lf:
+            test = collected.locked_again(store, scorer, split, lf, real, key, day)
+    return rows["row"].cast(pl.Int64).is_in(test.cast(pl.Int64).implode()).to_numpy()
 
 
 def _learned(store: Store, scorer: Scorer, rows: pl.DataFrame, own_test: bool) -> np.ndarray | str:
@@ -475,6 +512,12 @@ def words(found: dict, spec: dict) -> str:
         if out_of
         else ""
     )
+    if held := found.get("locked"):
+        which = " and ".join(
+            f"{plural(n, 'row')} {'is a' if n == 1 else 'are'} locked test row{'s' * (n != 1)} of {v}"
+            for v, n in held.items()
+        )
+        left += f" Left out, too: {which}. To use them, compare without a table; that is recorded."
     note = f" {found['note']}" if found.get("note") else ""
     left += f" {found['read']}" if found.get("read") else ""
     if verdict == "unknown":

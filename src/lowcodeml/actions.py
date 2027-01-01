@@ -152,15 +152,18 @@ def look_at_file(
     store: Store, path: str, like: str | None = None, progress: Progress | None = None, **options: Any
 ) -> dict:
     """What a file holds, before it is added. Nothing is saved. With `like`, it is read as the next file of that table."""
-    before = None
+    before, known = None, None
     if like:
+        known = data.columns_of(store, like)
         entry = store.table_entry(like)
         given = {k: v for k, v in options.items() if v is not None}
         options = data.settings_like(store, like, Path(path)) | given
         before = lambda found: data.types_like(store, entry, found)  # noqa: E731
     say = progress or training.silent
     top: list = []
-    seen = look.look(path, folder=store.work_folder(), before=before, progress=say, top=top, **options)
+    seen = look.look(
+        path, folder=store.work_folder(), before=before, progress=say, top=top, names=known, **options
+    )
     if ACTOR.get():
         names = [c["name"] for c in seen["columns"]]
         read = {**options, "sheet": options.get("sheet") or next((p["name"] for p in seen["parts"]), None)}

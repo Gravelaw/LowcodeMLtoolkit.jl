@@ -229,7 +229,9 @@ def test_a_customer_who_came_back_is_new_to_a_version(shop, tmp_path):  # noqa: 
     found = p.compare_versions("churn@1", "churn@2", source=str(tmp_path / "february.csv"))
     assert found["rows"] == 1000 and not any(found["left_out"].values())
     again = p.compare_versions("churn@1", "churn@2", source=str(tmp_path / "january.csv"))
-    assert again["rows"] == 200  # the test rows
+    # The rows it learned from are known by id and day. The 200 test rows are locked, in a file too.
+    assert sum(again["left_out"].values()) == 800
+    assert again["rows"] == 0 and again["locked"] == {"churn@1": 200}
 
 
 # ---- the service

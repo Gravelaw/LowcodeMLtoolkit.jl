@@ -367,11 +367,21 @@ def _holds_bytes(kind: pl.DataType) -> bool:
     return _holds_bytes(kind.inner) if kind.is_nested() else kind == pl.Binary
 
 
+def own_numbers(lf: pl.LazyFrame) -> tuple[pl.LazyFrame, str]:
+    """A table with row numbers of its own, under the name that a file of text would get for them, and that name."""
+    here, names = f"x{ROW}", lf.collect_schema().names()
+    while here in names:
+        here = f"x{here}"
+    return lf.rename({ROW: here}), here
+
+
 def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
     """Lazily read a CSV (every column as text) or Parquet file and number its rows from 0."""
     path = Path(path)
     if path.suffix.lower() == ".parquet":
         lf, _ = opened(pl.scan_parquet(path, glob=False))
+        if ROW in lf.collect_schema():
+            lf, _ = own_numbers(lf)
         return lf.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64))
     dialect = dialect or {}
     return pl.scan_csv(
@@ -1411,6 +1421,8 @@ def _parse_formula(formula: str) -> ast.expr:
         # A single = outside quotes. In a comparison it has to be two.
         bare = re.sub(r"\"[^\"]*\"|'[^']*'", '""', plain)
         hint = " Use == to compare, such as age == 30." if re.search(r"(?<![=!<>])=(?!=)", bare) else ""
+        if re.search(r"\bif\s*\(", bare, re.IGNORECASE):  # as in a spreadsheet
+            hint += ' Use if_else for a choice, such as if_else(age < 30, "young", "older").'
         raise PipelineError(f"Cannot read the formula: {formula[:200]}.{hint}") from error
 
 
@@ -4367,6 +4379,7 @@ def _select(
     if not items:
         return
     x, p, place_of, count = np.hstack(columns), len(items), np.array(owner), len(owner)
+    places = [np.flatnonzero(place_of == i) for i in range(p)]
     several, yes_no = classes > 1, set(np.unique(y)) <= {0.0, 1.0}
     settings = {
         "objective": "multiclass" if several else "binary" if yes_no else "regression",
@@ -4386,8 +4399,8 @@ def _select(
         rng = np.random.default_rng([seed, attempt])
         part = np.sort(rng.choice(n, max(2, int(n * 0.6)), replace=False))
         shuffled = np.empty((len(part), count))
-        for i in range(p):  # the columns of one input are shuffled together
-            shuffled[:, place_of == i] = x[rng.permutation(part)][:, place_of == i]
+        for of in places:  # the columns of one input are shuffled together
+            shuffled[:, of] = x[np.ix_(rng.permutation(part), of)]
         data = lgb.Dataset(
             np.hstack([x[part], shuffled]),
             y[part],

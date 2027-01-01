@@ -936,6 +936,12 @@ def _code_sha(store: Store, steps: list[dict]) -> str | None:
 # ---- features
 
 
+def _one_word_each(rows: pl.LazyFrame, column: str) -> bool:
+    """Whether the texts of a column are codes, such as those of a bank or an account, and not sentences."""
+    some = rows.select(pl.col(column).drop_nulls().head(1000).cast(pl.String).str.strip_chars()).collect()
+    return bool(some.height) and not some[column].str.contains(r"\s").any()
+
+
 def feature_choice(
     store: Store, split: dict, features: list[str] | None = None, prep: dict | str | None = None
 ) -> tuple[list[str], list[str]]:
@@ -1015,7 +1021,9 @@ def feature_choice(
                 chosen.append(column)
                 continue
             notes.append(
-                f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
+                f"'{column}' holds many different codes or names and was left out. Give it the role 'feature' to use them."
+                if _one_word_each(frame, column)
+                else f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
             )
             continue
         if known := [a for a in answers if a in found.get(column, [])]:
@@ -3999,6 +4007,7 @@ def _curves(
 READINGS_ASKED = 120_000_000  # one to four minutes on a small processor
 EXPLAIN_SHARE = 0.1  # of a time limit, kept for what the best model relies on
 EXPLAIN_LEAST = 1000  # rows
+CLOSELY = 500  # columns that are shuffled several times; with more, the others are shuffled once
 
 
 def explain(
@@ -4014,7 +4023,10 @@ def explain(
     seconds: float | None = None,
 ):
     """What the model relies on, measured on validation rows it was not trained on. With `seconds`, a first look at a
-    few rows says how many can be used in that time, but never fewer than `EXPLAIN_LEAST`."""
+    few rows says how many can be used in that time, but never fewer than `EXPLAIN_LEAST`.
+
+    A model that looks at more than `CLOSELY` columns has each of them shuffled once, and those that matter most then
+    `repeats` times more. `once` says how many were shuffled only once."""
     spec, model = fitted["spec"], fitted["model"]
     _, valid = core.fold_masks(df[FOLD].to_numpy(), spec["split"])[-1]
     rng = np.random.default_rng(spec["seed"])
@@ -4028,7 +4040,7 @@ def explain(
             look.with_other([few.select(name).reverse()] * repeats)
             took = max(took, time.perf_counter() - begun)
         # Linked columns are shuffled once more together, at most half as many times as there are columns.
-        needs = 1.5 * len(features) * took
+        needs = 1.5 * min(len(features), CLOSELY + len(features) / repeats) * took
         rows = min(rows, max(EXPLAIN_LEAST, int(EXPLAIN_LEAST * seconds / max(needs, 1e-6))))
     if model["kind"] == "graph" and (lines := portable_network.lines_read(model["steps"])):
         # Each column is one more pass over all readings of each row, so many columns are measured on fewer rows.
@@ -4051,17 +4063,27 @@ def explain(
         metric = DEFAULT_METRIC[spec["task"]]
         reference = cost(answers.usual, metric)
 
-    def shuffle(columns: list[str]) -> dict:
+    def shuffle(columns: list[str], repeats: int = repeats) -> dict:
         """How much worse the score gets when these columns are shuffled, all in the same new order."""
         orders = [rng.permutation(sample.height) for _ in range(repeats)]
+        if not answers.reads(columns):
+            return {"importance": 0.0, "sd": 0.0}
         found = answers.with_other([sample.select(columns)[order] for order in orders])
         losses = [value for predicted in found if (value := cost(predicted, metric)) is not None]
         worse = [value - reference for value in losses] or [0.0]
         return {"importance": float(np.mean(worse)), "sd": float(np.std(worse))}
 
-    permutation = [{"feature": f, **shuffle([f])} for f in spec["features"]]
+    read = [f for f in spec["features"] if answers.reads([f])]
+    first = {f: shuffle([f], 1) for f in read} if len(read) > CLOSELY else {}
+    closely = {*sorted(first, key=lambda f: -first[f]["importance"])[:CLOSELY]}
+    permutation = [
+        {"feature": f, **(first[f] if f in first and f not in closely else shuffle([f]))}
+        for f in spec["features"]
+    ]
     permutation.sort(key=lambda r: -r["importance"])
     out = {"metric": metric, "rows": len(chosen), "permutation": permutation}
+    if first:
+        out["once"] = len(first) - len(closely)
     if spec["model"] != "baseline":
         # Shuffling one of two columns that say the same hides what both are worth: the other fills in.
         top = [p["feature"] for p in permutation[: cluster.MAX_COLUMNS]]
