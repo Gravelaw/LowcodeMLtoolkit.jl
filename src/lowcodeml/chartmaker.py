@@ -96,6 +96,8 @@ OPTIONS: dict[str, tuple[str, ...]] = {
 # Kinds with a place for each label, so that a category of the list without rows can have one too.
 WITH_PLACES = ("bars", "beside", "stacked", "share", "box", "averages")
 OPTIONS |= {kind: (*OPTIONS[kind], "without_rows") for kind in WITH_PLACES}
+OPTIONS["gaps"] = (*OPTIONS["gaps"], "dots")
+LOOKS, LONGEST = 50, 80  # entries of a legend that can be kept, and letters of a name
 
 __all__ = ["chart", "chart_kinds", "delete_chart", "find_kind", "open_chart", "save_chart", "saved_charts"]
 
@@ -169,6 +171,30 @@ def _suggest(lf: pl.LazyFrame, s: dict, holds: dict, kinds: list[str]) -> str:
     return kinds[0]
 
 
+def _checked_dots(dots: Any) -> list:
+    if not isinstance(dots, list | tuple) or len(dots) != 2 or len({str(d) for d in dots}) != 2:
+        raise PipelineError("dots must name two different values of the colour column.", "usage")
+    return list(dots)
+
+
+def _checked_legend(legend: Any) -> dict[str, dict[str, str]]:
+    """Colours and names that somebody gave to the groups of a chart: `{"new": {"colour": "#0072b2", "name": "New"}}`."""
+    if not isinstance(legend, dict) or len(legend) > LOOKS:
+        raise PipelineError(f"legend must name up to {LOOKS} groups, each with a colour or a name.", "usage")
+    out = {}
+    for group, look in legend.items():
+        if not isinstance(look, dict) or set(look) - {"colour", "name"}:
+            raise PipelineError(f"'{group}' in the legend can have a colour and a name.", "usage")
+        colour, name = look.get("colour"), look.get("name")
+        if colour and not (isinstance(colour, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", colour)):
+            raise PipelineError(f"The colour of '{group}' must look like #0072b2.", "usage")
+        if name and not (isinstance(name, str) and len(name) <= LONGEST):
+            raise PipelineError(f"The name of '{group}' can have up to {LONGEST} letters.", "usage")
+        if kept := {k: v for k, v in (("colour", colour), ("name", name)) if v}:
+            out[str(group)] = kept
+    return out
+
+
 def chart(
     store: Store,
     table: str,
@@ -203,12 +229,15 @@ def chart(
     if summary not in (None, *(k for k in explore.AGGREGATES if k != "rows")):
         raise PipelineError(f"Unknown summary '{summary}'. Use one of: {', '.join(explore.AGGREGATES)}.")
     options = {k: v for k, v in (options or {}).items() if v is not None}
-    known = sorted({"axes", *(name for names in OPTIONS.values() for name in names)})
+    known = sorted({"axes", "legend", *(name for names in OPTIONS.values() for name in names)})
     if unknown := [k for k in options if k not in known]:
         raise PipelineError(f"Unknown option '{unknown[0]}'. Use one of: {', '.join(known)}.", "usage")
     axes = options.pop("axes", "same")
     if axes not in ("same", "own"):
         raise PipelineError("axes must be same or own.")
+    legend = _checked_legend(options.pop("legend", {}))
+    if "dots" in options:
+        options["dots"] = _checked_dots(options["dots"])
     notes = chartnotes.checked(notes) if notes else None
     s = {"across": across, "up": up, "colour": colour, "summary": summary if up else None, "also": also}
     lf, _ = explore.filtered(store, table, where)
@@ -307,6 +336,8 @@ def chart(
     if chosen == "averages" or (chosen in one_each and s["up"] and not s["summary"]):
         s["summary"] = "mean"
     kept = {k: options[k] for k in OPTIONS.get(chosen, ()) if k in options}
+    if not s["colour"]:
+        kept.pop("dots", None)  # the two dots are two numbers, or there is one
     order, most = _arrangement(kept)
     result = _draw(store, table, chosen, s, where, columns, kept, turn=kind is None)
     if chosen == "map":  # a file of borders that is added later never changes this chart
@@ -320,6 +351,8 @@ def chart(
         if axes == "own":
             kept["axes"] = axes
             result["notes"].insert(0, "Each panel has axes of its own, so compare shapes and not lengths.")
+    if legend:
+        kept["legend"] = {codes.name_now(store, table, s["colour"], k): v for k, v in legend.items()}
     if "sentence" not in result:
         result["sentence"] = _sentence(chosen, result)
     for item in (s["across"], s["colour"]):
@@ -353,6 +386,7 @@ def chart(
 def with_unused(drawn: dict) -> dict:
     """The same chart with a note on options that its kind does not have, and on notes whose place is gone. Not for the page: there the settings of
     other kinds stay on purpose, for when somebody changes the kind back."""
+    drawn["result"].pop("choices", None)  # only the lists on the page need them
     if drawn["unused"]:
         names = " and ".join(drawn["unused"])
         drawn["result"]["notes"].append(
@@ -738,7 +772,14 @@ def _draw(
     if kind in ("gaps", "lollipop"):
         one = kind == "lollipop"
         return amounts.gaps(
-            store, table, across, split=None if also else colour, also=also, one=one, **figure
+            store,
+            table,
+            across,
+            split=None if also else colour,
+            also=also,
+            one=one,
+            dots=options.get("dots"),
+            **figure,
         )
     if kind == "lean":
         return amounts.lean(store, table, across, colour, middle=options.get("middle"), **figure)
@@ -861,6 +902,12 @@ def renamed(settings: dict, names: dict[str, str]) -> dict:
     }
     if out.get("columns"):
         out["columns"] = [name(c) for c in out["columns"]]
+    if out.get("also") and (
+        legend := (out.get("options") or {}).get("legend")
+    ):  # two numbers, each with a dot
+        both = (settings["up"], settings["also"])
+        legend = {name(k) if k in both else k: v for k, v in legend.items()}
+        out["options"] = out["options"] | {"legend": legend}
     if out.get("where"):
         out["where"] = rename_in_formula(out["where"], names)
     return out

@@ -690,6 +690,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--middle", metavar="ANSWER", help="for the kind lean: the answer in the middle")
     p.add_argument(
+        "--dots", nargs=2, metavar="VALUE", help="for the kind gaps: the two values of --colour to compare"
+    )
+    p.add_argument(
         "--week", choices=("monday", "sunday"), help="for the kind calendar: the first day of a week"
     )
     p.add_argument("--where", metavar="FILTER", help='only these rows, such as "age > 18"')
@@ -4722,7 +4725,7 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
     chosen = {
         n: getattr(args, n)
         for n in (
-            *("order", "groups", "without_rows", "smoothing", "parts", "middle", "week"),
+            *("order", "groups", "without_rows", "smoothing", "parts", "middle", "week", "dots"),
             *("borders", "names_in", "classes"),
         )
     }

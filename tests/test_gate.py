@@ -1590,7 +1590,14 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     notes = [{"text": "Zanzibar sold", "x": 8420277.5}, {"text": "Income 8420278", "mark": "Zanzibar"}]
     p.save_chart(
         "c",
-        p.chart("staff", "city", "income", where="start > '2019-03-10' and income != 8420274", notes=notes),
+        p.chart(
+            "staff",
+            "city",
+            "income",
+            where="start > '2019-03-10' and income != 8420274",
+            notes=notes,
+            options={"legend": {"Zanzibarhill": {"name": "Zanzibar north"}}},
+        ),
     )
     p.add_to_report(
         "By city", "summarize", table="staff", by=["city"], value="income", where="start > '2019-03-11'"

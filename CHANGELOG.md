@@ -6,6 +6,11 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b6 (soon)
 
+**New**
+
+- **Dumbbell charts for the groups you choose:** pick both under **First dot** and **Second dot**, or with `--dots shop phone`. Both values stand beside their dots, and pointing at a row tells the difference.
+- **Colours and names in a legend stay:** what you choose under **Adjust** belongs to the group, and is kept when you save a chart or put it on a dashboard. This holds for every kind of chart.
+
 **Repaired**
 
 - Setting test rows aside by time works with a date that a step made, such as the one that **Clean** offers for dates written as text. It stopped with a `KeyError`.

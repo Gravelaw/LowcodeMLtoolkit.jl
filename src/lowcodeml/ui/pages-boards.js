@@ -125,6 +125,11 @@ function boardOf(app, name) {
     one.settings = { ...one.settings, notes: notes.length ? notes : undefined };
     keepCharts();
   };
+  own.dressed = (settings, looks) => {
+    const one = state.charts.find((c) => c.drawn?.settings === settings);
+    one.settings = { ...one.settings, options: { ...one.settings.options, legend: Object.keys(looks).length ? looks : undefined } };
+    keepCharts();
+  };
   const choose = (pick) => {
     for (const [column, value] of Object.entries(pick)) {
       const old = filters.find((f) => f.column === column);

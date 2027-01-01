@@ -65,11 +65,12 @@ function describe(kind, { columns, rows, total = rows.length }) {
  * Wraps a drawing with its title, values on hover, table view and tools. `data` = {columns, rows}.
  * `detail` = async ({x, y}) => {points, note}: more points for the part that is shown, when only a sample was drawn.
  * `notes` are texts at places of the axes (chart-notes.js), and `onNotes(notes)` keeps them when the reader changes them.
+ * `looks` are the reader's colours and names for groups, {group: {colour, name}}, and `onLooks(looks)` keeps those.
  * `board()` puts the chart on a dashboard. `choose(pick)`: when the value of a mark that
  * stands for a group is kept, a button "Show only ..." gives {column: name} to it, or one with the words of `choose.said(pick)`. `choose.row` on a dashboard: {name(), charts,
  * resize()}, the name under which the height of its row is kept, and what draws all of the row at that height. `keep()` of the answer does what "Add to report" does.
  */
-export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail, board, choose, notes = [], onNotes }) {
+export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail, board, choose, notes = [], onNotes, looks = {}, onLooks }) {
   const { plot } = svg, look = remembered(), view = plot.view;
   view.colors = { ...look.colors };
   view.palette = look.palette in PALETTES ? look.palette : "";
@@ -79,6 +80,19 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   view.notes = notes;
   view.hidden = new Set();
   svg.setAttribute("aria-label", describe(plot.kind, data));
+  // What the reader chose for a group goes with the group, whichever place of the chart it has.
+  const keys = legend ? [...legend.querySelectorAll("[data-series]")] : [], first = keys.map((k) => k.lastChild.textContent);
+  let own = looks;
+  for (const key of keys) {
+    const { colour, name } = own[key.dataset.of] ?? {};
+    if (colour) view.colors[key.dataset.series] = colour;
+    if (name) key.lastChild.textContent = name;
+  }
+  if (!keys.length) for (const [name, tone] of plot.made.tones ?? []) if (own[name]?.colour) view.colors[tone] = own[name].colour;
+  const keepLook = (group, change) => {
+    const one = Object.fromEntries(Object.entries({ ...own[group], ...change }).filter(([, v]) => v)), { [group]: _, ...rest } = own;
+    onLooks?.(own = Object.keys(one).length ? { ...rest, [group]: one } : rest);
+  };
   let made = plot.made, current = null, held = false, frameAsked = 0, drawn = {};
 
   const tip = h("div", { class: "tip", hidden: true }), said = h("div", { class: "unseen", role: "status" });
@@ -428,7 +442,6 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
 
   // ---- legend
 
-  const keys = legend ? [...legend.querySelectorAll("[data-series]")] : [];
   const showKeys = () => keys.forEach((k) => k.setAttribute("aria-pressed", String(!view.hidden.has(k.dataset.series))));
   for (const key of keys) {
     const tone = key.dataset.series;
@@ -551,14 +564,19 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const names = keys.length ? keys.map((k) => [k.lastChild.textContent, k.dataset.series, k]) : made.tones ?? [];
     const warning = h("small", { class: "warn" });
     const colors = names.map(([name, tone, key]) => h("div", { class: "tone" },
-      h("input", { type: "color", value: view.colors[tone] ?? hex(figure, tone), "aria-label": `Colour of ${name}`, oninput: (e) => {
+      h("input", { type: "color", value: view.colors[tone] ?? hex(figure, tone), "aria-label": `Colour of ${name}`, onchange: (e) => keepLook(key?.dataset.of ?? name, { colour: e.target.value }), oninput: (e) => {
         view.colors[tone] = e.target.value;
         dress(figure, view);
         warning.textContent = contrast(e.target.value, hex(figure, "--bg")) < 3 ? "This colour is hard to see on this background." : "";
       } }),
-      key ? input(name, { "aria-label": `Name of ${name}`, onchange: (e) => (key.lastChild.textContent = e.target.value || name) }) : h("span", null, name)));
+      key ? input(name, { "aria-label": `Name of ${name}`, maxlength: 80, onchange: (e) => {
+        const usual = first[keys.indexOf(key)];
+        key.lastChild.textContent = e.target.value.trim() || usual;
+        keepLook(key.dataset.of, { name: key.lastChild.textContent === usual ? undefined : key.lastChild.textContent });
+      } }) : h("span", null, name)));
     const recolor = (chosen) => {
       Object.assign(view, { colors: {}, palette: chosen });
+      if (Object.keys(own).length) onLooks?.(own = Object.fromEntries(Object.entries(own).filter(([, one]) => one.name).map(([group, { name }]) => [group, { name }])));
       dress(figure, view);
       fillPanel();
     };
@@ -598,6 +616,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
           Object.assign(view, { colors: {}, palette: "", text: 1, grid: true, pins: [], hidden: new Set() });
           keys.forEach((k, i) => (k.lastChild.textContent = first[i]));
           if (legend) legend.hidden = false;
+          if (Object.keys(own).length) onLooks?.(own = {});
           showKeys();
           dress(figure, view);
           draw();
@@ -606,7 +625,6 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
       h("div", { class: "wide-row" }, fold("Mouse, touch and keys", h("div", { class: "pair" }, uses(MOUSE), uses(KEYS)))),
     ].filter(Boolean));
   }
-  const first = keys.map((k) => k.lastChild.textContent);
   plot.redraw = draw;
   draw();
   box.keep = keep && (() => keep(finding()));
