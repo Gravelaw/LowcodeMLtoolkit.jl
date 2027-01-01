@@ -42,6 +42,21 @@ A project made with one version opens in every later one. It may not open in an 
 - A packaged model keeps its version number on the other computer.
 - **Security:** files that should stay on your computer are kept out of git more completely.
 - Commands that a message tells you to type have every name in quotes that needs them.
+- Setting test rows aside by time works with a date that a step made, such as the one that **Clean** offers for dates written as text. It stopped with a `KeyError`.
+- A model whose rows were split by such a date can learn again from new rows (`model renew`). It asked for a column that no file has.
+- The note on such dates at the import names the way they are written, as **Clean** does. It said "written in several ways" also when all were written in one way.
+- A target divided by time or area ("count over") hides its own answer no longer: with a table that **Combine tables** summarized, columns from the same rows, such as the total amount beside the number of claims, were used as inputs. They and the count itself are also no longer named as weak spots.
+- Dates written as `2024/01/31 10:00` are read as dates with a time. They stayed text.
+- A file is asked about when its first line looks like data although all columns hold text, as in a log, and when the names stand in the second row, below names such as `X1`, `X2`.
+- **Does it rise or fall over time?** says at once that there are too many periods, not after minutes. It no longer says "less than two full seasons" when some months never have a value.
+- Averages, boxes, grouped bars, distributions and **Summarize** say that each row counts once when the table has weights. The count table with insured time or another exposure no longer says that this column is not used.
+- Averages and boxes of more than 30 groups say that their sentence is about the 30 groups with the most rows. It sounded as if it spoke for all.
+- The question which rows belong together asks about the school and not the class inside it, and no longer takes the sorted number of a school for a time.
+- A survey whose rounds are both compared and used as layers gets a warning when the same units were asked in each: the range was far too wide.
+- When only a column of free text is left to train on, the message says so and what to do. `measures` are refused when nothing is summarized. They were left out without a word.
+- Two versions compared on a table that holds locked test rows under other row numbers, such as the same rows imported again: those rows stay out now. Most of them were scored.
+- **Combine tables** with a table's own earlier rows, matched by two different columns such as sender and receiver, names the two columns and says why the other rows stay blank. Several spans in `back` get a message in words.
+- Copies are found beside a first column without a name whose numbers start again.
 
 **Do again**
 
@@ -49,6 +64,9 @@ A project made with one version opens in every later one. It may not open in an 
 - A service of a model on Windows: take it away before you install it anew, because its name is another one now. On Linux an installed service keeps its name.
 - Scripts that write with `--out` over a file from elsewhere: add `--replace`.
 - Lists that a stream scored: score them as a file, if you used the places.
+- Models of a count over time or area ("count over") on a table from **Combine tables** with several summaries: train them again. Their scores were too good if one of the other summaries was an input.
+- Averages or boxes of more than 30 groups that you have quoted: read the sentence again.
+- Versions that you compared on a table with test rows of another one: compare them again.
 
 ## 0.2.0b5
 

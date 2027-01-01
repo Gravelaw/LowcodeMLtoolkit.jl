@@ -106,6 +106,8 @@ def checked(repeats: str | None, given: dict) -> dict:
             raise PipelineError(f"average_of is a whole number from 2 to {MOST_BACK}. Got: {number!r}.")
     spans = [("back", out["back"]), ("delay", out["delay"]), *(out["back_of"] or {}).items()]
     for name, span in spans:
+        if span is not None and (isinstance(span, bool) or not isinstance(span, str | int | float)):
+            raise PipelineError(f"{name} is one length of time, such as '7 days'. Got: {span!r}.")
         if isinstance(span, str) and not _SPAN.fullmatch(span):
             raise PipelineError(
                 f"'{span}' is no length of time. Write it like '30 minutes', '8 hours' or '90 days'."

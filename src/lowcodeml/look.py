@@ -121,8 +121,8 @@ def _shown(
         raise PipelineError(
             f"The file could not be read: {data._first_line(error)}.", "unreadable"
         ) from error
-    if "header_row" not in settings and meta.get("header") and data._header_is_data(meta["header"], found):
-        raise data._ask_names(meta["header"])
+    if "header_row" not in settings and (doubt := data.doubt_names(frame.lazy(), meta, found)):
+        raise doubt
     beside: dict[str, str] = {}
     if not before and (said := types_file.read(path)):
         fitting, about = types_file.fits(said, frame.lazy(), found)

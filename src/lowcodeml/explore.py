@@ -346,6 +346,7 @@ def summarize(
     if df.height > limit:
         which = "first" if ordered else "highest"
         notes.append(f"These are the {limit:,} {which} of {df.height:,} groups.")
+    notes += testlog.unweighted(store, table, *([value] if how != "rows" else []), *by)
     if text := doubts(lf, [c for c in (value if how != "rows" else None, *by) if c]):
         out["doubt"] = text
     return out | {"notes": notes}
