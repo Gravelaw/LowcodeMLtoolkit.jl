@@ -183,6 +183,40 @@ class Judge:
                 return False
         return bool(source)
 
+    def without_labels(self, shut: set[str]) -> Callable[[str], str]:
+        """Takes the labels of open columns that have a closed name in them out of a text: `Low income` is none."""
+        has = "|".join(rf"\b{re.escape(c)}\b" for c in sorted(shut) if re.fullmatch(r"\w.*\w|\w", c, re.S))
+        state = json.dumps([self.tables, self.rules, sorted(shut)], sort_keys=True, default=str)
+        labels: set[str] = set()
+        for table in self.tables if has else ():
+            if (key := ("with_closed", table, state)) not in self._before:
+                self._before[key] = self._labels_with(table, has, shut)
+            labels |= self._before[key]
+        labels -= shut
+        if not labels:
+            return lambda text: text
+        every = "|".join(map(re.escape, sorted(labels, key=len, reverse=True)))
+        found = re.compile(rf"(?<!\w)(?:{every})(?!\w)")
+        return lambda text: found.sub(" ", text)
+
+    def _labels_with(self, table: str, has: str, shut: set[str]) -> set[str]:
+        lf, _ = data.scoped_scan(self.store, table)
+        schema = lf.collect_schema()
+        out: set[str] = set()
+        for column, said in codes.codes_of(self.store, table).items():
+            if column not in shut:
+                out.update(t for t in _strings(said) if re.search(has, t))
+        for column in schema:
+            if (
+                column in shut
+                or column == ROW
+                or not isinstance(schema[column], pl.String | pl.Categorical | pl.Enum)
+            ):
+                continue
+            values = lf.select(pl.col(column).cast(pl.String)).filter(pl.col(column).str.contains(has))
+            out.update(values.unique().head(MANY).collect(engine="streaming").to_series().to_list())
+        return out
+
     def people(self, table: str) -> list[str]:
         """The columns that people are counted by."""
         schema = data.scoped_scan(self.store, table)[0].collect_schema()
@@ -432,6 +466,21 @@ SHAPE_ONLY = {
     *("list_pipelines", "make_pipeline", "refresh_pipeline"),
 }
 
+# Under these keys stands what the numbers beside them are about.
+_NAMED_BY = (
+    "name",
+    "value",
+    "group",
+    "label",
+    "term",
+    "place",
+    "segment",
+    "first",
+    "second",
+    "column",
+    "feature",
+)
+_NAMED_BY += ("key", "measure", "measured", "item", "title", "what", "x", "y")
 LABELS = ("name", "value", "group", "label", "term", "place", "segment", "first", "second", "column")
 COUNTS = ("rows", "n", "count", "total")
 _OF_ONE = ("value", "column", "outcome", "first", "second", "time", "event")  # settings that hold one column
@@ -564,6 +613,7 @@ class Gate:
         """Refuse what cannot be answered without rows. The words of a refusal name no value."""
         tool, asked = self._meant(tool, asked)
         self._closed(asked)
+        self._no_closed_outcome(tool, asked)
         if tool == "save_for_all_projects" and asked.get("table") in self.judge.tables:
             self._to_keep(asked)
         if tool == "use_saved_fixes":
@@ -744,6 +794,86 @@ class Gate:
         except (PipelineError, TypeError):
             return []
 
+    def _no_closed_outcome(self, tool: str, asked: dict) -> None:
+        """Answers of a model are nearly the values that it learned, and its errors are the values themselves. So what is
+        about a run, a model or a kept forecast towards a closed column is refused, and so is making one."""
+        if not self._never:
+            return
+        if tool == "add_to_report" and isinstance(asked.get("arguments"), dict):
+            tool, asked = str(asked.get("tool")), asked["arguments"]
+        wrong = any(self._learned_closed(kind, one) for kind, one in _made_things(tool, asked))
+        if tool in ("split_data", "name_outcomes"):
+            wrong = wrong or self._towards_closed(str(asked.get("table")))
+        elif tool in ("train_model", "preview_preparation"):
+            with contextlib.suppress(PipelineError):  # the tool itself says that the split is missing
+                split = training.get_split(self.judge.store)
+                wrong = wrong or self._is_towards(split["table"], _answers_of(split, split.get("settings")))
+        if wrong:
+            raise PipelineError(
+                "Its outcome, or its time, is a column that is closed to assistants. A person can do this in the workbench.",
+                "closed",
+            )
+
+    @functools.cached_property
+    def _never(self) -> set[str]:
+        """What a person closed. `Judge.closed` has the columns that name people as well."""
+        return counted.closed(self.judge.store)
+
+    def _is_towards(self, table: str | None, answers: set[str]) -> bool:
+        shut = counted.once_called(self.judge.store, str(table), self._never)
+        return bool(answers & shut or counted.spelled(answers, shut))
+
+    def _towards_closed(self, table: str) -> bool:
+        if table not in self.judge.tables:
+            return False
+        uses = {"target", "event"} | (
+            {"time"} if self.judge.store.manifest()["task"] == "forecasting" else set()
+        )
+        return self._is_towards(table, {c for c, r in self.judge.tables[table]["roles"].items() if r in uses})
+
+    def _learned_closed(self, kind: str, one: str) -> bool:
+        if (kind, one) not in self._learned:
+            self._learned[kind, one] = False  # also for one that does not exist: the tool says so
+            with contextlib.suppress(PipelineError, OSError, KeyError, ValueError):
+                self._learned[kind, one] = self._learned_from(kind, one)
+        return self._learned[kind, one]
+
+    @functools.cached_property
+    def _learned(self) -> dict[tuple[str, str], bool]:
+        return {}
+
+    def _learned_from(self, kind: str, one: str) -> bool:
+        store = self.judge.store
+        if kind == "forecast":
+            made = corrections.made_from(store, one)
+            source = made["source"]
+            if made.get("run") is not None and self._learned_closed("run", str(made["run"])):
+                return True
+            if made.get("model") and self._learned_closed("model", str(made["model"])):
+                return True
+            return self._is_towards(source, {made["target"], made["time"]})
+        if kind == "run":
+            run = training.get_run(store, one)
+            table, spec = run["table"], run.get("spec") or {}
+        else:
+            folder = registry.resolve(store, one)
+            table = json.loads((folder / "manifest.json").read_text("utf-8"))["lineage"].get("table")
+            spec = json.loads((folder / "model.json").read_text("utf-8"))["spec"]
+        return self._is_towards(table, _answers_of(spec, spec.get("split")))
+
+    def _without_closed_tests(self, lines: list) -> list:
+        """The list of tests without those with a closed column. A test keeps the names of its day."""
+        kept = {e["number"]: e for e in testlog.entries(self.judge.store)}
+
+        def told(line: Any) -> bool:
+            test = kept.get(line.get("number")) if isinstance(line, dict) else None
+            if test is None:
+                return True
+            shut = counted.once_called(self.judge.store, str(test["table"]), self._never)
+            return not counted.spelled(_strings([test["variables"], test.get("asked")]), shut)
+
+        return [line for line in lines if told(line)]
+
     def _to_keep(self, asked: dict) -> None:
         """What is saved for all projects can be read from the others, so nothing about a closed column goes there."""
         entry, which = self.judge.tables[asked["table"]], asked.get("which") or []
@@ -892,7 +1022,9 @@ class Gate:
         """A closed column does not exist for an assistant."""
         if not self.judge.closed:
             return
+        plain = self.judge.without_labels(self.judge.closed)
         for text in _strings(asked):
+            text = text if text in self.judge.closed else plain(text)
             for column in self.judge.closed:
                 if re.search(rf"(?<!\w){re.escape(column)}(?!\w)", text):
                     raise PipelineError(f"No column named '{column}'.", "closed")
@@ -940,7 +1072,7 @@ class Gate:
         self.judge = Judge(self.judge.store, self.said, self.judge._before)
         # Rows that a person allows during a call hold from the next one. That they want none holds at once.
         self.on = self.on or self.judge.rules["send"] != "rows"
-        for found in ("_people", "_names"):
+        for found in ("_people", "_names", "_never", "_learned"):
             self.__dict__.pop(found, None)
 
     def _keep_up(self) -> None:
@@ -956,12 +1088,15 @@ class Gate:
         tool, asked = self._meant(tool, asked)
         self._look_again()  # the call may have changed the tables
         self._unnamed: set[str] = set()
+        self._no_closed_outcome(tool, asked)  # work that a person started can be waited for, too
+        if tool == "test_log" and self._never and isinstance(result, list):
+            result = self._without_closed_tests(result)
         if tool == "draft_contract":  # as a whole, because a line less makes another contract
             result = _contract(self, asked["table"], result)
         elif self._shut():
             if tool == "look_at_file" and not self.on:
                 result = {**result, "questions": [self._plain_question(q) for q in result["questions"]]}
-            result = self._without_closed(result)
+            result = self._without_closed(result, tool)
         if not self.on:
             return result
         self.held += sum(one["left_out"] for one in counted.COUNTS.get() or ())
@@ -1330,10 +1465,10 @@ class Gate:
     def words(self, text: str) -> str:
         """A message, such as an error, without the sentences that name a value."""
         self._keep_up()
-        for column in self._shut():
-            text = "\n".join(
-                s for s in text.split("\n") if not re.search(rf"(?<!\w){re.escape(column)}(?!\w)", s)
-            )
+        if shut := self._shut():
+            plain = self.judge.without_labels(shut)
+            closed = re.compile("|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in shut))
+            text = "\n".join(s for s in text.split("\n") if not closed.search(plain(s)))
         if not self.on:
             return text
         text = re.sub(
@@ -1360,7 +1495,21 @@ class Gate:
             return shut
         return shut | counted.spelled((n for names in by_place.SEEN.get() or () for n in names), shut)
 
-    def _without_closed(self, node: Any) -> Any:
+    def shuts_finding(self, finding: dict) -> bool:
+        """Whether a result of the report was made with a closed column, by the name of its day too, or by a model that
+        learned one."""
+        if not self._never:
+            return False
+        asked = finding.get("arguments") if isinstance(finding.get("arguments"), dict) else {}
+        if any(self._learned_closed(*one) for one in (*_made_things("", finding), *_made_things("", asked))):
+            return True
+        made = [t for t in finding.get("made") or {} if t in self.judge.tables]
+        shut = set(self._never)
+        for table in {*made, str(finding.get("table"))} & self.judge.tables.keys():
+            shut |= counted.once_called(self.judge.store, table, self._never)
+        return bool(counted.spelled(set(_strings(finding)), shut))
+
+    def _without_closed(self, node: Any, tool: str = "") -> Any:
         shut = self._shut()
         closed = re.compile("|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in shut))
         gone = object()
@@ -1372,20 +1521,54 @@ class Gate:
             for c in (*data.table_types(self.judge.store, t), *data.derived_columns(self.judge.store, t))
         }
 
-        def walk(node: Any) -> Any:
+        plain = self.judge.without_labels(shut)
+
+        whole = node
+
+        def names(text: str) -> bool:
+            """Whether it says a closed column. A label of an open one can have the same word in it."""
+            return text in shut or bool(closed.search(text) and closed.search(plain(text)))
+
+        def each(node: list | tuple, in_row: bool) -> list:
+            rows = bool(node) and all(isinstance(v, list | tuple) for v in node)
+            out = [walk(v, rows, True) for v in node]
+            # A row stays as long as its columns.
+            return ["(left out)" if v is gone else v for v in out] if in_row else out
+
+        def is_about(node: dict) -> bool:
+            """A finding whose picture shows a closed column, or a result of a model that learned one."""
+            beside = {k: v for k, v in node.items() if k not in ("text", "sentence")}
+            if len(beside) < len(node) and any(names(s) for s in _strings(beside)):
+                return True
+            asked = node["arguments"] if isinstance(node.get("arguments"), dict) else node
+            made = [(k, str(asked[k])) for k in ("run", "forecast") if isinstance(asked.get(k), str | int)]
+            return any(self._learned_closed(*one) for one in made)
+
+        def walk(node: Any, in_row: bool = False, listed: bool = False) -> Any:
             if isinstance(node, dict):
-                if any(isinstance(node.get(k), str) and node[k] in shut for k in (*LABELS, "feature", "key")):
+                if node is not whole and is_about(node):
                     return gone
-                kept = {k: walk(v) for k, v in node.items() if not closed.search(str(k))}
+                said = [node[k] for k in _NAMED_BY if isinstance(node.get(k), str)]
+                if any(
+                    names(v) if listed else v in shut for v in said
+                ):  # its numbers are those of the column
+                    return gone
+                kept = {k: v for k, v in node.items() if not names(str(k))}
+                lists = {k: each(v, False) for k, v in kept.items() if isinstance(v, list | tuple)}
+                lists = _left_out_beside(kept, lists, gone)
+                kept = {k: lists[k] if k in lists else walk(v) for k, v in kept.items()}
                 return {k: v for k, v in kept.items() if v is not gone}
             if isinstance(node, list | tuple):
-                return [v for v in map(walk, node) if v is not gone]
-            if isinstance(node, str) and closed.search(node):
-                left = [s for s in _cut(node) if not closed.search(s)]
-                return " ".join(left) if left else gone
+                return [v for v in each(node, in_row) if v is not gone]
+            if isinstance(node, str) and names(node):
+                left = [s for s in _cut(node) if not names(s)]
+                return " ".join(left) if left and not in_row else gone
             return node
 
-        found = walk(node)
+        rows = node.get("rows") if tool == "query" and isinstance(node, dict) else None
+        found = walk({k: v for k, v in node.items() if k != "rows"} if rows is not None else node)
+        if rows is not None:  # cells of open columns, whatever words they have
+            found["rows"] = [["(left out)" if v in shut else v for v in row] for row in rows]
         return {} if found is gone else found
 
     def _lines(self, tool: str, asked: dict, node: Any) -> Any:
@@ -1807,6 +1990,68 @@ def _without_highest(node: Any) -> Any:
         ]
         return [_without_highest(v) for v in kept]
     return _HIGHEST.sub("", node) if isinstance(node, str) else node
+
+
+def _made_things(tool: str, asked: dict) -> list[tuple[str, str]]:
+    """The runs, models and kept forecasts that a question names. `model` is a kind of model where one is trained."""
+    found = [
+        ("run", str(r))
+        for k in ("run", "run_id", "continue_from", "advice_from")
+        for r in [asked.get(k)]
+        if r
+    ]
+    runs = asked.get("runs")
+    found += [("run", str(r)) for r in (runs if isinstance(runs, list | tuple) else [runs] if runs else [])]
+    if asked.get("forecast"):
+        found.append(("forecast", str(asked["forecast"])))
+    if doors.TOOLS.get(tool, ("",))[0] != "deploy":
+        return found
+    found += [("model", str(asked["model"]))] if asked.get("model") else []
+    if (name := asked.get("name")) and tool != "register_model":
+        version = asked.get("version")
+        found.append(("model", f"{name}@{version}" if version else str(name)))
+    if first := asked.get("first"):  # two versions, or one and that in production
+        found += [
+            ("model", str(first)),
+            ("model", str(asked.get("second") or f"{str(first).partition('@')[0]}@production")),
+        ]
+    return found
+
+
+def _answers_of(spec: dict, split: dict | None) -> set[str]:
+    """What a model learned to answer: its outcome, what happened, and the days that it forecasts."""
+    split = split or {}
+    found = {
+        spec.get("target"),
+        *((s.get("event") or {}).get("column") for s in (spec, split) if isinstance(s.get("event"), dict)),
+    }
+    if split.get("horizon"):
+        found.add(split.get("time"))
+    return {str(c) for c in found if c}
+
+
+def _left_out_beside(node: dict, lists: dict[str, list], gone: object) -> dict[str, list]:
+    """Lists that belong together, such as names and their numbers or `columns` and `rows`, without the same places."""
+    for key, names in lists.items():
+        out = {i for i, v in enumerate(names) if v is gone}
+        if not out or not (key == "columns" or all(isinstance(v, str) for v in node[key])):
+            continue
+
+        def less(values: list, out: set[int] = out) -> list:
+            return [v for i, v in enumerate(values) if i not in out]
+
+        for other, values in lists.items():
+            if other == key or not values:
+                continue
+            if all(isinstance(v, list) and len(v) == len(names) for v in values):
+                lists[other] = values = [less(v) for v in values]
+                if other == "rows":
+                    continue
+            if len(values) == len(names) and all(
+                v is None or isinstance(v, int | float | list) for v in values
+            ):
+                lists[other] = less(values)
+    return {k: [v for v in values if v is not gone] for k, values in lists.items()}
 
 
 def _cut(text: str) -> list[str]:

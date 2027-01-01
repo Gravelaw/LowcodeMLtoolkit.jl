@@ -886,7 +886,7 @@ def _seen_before(store: Store, table: str, rows: pl.Series, folds: np.ndarray) -
     entry = store.table_entry(table)
     snapshot, held = entry["snapshot"], (entry.get("locked") or {}).get("from", {}).values()
     # Those of a table that was removed, or whose rows were replaced, were locked here until now.
-    ended = {f["split"] for f in held if f.get("ended")}
+    ended = {f["split"] for f in held}
     kept = {*tables.locks(store.manifest()).values(), *(e["split"] for e in _evaluations(store)), *ended}
     files = [store.path / "splits" / split_id / "split.json" for split_id in sorted(kept)]
     older = [read_json(path) for path in files if path.is_file()]

@@ -66,7 +66,9 @@ p.group_by(
     measures={"speed": ["average", "last"]},
     own={"swing": "max(speed) - min(speed)"},
 )
-p.group_by("log", {"time": {"unit": "hour", "empty": True}, "machine": {"together": {"old ones": ["a", "b"]}}})
+p.group_by(
+    "log", {"time": {"unit": "hour", "empty": True}, "machine": {"together": {"old ones": ["a", "b"]}}}
+)
 p.group_by("log_may", like="per_quarter", save="per_quarter_may")
 ```
 

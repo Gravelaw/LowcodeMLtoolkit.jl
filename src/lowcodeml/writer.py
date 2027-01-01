@@ -12,6 +12,7 @@ Results are called 1, 2, 3 in the order of the report, and headings and texts a,
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -26,20 +27,28 @@ if TYPE_CHECKING:
 _OUTSIDE = ("id", "title", "changed", "about", "why_not", "updated", "made", "created")
 
 
-def contents(store: Store, numbers: bool = False, careful: bool = False) -> dict:
+def contents(
+    store: Store,
+    numbers: bool = False,
+    careful: bool = False,
+    closed: Callable[[dict], bool] | None = None,
+) -> dict:
     """What is in the open report. With `numbers`, also the sentence of each result and its numbers that a text can take
-    in. `careful`: without single rows and small groups, whatever was chosen for the file."""
+    in. `careful`: without single rows and small groups, whatever was chosen for the file. `closed` says of a result whether
+    it was made with a column that may not be told: then nothing of it is, not in the texts either."""
     words, shown = report.words(store), report.shown(store)
-    if careful:
+    if careful or closed:
         least = holds.settings_of(words)["smallest"]
         hide = {"rows": "hide", "groups": "hide"}
         results = []
         for f in blocks.results(shown):
-            why = holds.why_not_sent(f, least)
-            if counted.of_finding(store, f):
+            why = holds.why_not_sent(f, least) if careful else None
+            if careful and counted.of_finding(store, f):
                 why = "Not sent: nobody counted the people behind it."
+            if closed and closed(f):
+                why = "Not sent: it was made with a column that is closed to assistants."
             kept = {k: v for k, v in f.items() if k in _OUTSIDE}
-            results.append({**kept, "text": why} if why else holds.without(f, hide, least))
+            results.append({**kept, "text": why} if why else holds.without(f, hide, least) if careful else f)
         by_id = {f["id"]: f for f in results}
         shown = [by_id.get(e["id"]) or {**e, "plain": _reads(e, results)} for e in shown]
     results, all_of_them = [], []

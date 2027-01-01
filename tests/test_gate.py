@@ -2603,6 +2603,86 @@ async def test_no_rows_of_a_file_are_told_before_its_names_are_certain(p, tmp_pa
     assert told["double.csv", 0] and told["double.xlsx", 0]
 
 
+async def test_a_closed_name_inside_another_name_closes_that_column(p, tmp_path):
+    p.assistants(never=["income"], send="rows")
+    shared = tmp_path / "shared"
+    n = range(30)
+    rows = pl.DataFrame(
+        {"id": n, "Net Income": [9345677.25 + i for i in n], "incomes": [5550 + i for i in n]}
+    )
+    rows = rows.with_columns(pl.col("Net Income").alias("income (EUR, gross)"), city=pl.lit("Oslo"))
+    rows.write_csv(shared / "net.csv")
+    rows.write_csv(shared / "semi.csv", separator=";")
+    rows.write_excel(shared / "net.xlsx")
+    words = pl.DataFrame({"id": n, "remark": ["no income, in 2024"] * 30, "city": ["Oslo"] * 30, "n": n})
+    words.write_csv(shared / "words.csv")
+    p.add(shared / "net.csv", "mine")
+    p.rename("mine", {"Net Income": "z"})
+    file = {**P, "folder": "shared"}
+    calls = [
+        ("query", {**P, "sql": "SELECT * FROM mine"}),
+        ("look_at_file", {**file, "file": "net.xlsx"}),
+        ("import_file", {**file, "file": "net.xlsx", "table": "a"}),
+        ("query", {**P, "sql": "SELECT * FROM a"}),
+        ("import_file", {**file, "file": "semi.csv", "table": "b"}),
+        ("query", {**P, "sql": "SELECT * FROM b"}),
+        ("import_file", {**file, "file": "words.csv", "table": "c"}),
+        ("import_file", {**file, "file": "net.xlsx", "table": "d", "header_row": 3}),
+        ("import_file", {**file, "file": "net.xlsx", "table": "e", "header_row": 0}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert [error for _, error, _ in found] == [False] * 7 + [True] * 2, found
+    for tool, _, text in found:
+        assert "93456" not in text and "Net Income" not in text and "(EUR" not in text, (tool, text)
+    for i in (0, 3, 5):
+        columns = json.loads(found[i][2])["columns"]
+        assert [c["name"] if isinstance(c, dict) else c for c in columns] == ["id", "incomes", "city"], (
+            columns
+        )
+        assert "5551" in found[i][2]
+
+
+@pytest.mark.parametrize("send", ["rows", "results"])
+async def test_a_label_with_a_closed_word_keeps_its_place(tmp_path, send):
+    """`Low income` is a label of an open column. The closed one goes with its numbers, the label stays with its own."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    n, labels = range(90), ["Low income", "High income", "Student"]
+    rows = {"id": n, "class": [labels[i % 3] for i in n], "age": [20 + i % 40 for i in n]}
+    rows |= {"ward": ["A" if i % 2 else "B" for i in n], "income": [9345000.5 + i for i in n]}
+    pl.DataFrame(rows).write_csv(tmp_path / "shared" / "s.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(tmp_path / "shared" / "s.csv", "s")
+    p.roles("s", id="id")
+    p.assistants(never=["income"], send=send)
+    t = {**P, "table": "s"}
+    calls = [
+        ("query", {**P, "sql": "SELECT id, class, age FROM s ORDER BY id LIMIT 6"}),
+        ("query", {**P, "sql": "SELECT count(*) AS n FROM s WHERE class = 'Low income'"}),
+        ("summarize", {**t, "by": ["class"]}),
+        ("summarize", {**t, "by": ["ward", "class"], "value": "age"}),
+        ("profile_table", t),
+        ("describe_groups", {**t, "group": "class"}),
+        ("chart", {**t, "across": "class"}),
+        ("chart", {**t, "across": "class", "colour": "ward"}),
+        ("chart", {**t, "across": "class", "up": "age"}),
+        ("describe_project", P),
+    ]
+    found = await ask(server(tmp_path), calls)
+    for tool, error, text in found:
+        assert not error, (tool, text)
+        assert not re.search(r"9,?345,?0|(?<!Low )(?<!High )income", text), (tool, text)
+    for i, (tool, _, text) in enumerate(found):
+        out = json.loads(text)
+        if tool in ("query", "summarize") and isinstance(out["rows"], list):
+            assert all(len(row) == len(out["columns"]) for row in out["rows"]), (tool, text)
+        if 2 <= i <= 8:
+            assert "Low income" in text and "High income" in text, (tool, text)
+    if send == "rows":
+        assert json.loads(found[0][2])["rows"][:2] == [[0, "Low income", 20], [1, "High income", 21]]
+        assert json.loads(found[1][2])["rows"] == [[30]]
+
+
 async def test_a_wrong_encoding_is_told_in_words(p, tmp_path):
     p.assistants(send="rows")
     (tmp_path / "shared" / "west.csv").write_bytes("name,n\nJosé,1\nZoë,2\n".encode("cp1252"))

@@ -48,7 +48,7 @@ const firstOf = (names) => `${names.slice(0, 100).join(", ")}${names.length > 10
 
 function receives(app, found, home) {
   const send = picks("What may be sent", "send", SEND, found.send);
-  const never = columnPicker("Columns that are never sent", [...new Set([...found.columns, ...found.never])], found.never, { hint: "For an assistant they do not exist, not even their names." });
+  const never = columnPicker("Columns that are never sent", [...new Set([...found.columns, ...found.never])], found.never, { hint: "For an assistant they do not exist, not even their names. A column with one of these names in its own is closed too, such as net income with income." });
   const allow = found.unsure.length > 0 && checks("Tables whose numbers may be sent", found.unsure.map((t) => [t, t]), found.allowed, "These were made with SQL, or without the column that says who a row is about. Nobody can tell how many people are behind their numbers, so it only gets the columns and the number of rows until you allow more. If you tick a table, its answers can show values of one person. A new version of the table asks again.");
   // For each table, which columns name people. A table is asked about once; the answers before are in the fold.
   const who = found.about.filter((t) => t.open || t.new.length || t.columns.length).map((t) => ({ ...t, node: t.columns.length
