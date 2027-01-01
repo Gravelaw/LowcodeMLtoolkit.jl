@@ -31,6 +31,7 @@ A project made with one version opens in every later one. It may not open in an 
 - Copies are found beside a first column without a name whose numbers start again.
 - Tables with thousands of columns of numbers are usable: adding a CSV file with 8,000 of them takes seconds and a tenth of the memory, and setting test rows aside, keeping only the most useful columns and training finish. With more than 500 columns in a model, each is shuffled once to see what the model relies on, and the 500 that matter most five times more.
 - A formula with `if(...)`, as in a spreadsheet, is told to use `if_else`. A column of account or bank codes that a model leaves out is called codes, not free text.
+- Two versions compared on a table that holds only locked test rows: the message says so. It said that no row had an outcome.
 - Rows from `p.frame()` can be added again, also from a Parquet file. That stopped with a `DuplicateError`. Their `__row` is called `x__row`, and is left out of models as other row numbers are.
 
 **Do again**

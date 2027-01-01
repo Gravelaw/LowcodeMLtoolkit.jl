@@ -221,12 +221,19 @@ def _given_rows(
         lf = lf if ROW in schema else lf.with_row_index(ROW)
         rows = rows.join(lf.select(pl.col(ROW).alias("row"), *cast).collect(), on="row", how="left")
     if source in store.manifest()["tables"]:
+        known = rows.height
         if lock := data.lock_of(store, source):
             for file in data.locked_files(
                 store, source, lock
             ):  # by the numbers that the rows have in this table
                 test = store_files.scan(file).select(pl.col(ROW).alias("row")).collect()
                 rows = rows.join(test, on="row", how="anti")
+        if known and not rows.height:
+            raise PipelineError(
+                f"Every row of '{source}' that says what happened is a locked test row, so none is left to compare with. "
+                "Use a table with other rows.",
+                "empty",
+            )
         rows = rows.with_columns(of=pl.lit(_file_of(store, store.table_entry(source)["snapshot"])))
     if not rows.height:
         raise PipelineError("No row says what happened. The outcome of each row is needed.", "empty")

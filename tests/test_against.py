@@ -127,6 +127,12 @@ def test_test_rows_that_came_back_as_another_table_stay_locked(shop, tmp_path):
     shop.add(tmp_path / "back.csv", "back")
     found = shop.compare_versions("churn@2", source="back")
     assert found["rows"] == 200
+    test.select(later.columns).write_csv(tmp_path / "only.csv")
+    shop.add(tmp_path / "only.csv", "only")
+    with pytest.raises(
+        PipelineError, match="Every row of 'only' that says what happened is a locked test row"
+    ):
+        shop.compare_versions("churn@2", source="only")
 
 
 def test_versions_of_one_split_are_compared_on_validation_rows(shop):
