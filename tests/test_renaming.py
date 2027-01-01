@@ -234,7 +234,7 @@ def test_a_schedule_ends_and_its_command_is_given(project, monkeypatch, capsys):
     assert main(["rename", "second", "-p", folder, "--accept-losses"]) == 0
     said = capsys.readouterr().out
     assert gone == [plan]
-    assert 'ithax-ml pipeline schedule "orders" --at 06:30 --create -p' in said and "second" in said
+    assert "ithax-ml pipeline schedule orders --at 06:30 --create -p" in said and "second" in said
 
 
 def test_a_link_and_the_folder_of_the_app_are_left_alone(project, tmp_path, capsys):
