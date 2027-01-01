@@ -18,6 +18,7 @@ from typing import Any
 from . import portable_chronos as engine
 from .own_code import home_folder
 from .portable import PipelineError
+from .typed import word
 
 NAME = "chronos-3-synth-tiny"
 MODELS: dict[str, dict[str, Any]] = {
@@ -90,12 +91,12 @@ def ready(name: str = NAME) -> dict:
     if not path.is_file():
         raise PipelineError(
             f"The pretrained model is not on this computer yet. {question(name)} Get it on the Model page, or with "
-            f"ithax-ml models get {name} --yes.",
+            f"ithax-ml models get {word(name)} --yes.",
             "not_downloaded",
         )
     if engine.checksum(path) != one["sha256"]:
         raise PipelineError(
-            f"{path} was changed, so it is not used. Remove it and get it again: ithax-ml models remove {name}.",
+            f"{path} was changed, so it is not used. Remove it and get it again: ithax-ml models remove {word(name)}.",
             "changed",
         )
     look_here()

@@ -4,6 +4,7 @@ project.toml, under the table: never in the facts about its rows, a report, an e
 from __future__ import annotations
 
 import contextlib
+import contextvars
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,6 +15,10 @@ from .project import digest, file_lock, now, read_json, write_json
 
 if TYPE_CHECKING:
     from .project import Store
+
+
+# Set while files are read again because a project names them. Nobody has said then that they are theirs.
+AGAIN: contextvars.ContextVar[bool] = contextvars.ContextVar("again", default=False)
 
 
 def mark(paths: Iterable[Path]) -> str:

@@ -104,6 +104,7 @@ from .project import (
 )
 from .serve import STOP_SECONDS
 from .statfiles import CATALOG
+from .typed import command
 from .watch import forget_old
 
 UI = Path(__file__).parent / "ui"
@@ -213,7 +214,7 @@ class Workspace:
         if any(root.is_relative_to(store.path) for root in self.roots.values()):
             raise PipelineError(
                 "Ithax-ML was started in the folder of this project, so it cannot be renamed from here. Close it, then "
-                f'run: ithax-ml rename NEW-NAME -p "{store.path}"',
+                f"run: {command(store, 'rename', 'NEW-NAME')}",
                 "forbidden",
             )
         return store

@@ -8,6 +8,7 @@ from typing import Any
 
 from . import editions, methods, several
 from .portable import PipelineError
+from .typed import word
 from .words import plural
 
 DOES = {
@@ -33,7 +34,7 @@ def do(project: Any, args: argparse.Namespace) -> Any:
     """Do it, and say what happened: as text, or as it is with --json."""
     words = " ".join(args.words)
     if args.do not in ("numbers", "update", "take", "keep", "methods", "editions", "list") and not words:
-        raise PipelineError(f"Say what to {args.do}: ithax-ml report {args.do} …", "usage")
+        raise PipelineError(f"Say what to {args.do}: ithax-ml report {word(args.do)} …", "usage")
     found, said = _done(project, args, words)
     return found if args.json else said
 
@@ -161,7 +162,7 @@ def contents(found: dict) -> list[str]:
         one = results[ref]
         lines.append(f"{ref:>3}  {one['title']}")
         if one["changed"]:
-            can = one.get("why_not") or f"Work it out again with: ithax-ml report update {ref}"
+            can = one.get("why_not") or f"Work it out again with: ithax-ml report update {word(ref)}"
             lines += [f"     {one['changed']} {can}"]
         if update := one.get("update"):
             lines += [f"     New: {said}" for said in update["shown"]]

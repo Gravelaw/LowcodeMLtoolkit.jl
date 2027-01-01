@@ -74,11 +74,12 @@ It needs your yes, in a form it can't fill in, before it
 - saves fixes for all projects that hold values you typed
 - changes which columns stand for people
 - takes away or changes a rule or a cleaning step that you made
+- sets the [rules that answers must meet](model/compare.md#rules-that-answers-must-meet)
 - saves a score made from a formula, with **Results only**
 - says what a column means, adds a category that no row has or its rule, or marks a list as complete
 - imports a file whose first row could be data instead of names.
 
-If the app can't show such a form, nothing happens, and you get the command to run yourself. Only you can change the [rules that answers must meet](model/compare.md#rules-that-answers-must-meet). An assistant can't delete a project, and it can't take a file out of a project with **Results only** into one that sends rows.
+If the app can't show such a form, nothing happens, and you get the command to run yourself. Under **Results only**, whether a model meets the rules for its answers is shown to you alone. An assistant can't delete a project, and it can't take a file out of a project with **Results only** into one that sends rows.
 
 **All this holds for the connection only.** An assistant that may also run commands or open files on your computer can go around it. In such a chat, allow commands one by one.
 

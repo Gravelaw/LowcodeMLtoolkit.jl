@@ -59,6 +59,7 @@ from .training import (
     simplest,
     suspect_words,
 )
+from .typed import command
 from .words import plural
 
 BUNDLE_FORMAT = 1
@@ -602,8 +603,8 @@ def add_model(store: Store, file: str | Path, name: str | None = None, *, allow_
             raise
         raise PipelineError(
             f"{file.name} comes with Python code of its author (steps.py), which runs when the model is opened. Read "
-            f'that file first. Then add the model on the command line: ithax-ml model add "{file.name}" --allow-code '
-            f'-p "{store.path}"',
+            f"that file first. Then add the model on the command line: "
+            + command(store, "model", "add", file.name, "--allow-code"),
             "code",
         ) from error
     try:
@@ -745,7 +746,9 @@ def version_folder(store: Store, name: str, version: int | str = "production") -
         if version is None:
             gone = _last_withdrawn(home)
             said = f" {versions.withdrawn(gone)}" if gone else ""
-            raise PipelineError(f"No version of '{name}' is in production.{said}", "not_found")
+            raise PipelineError(
+                f"No version of '{name}' is in production.{said}", "withdrawn" if gone else "not_found"
+            )
     folder = home / f"{int(version):04d}"
     if not folder.is_dir():
         there = ", ".join(str(int(f.name)) for f in sorted(home.iterdir()) if f.name.isdigit()) or "none"

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from typing import Any
 
 import polars as pl
@@ -24,12 +24,16 @@ _PIECE = re.compile(r"[^\W_]+")
 # Days, moments, numbers of rows and those of runs are nobody's. "2024-0417" is no day.
 _NOBODYS = re.compile(
     r"(?<![\w-])\d{4}-\d\d(?:-\d\d)?(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:[+-]\d\d:\d\d|Z)?)?(?!\w|-\w)"
-    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* (?:19|20)\d\d\b"
     r"|\bQ[1-4][ -](?:19|20)\d\d\b|\b(?:19|20)\d\d[ -]?Q[1-4]\b"
     r"|\b(?:runs?|splits?|job|test|expected =) \d+(?:(?:, | and )\d+)*|\b\d[\d,]*(?= (?:rows?|people|values?|value\(s\)|columns?)\b)",
     re.I,
 )
-_YEAR = re.compile(r"(?:19|20)\d\d")
+# A month as the program writes it. "Maria 1950" and "Jansen 1951" are somebody, and so can "August 1950" be.
+_MONTH = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?"
+    r"|nov(?:ember)?|dec(?:ember)?) ((?:19|20)\d\d)\b",
+    re.I,
+)
 _THOUSANDS = re.compile(r"(?<![\w.,-])\d{1,3}(?:,\d{3})+(?![\w]|[.,]\d)")
 # Under these keys stands what the program or the assistant named: runs, files, folders and moments.
 _NAMED = {
@@ -76,16 +80,16 @@ class Net:
         words: Callable,
         kept: dict,
         shared: Callable[[], set[str]] = set,
-        by_year: bool = False,
+        years: Collection[str] = (),
     ):
         """`columns`: for each table those that name people. `said`: the words of the assistant. `words`: those of the
         program. `kept`: what an earlier call found out about the same tables. `shared`: labels of enough people.
-        `by_year`: the groups of the answer are years, so "2021" is one of them and not the person with that number."""
-        self.by_year = by_year
+        `years`: those that are groups of the answer, so "2021" is one of them and not the person with that number."""
+        self.years = years
         self.shared = shared
         self.store, self.columns, self.said, self.words, self.kept = store, columns, said, words, kept
         self.names = {c for found in columns.values() for c in found}
-        self.ends = _Ends(store, columns, said, kept, by_year)
+        self.ends = _Ends(store, columns, said, kept, bool(years))
         self.found = 0
         self._own: set[str] | None = None
 
@@ -222,6 +226,14 @@ class Net:
         names = "|".join(map(re.escape, self.names))
         return bool(re.search(rf"(?<!\w)(?:{names})(?: = | == | is |_|: | )[\"'“‘]?$", text[:a]))
 
+    def _is_time(self, text: str, a: int, b: int, one: str, who: set[str]) -> bool:
+        """Whether a number is the year of a month, or one by which the answer is grouped."""
+        for month in _MONTH.finditer(text):
+            if month.span(2) == (a, b) and not {_plain(month[0]), _plain(month[1])} & who:
+                return not self._is_named(text, month.start())
+        names = "|".join(map(re.escape, self.names))
+        return one in self.years and not re.search(rf"(?<!\w)(?:{names})(?!\w)", text)
+
     def _mask(self, text: str, who: set[str], whose: bool = False) -> str:
         """The text without the names. The longest goes first, so that no family name stays behind."""
         if not who:
@@ -230,7 +242,7 @@ class Net:
         for a, b in sorted(self._parts(text), key=lambda at: (at[0], -at[1])):
             if a < end or (one := _plain(text[a:b])) not in who:
                 continue
-            if self.by_year and _YEAR.fullmatch(one) and not whose and not self._is_named(text, a):
+            if not whose and self._is_time(text, a, b, one, who):
                 continue
             if one in self.common and self._is_label(text, a, b, whose):
                 continue

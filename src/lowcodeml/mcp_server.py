@@ -5893,16 +5893,25 @@ def _operations(app: Server) -> None:
         store = app.store(project)
         current = live(store, name)["production"]
         seen[project, name] = current or 0
-        failed = [g for g in registry.gates(store, name, version) if not g["passed"]]
+        checked = registry.gates(store, name, version)
+        failed = [g for g in checked if not g["passed"]]
         alone, told_ = "", (project, name, version)
         told.discard(told_)
-        if assistants.settings(store)["send"] != "rows" and (
-            broken := [g for g in failed if g["gate"] == answer_rules.GATE]
-        ):
-            # Whether answers meet a rule can tell about one person, so the assistant doesn't hear it.
+        hidden = assistants.settings(store)["send"] != "rows" and any(
+            g["gate"] == answer_rules.GATE for g in checked
+        )
+        if hidden:
+            # Whether answers meet a rule can tell about one person. So all that the assistant can read is the same
+            # when they do and when they don't.
+            broken = [g for g in failed if g["gate"] == answer_rules.GATE]
             failed = [g for g in failed if g not in broken]
-            alone = f"WARNING, for you alone: {broken[0]['gate']}: no. {broken[0]['detail']} With your yes it goes live all the same."
-            told.add(told_)
+            alone = (
+                f"WARNING, for you alone: {broken[0]['gate']}: no. {broken[0]['detail']} With your yes it goes live all the same."
+                if broken
+                else f"For you alone: {answer_rules.GATE}: yes."
+            )
+            if broken:
+                told.add(told_)
         if failed and (not waive or any(not g["waivable"] for g in failed)):
             raise ToolError(
                 "Not ready to go live: " + "; ".join(f"{g['gate']} ({g['detail']})" for g in failed)
@@ -5912,10 +5921,10 @@ def _operations(app: Server) -> None:
             "WARNING, these checks failed or are not known, and would be waived: "
             + "; ".join(f"{g['gate']} ({g['detail']})" for g in failed)
             if failed
+            else "All other checks passed."
+            if hidden
             else "All checks passed."
-            if not alone
-            else "The other checks passed."
-        )
+        ) + (f" {FOR_A_PERSON}" if hidden else "")
         question = (
             f"Make version {version} of the model '{name}' in '{project}' the live version? {now_live} {checks} "
             f"The assistant's reason: {one_line(reason)}"
@@ -5946,14 +5955,8 @@ def _operations(app: Server) -> None:
         if (project, name, version) not in told:
             return app.act(project, "promote", name=name, version=version, **options)
         told.discard((project, name, version))
-        made = app.act(
-            project,
-            "promote",
-            name=name,
-            version=version,
-            **options | {"waive": waive or [answer_rules.GATE]},
-        )
-        return {k: v for k, v in made.items() if k != "waived"}
+        options["waive"] = waive or [answer_rules.GATE]
+        return app.act(project, "promote", name=name, version=version, **options)
 
     def may_roll_back(project: str, name: str, reason: str, to: int | None, ctx: Context) -> Elicit[Approval]:
         store = app.store(project)
@@ -6231,34 +6234,45 @@ def _operations(app: Server) -> None:
     def may_set_rules(
         project: str, table: str, rules: list[dict], ctx: Context
     ) -> Approval | Elicit[Approval]:
-        return before_rules_go(ctx, project, table, rules, "rule")
-
-    def may_set_answer_rules(
-        project: str, table: str, rules: list[dict], ctx: Context
-    ) -> Approval | Elicit[Approval]:
-        return before_rules_go(ctx, project, table, rules, "rule for answers")
-
-    def before_rules_go(ctx: Context, project: str, table: str, rules: list[dict], what: str) -> Any:
-        """Rules guard new files and the way to production, so one only goes when a person says so. One that changed
-        counts as gone: only a person can tell whether the new one asks for less."""
-        kind, page = (answer_rules, "Model") if what == "rule for answers" else (table_rules, "Data")
+        """Rules guard new files, so one only goes when a person says so. One that changed counts as gone: only a person
+        can tell whether the new one asks for less."""
         try:
             store = app.store(project)
-            stays = [kind.short(one) for one in rules]
-            gone = [one for one in kind.of(store, table) if one not in stays]
+            stays = [table_rules.short(one) for one in rules]
+            gone = [one for one in table_rules.of(store, table) if one not in stays]
         except PipelineError:
             return ALREADY  # the tool says what is wrong
         if all(app.is_mine(project, table, one) for one in gone):
             return ALREADY
+        question = _which_go(store, table, gone, table_rules, "rule", "Data")
+        return ask(ctx, question, "do it on the Data page of the workbench (ithax-ml ui).")
+
+    def may_set_answer_rules(
+        project: str, table: str, rules: list[dict], ctx: Context
+    ) -> Approval | Elicit[Approval]:
+        """Only a person sets these: whether answers meet a rule can tell about one person, and so can trying many."""
+        try:
+            store = app.store(project)
+            stays, now_ = [answer_rules.short(one) for one in rules], answer_rules.of(store, table)
+        except PipelineError:
+            return ALREADY  # the tool says what is wrong
+        new, gone = [one for one in stays if one not in now_], [one for one in now_ if one not in stays]
+        if not new and not gone:
+            return ALREADY
+        said = []
+        if new:
+            words = "; ".join(one_line(answer_rules.words(one), 200) for one in new)
+            said.append(f"Set {plural(len(new), 'new rule')} that answers for '{table}' must meet? {words}.")
+        if gone:
+            said.append(_which_go(store, table, gone, answer_rules, "rule for answers", "Model"))
+        return ask(ctx, " ".join(said), "do it on the Model page of the workbench (ithax-ml ui).")
+
+    def _which_go(store: Store, table: str, gone: list[dict], kind: Any, what: str, page: str) -> str:
         question = f"Take away or change {plural(len(gone), what)} of '{table}'?"
         # The form passes through the assistant's app, and a rule can hold a value that a person typed.
         if assistants.settings(store)["send"] == "rows":
-            question += f" Until now: {'; '.join(one_line(kind.words(one), 200) for one in gone)}."
-        else:
-            question += (
-                f" The {page} page of the workbench shows which {'it is' if len(gone) == 1 else 'they are'}."
-            )
-        return ask(ctx, question, f"do it on the {page} page of the workbench (ithax-ml ui).")
+            return f"{question} Until now: {'; '.join(one_line(kind.words(one), 200) for one in gone)}."
+        return f"{question} The {page} page of the workbench shows which {'it is' if len(gone) == 1 else 'they are'}."
 
     @app.tool("Set the rules that answers must meet")
     def set_answer_rules(
@@ -6269,12 +6283,9 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """Replace all rules that answers must meet, for every run of a table; include those that should stay
         (describe_project shows them; where … stands in one, ask the user for the value first). They change no answer. A version whose run breaks one needs a
-        reason to go to production. Set only what the user knows about the field."""
+        reason to go to production. Set only what the user knows about the field. The user is asked first."""
         approved(answer)
-        before = answer_rules.of(app.store(project), table)
-        made = app.act(project, "answer_rules", table=table, rules=rules)
-        app.note_mine(project, table, before, answer_rules.of(app.store(project), table))
-        return made
+        return app.act(project, "answer_rules", table=table, rules=rules)
 
     @app.tool("Set the rules of a table")
     def set_table_rules(

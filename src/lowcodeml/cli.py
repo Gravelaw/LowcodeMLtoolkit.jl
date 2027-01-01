@@ -18,7 +18,6 @@ import io
 import json
 import os
 import re
-import shlex
 import signal
 import sys
 import tempfile
@@ -64,8 +63,10 @@ from .portable import (
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import TASKS, Store, fit_name, held, no_place, size_words
+from .project import NO_FOLDER, TASKS, Store, fit_name, held, no_place, size_words
 from .sources import KINDS
+from .typed import command as command_line
+from .typed import word
 from .watched import UNITS
 from .words import listed, plural
 
@@ -173,11 +174,16 @@ def _file_text(file: str | Path, encoding: str = "utf-8") -> str:
         raise PipelineError(f"{file} is not a text file in UTF-8.") from error
 
 
-def _file_json(file: str | Path) -> Any:
+def _file_json(file: str | Path, of: str = "") -> Any:
+    """What a JSON file holds. `of` names the things of which it has to be a list, such as steps."""
+    text = _file_text(file)
     try:
-        return json.loads(_file_text(file))
+        found = json.loads(text)
     except ValueError as error:
         raise PipelineError(f"{file} is not JSON: {error}.") from error
+    if of and not (isinstance(found, list) and all(isinstance(one, dict) for one in found)):
+        raise PipelineError(f"{file} does not hold a list of {of}.")
+    return found
 
 
 def _value(text: str) -> Any:
@@ -3154,9 +3160,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             raise PipelineError("--add needs a file with the steps to add.", "usage")
         if args.file:
             before = store.table_entry(args.table)["steps"]
-            new = _file_json(args.file)
-            if args.add and not isinstance(new, list):
-                raise PipelineError(f"{args.file} does not hold a list of steps.", "usage")
+            new = _file_json(args.file, "steps")
             done = data.set_steps(store, args.table, [*before, *new] if args.add else new)
             kept = store.table_entry(args.table)["steps"]
             if gone := [report.step_words(s) for s in before if s not in kept]:
@@ -3206,7 +3210,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return result, 2 if "wrong" in result else 0
     if name == "rules":
         if args.file:
-            table_rules.set_rules(store, args.table, _file_json(args.file))
+            table_rules.set_rules(store, args.table, _file_json(args.file, "rules"))
         result = table_rules.check_table(store, args.table)
         return result, 3 if result["status"] == "fail" else 0
     if name == "save":
@@ -3409,7 +3413,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "try-step":
         return project.try_known_step(args.run, args.column), 0
     if name == "answer-rules":
-        rules = _file_json(args.file) if args.file else None
+        rules = _file_json(args.file, "rules") if args.file else None
         if args.table:
             if args.run or not args.file:
                 raise PipelineError("Use --table together with --file, and without a run.", "usage")
@@ -4026,8 +4030,8 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
             done = registry.promote(store, name, version, by=args.by, reason=args.reason, **options)
         except PipelineError as error:
             if error.code == "gate" and error.details and all(c["waivable"] for c in error.details):
-                name = error.details[0]["gate"]
-                text = f'{error} Add --waive-check "{name}" to promote anyway, or --waive for all. This is recorded.'
+                each = " ".join(f'--waive-check "{c["gate"]}"' for c in error.details)
+                text = f"{error} Add {each} to promote anyway, or --waive for all. This is recorded."
                 raise PipelineError(text, error.code, error.details) from error
             raise
         return done, 0
@@ -4500,7 +4504,7 @@ def _known_files(store: Store, tables: list[str], args: argparse.Namespace) -> N
         place = store.table_entry(table).get("place")
         if not place or not (files := places.strange(place)):
             continue
-        said = f"The project says that '{table}' comes from {', '.join(files)}. Nobody has added that on this computer yet."
+        said = f"The project says that '{table}' comes from {', '.join(files)}. This computer doesn't know yet that you added it."
         if args.scheduled or args.json or not sys.stdin.isatty():
             print(f"note: {said}", file=sys.stderr)
             continue
@@ -5054,7 +5058,7 @@ def show_pipeline(found: dict) -> str:
         lines.append("An earlier version is in use. A schedule waits until you run it by hand.")
     lines += [
         f"Question: {q['says']} Nothing learns from {q['table']} until you set test rows aside again, or run: "
-        f'ithax-ml accept-rows {q["table"]} "REASON"'
+        f'{command_line(None, "accept-rows", q["table"])} "REASON"'
         for q in found["question"]
     ]
     if found.get("broken"):
@@ -5258,8 +5262,10 @@ def show(result: Any) -> str:
             goal = result["spec"]["target"]
             notes.append(
                 f"question: it relies most on {', '.join(asked)}. Do you know {'it' if len(asked) == 1 else 'these'} "
-                f"before {goal}? Say so with: ithax-ml roles {result['table']} "
-                + " ".join(f"--known-before {shlex.quote(c)}" for c in asked)
+                f"before {goal}? Say so with: "
+                + command_line(
+                    None, "roles", result["table"], *(w for c in asked for w in ("--known-before", c))
+                )
             )
         for other in result.get("compared", {}).get("beside", []):
             margin = (
@@ -5561,7 +5567,7 @@ def show_cleaning(result: dict) -> str:
     lines += [] if found else ["Nothing found."]
     if ready:
         lines.append(
-            f"To use steps, write them as a list into a file, then: ithax-ml steps {shlex.quote(result['table'])} FILE --add. "
+            f"To use steps, write them as a list into a file, then: {command_line(None, 'steps', result['table'])} FILE --add. "
             "Long ones are cut here and whole with --json."
         )
     return "\n".join([*lines, f"note: {result['limits']}"])
@@ -6013,10 +6019,10 @@ def show_split(split: dict) -> str:
         lines.append(f"'{names[rarest]}' in the {first}: {', '.join(shares)}")
     lines += [f"note: {w}" for w in split["warnings"]]
     for q in found.get("questions", [])[:1]:
-        yes, no = f"{q['column']}={q['use']}", f'--independent "{q["column"]}"'
         lines.append(f"question: {q['question']} {q['text']}")
-        lines.append(f'  yes: ithax-ml roles "{split["table"]}" "{yes}", then split again')
-        lines.append(f'  no:  ithax-ml roles "{split["table"]}" {no}')
+        yes, no = [f"{q['column']}={q['use']}"], ["--independent", q["column"]]
+        lines.append(f"  yes: {command_line(None, 'roles', split['table'], *yes)}, then split again")
+        lines.append(f"  no:  {command_line(None, 'roles', split['table'], *no)}")
     if copies := found.get("copies"):
         beside = found.get("beside")
         if found.get("unsure"):
@@ -6413,7 +6419,8 @@ def show_outcomes(result: dict) -> str:
         how = "looks like" if pair["kind"] == "the same" else "may be a typing error of"
         lines.append(
             f"{pair['from']} ({pair['rows']:,}) {how} {pair['to']} ({pair['to_rows']:,}). "
-            f'To join them: ithax-ml outcomes {result["table"]} --name "{pair["from"]}={pair["to"]}"'
+            "To join them: "
+            + command_line(None, "outcomes", result["table"], "--name", f"{pair['from']}={pair['to']}")
         )
     if result["names"]:
         lines.append(f"Models will learn {len(result['after']):,} outcomes. New names need a new split.")
@@ -6765,7 +6772,7 @@ def _tell_unfinished(folder: str) -> None:
             f"A tuning was cut off. {one['said']}\n  Its settings: {shown_}\n  All of them: {one['file']} "
             "(delete this file when you do not need it)"
             + (
-                f"\n  To go on: ithax-ml train --continue {Path(one['file']).name}"
+                f"\n  To go on: ithax-ml train --continue {word(Path(one['file']).name)}"
                 if one.get("goes_on")
                 else ""
             ),
@@ -6825,7 +6832,8 @@ def main(argv: list[str] | None = None) -> int:
         if not (words := no_place(error)):
             raise
         if as_json:
-            print(json.dumps({"error": words, "code": "disk", "details": []}))
+            code = "cannot_write" if error.errno in NO_FOLDER else "disk"
+            print(json.dumps({"error": words, "code": code, "details": []}))
         else:
             print(f"error: {words}", file=sys.stderr)
         return EXIT["disk"]

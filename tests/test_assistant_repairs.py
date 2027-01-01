@@ -13,7 +13,7 @@ from conftest import people
 from test_mcp import NO, YES, Assistant, anyio_backend, connect, server  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import answer_rules, cluster, counted, figures, mcp_server, places, typed
+from lowcodeml import answer_rules, cluster, counted, figures, mcp_server, net, places, registry, typed
 from lowcodeml.cli import main
 
 pytestmark = pytest.mark.anyio
@@ -194,12 +194,64 @@ async def test_whether_answers_meet_a_rule_is_for_a_person(home, demo):
         at = {**P, "name": "churn", "version": 1}
         found = next(g for g in await call("check_model", **at) if g["gate"] == answer_rules.GATE)
         assert "passed" not in found and "person" in found["detail"]
-        made = await call("promote_model", **at, reason="a first one", waive=True)
-        assert "for you alone" in asked[-1] and "waived" not in made
-    client, _, call = asking(home, None)
+    heard = []
+    demo.promote("churn", 1, by="ann", reason="a first one", waive=True)
+    for share, seen in ((100, "WARNING, for you alone"), (1, "For you alone")):
+        answer_rules.set_rules(demo.store, "people", [{"when": "age > 20", "answer": "yes", "share": share}])
+        met = next(g for g in registry.gates(demo.store, "churn", 1) if g["gate"] == answer_rules.GATE)
+        said = []
+        client, asked, call = asking(home, None)
+        async with client:
+            said.append(await call.refused("promote_model", **at, reason="a first one", waive=True))
+        client, asked, call = asking(home)
+        async with client:
+            made = await call("promote_model", **at, reason="a first one", waive=True)
+            assert seen in asked[-1] and answer_rules.GATE not in json.dumps(made)
+            said.append(made["waived"])
+        heard.append((met["passed"], said))
+    assert [passed for passed, _ in heard] == [False, True]
+    assert heard[0][1] == heard[1][1]
+
+
+async def test_only_a_person_sets_what_answers_must_meet(home, demo):
+    client, asked, call = asking(home, NO)
     async with client:
-        said = await call.refused("promote_model", **at, reason="a first one", waive=True)
-        assert answer_rules.GATE not in said and " rule" not in said
+        rules = [{"when": "income > 90000", "answer": "yes"}]
+        assert "said no" in await call.refused("set_answer_rules", **T, rules=rules)
+        assert "income > 90000" in asked[-1]
+    client, asked, call = asking(home)
+    async with client:
+        await call("set_answer_rules", **T, rules=rules)
+        await call("set_answer_rules", **T, rules=rules)
+        assert len(asked) == 1  # nothing new
+        await call("set_answer_rules", **T, rules=[{"when": "income > 80000", "answer": "yes"}])
+        assert len(asked) == 2  # its own, too
+
+
+def test_the_last_look_knows_a_month_and_a_year_from_a_person(tmp_path):
+    somebody = ["Maria 1950", "Jansen 1951", "Mayer 1953", "Marc 1952", "August 1950"]
+    pl.DataFrame({"who": [*somebody, "June"], "cust": [1953, 1954, 2021, 2022, 1955, 1956]}).write_csv(
+        tmp_path / "t.csv"
+    )
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "t.csv", "t")
+
+    def look(node, years=()):
+        return net.Net(p.store, {"t": {"who", "cust"}}, set(), lambda: set(), {}, years=years).clean(node)
+
+    for one in somebody:
+        assert look(f"Highest for {one}") == "Highest for (not sent)"
+    assert look("Highest for May 2021 and January 2022") == "Highest for May 2021 and January 2022"
+    assert "2021" not in look("cust = 2021")
+    assert look("Highest for 2021") == "Highest for (not sent)"
+    years = {"2021", "2022"}
+    assert look({"label": "2021", "text": "Highest for 2021"}, years) == {
+        "label": "2021",
+        "text": "Highest for 2021",
+    }
+    assert look({"label": "1953"}, years) == {"label": "(not sent)"}
+    for text in ("cust in [1953, 1954]", "cust in [2021, 2022]", "cust = 1953, 1954"):
+        assert not set(re.findall(r"\d{4}", look(text, years)))
 
 
 async def test_a_column_told_by_place_can_be_set_by_place(home):

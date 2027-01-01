@@ -20,6 +20,7 @@ from . import rules as table_rules
 from .portable import ROW, PipelineError
 from .project import Store
 from .scoring import open_source
+from .typed import command
 
 VALUES = ("min", "max", "allowed", "pattern")
 KEYS = {
@@ -63,7 +64,7 @@ def draft_contract(store: Store, table: str) -> str:
     if left:
         said += [
             "# These rules use columns that the fixes of the table make or change, so a file cannot be checked with",
-            f"# them. They are checked in the project, with: ithax-ml rules {table}",
+            f"# them. They are checked in the project, with: {command(None, 'rules', table)}",
             *(f"#   {' '.join(words.split())}" for words in left),
         ]
     return "\n".join(said) + "\n" + tomli_w.dumps(contract)

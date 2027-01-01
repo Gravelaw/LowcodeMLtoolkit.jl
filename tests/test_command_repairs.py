@@ -1,8 +1,11 @@
 """What a script and a person meet on the command line: files that are not there, answers as JSON, results for the
 report, and the word that was meant."""
 
+import ast
 import json
+import os
 import re
+import time
 from pathlib import Path
 
 import polars as pl
@@ -10,7 +13,7 @@ import pytest
 from conftest import people
 
 import lowcodeml as lc
-from lowcodeml import cli, report
+from lowcodeml import cli, registry, report
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -55,6 +58,95 @@ def test_a_file_that_is_missing_or_broken_gives_3(say, tmp_path, words):
     (tmp_path / "broken.json").write_bytes(b"[{\xff")
     code, found, _ = say(*(w.format(file=tmp_path / "broken.json") for w in words), json_=True)
     assert code == 3 and "broken.json" in found["error"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ("steps", "people", "{file}"),
+        ("rules", "people", "{file}"),
+        ("answer-rules", "--table", "people", "--file", "{file}"),
+    ],
+)
+def test_a_file_that_holds_no_list_gives_3(say, tmp_path, words):
+    for text in ('{"a": 1}', "[1]"):
+        (tmp_path / "odd.json").write_text(text)
+        code, found, _ = say(*(w.format(file=tmp_path / "odd.json") for w in words), json_=True)
+        assert code == 3 and "does not hold a list of" in found["error"]
+    code, found, _ = say(*(w.format(file=tmp_path / "none.json") for w in words), json_=True)
+    assert found["code"] == "not_found" and "JSON" not in found["error"]
+
+
+def test_a_file_in_the_way_of_a_folder_gives_9(say, demo, tmp_path, capsys):
+    demo.split("people", folds=2)
+    demo.train("logistic")
+    (tmp_path / "afile").write_text("x")
+    out = str(tmp_path / "afile" / "o.csv")
+    for words in (
+        ("score", "--run", "1", "--in", str(tmp_path / "people.csv"), "--out", out),
+        ("score", "--run", "1", "--in", "people", "--out", out),
+        ("explain", "1", "--out", out),
+        ("export", "1", "--out", str(tmp_path / "afile" / "folder")),
+    ):
+        code, found, _ = say(*words, json_=True)
+        assert code == 9 and "afile" in found["error"], (words, found)
+    assert main(["create", str(tmp_path / "afile" / "x")]) == 9
+    assert "afile" in capsys.readouterr().err
+
+
+def test_every_failed_check_is_named_and_a_withdrawn_model_gives_4(say, demo, tmp_path):
+    demo.split("people", folds=2)
+    demo.train("logistic")
+    go = ("--by", "ann", "--reason", "test")
+    say("model", "register", "1", "churn")
+    code, _, err = say("model", "promote", "churn@1", *go)
+    failed = [g["gate"] for g in registry.gates(demo.store, "churn", 1) if not g["passed"]]
+    assert code == 4 and len(failed) > 1 and all(f'--waive-check "{g}"' in err for g in failed)
+    say("model", "promote", "churn@1", *go, "--waive")
+    say("model", "withdraw", "churn@1", *go)
+    for name in ("churn", "churn@1"):
+        words = ("--model", name, "--in", str(tmp_path / "people.csv"), "--out", str(tmp_path / "o.csv"))
+        assert say("score", *words)[0] == 4, name
+
+
+def test_a_file_that_only_the_project_names_stays_unknown(say, demo, tmp_path):
+    people(50).write_csv(tmp_path / "other.csv")
+    old = time.time() - 60
+    os.utime(tmp_path / "other.csv", (old, old))
+    other = str(tmp_path / "other.csv")
+    demo.store.update(lambda m: m["tables"]["people"]["place"].update(path=other, mark="x"))
+    for _ in range(2):
+        code, _, err = say("refresh", "people", json_=True)
+        assert code == 0 and "doesn't know yet" in err
+        demo.store.update(lambda m: m["tables"]["people"]["place"].update(mark="x"))
+    demo.add(other, "people")  # somebody adds it
+    assert "doesn't know yet" not in say("refresh", "people", json_=True)[2]
+
+
+def test_names_in_a_command_to_paste_are_quoted():
+    """A name can come from somebody else's file. `typed.command` and `typed.word` put it in quotes."""
+    wrong = []
+    for file in sorted(Path(cli.__file__).parent.glob("*.py")):
+        for node in ast.walk(ast.parse(file.read_text("utf-8"))):
+            if not isinstance(node, ast.JoinedStr):
+                continue
+            before = ""
+            for part in node.values:
+                if isinstance(part, ast.Constant):
+                    before = (before + part.value).rpartition(". ")[2]
+                    continue
+                safe = isinstance(part.value, ast.Call) and getattr(part.value.func, "id", "") in (
+                    "int",
+                    "word",
+                )
+                if (
+                    re.search(r"ithax-ml(?: [\w@=\"'.,-]+)* [\w=\"'-]*$", before)
+                    and not safe
+                    and ast.unparse(part.value) != "command"
+                ):
+                    wrong.append(f"{file.name}:{part.lineno} {ast.unparse(part.value)}")
+                before += "x"
+    assert wrong == []
 
 
 def test_contracts_that_are_missing_and_a_folder_without_a_name(say, demo, tmp_path, monkeypatch, capsys):

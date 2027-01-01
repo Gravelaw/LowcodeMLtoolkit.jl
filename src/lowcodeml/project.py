@@ -277,8 +277,20 @@ def may_write(folder: Path) -> bool:
         return False
 
 
+# A folder on the way to a file is a file itself, or the file is a folder.
+NO_FOLDER = (errno.ENOTDIR, errno.EEXIST, errno.EISDIR)
+
+
 def no_place(error: OSError) -> str | None:
     """A sentence for a full disk or a place that cannot be written. None for any other fault."""
+    if error.errno is None and (
+        said := re.search(r"\(os error (\d+)\)(?:: (.*))?", str(error))
+    ):  # from Polars
+        number, file = int(said[1]), said[2]
+        if os.name == "nt":  # a number of Windows, which Python translates itself
+            error = OSError(0, "", file, number)
+        else:
+            error = OSError(number, os.strerror(number), file)
     if (
         error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
         or getattr(error, "winerror", 0) == 112
@@ -291,6 +303,8 @@ def no_place(error: OSError) -> str | None:
             else "A file cannot be written."
         )
         return f"{where} Check the permissions, and whether another program has it open or the drive is read-only."
+    if error.errno in NO_FOLDER and error.filename:
+        return f"{error.filename} cannot be made or written there, because a file or folder of that name is in the way."
     return None
 
 
