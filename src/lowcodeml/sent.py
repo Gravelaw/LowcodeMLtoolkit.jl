@@ -136,7 +136,7 @@ SENT: dict[str, dict[str, str]] = {
     "averages": {GROUPS: f"{SCOPE} {CATEGORIES} groups.** overall sentence doubt used total"},
     "grouped_bars": {GROUPS: f"{SCOPE} {CATEGORIES} groups.** series sentence doubt used total"},
     "explain_change": {
-        GROUPS: f"{TEST} before.** after.** average.** segments.** rate mix",
+        GROUPS: f"{TEST} before.** after.** average.** segments.** parts.** rate mix",
         SETTING: "number",
     },
     "describe_groups": {GATE: "columns.** rows.** sentence notes n groups.**"},
@@ -162,7 +162,7 @@ SENT: dict[str, dict[str, str]] = {
     },
     "regression": {
         ALL: f"{TEST} averages.** pairs.** terms.** adjusted_r_squared r_squared references.** spread extra_spread alike "
-        "clusters one_effect_p by_step.** sets",
+        "clusters one_effect_p by_step.** sets marginal_effects.** pseudo_r_squared",
         SETTING: "number",
     },
     "time_from_dates": {ALL: "**"},
@@ -182,7 +182,7 @@ SENT: dict[str, dict[str, str]] = {
     "test_again": {},  # the answer counts as that of the test that is done again
     "set_question": {ALL: "**"},
     "clustermap": {
-        GROUPS: f"{SCOPE} rows averages values sizes total value found.**",
+        GROUPS: f"{SCOPE} rows averages values sizes total value found.** pairs.**",
         SETTING: "looked_at of_columns",
     },
     "time_pattern": {
@@ -266,7 +266,7 @@ SENT: dict[str, dict[str, str]] = {
     # report
     "add_to_report": {SETTING: "count"},
     "read_report": {GATE: "**"},
-    "write_report": {GATE: "text"},
+    "write_report": {GATE: "text reads"},
     "update_report": {GATE: "**"},
     "report_from_saved": {SETTING: "**"},
     "save_report": {GATE: "holds", SETTING: "results"},

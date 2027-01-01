@@ -47,6 +47,7 @@ from . import (
     __version__,
     advice,
     again,
+    answer_rules,
     assistants,
     by_place,
     check,
@@ -88,6 +89,7 @@ from . import (
 )
 from . import methods as how_made
 from . import parts as inside_files
+from . import rules as table_rules
 from .actions import run_action, set_task
 from .api import Workspace, _import_source, _import_sources, _table
 from .gate import Gate, named_in, roughly, told
@@ -109,6 +111,7 @@ from .portable import (
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import ACTOR, ASSISTANT, Store, check_name, read_json, size_words
+from .typed import command
 from .words import listed, plural
 
 WAIT = 45  # seconds one call may take. Some apps give up on a call after a minute.
@@ -1228,6 +1231,7 @@ class Server:
         self.said: dict[str, set[str]] = {}  # the words that the assistant used itself, by project
         self.known: dict[str, dict] = {}  # what the gate found out about the tables, by project
         self.shapes: dict[str, dict] = {}  # the inputs of every tool
+        self.mine: set[str] = set()  # steps and rules that this assistant added itself
         self.changes: set[str] = set()  # those that change something
         for path in workspace.stores().values():
             # list_projects shows a project that cannot be read
@@ -1287,6 +1291,13 @@ class Server:
             return self.mcp.tool(title=title, annotations=hints, structured_output=False)(call)
 
         return add
+
+    def note_mine(self, project: str, table: str, before: list[dict], after: list[dict]) -> None:
+        """Remember the steps and rules that this assistant added itself: it may change those without a question."""
+        self.mine |= {_mark(project, table, one) for one in after if one not in before}
+
+    def is_mine(self, project: str, table: str, one: dict) -> bool:
+        return _mark(project, table, one) in self.mine
 
     def inputs(self, tool: str) -> list[str]:
         """The names of the inputs of a tool, those that it needs first."""
@@ -1609,6 +1620,19 @@ def _new_target(store: Store, table: str, roles: dict) -> list[str]:
     ]
 
 
+def _mark(project: str, table: str, one: dict) -> str:
+    return json.dumps([project, table, one], sort_keys=True, default=str)
+
+
+def _named(store: Store, table: str, asked: Any) -> Any:
+    """What an assistant says by place, such as {"column 3": "date"}, with the names of the columns. It hears only the
+    places until a person has said which columns name people."""
+    at = {place: name for name, place in counted.by_place(store).get(table, {}).items()}
+    if isinstance(asked, dict):
+        return {at.get(k, k): v for k, v in asked.items()}
+    return [at.get(c, c) for c in asked] if isinstance(asked, list) else asked
+
+
 def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[str], list[str]]:
     """What to ask before the columns by which people are counted change, or notes become labels, and the commands."""
     entry, now_, asked, ways = store.table_entry(table), data.table_types(store, table), [], []
@@ -1626,7 +1650,7 @@ def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[s
     elif new and who - {*new}:
         asked.append(f"Count people by {listed(list(new))} as well as by {listed(sorted(who - {*new}))}?")
     if asked:
-        ways.append(f"ithax-ml roles {table} " + " ".join(f"{c}={r or 'feature'}" for c, r in roles.items()))
+        ways.append(command(store, "roles", table, *(f"{c}={r or 'feature'}" for c, r in roles.items())))
     names = counted.names_people(store, table) - {*lost}
     used = [c for c, r in roles.items() if c in names and r not in counted.WHO and entry["roles"].get(c) != r]
     typed = [c for c, t in types.items() if c in names and now_.get(c) != t]
@@ -1636,11 +1660,9 @@ def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[s
             "that an assistant gets no number about one person."
         )
         ways += (
-            [f"ithax-ml roles {table} " + " ".join(f"{c}={roles[c] or 'feature'}" for c in used)]
-            if used
-            else []
+            [command(store, "roles", table, *(f"{c}={roles[c] or 'feature'}" for c in used))] if used else []
         )
-        ways += [f"ithax-ml types {table} " + " ".join(f"{c}={types[c]}" for c in typed)] if typed else []
+        ways += [command(store, "types", table, *(f"{c}={types[c]}" for c in typed))] if typed else []
     shown = [
         c for c, t in types.items() if now_.get(c) in data.core.TEXT_TYPES and t in data.core.GROUP_TYPES
     ]
@@ -1649,7 +1671,7 @@ def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[s
             f"Treat {listed(shown)} as labels? An assistant then sees those values that several rows share. Texts are "
             "not sent."
         )
-        ways.append(f"ithax-ml types {table} " + " ".join(f"{c}={types[c]}" for c in shown))
+        ways.append(command(store, "types", table, *(f"{c}={types[c]}" for c in shown)))
     return asked, ways
 
 
@@ -1667,11 +1689,16 @@ def _new_names(store: Store, table: str, names: dict[str, str]) -> tuple[str, st
     return (
         f"Rename {listed(told)}? It names people, and people are counted by it, so that an assistant gets no number "
         "about one person.",
-        f"ithax-ml clean {table} "
-        + " ".join(f"--rename {a}={b}" for a, b in names.items() if a not in closed),
+        command(
+            store,
+            *("clean", table),
+            *(w for a, b in names.items() if a not in closed for w in ("--rename", f"{a}={b}")),
+        ),
     )
 
 
+FOR_A_PERSON = "Whether the answers meet their rules is for a person to see, on the Model page."
+SIGNED = '--by "your name" --reason "why"'  # what a person adds to a command that is recorded with a name
 ALL_TEXT = "Every column holds text, so the app cannot tell. If the file has no names, use header_row 0."
 
 
@@ -1752,7 +1779,7 @@ def _projects_and_data(app: Server) -> None:
         return ask(
             ctx,
             question,
-            f'run: ithax-ml rename "{one_line(new_name, 80)}" -p "{found["folder"]}" --accept-losses',
+            f"run: {command(workspace.to_rename(project), 'rename', one_line(new_name, 80), '--accept-losses')}",
         )
 
     @app.tool("Rename a project")
@@ -2295,7 +2322,7 @@ def _projects_and_data(app: Server) -> None:
             f"Read the file of the table '{table}' in the project '{project}' once more? If it changed, the table gets "
             f"its new rows, and a split made from the old ones ends. Earlier runs keep their results."
         )
-        by_hand = f"press Update under File on the table, or use: ithax-ml refresh {table}"
+        by_hand = f"press Update under File on the table, or use: {command(store, 'refresh', table)}"
         return lost_too(ctx, ask(ctx, question, by_hand), accept_blanks, own_types, by_hand)
 
     @app.tool("Update a table from its file", risky=True)
@@ -2346,21 +2373,31 @@ def _projects_and_data(app: Server) -> None:
         what an assistant may see."""
         try:
             store, asked, ways = app.store(project), [], []
+            # The columns of which the assistant only hears the place. A name that it says itself is no news to it.
+            own = {*(types or {}), *(roles or {}), *(known_before or [])}
+            at = {n: p for n, p in counted.by_place(store).get(table, {}).items() if n not in own}
+            types, roles = _named(store, table, types), _named(store, table, roles)
+            known_before = _named(store, table, known_before)
             if assistants.settings(store)["send"] != "rows":
                 asked, ways = _may_see(store, table, types or {}, roles or {})
             if goal_changes := _new_target(store, table, roles or {}):
                 asked += goal_changes
-                ways.append(f"ithax-ml roles {table} " + " ".join(f"{c}={r}" for c, r in roles.items() if r))
+                ways.append(command(store, "roles", table, *(f"{c}={r}" for c, r in roles.items() if r)))
             if known_before:
                 entry = store.table_entry(table)
-                goal = next((c for c, r in {**entry["roles"]}.items() if r == "target"), "the target")
-                new = [c for c in known_before if c not in data.known_before(store, table, goal)]
+                goal = next((c for c, r in {**entry["roles"]}.items() if r == "target"), None)
+                new = [
+                    c for c in known_before if c not in data.known_before(store, table, goal or "the target")
+                ]
                 against = _against(store, table)
+                before = f"'{goal}'" if goal and goal not in at else "the target"
                 for column in new:
                     why = f" Against it: {against[column]}" if column in against else ""
-                    asked.append(f"Is '{column}' always known before '{goal}' is?{why}")
+                    asked.append(f"Is '{column}' always known before {before} is?{why}")
                 if new:
-                    ways.append(f"ithax-ml roles {table} " + " ".join(f"--known-before {c}" for c in new))
+                    ways.append(
+                        command(store, "roles", table, *(w for c in new for w in ("--known-before", c)))
+                    )
             if types and accept_blanks:
                 lost = data.core.cast_failures(data.source_scan(store, table), types)
                 for column, found in lost.items():
@@ -2373,15 +2410,16 @@ def _projects_and_data(app: Server) -> None:
                     )
                 if lost:
                     ways.append(
-                        f"ithax-ml types {table} "
-                        + " ".join(f"{c}={types[c]}" for c in lost)
-                        + " --accept-blanks"
+                        command(store, "types", table, *(f"{c}={types[c]}" for c in lost), "--accept-blanks")
                     )
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         if not asked:
             return ALREADY
-        return ask(ctx, " ".join(asked), f"answer in the workbench (ithax-ml ui), or run: {'; '.join(ways)}")
+        said, by_hand = " ".join(asked), "answer in the workbench (ithax-ml ui)"
+        if (told := by_place.in_text(said, at, lambda word: False)) != said:
+            return ask(ctx, told, by_hand)  # a command would tell the name
+        return ask(ctx, said, f"{by_hand}, or run: {'; '.join(ways)}")
 
     @app.tool("Set types and roles")
     def set_columns(
@@ -2467,6 +2505,11 @@ def _projects_and_data(app: Server) -> None:
         when `known_before` or `accept_blanks` is used."""
         by = approved(answer)
         store = app.store(project)
+        types, roles, measures = (_named(store, table, one) for one in (types, roles, measures))
+        known_before, not_known_before, independent, not_independent = (
+            _named(store, table, one)
+            for one in (known_before, not_known_before, independent, not_independent)
+        )
         out: dict = {}
         if types:
             lost = app.act(project, "types", table=table, types=types, accept_blanks=accept_blanks)
@@ -2533,7 +2576,8 @@ def _projects_and_data(app: Server) -> None:
         from . import codes
 
         try:
-            known = codes.codes_of(app.store(project), table)
+            store = app.store(project)
+            known = codes.codes_of(store, table)
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         if without_rows:
@@ -2547,7 +2591,7 @@ def _projects_and_data(app: Server) -> None:
                         f"Forget what the values of '{column}' mean? New models then guess it from the type"
                         + (", and values that count as blanks come back." if old.get("reasons") else ".")
                     )
-                    ways.append(f"ithax-ml names {table} {column} --clear")
+                    ways.append(command(store, "names", table, column, "--clear"))
                 continue
             if meant := kind or (order and "steps"):
                 whole = known.get(column, {}).get("names", {}) | given if given else given
@@ -2561,12 +2605,12 @@ def _projects_and_data(app: Server) -> None:
                     f"Do the values of '{column}' mean: {codes.KINDS[meant]}{line}? New models follow it."
                 )
                 ways.append(
-                    f"ithax-ml names {table} {column} --kind {meant}" + (" --order …" if order else "")
+                    command(store, "names", table, column, "--kind", meant, also="--order …" if order else "")
                 )
             if blank:
                 why = ", ".join(f"{one_line(v)} ({codes.REASONS[w].lower()})" for v, w in blank.items())
                 asked.append(f"Turn these values of '{column}' into blanks: {why}?")
-                ways.append(f"ithax-ml names {table} {column} --blank …")
+                ways.append(command(store, "names", table, column, also="--blank …"))
             if without_rows:
                 told = "; ".join(
                     f"{one_line(c)}: {EXPECTED_WORDS[r.get('do')]}"
@@ -2575,10 +2619,10 @@ def _projects_and_data(app: Server) -> None:
                     for c, r in without_rows.items()
                 )
                 asked.append(f"Add categories to '{column}' that no row has, and answer them so: {told}?")
-                ways.append(f"ithax-ml names {table} {column} --without-rows …")
+                ways.append(command(store, "names", table, column, also="--without-rows …"))
             if complete:
                 asked.append(f"Is the list of '{column}' complete, so that every other value is a mistake?")
-                ways.append(f"ithax-ml names {table} {column} --complete")
+                ways.append(command(store, "names", table, column, "--complete"))
         if not asked:
             return ALREADY
         return ask(ctx, " ".join(asked), f"open the column on the Data page, or run: {'; '.join(ways)}")
@@ -2896,17 +2940,24 @@ def _projects_and_data(app: Server) -> None:
                 store, table, renames.changed(store.table_entry(table)["steps"], steps, columns)
             )
             entry = store.table_entry(table)
-            if entry["steps"] and not steps:
+            gone = [
+                s for s in entry["steps"] if not (s in steps or (steps and app.is_mine(project, table, s)))
+            ]
+            if gone:
+                some = (
+                    _all(len(gone), "cleaning step")
+                    if not steps
+                    else f"or change {plural(len(gone), 'cleaning step')}"
+                )
                 question = (
-                    f"Take away {_all(len(entry['steps']), 'cleaning step')} of '{table}'? "
-                    + (question[0] if question else ""),
-                    f"ithax-ml steps {table} steps.json",
+                    f"Take away {some} of '{table}'? " + (question[0] if question else ""),
+                    command(store, "steps", table, "steps.json"),
                 )
             if near.judged_in(entry, entry["steps"]) != near.judged_in(entry, steps):
                 question = (
                     f"Change which rows of {table} are the same person or thing? A person answered that before. "
                     + (question[0] if question else ""),
-                    f"ithax-ml steps {table} steps.json",
+                    command(store, "steps", table, "steps.json"),
                 )
         except PipelineError as error:
             raise ToolError(_words(error)) from error
@@ -2960,7 +3011,10 @@ def _projects_and_data(app: Server) -> None:
         should stay, such as {"step": 2} for the second one as it is now. Returns the number of rows before and after each step."""
         approved(answer)
         meant = data.steps_meant(app.store(project), table, steps)
-        return app.act(project, "steps", table=table, steps=meant)
+        before = app.store(project).table_entry(table)["steps"]
+        made = app.act(project, "steps", table=table, steps=meant)
+        app.note_mine(project, table, before, app.store(project).table_entry(table)["steps"])
+        return made
 
     @app.tool("Rename columns")
     def rename_columns(
@@ -3192,7 +3246,7 @@ def _projects_and_data(app: Server) -> None:
 
     def may_delete_saved(project: str, kind: str, name: str, ctx: Context) -> Elicit[Approval]:
         question = f"Delete all versions of '{name}' ({kind}) for all projects? Projects that use it keep their copy."
-        return ask(ctx, question, f"run: ithax-ml saved delete {kind} {name}")
+        return ask(ctx, question, f"run: {command(None, 'saved', 'delete', kind, name)}")
 
     @app.tool("Delete a saved thing", risky=True)
     def delete_saved_thing(
@@ -4590,7 +4644,10 @@ def _questions(app: Server) -> None:
         done = report.write_block(store, kind, text, level=level, key=key, at=at, assistant=True)
         items = report.entries(store)
         ref = dict(zip((e["id"] for e in items), report.refs(items), strict=True))[done["id"]]
-        return {"written": ref, "text": done["text"], "marked": "Text by an assistant."}
+        gate = CALL.get().gate
+        now = writer.contents(store, careful=gate.on, closed=gate.shuts_finding)["entries"]
+        reads = next(e["reads"] for e in now if e["ref"] == ref)  # with the numbers in their places
+        return {"written": ref, "text": done["text"], "reads": reads, "marked": "Text by an assistant."}
 
     @app.tool("Make a report from a saved pattern")
     async def report_from_saved(
@@ -4678,7 +4735,7 @@ def _questions(app: Server) -> None:
         return ask(
             ctx,
             f"Replace {' and '.join(lost)}?",
-            "change them on the Report page, or run: ithax-ml report --title",
+            f"change them on the Report page, or run: {command(app.store(project), 'report', also='--title …')}",
         )
 
     @app.tool("Save the report as a file")
@@ -4745,13 +4802,13 @@ def _models(app: Server) -> None:
             if keep
             else f"new ones are chosen in '{table}', maybe rows that were seen before"
         )
-        also = f' --keep "{keep}"' if keep else ""
+        also = ("--keep", keep) if keep else ()
         old = "are unlocked" if split["table"] == table else "stay locked"
         question = (
             f"Make a new split of '{table}' in '{project}'? '{split['table']}' already has {split['rows']['test']:,} "
             f"locked test rows. They {old}, and {new}."
         )
-        return ask(ctx, question, f'run: ithax-ml split "{table}"{also} -p "{app.store(project).path}"')
+        return ask(ctx, question, f"run: {command(app.store(project), 'split', table, *also)}")
 
     @app.tool("Set test rows aside", risky=True)
     async def split_data(
@@ -4901,7 +4958,18 @@ def _models(app: Server) -> None:
             **extra,
         }
 
-    def may_add_code(project: str, function: str | None, ctx: Context) -> Approval | Elicit[Approval]:
+    def may_add_code(
+        project: str, name: str, function: str | None, ctx: Context, formula: str | None = None
+    ) -> Approval | Elicit[Approval]:
+        store = app.store(project)
+        if formula is not None and assistants.settings(store)["send"] != "rows":
+            said = f"{command(store, 'metric', 'add', name, '--formula', formula)}"
+            return ask(
+                ctx,
+                f"Save the score '{one_line(name, 80)}' with the formula {one_line(formula, 300)}? The assistant then "
+                "hears its value for each model. A formula can be written so that its value is that of one person.",
+                f"run: {said}",
+            )
         if function is None:
             return ALREADY
         code = scores.metric_code(app.store(project), text=True)
@@ -4911,7 +4979,7 @@ def _models(app: Server) -> None:
             )
         if code["allowed"]:
             return ALREADY
-        instead = f'read the file and then run: ithax-ml metric allow -p "{app.store(project).path}"'
+        instead = f"read the file and then run: {command(app.store(project), 'metric', 'allow')}"
         if len(code["text"]) > MOST_CODE:
             raise ToolError(f"{code['path']} is too long to show in a question. The user can {instead}")
         app.shown[project] = code["sha256"]
@@ -4951,8 +5019,8 @@ def _models(app: Server) -> None:
         """Keep a score to choose and compare models by, and work it out for the runs there are. Ask the user for
         the costs: never invent them. Python code only runs after the user has seen and allowed it."""
         options = {"costs": costs, "formula": formula, "better": better}
+        approved(answer)
         if function is not None:
-            approved(answer)
             # What the user saw is what gets allowed. A file that changed since is refused.
             options |= {"function": function, "uses": uses, "allow": app.shown.pop(project, None)}
         return await app.job(ctx, project, "add_metric", name=name, **options)
@@ -5481,8 +5549,7 @@ def _models(app: Server) -> None:
             f"Open the locked test rows of '{project}' to score run {found['id']} ({found['label']})? This is recorded "
             f"and cannot be undone. The score is only honest the first time, so do it for your final model.{before}"
         )
-        command = f'run: ithax-ml evaluate {found["id"]} -p "{store.path}"'
-        return ask(ctx, question, command)
+        return ask(ctx, question, f"run: {command(store, 'evaluate', found['id'])}")
 
     @app.tool("Score on the test rows", risky=True)
     async def final_evaluation(
@@ -5619,7 +5686,7 @@ def _operations(app: Server) -> None:
             f"Open the locked test rows of '{project}' to compare {first} with {second or 'the live version'}? This is "
             "recorded and cannot be undone. The score is only honest the first time."
         )
-        return ask(ctx, question, f'run: ithax-ml model compare {first} -p "{store.path}"')
+        return ask(ctx, question, f"run: {command(store, 'model', 'compare', first)}")
 
     @app.tool("Train a live model again")
     async def train_again(
@@ -5685,12 +5752,11 @@ def _operations(app: Server) -> None:
             else f"Bring what was made from '{table}' up to date"
         )
         question = f"{first} in the project '{project}'{', and ' + listed(parts) if parts else ''}? Earlier runs keep their results."
-        also = (" --accept-repeats" if accept_repeats else "") + (
-            f" --new-columns {new_columns}" if new_columns else ""
-        )
-        command = f'run: ithax-ml again {table}{" FILE" if file else ""}{also} -p "{store.path}"'
+        also = ["--accept-repeats"] if accept_repeats else []
+        also += ["--new-columns", new_columns] if new_columns else []
+        instead = f"run: {command(store, 'again', table, *(['FILE'] if file else []), *also)}"
         if accept_blanks or own_types:
-            question = lost_too(ctx, ask(ctx, question, command), accept_blanks, own_types, command).message
+            question = lost_too(ctx, ask(ctx, question, instead), accept_blanks, own_types, instead).message
         names = app.names_to_confirm(project, table, folder or "", file) if file else []
         if call := CALL.get():
             call.shown = names
@@ -5698,7 +5764,7 @@ def _operations(app: Server) -> None:
             f"New columns in this file: {', '.join(names)}. With your yes the assistant also gets these names. If they "
             "are data and not names, say no."
         )
-        return ask(ctx, question, command, shown if names else "")
+        return ask(ctx, question, instead, shown if names else "")
 
     @app.tool("Look at a new file for a table", reads=True)
     async def look_at_new_file(
@@ -5801,7 +5867,13 @@ def _operations(app: Server) -> None:
     @app.tool("Check a version before it goes live", reads=True)
     def check_model(project: Project, name: str, version: int) -> list:
         """The gates a version must pass before promote_model."""
-        return app.act(project, "gates", name=name, version=version)
+        found = app.act(project, "gates", name=name, version=version)
+        if assistants.settings(app.store(project))["send"] == "rows":
+            return found
+        return [
+            {"gate": g["gate"], "detail": FOR_A_PERSON} if g["gate"] == answer_rules.GATE else g
+            for g in found
+        ]
 
     def live(store: Store, name: str) -> dict:
         found = next((m for m in registry.list_models(store) if m["name"] == name), None)
@@ -5812,6 +5884,8 @@ def _operations(app: Server) -> None:
 
     # What was in production when the user was asked. If that changes before they answer, they agreed to something else.
     seen: dict[tuple[str, str], int] = {}
+    # Versions whose answers break a rule, which only the user read in the question.
+    told: set[tuple[str, str, int]] = set()
 
     def may_promote(
         project: str, name: str, version: int, reason: str, waive: bool, ctx: Context
@@ -5820,6 +5894,15 @@ def _operations(app: Server) -> None:
         current = live(store, name)["production"]
         seen[project, name] = current or 0
         failed = [g for g in registry.gates(store, name, version) if not g["passed"]]
+        alone, told_ = "", (project, name, version)
+        told.discard(told_)
+        if assistants.settings(store)["send"] != "rows" and (
+            broken := [g for g in failed if g["gate"] == answer_rules.GATE]
+        ):
+            # Whether answers meet a rule can tell about one person, so the assistant doesn't hear it.
+            failed = [g for g in failed if g not in broken]
+            alone = f"WARNING, for you alone: {broken[0]['gate']}: no. {broken[0]['detail']} With your yes it goes live all the same."
+            told.add(told_)
         if failed and (not waive or any(not g["waivable"] for g in failed)):
             raise ToolError(
                 "Not ready to go live: " + "; ".join(f"{g['gate']} ({g['detail']})" for g in failed)
@@ -5830,13 +5913,16 @@ def _operations(app: Server) -> None:
             + "; ".join(f"{g['gate']} ({g['detail']})" for g in failed)
             if failed
             else "All checks passed."
+            if not alone
+            else "The other checks passed."
         )
         question = (
             f"Make version {version} of the model '{name}' in '{project}' the live version? {now_live} {checks} "
             f"The assistant's reason: {one_line(reason)}"
         )
-        command = f'run: ithax-ml model promote "{name}@{version}" -p "{store.path}" --by "your name" --reason "why"'
-        return ask(ctx, question, command + (" --waive" if failed else ""))
+        waived = [w for g in failed for w in ("--waive-check", g["gate"])]
+        line = command(store, "model", "promote", f"{name}@{version}", *waived, also=SIGNED)
+        return ask(ctx, question, f"run: {line}", alone)
 
     @app.tool("Make a version live", risky=True)
     def promote_model(
@@ -5857,7 +5943,17 @@ def _operations(app: Server) -> None:
             "waive": waive,
             "expected": seen.get((project, name)),
         }
-        return app.act(project, "promote", name=name, version=version, **options)
+        if (project, name, version) not in told:
+            return app.act(project, "promote", name=name, version=version, **options)
+        told.discard((project, name, version))
+        made = app.act(
+            project,
+            "promote",
+            name=name,
+            version=version,
+            **options | {"waive": waive or [answer_rules.GATE]},
+        )
+        return {k: v for k, v in made.items() if k != "waived"}
 
     def may_roll_back(project: str, name: str, reason: str, to: int | None, ctx: Context) -> Elicit[Approval]:
         store = app.store(project)
@@ -5868,8 +5964,8 @@ def _operations(app: Server) -> None:
             f"Return the model '{name}' in '{project}' to {target}? {f'Version {current}' if current else 'No version'} is live now. "
             f"The assistant's reason: {one_line(reason)}"
         )
-        command = f'run: ithax-ml model rollback "{name}" -p "{store.path}" --by "your name" --reason "why"'
-        return ask(ctx, question, command + (f" --to {to}" if to else ""))
+        line = command(store, "model", "rollback", name, *(["--to", to] if to else []), also=SIGNED)
+        return ask(ctx, question, f"run: {line}")
 
     @app.tool("Return to an earlier version", risky=True)
     def rollback_model(
@@ -5899,7 +5995,9 @@ def _operations(app: Server) -> None:
 
     def may_withdraw(project: str, name: str, version: int, reason: str, ctx: Context) -> Elicit[Approval]:
         store = app.store(project)
-        is_live = live(store, name)["production"] == version
+        current = live(store, name)["production"]
+        seen[project, name] = current or 0
+        is_live = current == version
         effect = (
             "It is live now. Services and streams of this project stop answering until another version goes live."
             if is_live
@@ -5909,8 +6007,8 @@ def _operations(app: Server) -> None:
             f"Take version {version} of the model '{name}' in '{project}' out of use? {effect} "
             f"The assistant's reason: {one_line(reason)}"
         )
-        command = f'run: ithax-ml model withdraw "{name}@{version}" -p "{store.path}" --by "your name" --reason "why"'
-        return ask(ctx, question, command)
+        line = command(store, "model", "withdraw", f"{name}@{version}", also=SIGNED)
+        return ask(ctx, question, f"run: {line}")
 
     @app.tool("Take a version out of use", risky=True)
     def withdraw_model(
@@ -5923,7 +6021,8 @@ def _operations(app: Server) -> None:
         """Stop a version from answering, live or not. The user is asked first. rollback_model or promote_model put
         another version in its place."""
         by = approved(answer)
-        return app.act(project, "withdraw", name=name, version=version, by=by, reason=one_line(reason))
+        options = {"by": by, "reason": one_line(reason), "expected": seen.get((project, name))}
+        return app.act(project, "withdraw", name=name, version=version, **options)
 
     def may_put_back(project: str, name: str, version: int, reason: str, ctx: Context) -> Elicit[Approval]:
         store = app.store(project)
@@ -5935,8 +6034,8 @@ def _operations(app: Server) -> None:
             "If it was live then and nothing took its place, it is live again. "
             f"The assistant's reason: {one_line(reason)}"
         )
-        command = f'run: ithax-ml model putback "{name}@{version}" -p "{store.path}" --by "your name" --reason "why"'
-        return ask(ctx, question, command)
+        line = command(store, "model", "putback", f"{name}@{version}", also=SIGNED)
+        return ask(ctx, question, f"run: {line}")
 
     @app.tool("Put a version back into use", risky=True)
     def put_back_model(
@@ -6021,8 +6120,8 @@ def _operations(app: Server) -> None:
         question = f"For the model '{model}' in '{project}': is it true that {', and '.join(said) or 'nothing changes'}?"
         options = [("--arrive", arrive), ("--silence", silence), ("--after", after)]
         options += [("--complete-until", complete), ("--unit", unit)]
-        command = f'run: ithax-ml live -p "{app.store(project).path}" --model "{model}"'
-        return ask(ctx, question, command + "".join(f" {k} {v}" for k, v in options if v))
+        given = [w for k, v in options if v for w in (k, v)]
+        return ask(ctx, question, f"run: {command(app.store(project), 'live', '--model', model, *given)}")
 
     @app.tool("Say how outcomes arrive")
     def outcomes_arrive(
@@ -6129,19 +6228,66 @@ def _operations(app: Server) -> None:
         `given` are the rules as they are written."""
         return app.act(project, "check_answer_rules", run_id=run, rules=rules)
 
+    def may_set_rules(
+        project: str, table: str, rules: list[dict], ctx: Context
+    ) -> Approval | Elicit[Approval]:
+        return before_rules_go(ctx, project, table, rules, "rule")
+
+    def may_set_answer_rules(
+        project: str, table: str, rules: list[dict], ctx: Context
+    ) -> Approval | Elicit[Approval]:
+        return before_rules_go(ctx, project, table, rules, "rule for answers")
+
+    def before_rules_go(ctx: Context, project: str, table: str, rules: list[dict], what: str) -> Any:
+        """Rules guard new files and the way to production, so one only goes when a person says so. One that changed
+        counts as gone: only a person can tell whether the new one asks for less."""
+        kind, page = (answer_rules, "Model") if what == "rule for answers" else (table_rules, "Data")
+        try:
+            store = app.store(project)
+            stays = [kind.short(one) for one in rules]
+            gone = [one for one in kind.of(store, table) if one not in stays]
+        except PipelineError:
+            return ALREADY  # the tool says what is wrong
+        if all(app.is_mine(project, table, one) for one in gone):
+            return ALREADY
+        question = f"Take away or change {plural(len(gone), what)} of '{table}'?"
+        # The form passes through the assistant's app, and a rule can hold a value that a person typed.
+        if assistants.settings(store)["send"] == "rows":
+            question += f" Until now: {'; '.join(one_line(kind.words(one), 200) for one in gone)}."
+        else:
+            question += (
+                f" The {page} page of the workbench shows which {'it is' if len(gone) == 1 else 'they are'}."
+            )
+        return ask(ctx, question, f"do it on the {page} page of the workbench (ithax-ml ui).")
+
     @app.tool("Set the rules that answers must meet")
-    def set_answer_rules(project: Project, table: Table, rules: AnswerRules) -> dict:
+    def set_answer_rules(
+        project: Project,
+        table: Table,
+        rules: AnswerRules,
+        answer: Annotated[Answered, Resolve(may_set_answer_rules)],
+    ) -> dict:
         """Replace all rules that answers must meet, for every run of a table; include those that should stay
         (describe_project shows them; where … stands in one, ask the user for the value first). They change no answer. A version whose run breaks one needs a
         reason to go to production. Set only what the user knows about the field."""
-        return app.act(project, "answer_rules", table=table, rules=rules)
+        approved(answer)
+        before = answer_rules.of(app.store(project), table)
+        made = app.act(project, "answer_rules", table=table, rules=rules)
+        app.note_mine(project, table, before, answer_rules.of(app.store(project), table))
+        return made
 
     @app.tool("Set the rules of a table")
-    def set_table_rules(project: Project, table: Table, rules: Rules) -> dict:
+    def set_table_rules(
+        project: Project, table: Table, rules: Rules, answer: Annotated[Answered, Resolve(may_set_rules)]
+    ) -> dict:
         """Replace all rules of a table. describe_project shows the current ones; include those that should stay, and
         where … stands in one, ask the user for the value first. Rules
         change no rows. New models take them along: a row that breaks a "stop" rule then gets no prediction."""
-        return app.act(project, "rules", table=table, rules=rules)
+        approved(answer)
+        before = table_rules.of(app.store(project), table)
+        made = app.act(project, "rules", table=table, rules=rules)
+        app.note_mine(project, table, before, table_rules.of(app.store(project), table))
+        return made
 
     @app.tool("Check a file against a data contract", reads=True)
     def check_file(

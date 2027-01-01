@@ -1142,6 +1142,7 @@ def _name_table(
         entry["unsure"] = unsure
     if place:
         entry["place"] = place
+        places.remember(place)
     manifest["tables"][name] = entry
     if before:  # the rows before these say which period was the last one then, see again.py
         earlier = before["snapshot"] if before["snapshot"] != snapshot else before.get("earlier")
@@ -5702,6 +5703,9 @@ def preview(
     return {"columns": [c for c in df.columns if c != ROW], "rows": json_rows(df), "offset": offset, **scope}
 
 
+EXACT = 2**53  # a browser rounds larger whole numbers
+
+
 def json_rows(df: pl.DataFrame) -> list[dict]:
     """Rows that survive JSON and a browser: dates as text and integers beyond 2^53 as strings."""
     out = []
@@ -5715,7 +5719,7 @@ def json_rows(df: pl.DataFrame) -> list[dict]:
             column = column.dt.to_string("%H:%M:%S")
         elif column.dtype.is_temporal():
             column = column.dt.to_string("iso") if column.dtype != pl.Date else column.cast(pl.String)
-        elif column.dtype.is_integer() and column.len() and (column.abs().max() or 0) > 2**53:
+        elif column.dtype.is_integer() and column.len() and (column.abs().max() or 0) > EXACT:
             column = column.cast(pl.String)
         elif column.dtype.is_float():
             column = pl.select(

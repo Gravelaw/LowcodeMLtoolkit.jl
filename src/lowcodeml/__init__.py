@@ -121,6 +121,7 @@ class Project:
         from .data import free_name, table_name
 
         path = Path(path)
+        path = path if path.name else path.resolve()  # "." has no name to call a table by
         if parts is not None and not as_one:
             chosen = several.parts_of([path], parts if isinstance(parts, list) else None)
             return several.free_names(self.store, chosen, name)
@@ -1665,25 +1666,30 @@ class Project:
         out: str | Path,
         **options: Any,
     ) -> dict:
-        """Score a file or an imported table. Options: output ("range" adds the range around a predicted
+        """Score a file or an imported table with a run or a registered model, such as "churn@2". Options: output ("range" adds the range around a predicted
         number), contract, reasons, run_key, plan, rejects, and rename for columns that the model knows under another name: {"Income": "income"}. A run that learned from
         tables that were put together also takes new files of those tables: {"patients": "new.csv", "visits":
         "visits.csv"}. A table that is left out is the one in the project. For a model of the time until something happens also since, the column with how
         long each row has been there, and ahead."""
         from .export import note_scoring, score_originals, score_table_file
+        from .registry import resolve
         from .scoring import Scorer, score_file
-        from .training import get_run, learned
+        from .training import get_run, learned, rows_known_to
 
-        found = get_run(self.store, _run_id(run))
-        scorer = Scorer(self.store.path / "runs" / found["id"], f"run {found['id']}")
-        scorer.learned = learned(self.store, found, scorer)
+        if isinstance(run, str) and "@" in run:
+            scorer = Scorer(resolve(self.store, run), run)
+        else:
+            found = get_run(self.store, _run_id(run))
+            scorer = Scorer(self.store.path / "runs" / found["id"], f"run {found['id']}")
+            scorer.learned = learned(self.store, found, scorer)
         if isinstance(source, dict):
             result = score_originals(self.store, scorer, source, out, **options)
             source = ", ".join(Path(s).name for s in source.values() if s)
         elif str(source) in self.store.manifest()["tables"]:
             result = score_table_file(self.store, scorer, str(source), Path(out), **options)
         else:
-            result = score_file(scorer, source, out, **options)
+            known = lambda sha: rows_known_to(self.store, scorer.run, sha, model=scorer.sha256)  # noqa: E731
+            result = score_file(scorer, source, out, **{"known_rows": known, **options})
         note_scoring(self.store, scorer, Path(source).name, result)
         return result
 
@@ -1869,7 +1875,8 @@ class Project:
         return compare_versions(self.store, first, second, source, key, actual, options, by)
 
     def promote(self, name: str, version: int, *, by: str, reason: str, **options: Any) -> dict:
-        """Make a version the one in use. A failed check stops it, unless `waive=True`."""
+        """Make a version the one in use. A failed check stops it, unless `waive=True`, or a list with its name. With `expected`, only when that
+        version is in production at that moment (0: none)."""
         from .registry import promote
 
         return promote(self.store, name, version, by=by, reason=reason, **options)
@@ -1892,11 +1899,12 @@ class Project:
 
         return add_model(self.store, file, name, allow_code=allow_code)
 
-    def withdraw(self, model: str, *, by: str, reason: str) -> dict:
-        """Take a version out of use. Services and streams that use this project folder stop answering with it."""
+    def withdraw(self, model: str, *, by: str, reason: str, expected: int | None = None) -> dict:
+        """Take a version out of use. Services and streams that use this project folder stop answering with it. With
+        `expected`, only when that version is in production at that moment (0: none)."""
         from .registry import withdraw
 
-        return withdraw(self.store, model, by=by, reason=reason)
+        return withdraw(self.store, model, by=by, reason=reason, expected=expected)
 
     def put_back(self, model: str, *, by: str, reason: str) -> dict:
         """Put a version back into use. It is live again if it was, and nothing took its place."""

@@ -878,6 +878,9 @@ def _read_files(copier: _Copier, which: list[str], who: str, alone: int) -> None
                 continue
             rows = tables.table_meta(copier.draft, t)["rows"]
             copier.line.setdefault("copied", {})[t] = {"way": "files", "read": rows, "said": done["said"]}
+            if done["fresh"]:  # such as a column that is gone, new or called something else
+                notes = [f"{t}: {n}" for n in done.get("notes", []) if n not in done["said"]]
+                copier.line.setdefault("news", []).extend(notes)
             break
     if away and len(away) == alone:
         raise PipelineError(" ".join(away), by_file.AWAY)

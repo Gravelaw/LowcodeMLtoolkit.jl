@@ -29,6 +29,7 @@ MAIN = (
     "chance",
     "references",
 )
+_SHARES = re.compile(r"(?:The )?share of .* minus (?:the share|that) ", re.I | re.S)
 _LOW = ("low", "95% low", "from")
 _HIGH = ("high", "95% high", "to")
 
@@ -66,6 +67,15 @@ def _of_test(found: dict, say_p: Callable[[float | None], str]) -> list[dict]:
                 _entry(f"{side} end of the 95% range", v, num(v))
                 for side, v in zip(("lower", "upper"), interval, strict=True)
             ]
+    if _SHARES.match(str(found.get("estimand"))) and _is_number(found.get("estimate")):
+        # A difference between two shares, as the sentence says it: 16.4 points, and not 0.1645.
+        ends = zip(("lower", "upper"), interval or (), strict=False)
+        out.append(_entry("difference in points", 100 * found["estimate"], f"{100 * found['estimate']:.1f}"))
+        out += [
+            _entry(f"{side} end of the 95% range in points", 100 * v, f"{100 * v:.1f}")
+            for side, v in ends
+            if _is_number(v)
+        ]
     if _is_number(found.get("p")):
         out.append(_entry("p", found["p"], say_p(found["p"])))
     effect = found.get("effect") or {}

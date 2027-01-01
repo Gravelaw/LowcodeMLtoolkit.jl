@@ -152,6 +152,7 @@ def train_again(
         raise PipelineError(_none(counts, known["what"].count(), source, name), "empty")
     table = _free_name(store, save, split["table"])
     progress(f"Adding {plural(fresh.height, 'row')} to those of {split['table']}", None)
+    learns_from = store.manifest().get("active_split")
     _keep_table(store, table, split, base, fresh, name, source)
     notes, ids = [], _role(store, split, "id")
     if split["settings"]["strategy"] in ("random", "stratified") and (
@@ -165,6 +166,14 @@ def train_again(
     made, _ = training.repeat_split(store, table, split)
     from .renewal import training_again
 
+    def put_back(manifest: dict) -> None:
+        """What `train` learns from is for the person to choose, so it stays what it was."""
+        if (manifest.get("active_split") or {}).get("id") == made["id"]:
+            manifest.pop("active_split")
+            if learns_from:
+                manifest["active_split"] = learns_from
+
+    store.update(put_back)
     new = training_again(store, run, progress, training.get_split(store, made["id"]))
     progress("Registering the new version", None)
     version = registry.register(store, new, name)

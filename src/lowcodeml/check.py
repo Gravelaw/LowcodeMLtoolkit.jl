@@ -73,7 +73,9 @@ def _read_contract(path: str | Path) -> dict:
     """Read the rules, and refuse misspelled ones: a rule that is silently ignored protects nobody."""
     try:
         contract = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as error:
+    except FileNotFoundError as error:
+        raise PipelineError(f"File not found: {path}", "not_found") from error
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise PipelineError(f"The contract cannot be read: {error}", "usage") from error
     _known(contract, {*KEYS, "rules"}, "the contract")
     whole = contract.get("rules", [])

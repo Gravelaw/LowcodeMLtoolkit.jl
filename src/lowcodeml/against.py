@@ -282,7 +282,12 @@ def _learned(store: Store, scorer: Scorer, rows: pl.DataFrame, own_test: bool) -
     if name in names and ids in rows.columns and rows[ids].null_count() < rows.height:
         known = dev.select(pl.col(name).cast(pl.String).alias("k")).unique().collect()["k"]
         # A row without an id could be any of them, so it stays out too.
-        return rows[ids].cast(pl.String).is_in(known.implode()).fill_null(True).to_numpy()
+        met = rows[ids].cast(pl.String).is_in(known.implode()).fill_null(True)
+        for time in _time_columns(store, scorer):  # a customer who came back later is a new row
+            if time in names and f"in {time}" in rows.columns and rows[f"in {time}"].dtype.is_temporal():
+                last = dev.select(pl.col(time).max()).collect().item()
+                met &= (rows[f"in {time}"] <= last).fill_null(True)
+        return met.to_numpy()
     for time in _time_columns(store, scorer):
         if time in names and f"in {time}" in rows.columns and rows[f"in {time}"].dtype.is_temporal():
             last = dev.select(pl.col(time).max()).collect().item()

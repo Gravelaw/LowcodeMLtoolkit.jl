@@ -3,11 +3,14 @@ project.toml, under the table: never in the facts about its rows, a report, an e
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .project import digest
+from .own_code import home_folder
+from .portable import PipelineError
+from .project import digest, file_lock, now, read_json, write_json
 
 if TYPE_CHECKING:
     from .project import Store
@@ -22,6 +25,40 @@ def mark(paths: Iterable[Path]) -> str:
 def name_of(place: dict | None) -> str | None:
     """The file or folder that a table is named after."""
     return Path(place.get("path") or place["sources"][0]["path"]).name if place else None
+
+
+def _seen() -> dict[str, str]:
+    file = home_folder() / "known-places.json"
+    try:
+        return read_json(file) if file.is_file() else {}
+    except (OSError, ValueError):  # damaged: then it is asked once more
+        return {}
+
+
+def _of(place: dict) -> list[str]:
+    return [
+        *filter(None, [place.get("path"), place.get("catalog")]),
+        *(s["path"] for s in place.get("sources", [])),
+    ]
+
+
+def remember(place: dict) -> None:
+    """These files were added here, by whoever uses this computer. The list is in the home folder and not in the
+    project, and holds checksums of the paths."""
+    new = {digest(str(Path(p).absolute())) for p in _of(place)}
+    if new <= _seen().keys():
+        return
+    with contextlib.suppress(OSError, PipelineError):  # without a list it is asked each time
+        home_folder().mkdir(parents=True, exist_ok=True)
+        with file_lock(home_folder() / ".known-places.lock"):
+            write_json(home_folder() / "known-places.json", {**_seen(), **dict.fromkeys(sorted(new), now())})
+
+
+def strange(place: dict) -> list[str]:
+    """The files and folders of a place that nobody added on this computer. A project that came from somebody else can
+    name any file of this one."""
+    seen = _seen()
+    return [p for p in _of(place) if digest(str(Path(p).absolute())) not in seen]
 
 
 def _ours(store: Store, path: Path) -> bool:

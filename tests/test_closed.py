@@ -99,6 +99,18 @@ async def test_no_tool_tells_a_value_of_a_closed_column(home):
     }, silent
 
 
+async def test_a_test_with_a_closed_column_is_not_there_for_an_assistant(home):
+    with_closed(staff()).write_csv(home / "shared" / "staff.csv")
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "staff.csv", "staff")
+    p.roles("staff", left="target", id="id", patient="group")
+    p.compare_groups("staff", "pay", "left", family="pay")
+    p.assistants(never=["pay"], send="rows")
+    calls = [("test_again", {**P, "number": n}) for n in (1, 7)]
+    here, missing = [text for _, _, text in await ask(server(home), calls)]
+    assert here.replace("1", "7") == missing and "pay" not in here
+
+
 def about_a_run(run: str, name: str) -> list[tuple[str, dict]]:
     r, m, v = {**P, "run": run}, {**P, "model": f"{name}@1"}, {**P, "name": name, "version": 1}
     t = {"table": "staff"}

@@ -57,6 +57,7 @@ class Threads(ThreadPoolExecutor):
 
 
 FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1 only
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 JOB = "LOWCODEML_JOB"  # in the process of a job: which one it is
 EXACT_FORMAT = (
     3  # also exact decimals, sizes of numbers and time zones, which older versions would refuse one by one

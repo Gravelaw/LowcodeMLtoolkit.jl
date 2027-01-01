@@ -6,7 +6,6 @@ import contextlib
 import importlib.util
 import json
 import re
-import shlex
 import sys
 import uuid
 from collections.abc import Iterable
@@ -16,7 +15,7 @@ from typing import Any
 
 import polars as pl
 
-from . import connections, counted, data, doors, extras, holds, report
+from . import connections, counted, data, doors, extras, holds, report, typed
 from .portable import ROW, PipelineError
 from .project import Store, append_line, file_lock, now, read_lines, write_atomic
 from .words import listed, plural
@@ -397,12 +396,13 @@ def in_words(found: dict) -> str:
     for one in (t for t in found["about"] if t["new"]):
         lines.append(
             f"New columns of {one['table']}: {', '.join(one['new'])}. An assistant gets their places, not their names. "
-            f"If these are names and no data, confirm them: ithax-ml assistants --people {shlex.quote(one['table'])}"
+            f"If these are names and no data, confirm them: {typed.command(None, 'assistants', '--people', one['table'])}"
         )
     if held := [t for t in found["unsure"] if t not in found["allowed"]]:
         lines.append(
             f"No numbers are sent about {listed(held)}: nobody can tell how many people are behind them. "
-            f"If you allow it, its answers can show values of one person: ithax-ml assistants --allow {' '.join([*found['allowed'], *held])}"
+            "If you allow it, its answers can show values of one person: "
+            + typed.command(None, "assistants", "--allow", *found["allowed"], *held)
         )
     lines.append(f"Smallest group: {found['smallest']}, as in the report. {CANNOT}")
     seen = found["seen"]

@@ -31,6 +31,7 @@ from .described import with_columns
 from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError, read_inputs
+from .project import LOOPBACK
 from .scoring import EXPECTED, FAR, NO_ANSWER, NOT_KNOWN, OUTSIDE
 from .watch import ASKED_AGAIN, Answered, Told, no_outcomes, outcomes_of, strange_words, told_by_service
 
@@ -40,7 +41,9 @@ MAX_BYTES = 10 << 20
 MOST_AT_ONCE = (
     1000  # connections; more get a 503 at once instead of using up the files that a program may open
 )
-LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+WHOLE_REQUEST = (
+    60  # seconds for a request to come in; then the connection is closed, because it takes a place
+)
 STOP_SECONDS = (
     5  # after Ctrl+C or a stop signal, requests that run may take this long; then the program ends anyway
 )
@@ -444,6 +447,31 @@ def serve(
     options = {"allow_code": allow_code, "watch": watch, "follow": follow, "since": since, "ahead": ahead}
     app = create_app(path, api_key=api_key, local=not api_key, **options)
 
+    from uvicorn.protocols.http.auto import AutoHTTPProtocol
+
+    class Hurried(AutoHTTPProtocol):
+        """A connection that sends nothing, or never ends its request, must not keep others out."""
+
+        def connection_made(self, transport) -> None:
+            super().connection_made(transport)
+            self._since = self.loop.time()
+            self._watch = self.loop.call_later(WHOLE_REQUEST / 6, self._look)
+
+        def connection_lost(self, exc) -> None:
+            self._watch.cancel()
+            super().connection_lost(exc)
+
+        def _look(self) -> None:
+            now, cycle = self.loop.time(), self.cycle
+            if cycle is not None and not cycle.more_body and not cycle.response_complete:
+                self._since = now  # it is being answered
+            elif cycle is not None and cycle.response_complete and self.timeout_keep_alive_task is not None:
+                self._since = now  # nothing was begun since the last answer, and the server closes it soon
+            if now - self._since > WHOLE_REQUEST:
+                self.transport.close()
+                return
+            self._watch = self.loop.call_later(WHOLE_REQUEST / 6, self._look)
+
     class Server(uvicorn.Server):
         async def startup(self, sockets=None) -> None:
             await super().startup(sockets)
@@ -454,6 +482,7 @@ def serve(
         "log_level": "warning",
         "timeout_graceful_shutdown": STOP_SECONDS,
         "limit_concurrency": MOST_AT_ONCE,
+        "http": Hurried,
         **secure,
     }
     server = Server(uvicorn.Config(app, host=host, port=port, **settings))
