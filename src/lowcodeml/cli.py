@@ -3837,6 +3837,7 @@ def _write_shap(project: Any, args: argparse.Namespace) -> Told:
     csv_, part = out.suffix.lower() == ".csv", out.with_name(f".{out.name}.part")
     read = pl.scan_csv if csv_ else pl.scan_parquet
     _may_replace(out, lambda file: read(file).collect_schema().names() == values.columns, args.replace)
+    out.parent.mkdir(parents=True, exist_ok=True)
     if out.is_dir():
         raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(out))
     try:
