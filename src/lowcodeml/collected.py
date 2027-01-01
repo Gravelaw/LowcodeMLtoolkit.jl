@@ -420,8 +420,8 @@ def locked_again(
     day: str | None,
 ) -> pl.Series:
     """The numbers of the rows that are locked test rows of a version, in a file or in a table from another file. By the
-    id together with all inputs that are there, because a customer can come back. Without an id by the column `day`, the
-    inputs and the outcome. `real` has the outcome of each row."""
+    id together with all inputs that are there and the `day`, because a customer can come back. Without an id by
+    the day, the inputs and the outcome. `real` has the outcome of each row."""
     types, schema = split["types"], lf.collect_schema()
     none = pl.Series(ROW, [], dtype=pl.Int64)
     if not split["rows"]["test"]:
@@ -430,7 +430,10 @@ def locked_again(
     test = store_files.scan(data.split_file(store, split["id"], "test"))
     base = _learned_rows(store, split).join(test.select(ROW), on=ROW, how="semi")
     target = _answer_in_file(split)
-    read = [c for c in core.read_inputs(scorer.spec) if c in types and c in schema and c != target]
+    days = _from_file(split, day) if day else []
+    days = days if all(c in types and c in schema for c in days) else []
+    read = dict.fromkeys([*core.read_inputs(scorer.spec), *days])  # another day is another visit
+    read = [c for c in read if c in types and c in schema and c != target]
     now_ = [_as_kept(c, types[c], schema[c]).alias(c) for c in read]
     ids = _from_file(split, scorer.spec["id"]) if scorer.spec.get("id") else []
     there = {c: key if key in schema and len(ids) == 1 else c for c in ids}
@@ -443,10 +446,8 @@ def locked_again(
         return came_again(
             rows, base.with_columns(pl.col(c).cast(pl.String).alias(f"id {c}") for c in ids), names, read
         )
-    days = _from_file(split, day) if day else []
-    if not days or any(c not in types or c not in schema for c in days):
+    if not days:
         return none
-    now_ += [_as_kept(c, types[c], schema[c]).alias(c) for c in days if c not in read]
     rows = lf.select(ROW, *now_).collect().join(real, on=ROW, how="inner").drop_nulls(days)
     held = test.collect()
     spec = {**scorer.spec, "log_target": False}
